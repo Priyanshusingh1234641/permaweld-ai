@@ -1,0 +1,1 @@
+Rollback verification marker — created Wed, Sep 30, 2026 11:39:15 PM to prove 'git revert' recovers the prior state. Safe to delete.
