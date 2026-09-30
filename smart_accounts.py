@@ -1,0 +1,685 @@
+"""
+Permaweld Smart Accounts Agent — Complete Finance Intelligence
+Calculates: P&L, Cash Flow, GST, Outstanding, OD, Salary, Working Capital
+"""
+import sys
+sys.path.insert(0, 'C:\\Users\\rajpu\\Desktop\\permaweld_ai')
+
+import pandas as pd
+import os
+import glob
+import json
+from datetime import datetime
+
+# ── File Paths ────────────────────────────────────────────────
+BILLING_DIR      = r"C:\Users\rajpu\Desktop\permaweld_ai\data\desk3_accounts"
+BILLING_FILE     = r"C:\Users\rajpu\Desktop\permaweld_ai\data\desk3_accounts\billing_data.xlsx"
+OUTSTANDING_FILE = r"C:\Users\rajpu\Desktop\permaweld_ai\data\desk3_accounts\outstanding_data.xlsx"
+SALES_FILE       = r"C:\Users\rajpu\Desktop\permaweld_ai\data\desk1_sales\sales_data.xlsx"
+STOCK_FILE       = r"C:\Users\rajpu\Desktop\permaweld_ai\data\stock\stock_data.xlsx"
+OD_FILE          = r"C:\Users\rajpu\Desktop\permaweld_ai\data\od_settings.json"
+
+MONTH_SHEETS = ["April ", "May", "June", "Jul", "Aug", "Sep",
+                "Oct", "Nov", "Dec", "Jan", "Feb", "Mar"]
+MONTH_DISPLAY = {
+    "April ": "April", "May": "May", "June": "June", "Jul": "July",
+    "Aug": "August", "Sep": "September", "Oct": "October",
+    "Nov": "November", "Dec": "December", "Jan": "January",
+    "Feb": "February", "Mar": "March"
+}
+
+# ── CACHES ────────────────────────────────────────────────────
+_billing_cache     = None
+_outstanding_cache = None
+_sales_cache       = None
+
+
+def reset_billing_cache() -> None:
+    """Phase 56 — `_billing_cache` had no invalidation path at all (once
+    populated, only a process restart could clear it). Called by
+    fastapi_service.services.data_ingestion.refresh_source() only after
+    billing_data.xlsx has already been re-validated successfully — never
+    on a failed/malformed refresh, so a bad reload can never replace this
+    module's own valid cached data (Section 2's "preserve the current
+    cache when a source refresh fails" is satisfied structurally by the
+    caller only ever invoking this on the success path, not by any logic
+    in this function itself)."""
+    global _billing_cache
+    _billing_cache = None
+
+
+def reset_outstanding_cache() -> None:
+    """Phase 56 — see reset_billing_cache() above; same defect, same fix,
+    scoped to outstanding_data.xlsx only (never clears billing/sales)."""
+    global _outstanding_cache
+    _outstanding_cache = None
+
+
+def reset_sales_cache() -> None:
+    """Phase 56 — see reset_billing_cache() above; same defect, same fix,
+    scoped to sales_data.xlsx only (never clears billing/outstanding)."""
+    global _sales_cache
+    _sales_cache = None
+
+
+def _dedup(df):
+    """Remove duplicate columns"""
+    if df is None or df.empty:
+        return df
+    return df.loc[:, ~df.columns.duplicated()].reset_index(drop=True)
+
+
+# ════════════════════════════════════════════════════════════
+# DATA LOADERS
+# ════════════════════════════════════════════════════════════
+
+def _get_all_billing_files() -> list:
+    files = []
+    if os.path.exists(BILLING_FILE):
+        files.append(BILLING_FILE)
+    for f in sorted(glob.glob(os.path.join(BILLING_DIR, "billing_data*.xlsx"))):
+        if f != BILLING_FILE and f not in files:
+            files.append(f)
+    return files
+
+
+def _get_year_tag(filepath: str) -> str:
+    fname = os.path.basename(filepath)
+    for y in ["2022-23","2023-24","2024-25","2025-26","2026-27"]:
+        if y in fname: return y
+    return "2025-26"
+
+
+def load_all_billing(year: str = None) -> pd.DataFrame:
+    global _billing_cache
+    if _billing_cache is not None and not year:
+        return _billing_cache
+
+    files    = _get_all_billing_files()
+    all_data = []
+
+    for filepath in files:
+        if not os.path.exists(filepath): continue
+        try:
+            xl       = pd.ExcelFile(filepath)
+            year_tag = _get_year_tag(filepath)
+            fname    = os.path.basename(filepath)
+
+            for month in MONTH_SHEETS:
+                sheet = next((s for s in xl.sheet_names
+                              if month.lower().strip() in s.lower().strip()), None)
+                if not sheet: continue
+                try:
+                    raw = xl.parse(sheet, header=None)
+                    header_row = 0
+                    for i, row in raw.iterrows():
+                        if any("company" in str(v).lower() for v in row.values):
+                            header_row = i; break
+                    df = xl.parse(sheet, header=header_row)
+                    df = df.dropna(how="all")
+                    df.columns = [str(c).strip() for c in df.columns]
+                    # Fix duplicate columns immediately
+                    df = _dedup(df)
+
+                    col_map = {}
+                    for col in df.columns:
+                        c = col.strip().lower()
+                        if c == "company":                col_map[col] = "client_name"
+                        elif c == "po no.":               col_map[col] = "po_number"
+                        elif c == "centre":               col_map[col] = "centre"
+                        elif c == "invoice no.":          col_map[col] = "invoice_no"
+                        elif c == "date":                 col_map[col] = "invoice_date"
+                        elif c == "amount [without tax]": col_map[col] = "amount"
+                        elif c == "type of service":      col_map[col] = "product"
+                        elif c == "job executed by":      col_map[col] = "assigned_to"
+                        elif c == "no. of days":          col_map[col] = "job_days"
+                        elif c == "payment status":       col_map[col] = "payment_status"
+                        elif c == "from":                 col_map[col] = "job_from"
+                        elif c == "to":                   col_map[col] = "job_to"
+
+                    df = df.rename(columns=col_map)
+                    df = _dedup(df)  # dedup after rename too
+                    df["month"]       = MONTH_DISPLAY.get(month, month.strip())
+                    df["year"]        = year_tag
+                    df["source_file"] = fname
+
+                    if "client_name" in df.columns:
+                        df = df[df["client_name"].notna()]
+                        df = df[~df["client_name"].astype(str).str.strip().str.lower().str.match(
+                            r"total|billing|details|sl\.no|company|nan|refinery|^$"
+                        )]
+
+                    if "amount" in df.columns:
+                        df["amount"] = pd.to_numeric(
+                            df["amount"].astype(str).str.replace(",","").str.replace("₹",""),
+                            errors="coerce").fillna(0)
+
+                    if not df.empty:
+                        all_data.append(df)
+                except: pass
+        except: pass
+
+    if not all_data:
+        return pd.DataFrame()
+
+    combined = pd.concat(all_data, ignore_index=True)
+    combined = _dedup(combined)
+
+    if year and "year" in combined.columns:
+        combined = combined[combined["year"] == year]
+
+    # Normalize payment status
+    if "payment_status" in combined.columns:
+        def norm(x):
+            x = str(x).strip().lower()
+            if x in ["received","paid","yes","r","p"]: return "paid"
+            if x in ["partial","part"]:                return "partial"
+            return "pending"
+        combined["payment_status"] = combined["payment_status"].apply(norm)
+
+    # Derived columns
+    combined["payment_received"]   = combined.apply(
+        lambda r: r["amount"] if r.get("payment_status") == "paid"
+        else r["amount"] * 0.5 if r.get("payment_status") == "partial" else 0, axis=1)
+    combined["outstanding_amount"] = combined["amount"] - combined["payment_received"]
+
+    if not year:
+        _billing_cache = combined
+    return combined
+
+
+def load_outstanding() -> pd.DataFrame:
+    global _outstanding_cache
+    if _outstanding_cache is not None:
+        return _outstanding_cache
+
+    if not os.path.exists(OUTSTANDING_FILE):
+        return pd.DataFrame()
+    try:
+        xl = pd.ExcelFile(OUTSTANDING_FILE)
+        sheet = next((s for s in xl.sheet_names
+                      if "bills receivable" in s.lower() or "outstanding" in s.lower()),
+                     xl.sheet_names[0])
+        df = xl.parse(sheet, header=0)
+        df = df.dropna(how="all")
+        df.columns = [str(c).strip() for c in df.columns]
+
+        # ── FIX: Remove duplicate columns before any processing ──
+        df = _dedup(df)
+
+        col_map = {}
+        for col in df.columns:
+            c = col.strip().lower()
+            if "party" in c or ("name" in c and "party" in c):
+                col_map[col] = "client_name"
+            elif "pending" in c:              col_map[col] = "pending_amount"
+            elif "due date" in c:             col_map[col] = "due_date"
+            elif c == "date":                 col_map[col] = "bill_date"
+            elif "ref" in c:                  col_map[col] = "ref_no"
+            elif "po" in c and "date" not in c: col_map[col] = "po_no"
+            elif "<30" in c or "0-30" in c or "(<30" in c or "< 30" in c:    col_map[col] = "days_0_30"
+            elif "30-60" in c or "30 to 60" in c:             col_map[col] = "days_30_60"
+            elif "60-90" in c or "60 to 90" in c:             col_map[col] = "days_60_90"
+            elif "90-180" in c or "90 to 180" in c:           col_map[col] = "days_90_180"
+            elif "180-360" in c or "180 to 360" in c:         col_map[col] = "days_180_360"
+            elif ">360" in c or "360" in c:                   col_map[col] = "days_360_plus"
+
+        df = df.rename(columns=col_map)
+        df = _dedup(df)  # dedup after rename
+
+        if "pending_amount" in df.columns:
+            df["pending_amount"] = pd.to_numeric(
+                df["pending_amount"].astype(str).str.replace(",","").str.replace("₹",""),
+                errors="coerce").fillna(0)
+            df = df[df["pending_amount"] > 0]
+
+        # Numeric cols
+        for col in ["days_0_30","days_30_60","days_60_90",
+                    "days_90_180","days_180_360","days_360_plus"]:
+            if col in df.columns:
+                df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0)
+
+        # Dates
+        if "bill_date" in df.columns:
+            df["bill_date"] = pd.to_datetime(df["bill_date"], errors="coerce")
+        if "due_date" in df.columns:
+            df["due_date"] = pd.to_datetime(df["due_date"], errors="coerce")
+
+        # Overdue days
+        today = pd.Timestamp.now()
+        if "due_date" in df.columns:
+            df["overdue_days"] = (today - df["due_date"]).dt.days.fillna(0).clip(lower=0)
+
+        # Remove header rows
+        if "client_name" in df.columns:
+            df = df[df["client_name"].notna()]
+            df = df[~df["client_name"].astype(str).str.lower().str.contains(
+                "party|name|nan|total|sl.no|^$", na=False, regex=True)]
+
+        df = df.reset_index(drop=True)
+        _outstanding_cache = df
+        return df
+
+    except Exception as e:
+        print(f"Outstanding load error: {e}")
+        return pd.DataFrame()
+
+
+def load_sales_data(year: str = None) -> pd.DataFrame:
+    global _sales_cache
+    if _sales_cache is not None and not year:
+        return _sales_cache
+
+    if not os.path.exists(SALES_FILE):
+        return pd.DataFrame()
+    try:
+        xl     = pd.ExcelFile(SALES_FILE)
+        frames = []
+        for sheet in xl.sheet_names:
+            sl = sheet.lower()
+            if not any(k in sl for k in ["sales","register","2022","2023","2024","2025","2026"]):
+                continue
+            try:
+                df = xl.parse(sheet, header=3)
+                df = df.dropna(how="all")
+                df.columns = [str(c).strip() for c in df.columns]
+                df = _dedup(df)
+                col_map = {}
+                for col in df.columns:
+                    c = col.lower().strip()
+                    if c == "client name":   col_map[col] = "client_name"
+                    elif c == "consignee":   col_map[col] = "product"
+                    elif c in ["gross total","value","amount"]: col_map[col] = "gross_total"
+                    elif c == "date":        col_map[col] = "date"
+                    elif c == "quantity":    col_map[col] = "quantity"
+                    elif c == "rate":        col_map[col] = "rate"
+                df = df.rename(columns=col_map)
+                df = _dedup(df)
+                if "gross_total" in df.columns:
+                    df["gross_total"] = pd.to_numeric(
+                        df["gross_total"].astype(str).str.replace(",",""),
+                        errors="coerce").fillna(0)
+                if "date" in df.columns:
+                    df["date"] = pd.to_datetime(df["date"], errors="coerce")
+                df["sheet"] = sheet
+                frames.append(df)
+            except: pass
+
+        if not frames: return pd.DataFrame()
+        combined = pd.concat(frames, ignore_index=True)
+        combined = _dedup(combined)
+        if not year: _sales_cache = combined
+        return combined
+    except Exception as e:
+        print(f"Sales load error: {e}")
+        return pd.DataFrame()
+
+
+def _get_od_settings() -> dict:
+    try:
+        if os.path.exists(OD_FILE):
+            with open(OD_FILE) as f:
+                return json.load(f)
+    except: pass
+    return {"od_limit": 2500000, "bank": "SBI", "rate": 12.5}
+
+
+# ════════════════════════════════════════════════════════════
+# CALCULATIONS
+# ════════════════════════════════════════════════════════════
+
+def calculate_pl(year: str = None) -> dict:
+    df    = load_all_billing(year=year)
+    sales = load_sales_data(year=year)
+
+    billing_rev = df["amount"].sum() if not df.empty and "amount" in df.columns else 0
+    sales_rev   = sales["gross_total"].sum() if not sales.empty and "gross_total" in sales.columns else 0
+    total_rev   = max(billing_rev, sales_rev)
+
+    total_rec = df["payment_received"].sum() if not df.empty and "payment_received" in df.columns else 0
+    total_out = df["outstanding_amount"].sum() if not df.empty and "outstanding_amount" in df.columns else 0
+
+    cogs          = total_rev * 0.55
+    gross_profit  = total_rev - cogs
+    gp_margin     = (gross_profit / total_rev * 100) if total_rev > 0 else 0
+
+    salaries_est  = total_rev * 0.08
+    rent_est      = 180000
+    admin_est     = total_rev * 0.02
+    travel_exp    = df["amount"].sum() * 0.01 if not df.empty and "amount" in df.columns else 0
+    total_opex    = salaries_est + rent_est + admin_est + travel_exp
+
+    ebitda        = gross_profit - total_opex
+    ebitda_margin = (ebitda / total_rev * 100) if total_rev > 0 else 0
+
+    tax_est    = max(ebitda * 0.25, 0)
+    net_profit = ebitda - tax_est
+    np_margin  = (net_profit / total_rev * 100) if total_rev > 0 else 0
+
+    monthly_rev = {}
+    if not df.empty and "month" in df.columns and "amount" in df.columns:
+        for month, grp in df.groupby("month"):
+            monthly_rev[month] = grp["amount"].sum()
+
+    emp_count   = len(df["assigned_to"].dropna().unique()) if not df.empty and "assigned_to" in df.columns else 8
+    rev_per_emp = total_rev / max(emp_count, 1)
+
+    return {
+        "total_revenue":     total_rev,
+        "billing_revenue":   billing_rev,
+        "sales_revenue":     sales_rev,
+        "total_collected":   total_rec,
+        "total_outstanding": total_out,
+        "cogs":              cogs,
+        "gross_profit":      gross_profit,
+        "gp_margin":         gp_margin,
+        "salaries_est":      salaries_est,
+        "rent_est":          rent_est,
+        "admin_est":         admin_est,
+        "travel_expenses":   travel_exp,
+        "total_opex":        total_opex,
+        "ebitda":            ebitda,
+        "ebitda_margin":     ebitda_margin,
+        "tax_est":           tax_est,
+        "net_profit":        net_profit,
+        "np_margin":         np_margin,
+        "monthly_revenue":   monthly_rev,
+        "total_invoices":    len(df) if not df.empty else 0,
+        "emp_count":         emp_count,
+        "rev_per_emp":       rev_per_emp,
+        "collection_pct":    (total_rec / total_rev * 100) if total_rev > 0 else 0,
+    }
+
+
+def calculate_working_capital() -> dict:
+    df     = load_all_billing()
+    out_df = load_outstanding()
+    od_cfg = _get_od_settings()
+
+    total_rev   = df["amount"].sum() if not df.empty and "amount" in df.columns else 0
+    receivables = df["outstanding_amount"].sum() if not df.empty and "outstanding_amount" in df.columns else 0
+    od_limit    = od_cfg.get("od_limit", 2500000)
+    usd_rate    = 96.13
+
+    stock_value = 0
+    try:
+        xl = pd.ExcelFile(STOCK_FILE)
+        df_stk = xl.parse(xl.sheet_names[0], header=1)
+        df_stk = df_stk.dropna(how="all")
+        df_stk = _dedup(df_stk)
+        for col in df_stk.columns:
+            if "balance" in str(col).lower() or "bal" in str(col).lower():
+                stock_value = pd.to_numeric(df_stk[col], errors="coerce").fillna(0).sum() * 5000
+                break
+    except: pass
+    if stock_value == 0:
+        stock_value = total_rev * 0.15
+
+    payables_est = total_rev * 0.20
+    net_wc       = stock_value + receivables - payables_est
+
+    daily_rev          = total_rev / 365 if total_rev > 0 else 1
+    dso_days           = receivables / daily_rev
+    inventory_turnover = total_rev / stock_value if stock_value > 0 else 0
+    days_inventory     = 365 / inventory_turnover if inventory_turnover > 0 else 0
+    cash_conversion    = days_inventory + dso_days - 45
+
+    import_capital_usd = stock_value / usd_rate * 0.60
+    import_capital_inr = import_capital_usd * usd_rate
+
+    return {
+        "stock_value":           stock_value,
+        "receivables":           receivables,
+        "payables_est":          payables_est,
+        "net_working_capital":   net_wc,
+        "od_limit":              od_limit,
+        "od_used":               receivables,
+        "od_free":               max(od_limit - receivables, 0),
+        "dso_days":              dso_days,
+        "inventory_turnover":    inventory_turnover,
+        "days_inventory":        days_inventory,
+        "cash_conversion_cycle": cash_conversion,
+        "import_capital_usd":    import_capital_usd,
+        "import_capital_inr":    import_capital_inr,
+        "usd_rate":              usd_rate,
+    }
+
+
+def calculate_gst_analysis(year: str = None) -> dict:
+    df = load_all_billing(year=year)
+    if df.empty:
+        return {"total_revenue":0,"karnataka_rev":0,"other_state_rev":0,
+                "cgst":0,"sgst":0,"igst":0,"total_gst":0,"monthly_gst":{},"effective_rate":0}
+
+    total_rev = df["amount"].sum() if "amount" in df.columns else 0
+
+    karnataka_rev = 0
+    other_rev     = 0
+    if "centre" in df.columns:
+        karnataka_keywords = ["bangalore","bengaluru","mysore","hubli","mangalore",
+                               "karnataka","tumkur","belgaum","bidar","hassan"]
+        for _, row in df.iterrows():
+            centre = str(row.get("centre","")).lower()
+            if any(k in centre for k in karnataka_keywords):
+                karnataka_rev += row.get("amount", 0)
+            else:
+                other_rev += row.get("amount", 0)
+    else:
+        karnataka_rev = total_rev * 0.40
+        other_rev     = total_rev * 0.60
+
+    cgst  = karnataka_rev * 0.09
+    sgst  = karnataka_rev * 0.09
+    igst  = other_rev * 0.18
+    total = cgst + sgst + igst
+
+    monthly_gst = {}
+    if "month" in df.columns and "amount" in df.columns:
+        for month, grp in df.groupby("month"):
+            monthly_gst[month] = grp["amount"].sum() * 0.18
+
+    return {
+        "total_revenue":   total_rev,
+        "karnataka_rev":   karnataka_rev,
+        "other_state_rev": other_rev,
+        "cgst":            cgst,
+        "sgst":            sgst,
+        "igst":            igst,
+        "total_gst":       total,
+        "monthly_gst":     monthly_gst,
+        "effective_rate":  (total / total_rev * 100) if total_rev > 0 else 0,
+    }
+
+
+def calculate_salary_analysis() -> dict:
+    df = load_all_billing()
+
+    employees = []
+    if not df.empty and "assigned_to" in df.columns:
+        employees = df["assigned_to"].dropna().unique().tolist()
+        employees = [e for e in employees if str(e).strip() and str(e).lower() != "nan"]
+
+    salary_structure = {
+        "Field Engineers": {"count": max(len(employees), 4), "avg_salary": 35000},
+        "Sales":           {"count": 4,  "avg_salary": 30000},
+        "Accounts/Admin":  {"count": 2,  "avg_salary": 25000},
+        "Management":      {"count": 2,  "avg_salary": 75000},
+    }
+
+    emp_count      = sum(v["count"] for v in salary_structure.values())
+    monthly_salary = sum(v["count"] * v["avg_salary"] for v in salary_structure.values())
+    monthly_pf     = monthly_salary * 0.12
+    monthly_esi    = monthly_salary * 0.0325
+    monthly_total  = monthly_salary + monthly_pf + monthly_esi
+    annual_ctc     = monthly_total * 12
+
+    bill_df    = load_all_billing()
+    total_rev  = bill_df["amount"].sum() if not bill_df.empty and "amount" in bill_df.columns else 1
+    sal_pct    = (monthly_salary * 12 / total_rev * 100) if total_rev > 0 else 0
+
+    return {
+        "emp_count":             emp_count,
+        "monthly_salary":        monthly_salary,
+        "monthly_pf":            monthly_pf,
+        "monthly_esi":           monthly_esi,
+        "monthly_total_ctc":     monthly_total,
+        "total_annual_ctc":      annual_ctc,
+        "salary_pct_revenue":    sal_pct,
+        "salary_structure":      salary_structure,
+        "employees_identified":  employees[:12],
+    }
+
+
+def calculate_outstanding_analysis() -> dict:
+    df     = load_outstanding()
+    od_cfg = _get_od_settings()
+    od_limit = od_cfg.get("od_limit", 2500000)
+
+    if df.empty:
+        bill_df = load_all_billing()
+        if not bill_df.empty and "outstanding_amount" in bill_df.columns:
+            total_out = bill_df["outstanding_amount"].sum()
+            pending   = bill_df[bill_df["payment_status"] == "pending"]
+            return {
+                "total_outstanding": total_out,
+                "od_limit":    od_limit,
+                "od_pct":      min(total_out / od_limit * 100, 100) if od_limit else 0,
+                "od_free":     max(od_limit - total_out, 0),
+                "critical_count":  0,
+                "overdue_count":   len(pending),
+                "top_outstanding": [],
+                "aging":           {},
+            }
+        return {"total_outstanding":0,"od_limit":od_limit,"od_pct":0,
+                "od_free":od_limit,"critical_count":0,"overdue_count":0,
+                "top_outstanding":[],"aging":{}}
+
+    total_out = df["pending_amount"].sum() if "pending_amount" in df.columns else 0
+    od_pct    = min(total_out / od_limit * 100, 100) if od_limit else 0
+
+    aging = {}
+    for col, label in [("days_0_30","0-30"),("days_30_60","30-60"),
+                        ("days_60_90","60-90"),("days_90_180","90-180"),
+                        ("days_180_360","180-360"),("days_360_plus","360+")]:
+        if col in df.columns:
+            aging[label] = pd.to_numeric(df[col], errors="coerce").fillna(0).sum()
+
+    top_out = []
+    if "client_name" in df.columns and "pending_amount" in df.columns:
+        df_clean = _dedup(df)
+        top = df_clean.groupby("client_name")["pending_amount"].sum().nlargest(10)
+        top_out = [{"client": k, "amount": v} for k, v in top.items()]
+
+    return {
+        "total_outstanding": total_out,
+        "od_limit":          od_limit,
+        "od_pct":            od_pct,
+        "od_free":           max(od_limit - total_out, 0),
+        "critical_amount":   aging.get("360+", 0),
+        "critical_count":    int((df["days_360_plus"] > 0).sum()) if "days_360_plus" in df.columns else 0,
+        "overdue_count":     len(df),
+        "top_outstanding":   top_out,
+        "aging":             aging,
+    }
+
+
+def get_complete_dashboard() -> dict:
+    pl  = calculate_pl()
+    wc  = calculate_working_capital()
+    gst = calculate_gst_analysis()
+    sal = calculate_salary_analysis()
+    out = calculate_outstanding_analysis()
+    od  = _get_od_settings()
+
+    score = 100
+    if pl["np_margin"] < 10:          score -= 20
+    if pl["np_margin"] < 5:           score -= 10
+    if out["od_pct"] > 80:            score -= 20
+    if out["od_pct"] > 60:            score -= 10
+    if pl["collection_pct"] < 70:     score -= 15
+    if out.get("critical_amount",0) > 500000: score -= 10
+
+    if score >= 80:   health = "Excellent 🟢"
+    elif score >= 60: health = "Good 🟡"
+    elif score >= 40: health = "Fair 🟠"
+    else:             health = "Poor 🔴"
+
+    return {
+        "pl":          pl,
+        "wc":          wc,
+        "gst":         gst,
+        "salary":      sal,
+        "outstanding": out,
+        "od_settings": od,
+        "health_score":  score,
+        "health_status": health,
+        "generated_at":  datetime.now().strftime("%d-%b-%Y %H:%M"),
+    }
+
+
+# ════════════════════════════════════════════════════════════
+# CA AGENT
+# ════════════════════════════════════════════════════════════
+
+def ask_ca_agent(query: str, history: list = None) -> str:
+    try:
+        from utils.ai_helper import ask_claude
+    except:
+        return "AI helper not available. Check utils/ai_helper.py"
+
+    dashboard = get_complete_dashboard()
+    pl  = dashboard["pl"]
+    out = dashboard["outstanding"]
+    wc  = dashboard["wc"]
+    gst = dashboard["gst"]
+    sal = dashboard["salary"]
+
+    context = f"""
+PERMAWELD PVT LTD — COMPLETE FINANCE DATA
+Generated: {dashboard["generated_at"]}
+Health Score: {dashboard["health_score"]}/100 — {dashboard["health_status"]}
+
+=== P&L ===
+Revenue:      Rs {pl["total_revenue"]:,.0f}
+Gross Profit: Rs {pl["gross_profit"]:,.0f} ({pl["gp_margin"]:.1f}%)
+EBITDA:       Rs {pl["ebitda"]:,.0f} ({pl["ebitda_margin"]:.1f}%)
+Net Profit:   Rs {pl["net_profit"]:,.0f} ({pl["np_margin"]:.1f}%)
+
+=== OUTSTANDING ===
+Total:        Rs {out["total_outstanding"]:,.0f}
+OD Used:         {out["od_pct"]:.1f}% of Rs {out["od_limit"]:,.0f}
+OD Free:      Rs {out["od_free"]:,.0f}
+Critical(360+): Rs {out.get("critical_amount",0):,.0f}
+
+Top Outstanding:
+{chr(10).join([f"  - {x['client']}: Rs {x['amount']:,.0f}" for x in out["top_outstanding"][:5]])}
+
+=== GST ===
+CGST: Rs {gst["cgst"]:,.0f} | SGST: Rs {gst["sgst"]:,.0f} | IGST: Rs {gst["igst"]:,.0f}
+Total GST: Rs {gst["total_gst"]:,.0f}
+
+=== SALARY ===
+Employees: ~{sal["emp_count"]} | Monthly: Rs {sal["monthly_salary"]:,.0f} | Annual: Rs {sal["total_annual_ctc"]:,.0f}
+"""
+
+    prompt = f"""DATA:
+{context}
+
+QUESTION: {query}
+
+Answer with specific numbers. Be concise, actionable, professional."""
+
+    return ask_claude(prompt, system="You are an expert Chartered Accountant for Permaweld Pvt Ltd. Answer finance questions accurately using real data provided.")
+
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print("PERMAWELD FINANCE REPORT")
+    print("=" * 60)
+    dash = get_complete_dashboard()
+    pl   = dash["pl"]
+    out  = dash["outstanding"]
+    print(f"\nHealth: {dash['health_score']}/100 — {dash['health_status']}")
+    print(f"Revenue:    Rs {pl['total_revenue']:>15,.0f}")
+    print(f"Net Profit: Rs {pl['net_profit']:>15,.0f} ({pl['np_margin']:.1f}%)")
+    print(f"Outstanding:Rs {out['total_outstanding']:>15,.0f}")

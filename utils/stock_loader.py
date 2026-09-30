@@ -1,0 +1,539 @@
+"""
+Permaweld Smart Stock Loader — Complete Rewrite
+Excel layout: 3 sections side-by-side
+  Cols A-F  (0-5):   OMEGA  — Product | Pack | Grade | Qty | Dispatch | Bal.Qty
+  Cols G-L  (6-11):  CTRL   — Product | Pack | Grade | Qty | Dispatch | Bal.Qty
+  Cols M-Q  (12-16): TLV    — Product | Size | Qty   | Dispatch | Bal.Qty
+
+Sub-categories:
+  OMEGA: GREASE & OIL, ADDITIVE, ZETA LUBE
+  CTRL:  CTRL KIT, NANO PAINT, MAGNA, TLV REPAIR KIT
+  TLV:   STEAM TRAP, VELPLEX (→ own category)
+"""
+import pandas as pd
+import os, json, glob
+from datetime import datetime
+
+STOCK_DIR    = r"C:\Users\rajpu\Desktop\permaweld_ai\data\stock"
+DISPATCH_LOG = r"C:\Users\rajpu\Desktop\permaweld_ai\data\dispatch_log.json"
+_cache       = {}
+
+# Sub-category header markers (normalised upper)
+_OMEGA_SUBCATS = {"GREASE & OIL", "ADDITIVE", "ZETA LUBE"}
+_CTRL_SUBCATS  = {"NANO PAINT", "MAGNA", "TLV - REPAIR KIT", "TLV-REPAIR KIT",
+                  "TLV REPAIR KIT", "CTRL STD  KIT", "CTRL SAFE KIT",
+                  "CTRL STD KIT", "CTRL SAFE KIT"}
+_TLV_SUBCATS   = {"VELPLEX"}
+_ALL_TOP       = {"OMEGA", "CTRL", "TLV", "MAGNA", "VELPLEX",
+                  "ADDITIVE", "ZETA LUBE", "STOCK LIST", "PRODUCT", "PACK", "GRADE"}
+
+
+def _get_files():
+    files = []
+    for p in ["stock_data*.xlsx", "Stock*.xlsx", "inventory*.xlsx"]:
+        files += glob.glob(os.path.join(STOCK_DIR, p))
+    return sorted(list(set(files)))
+
+
+def _clean_val(v):
+    s = str(v).strip()
+    return "" if s.lower() in ("nan", "none", "", "nat") else s
+
+
+def _to_float(v):
+    try:
+        return float(str(v).replace(",", "").strip())
+    except:
+        return 0.0
+
+
+def _omega_name(raw_product, sub_cat):
+    """Generate meaningful OMEGA product display name."""
+    p = _clean_val(raw_product)
+    if not p:
+        return ""
+    pu = p.upper()
+    # Already has OMEGA prefix
+    if pu.startswith("OMEGA"):
+        return p
+    # Pure label rows (skip)
+    if pu in _ALL_TOP:
+        return ""
+    return f"Omega {p}"
+
+
+def _ctrl_name(raw_product, sub_cat):
+    """Generate meaningful CTRL/MAGNA product display name."""
+    p = _clean_val(raw_product).strip()
+    if not p:
+        return ""
+    pu = p.upper().strip()
+    # Skip top-level headers
+    if pu in _ALL_TOP or "STOCK LIST" in pu:
+        return ""
+    # CTRL kit items — keep as-is
+    if sub_cat == "CTRL KIT":
+        return p.strip()
+    # NANO PAINT items
+    if sub_cat == "NANO PAINT":
+        if pu.startswith("NANO"):
+            return p
+        return f"Nano Paint {p}"
+    # MAGNA items — prefix with Magna
+    if sub_cat == "MAGNA":
+        if pu.startswith("MAGNA"):
+            return p
+        return f"Magna {p}"
+    # TLV Repair Kit items — keep as-is (meaningful names)
+    if sub_cat == "TLV REPAIR KIT":
+        return p.strip()
+    # Default
+    return p
+
+
+def _tlv_name(raw_product, sub_cat):
+    """Generate TLV / VELPLEX product display name."""
+    p = _clean_val(raw_product).strip()
+    if not p:
+        return ""
+    pu = p.upper().strip()
+    if pu in _ALL_TOP or "VELPLEX" == pu:
+        return ""
+    return p
+
+
+def _parse_stock_sheet(filepath) -> pd.DataFrame:
+    """Parse 3-section side-by-side stock layout from Excel."""
+    raw = pd.read_excel(filepath, sheet_name="Stock", header=None)
+    nrows = len(raw)
+
+    # ── Find header row and category row ─────────────────────
+    col_row = None   # row: Product|Pack|Grade|Qty|Dispatch|Bal.Qty
+    cat_row = None   # row: OMEGA | CTRL | TLV
+
+    for i in range(min(8, nrows)):
+        vals_u = [str(v).strip().upper() for v in raw.iloc[i].values if _clean_val(v)]
+        if "PRODUCT" in vals_u and ("PACK" in vals_u or "QTY" in vals_u):
+            col_row = i
+        if "OMEGA" in vals_u and "CTRL" in vals_u:
+            cat_row = i
+
+    if col_row is None or cat_row is None:
+        return pd.DataFrame()
+
+    data_start = max(col_row, cat_row) + 1
+
+    # ── Section boundaries ────────────────────────────────────
+    # OMEGA: cols 0-5, CTRL: cols 6-11, TLV: cols 12-16
+    omega_cols = {"product": 0, "pack": 1, "grade": 2, "qty": 3, "dispatched": 4, "balance": 5}
+    ctrl_cols  = {"product": 6, "pack": 7, "grade": 8, "qty": 9, "dispatched": 10, "balance": 11}
+    tlv_cols   = {"product": 12, "size": 13, "qty": 14, "dispatched": 15, "balance": 16}
+
+    rows = []
+
+    omega_subcat   = "GREASE & OIL"
+    ctrl_subcat    = "CTRL KIT"
+    tlv_subcat     = "STEAM TRAP"
+    last_ctrl_prod = ""  # for inheriting product name on blank rows in CTRL/MAGNA
+
+    for ri in range(data_start, nrows):
+        row = raw.iloc[ri].values
+
+        def rcell(ci):
+            return row[ci] if ci < len(row) else None
+
+        # ── OMEGA section ──────────────────────────────────────
+        omega_raw = _clean_val(rcell(omega_cols["product"]))
+        if omega_raw:
+            omega_upper = omega_raw.upper().strip()
+            if omega_upper in _OMEGA_SUBCATS:
+                omega_subcat = omega_raw.upper().strip()
+            elif omega_upper not in _ALL_TOP:
+                name = _omega_name(omega_raw, omega_subcat)
+                if name:
+                    qty     = _to_float(rcell(omega_cols["qty"]))
+                    disp    = _to_float(rcell(omega_cols["dispatched"]))
+                    balance = _to_float(rcell(omega_cols["balance"]))
+                    if balance == 0 and qty > 0:
+                        balance = qty - disp
+                    pack  = _clean_val(rcell(omega_cols["pack"]))
+                    grade = _clean_val(rcell(omega_cols["grade"]))
+                    rows.append({
+                        "category":     "OMEGA",
+                        "sub_category": omega_subcat,
+                        "product_name": name,
+                        "pack":         pack,
+                        "grade":        grade,
+                        "size":         "",
+                        "qty_in":       qty,
+                        "dispatched":   disp,
+                        "current_stock": balance,
+                    })
+
+        # ── CTRL section ──────────────────────────────────────
+        ctrl_raw     = _clean_val(rcell(ctrl_cols["product"]))
+        ctrl_qty_raw = rcell(ctrl_cols["qty"])
+        ctrl_bal_raw = rcell(ctrl_cols["balance"])
+        ctrl_upper   = ctrl_raw.upper().strip() if ctrl_raw else ""
+        ctrl_stripped = ctrl_upper.lstrip()
+
+        # Sub-cat header = product name present BUT qty AND balance are BOTH NaN/None
+        import math
+        def _isnan(v):
+            try: return v is None or (isinstance(v, float) and math.isnan(v))
+            except: return False
+
+        ctrl_is_header = _isnan(ctrl_qty_raw) and _isnan(ctrl_bal_raw)
+
+        if ctrl_is_header and ctrl_raw:
+            # Detect sub-category from header label
+            if "TLV - REPAIR KIT" in ctrl_stripped or "TLV-REPAIR KIT" in ctrl_stripped:
+                ctrl_subcat = "TLV REPAIR KIT"
+            elif ctrl_upper in ("NANO PAINT",):
+                ctrl_subcat = "NANO PAINT"
+            elif ctrl_upper.startswith("MAGNA"):
+                ctrl_subcat = "MAGNA"
+            elif ctrl_upper == "CTRL" or ctrl_upper.startswith("CTRL "):
+                ctrl_subcat = "CTRL KIT"
+            # else: just a blank separator or unknown → keep current subcat
+        elif ctrl_raw or (not ctrl_raw and ctrl_subcat == "MAGNA"):
+            # Product row
+            if not ctrl_raw and ctrl_subcat == "MAGNA":
+                ctrl_raw = last_ctrl_prod  # inherit for blank-product MAGNA rows
+
+            if ctrl_raw:
+                name = _ctrl_name(ctrl_raw, ctrl_subcat)
+                if name:
+                    qty     = _to_float(ctrl_qty_raw)
+                    disp    = _to_float(rcell(ctrl_cols["dispatched"]))
+                    balance = _to_float(ctrl_bal_raw)
+                    if balance == 0 and qty > 0:
+                        balance = qty - disp
+                    pack  = _clean_val(rcell(ctrl_cols["pack"]))
+                    grade = _clean_val(rcell(ctrl_cols["grade"]))
+                    unit  = grade if grade else pack if pack else ""
+
+                    if ctrl_subcat == "TLV REPAIR KIT":
+                        cat = "TLV"
+                    elif ctrl_subcat in ("CTRL KIT", "NANO PAINT"):
+                        cat = "CTRL"
+                    else:
+                        cat = "MAGNA"
+
+                    rows.append({
+                        "category":      cat,
+                        "sub_category":  ctrl_subcat,
+                        "product_name":  name,
+                        "pack":          pack,
+                        "grade":         grade,
+                        "size":          unit,
+                        "qty_in":        qty,
+                        "dispatched":    disp,
+                        "current_stock": balance,
+                    })
+                    if ctrl_raw and _clean_val(ctrl_raw):
+                        last_ctrl_prod = ctrl_raw
+
+        # ── TLV section ───────────────────────────────────────
+        tlv_raw = _clean_val(rcell(tlv_cols["product"]))
+        # Check for VELPLEX header in the size column too (col 14 = index 14)
+        maybe_velplex = _clean_val(rcell(14)) if len(row) > 14 else ""
+        if maybe_velplex.upper().strip() == "VELPLEX":
+            tlv_subcat = "VELPLEX"
+
+        if tlv_raw:
+            tlv_upper = tlv_raw.upper().strip()
+            if tlv_upper == "VELPLEX":
+                tlv_subcat = "VELPLEX"
+            elif tlv_upper in _ALL_TOP or "STOCK LIST" in tlv_upper:
+                pass
+            else:
+                name = _tlv_name(tlv_raw, tlv_subcat)
+                if name:
+                    qty     = _to_float(rcell(tlv_cols["qty"]))
+                    disp    = _to_float(rcell(tlv_cols["dispatched"]))
+                    balance = _to_float(rcell(tlv_cols["balance"]))
+                    if balance == 0 and qty > 0:
+                        balance = qty - disp
+                    size = _clean_val(rcell(tlv_cols["size"]))
+                    cat  = "VELPLEX" if tlv_subcat == "VELPLEX" else "TLV"
+                    rows.append({
+                        "category":     cat,
+                        "sub_category": tlv_subcat,
+                        "product_name": name,
+                        "pack":         size,
+                        "grade":        "",
+                        "size":         size,
+                        "qty_in":       qty,
+                        "dispatched":   disp,
+                        "current_stock": balance,
+                    })
+
+    if not rows:
+        return pd.DataFrame()
+    df = pd.DataFrame(rows)
+    df["product_name"] = df["product_name"].str.strip()
+    df = df[df["product_name"].str.len() > 0].reset_index(drop=True)
+    return df
+
+
+def _parse_dispatch_sheet(filepath) -> pd.DataFrame:
+    """Parse Billing & Dispatch sheet — handles month separator rows."""
+    try:
+        xl  = pd.ExcelFile(filepath)
+        sht = next((s for s in xl.sheet_names
+                    if "dispatch" in s.lower() or "billing" in s.lower()), None)
+        if not sht:
+            return pd.DataFrame()
+
+        raw = xl.parse(sht, header=None)
+
+        # Find header row
+        header_row = 0
+        for i in range(min(5, len(raw))):
+            vals = [str(v).strip().lower() for v in raw.iloc[i].values if pd.notna(v)]
+            if any(k in " ".join(vals) for k in ["inv", "customer", "product", "sl"]):
+                header_row = i
+                break
+
+        df = xl.parse(sht, header=header_row)
+        df.columns = [str(c).strip() for c in df.columns]
+        df.dropna(how="all", inplace=True)
+        df.reset_index(drop=True, inplace=True)
+
+        rename = {}
+        for col in df.columns:
+            cl = col.lower().replace(" ", "").replace(".", "")
+            if "slno" in cl:              rename[col] = "sl_no"
+            elif "invdate" in cl:         rename[col] = "inv_date"
+            elif "invno" in cl:           rename[col] = "inv_no"
+            elif "customer" in cl:        rename[col] = "customer"
+            elif "place" in cl:           rename[col] = "delivery_place"
+            elif col.strip().lower() == "product": rename[col] = "product"
+            elif col.strip().lower() == "qty":     rename[col] = "qty"
+            elif "courier" in cl:         rename[col] = "courier"
+            elif "dktno" in cl:           rename[col] = "dkt_no"
+            elif "dktdt" in cl:           rename[col] = "dkt_date"
+            elif "deliverydt" in cl or "delivdt" in cl: rename[col] = "delivery_date"
+            elif "remark" in cl:          rename[col] = "remarks"
+
+        df.rename(columns=rename, inplace=True)
+
+        # Remove separator rows (month headers like "2026-APRIL", non-numeric sl_no)
+        if "sl_no" in df.columns:
+            df = df[pd.to_numeric(df["sl_no"], errors="coerce").notna()].copy()
+
+        if "customer" in df.columns:
+            df["customer"] = df["customer"].astype(str).str.strip()
+            df = df[df["customer"].str.len() > 2]
+            df = df[~df["customer"].str.lower().str.match(r'^(customer|nan|sl\.no)')]
+
+        # Clean string columns
+        for col in df.columns:
+            if col not in ("qty", "sl_no"):
+                try:
+                    df[col] = df[col].astype(str).str.strip()
+                    df[col] = df[col].replace({"nan": "", "None": "", "NaT": ""})
+                except:
+                    pass
+
+        # qty: extract numeric part from "20 Kgs", "05 Nos" etc.
+        if "qty" in df.columns:
+            df["qty_display"] = df["qty"].astype(str).str.strip().replace("nan", "")
+            qty_num = df["qty"].astype(str).str.extract(r'(\d+\.?\d*)')[0]
+            df["qty"] = pd.to_numeric(qty_num, errors="coerce").fillna(0)
+        else:
+            df["qty"] = 0
+            df["qty_display"] = ""
+
+        # Parse inv_date for sorting
+        if "inv_date" in df.columns:
+            df["inv_date"] = pd.to_datetime(df["inv_date"], dayfirst=True, errors="coerce")
+
+        df["sheet_name"] = sht
+        return df.reset_index(drop=True)
+
+    except Exception as e:
+        print(f"Dispatch parse error: {e}")
+        return pd.DataFrame()
+
+
+def load_stock_data(force_relearn: bool = False) -> pd.DataFrame:
+    global _cache
+    if "stock" in _cache and not force_relearn:
+        return _cache["stock"]
+
+    files = _get_files()
+    if not files:
+        print(f"No stock files in {STOCK_DIR}")
+        return pd.DataFrame()
+
+    all_stock    = []
+    all_dispatch = []
+
+    for filepath in files:
+        print(f"\nLoading: {os.path.basename(filepath)}")
+        try:
+            df_s = _parse_stock_sheet(filepath)
+            if not df_s.empty:
+                all_stock.append(df_s)
+                print(f"  [OK] Stock: {len(df_s)} products")
+                if "category" in df_s.columns:
+                    for cat, grp in df_s.groupby("category"):
+                        bal = grp["current_stock"].sum() if "current_stock" in grp.columns else 0
+                        print(f"     {cat}: {len(grp)} products | Balance: {bal:,.0f}")
+        except Exception as e:
+            print(f"  [ERR] Stock error: {e}")
+            import traceback; traceback.print_exc()
+
+        try:
+            df_d = _parse_dispatch_sheet(filepath)
+            if not df_d.empty:
+                all_dispatch.append(df_d)
+                print(f"  [OK] Dispatch: {len(df_d)} rows")
+        except Exception as e:
+            print(f"  [ERR] Dispatch error: {e}")
+
+    if all_stock:
+        stock_df = pd.concat(all_stock, ignore_index=True)
+        stock_df = stock_df.loc[:, ~stock_df.columns.duplicated()].reset_index(drop=True)
+        disp_df  = pd.concat(all_dispatch, ignore_index=True) if all_dispatch else pd.DataFrame()
+        _cache["stock"]    = stock_df
+        _cache["dispatch"] = disp_df
+        return stock_df
+
+    return pd.DataFrame()
+
+
+def get_combined_stock_df() -> pd.DataFrame:
+    return load_stock_data()
+
+
+def get_dispatch_df() -> pd.DataFrame:
+    global _cache
+    if "dispatch" not in _cache:
+        load_stock_data()
+    return _cache.get("dispatch", pd.DataFrame())
+
+
+def get_product_list(category: str = None) -> list:
+    df = load_stock_data()
+    if df.empty or "product_name" not in df.columns:
+        return []
+    if category and "category" in df.columns:
+        df = df[df["category"].str.upper() == category.upper()]
+    return sorted(df["product_name"].dropna().unique().tolist())
+
+
+def get_product_details(product_name: str) -> dict:
+    df = load_stock_data()
+    if df.empty or "product_name" not in df.columns:
+        return {}
+    row = df[df["product_name"].str.lower() == product_name.lower()]
+    if row.empty:
+        row = df[df["product_name"].str.lower().str.contains(product_name.lower(), na=False)]
+    if row.empty:
+        return {}
+    r = row.iloc[0]
+    return {
+        "product_name":  str(r.get("product_name", "")),
+        "category":      str(r.get("category", "")),
+        "sub_category":  str(r.get("sub_category", "")),
+        "unit":          str(r.get("size", r.get("pack", ""))),
+        "pack":          str(r.get("pack", "")),
+        "grade":         str(r.get("grade", "")),
+        "current_stock": float(r.get("current_stock", 0)),
+        "qty_in":        float(r.get("qty_in", 0)),
+        "dispatched":    float(r.get("dispatched", 0)),
+    }
+
+
+def get_stock_summary() -> dict:
+    df = load_stock_data()
+    if df.empty:
+        return {"total_products": 0, "total_value": 0, "low_stock": 0,
+                "out_of_stock": 0, "categories": {}}
+
+    cs = pd.to_numeric(df.get("current_stock", pd.Series(dtype=float)), errors="coerce").fillna(0)
+    oos = int((cs <= 0).sum())
+    low = int(((cs > 0) & (cs < 5)).sum())
+
+    categories = {}
+    if "category" in df.columns:
+        for cat, grp in df.groupby("category"):
+            bal  = float(pd.to_numeric(grp["current_stock"], errors="coerce").fillna(0).sum())
+            oos_c = int((pd.to_numeric(grp["current_stock"], errors="coerce").fillna(0) <= 0).sum())
+            subcats = {}
+            if "sub_category" in grp.columns:
+                for sc, sg in grp.groupby("sub_category"):
+                    sc_bal = float(pd.to_numeric(sg["current_stock"], errors="coerce").fillna(0).sum())
+                    subcats[str(sc)] = {"count": len(sg), "balance": sc_bal}
+            categories[str(cat)] = {
+                "count":      len(grp),
+                "total_bal":  bal,
+                "out_of_stock": oos_c,
+                "sub_categories": subcats,
+            }
+
+    return {
+        "total_products": len(df),
+        "total_value":    0,
+        "low_stock":      low,
+        "out_of_stock":   oos,
+        "categories":     categories,
+    }
+
+
+def update_stock_dispatch(product_name: str, quantity: float, reference: str = "") -> bool:
+    try:
+        log = []
+        if os.path.exists(DISPATCH_LOG):
+            with open(DISPATCH_LOG) as f:
+                log = json.load(f)
+        log.append({
+            "date":         datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "product_name": product_name,
+            "quantity":     quantity,
+            "reference":    reference,
+            "type":         "dispatch",
+        })
+        with open(DISPATCH_LOG, "w") as f:
+            json.dump(log, f, indent=2)
+        global _cache
+        _cache = {}
+        return True
+    except Exception as e:
+        print(f"Dispatch log error: {e}")
+        return False
+
+
+def reset_cache(relearn: bool = False):
+    global _cache
+    _cache = {}
+
+
+if __name__ == "__main__":
+    print("=== Permaweld Stock Loader ===\n")
+    df = load_stock_data()
+    print(f"\nTotal: {len(df)} products")
+    if not df.empty:
+        print(f"Columns: {df.columns.tolist()}")
+        if "category" in df.columns:
+            print("\nBy Category:")
+            for cat, grp in df.groupby("category"):
+                bal = grp["current_stock"].sum() if "current_stock" in grp.columns else 0
+                print(f"  {cat}: {len(grp)} products | Balance: {bal:,.1f}")
+                if "sub_category" in grp.columns:
+                    for sc, sg in grp.groupby("sub_category"):
+                        sb = sg["current_stock"].sum()
+                        print(f"      [{sc}]: {len(sg)} products | {sb:,.1f}")
+        print("\nSample products:")
+        cols = [c for c in ["product_name", "category", "sub_category", "pack",
+                             "grade", "size", "qty_in", "current_stock"] if c in df.columns]
+        print(df[cols].head(20).to_string())
+
+    print("\n--- Dispatch Sheet ---")
+    dd = get_dispatch_df()
+    print(f"Dispatch rows: {len(dd)}")
+    if not dd.empty:
+        print(dd.head(5).to_string())

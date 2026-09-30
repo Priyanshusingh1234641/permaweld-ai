@@ -1,0 +1,103 @@
+import bcrypt from "bcrypt";
+import crypto from "crypto";
+import { Router } from "express";
+import { z } from "zod";
+import { getUser, updateUser } from "../auth/users";
+import { recordLogin } from "../auth/loginHistory";
+import { env } from "../config/env";
+import {
+  signAccessToken,
+  signRefreshToken,
+  signResetToken,
+  verifyRefreshToken,
+  verifyResetToken,
+} from "../auth/jwt";
+import { validate } from "../middleware/validate";
+
+const router = Router();
+
+const REFRESH_COOKIE = "refresh_token";
+const cookieOpts = {
+  httpOnly: true,
+  secure: env.isProd,
+  sameSite: "strict" as const,
+  maxAge: 7 * 24 * 60 * 60 * 1000,
+};
+
+function legacySha256(password: string): string {
+  return crypto.createHash("sha256").update(password).digest("hex");
+}
+
+function issueSession(res: import("express").Response, username: string, role: string, name: string) {
+  const accessToken = signAccessToken({ username, role, name });
+  res.cookie(REFRESH_COOKIE, signRefreshToken(username), cookieOpts);
+  return { accessToken, user: { username, role, name } };
+}
+
+const loginSchema = z.object({ username: z.string().min(1), password: z.string().min(1) });
+
+router.post("/login", validate(loginSchema), (req, res) => {
+  const { username, password } = req.body as z.infer<typeof loginSchema>;
+  const user = getUser(username);
+  if (!user) return res.status(401).json({ error: "Invalid username or password" });
+
+  const isBcrypt = user.hashAlg === "bcrypt";
+  const passwordOk = isBcrypt
+    ? bcrypt.compareSync(password, user.password)
+    : legacySha256(password) === user.password;
+
+  if (!passwordOk) {
+    recordLogin(username, user.role, user.name, "failed");
+    return res.status(401).json({ error: "Invalid username or password" });
+  }
+
+  if (!isBcrypt || user.needsReset) {
+    // Legacy unsalted-SHA256 account — force a password reset before issuing a real session.
+    const resetToken = signResetToken(username);
+    return res.json({ mustReset: true, resetToken });
+  }
+
+  recordLogin(username, user.role, user.name, "success");
+  return res.json(issueSession(res, username, user.role, user.name));
+});
+
+const resetSchema = z.object({ resetToken: z.string().min(1), newPassword: z.string().min(8) });
+
+router.post("/reset-password", validate(resetSchema), async (req, res) => {
+  const { resetToken, newPassword } = req.body as z.infer<typeof resetSchema>;
+  let username: string;
+  try {
+    ({ username } = verifyResetToken(resetToken));
+  } catch {
+    return res.status(401).json({ error: "Reset token invalid or expired" });
+  }
+  const user = getUser(username);
+  if (!user) return res.status(404).json({ error: "User not found" });
+
+  const bcryptHash = await bcrypt.hash(newPassword, 12);
+  updateUser(username, { password: bcryptHash, hashAlg: "bcrypt", needsReset: false });
+
+  recordLogin(username, user.role, user.name, "success");
+  return res.json(issueSession(res, username, user.role, user.name));
+});
+
+router.post("/refresh", (req, res) => {
+  const token = req.cookies?.[REFRESH_COOKIE];
+  if (!token) return res.status(401).json({ error: "Missing refresh token" });
+  try {
+    const { username } = verifyRefreshToken(token);
+    const user = getUser(username);
+    if (!user) return res.status(401).json({ error: "Unknown user" });
+    const accessToken = signAccessToken({ username, role: user.role, name: user.name });
+    return res.json({ accessToken, user: { username, role: user.role, name: user.name } });
+  } catch {
+    return res.status(401).json({ error: "Refresh token invalid or expired" });
+  }
+});
+
+router.post("/logout", (_req, res) => {
+  res.clearCookie(REFRESH_COOKIE);
+  res.json({ status: "ok" });
+});
+
+export default router;

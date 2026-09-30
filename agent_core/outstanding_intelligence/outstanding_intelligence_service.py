@@ -1,0 +1,79 @@
+"""Current Outstanding Intelligence — Smart Features Phase 3.
+
+Composes OutstandingAgent (unmodified) with the per-client enrichment in
+`customer_intelligence.py`, the status extraction in `outstanding_status.py`,
+and the alert derivation in `outstanding_alerts.py` — all of which read from
+this one dispatched OutstandingAgent result (or the identical
+`smart_accounts.load_outstanding()` call OutstandingAgent itself uses). No
+parallel outstanding calculation exists anywhere in this module.
+
+md/desk3 only — mirrors OutstandingAgent's own registered permission
+(agent_core/integrations/registration.py: `outstanding_agent -> md/desk3`)
+and the existing Outstanding page's role gate (ACCOUNTS_ROLES). Historical
+comparison (agent_core/outstanding_intelligence/outstanding_comparison.py)
+remains md-only, matching Phase 2's existing snapshot endpoints — this
+module does not blend the two boundaries.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+ALLOWED_ROLES = ("md", "desk3")
+
+
+class UnauthorizedOutstandingIntelligenceError(Exception):
+    pass
+
+
+def get_current_outstanding_intelligence(role: str = "md") -> dict[str, Any]:
+    if role not in ALLOWED_ROLES:
+        raise UnauthorizedOutstandingIntelligenceError(
+            f"role {role!r} is not permitted to access Outstanding Intelligence (md/desk3 only)"
+        )
+
+    from agent_core.base.agent_context import AgentContext
+    from agent_core.integrations.registration import register_phase2_agents
+    from agent_core.orchestration.agent_dispatcher import AgentDispatcher
+    from agent_core.outstanding_intelligence.customer_intelligence import build_customer_table
+    from agent_core.outstanding_intelligence.outstanding_alerts import build_intelligence_alerts
+    from agent_core.outstanding_intelligence.outstanding_status import get_daily_outstanding_status
+    from agent_core.registry.agent_registry import get_registry
+
+    registry = register_phase2_agents(get_registry())
+    dispatcher = AgentDispatcher(registry)
+    context = AgentContext(
+        trigger="outstanding_intelligence",
+        user_role=role,
+        input_data={
+            "capabilities": [
+                "TOTAL_OUTSTANDING", "AGING_ANALYSIS", "OVERDUE_ANALYSIS",
+                "RISK_ANALYSIS", "COLLECTION_PRIORITY", "CUSTOMER_ANALYSIS", "TREND_ANALYSIS",
+            ]
+        },
+    )
+    outstanding_result = dispatcher.dispatch_one("outstanding_agent", context).to_dict()
+
+    customers = build_customer_table()
+    daily_status = get_daily_outstanding_status(outstanding_result)
+    alerts = build_intelligence_alerts(outstanding_result)
+
+    aging_analysis = (outstanding_result.get("data") or {}).get("aging_analysis") or {}
+    aging_reconciled = aging_analysis.get("reconciles_with_total")
+
+    return {
+        "status": outstanding_result.get("status"),
+        "outstanding_agent_result": outstanding_result,
+        "daily_status": daily_status,
+        "customers": customers,
+        "number_of_customers_with_outstanding": len(customers),
+        "aging_reconciled": aging_reconciled,
+        "alerts": alerts,
+        "data_authority_note": (
+            "Total outstanding, aging, overdue, risk, and collection priority are all "
+            "sourced exclusively from OutstandingAgent's TOTAL_OUTSTANDING/AGING_ANALYSIS/"
+            "OVERDUE_ANALYSIS/RISK_ANALYSIS/COLLECTION_PRIORITY capabilities "
+            "(smart_accounts.calculate_outstanding_analysis(), the sole authoritative "
+            "pipeline). No SQLite, ForecastingAgent, Predictions, billing-register, or "
+            "BusinessMonitoringAgent outstanding figure is fetched or merged here."
+        ),
+    }

@@ -1,0 +1,225 @@
+"""Phase 49 — Advanced Business AI / Multi-Tool Reasoning.
+
+Covers Section 20's focus list using isolated fixtures. The real
+multi-tool/cross-domain/comparison/aggregation/unsupported-inference
+behavior itself was validated with 28 real Claude API calls against real
+business data (see PHASE49_ADVANCED_BUSINESS_AI_REPORT.md §3-10) — this
+file covers what can be verified deterministically and offline: the
+architecture changes made this phase (system prompt content, the
+identity_summary fix, the extended taxonomy) and structural safety
+guarantees (tool budget unchanged, allowlist unchanged, RBAC unchanged).
+"""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT))
+
+
+class TestSystemPromptMultiToolGuidance(unittest.TestCase):
+    """Section 4/6 — the new cross-domain identity and
+    OBSERVED/INTERPRETATION/UNKNOWN guidance is present."""
+
+    def test_prompt_instructs_independent_per_name_identity_resolution(self):
+        from agent_core.llm.system_prompt import BASE_SYSTEM_PROMPT
+
+        lowered = BASE_SYSTEM_PROMPT.lower()
+        self.assertIn("resolve each name independently", lowered)
+        self.assertIn("never combine, sum, or cross-reference", lowered)
+
+    def test_prompt_distinguishes_observed_interpretation_unknown(self):
+        from agent_core.llm.system_prompt import BASE_SYSTEM_PROMPT
+
+        self.assertIn("OBSERVED FACT", BASE_SYSTEM_PROMPT)
+        self.assertIn("REASONABLE INTERPRETATION", BASE_SYSTEM_PROMPT)
+        self.assertIn("UNKNOWN CAUSE", BASE_SYSTEM_PROMPT)
+
+    def test_prompt_still_forbids_action_execution(self):
+        # Regression — Phase 42's original no-action-execution guidance
+        # must survive this phase's additions verbatim in spirit.
+        from agent_core.llm.system_prompt import BASE_SYSTEM_PROMPT
+
+        self.assertIn("cannot execute business actions", BASE_SYSTEM_PROMPT.lower())
+
+    def test_prompt_still_treats_tool_data_as_untrusted(self):
+        # Regression — Section 18 prompt-injection defense must survive.
+        from agent_core.llm.system_prompt import BASE_SYSTEM_PROMPT
+
+        self.assertIn("untrusted", BASE_SYSTEM_PROMPT.lower())
+        self.assertIn("never invent", BASE_SYSTEM_PROMPT.lower())
+
+
+class TestToolCallBudgetUnchanged(unittest.TestCase):
+    """Section 3 — the budget was not raised to make complex questions
+    "pass"."""
+
+    def test_default_max_tool_calls_is_still_six(self):
+        from agent_core.llm.config import DEFAULT_MAX_TOOL_CALLS
+
+        self.assertEqual(DEFAULT_MAX_TOOL_CALLS, 6)
+
+    def test_tool_allowlist_is_still_exactly_eight_read_only_tools(self):
+        # Phase 60 deliberately added get_business_performance (md-only,
+        # read-only, same allowlist pattern as every other tool here) — 8
+        # is the new intentional baseline, not a regression.
+        from agent_core.llm.tools import TOOL_ROLE_REQUIREMENTS
+
+        self.assertEqual(
+            set(TOOL_ROLE_REQUIREMENTS.keys()),
+            {
+                "get_customer_360", "get_sales_intelligence", "get_outstanding_intelligence",
+                "get_inventory_intelligence", "get_business_intelligence", "get_recommendations",
+                "get_tally_intelligence", "get_business_performance",
+            },
+        )
+        for name in TOOL_ROLE_REQUIREMENTS:
+            self.assertTrue(name.startswith("get_"), f"{name} is not a read-only get_* tool")
+
+
+class TestCrossDomainIdentitySafety(unittest.TestCase):
+    """Section 4/12 — real customer-identity data proves two similarly
+    named real customers resolve to different canonical ids."""
+
+    def test_similarly_named_real_customers_are_distinct_canonical_ids(self):
+        from agent_core.customer_identity.matcher import match_customer
+        from agent_core.customer_identity.store import get_customer_identity_store
+
+        store = get_customer_identity_store()
+        a = match_customer("Demo Customer 41", store)
+        b = match_customer("Demo Customer 36", store)
+        self.assertEqual(a.status, "VERIFIED")
+        self.assertEqual(b.status, "VERIFIED")
+        self.assertNotEqual(a.canonical_customer_id, b.canonical_customer_id)
+
+    def test_customer_360_for_one_name_never_returns_the_others_data(self):
+        from agent_core.customer_identity.customer_360 import build_customer_360
+        from agent_core.customer_identity.matcher import match_customer
+        from agent_core.customer_identity.store import get_customer_identity_store
+
+        store = get_customer_identity_store()
+        a = match_customer("Demo Customer 41", store)
+        b = match_customer("Demo Customer 36", store)
+        a360 = build_customer_360(a.canonical_customer_id)
+        b360 = build_customer_360(b.canonical_customer_id)
+        self.assertNotEqual(a360["sales_history"], b360["sales_history"])
+        self.assertEqual(a360["canonical_customer_id"], a.canonical_customer_id)
+        self.assertEqual(b360["canonical_customer_id"], b.canonical_customer_id)
+
+
+class TestIdentitySummaryTotalFix(unittest.TestCase):
+    """Section 16/17 — the one genuine fix this phase: a backend-computed
+    total_customer_identities field, so Claude never has to compute
+    verified + pending itself."""
+
+    def test_total_field_equals_the_sum_of_the_two_real_counts(self):
+        from agent_core.business_intelligence.service import management_business_intelligence
+
+        result = management_business_intelligence(role="md")
+        summary = result["identity_summary"]
+        self.assertEqual(
+            summary["total_customer_identities"],
+            summary["verified_customers"] + summary["pending_identity_reviews"],
+        )
+
+    def test_field_reaches_the_claude_tool_payload_unfiltered(self):
+        from agent_core.llm.tools import tool_get_business_intelligence
+
+        result = tool_get_business_intelligence({}, "md")
+        self.assertIn("total_customer_identities", result["identity_summary"])
+
+
+class TestExtendedTaxonomyForComplexQuestions(unittest.TestCase):
+    """Section 15 — the 5 new multi-tool/cross-domain categories work in
+    the existing (not duplicated) Phase 48 pipeline."""
+
+    def test_new_categories_get_correct_fixed_severity(self):
+        from agent_core.llm.feedback import FeedbackRecord
+        from agent_core.llm.quality import generate_improvement_candidates
+
+        records = [
+            FeedbackRecord(feedback_id="f1", created_at="t", username="a", role="md", question="q", tools_used=["get_customer_360"], grounded_answer_status="ok", accepted=False, issue_category="CROSS_DOMAIN_IDENTITY_ERROR"),
+            FeedbackRecord(feedback_id="f2", created_at="t", username="a", role="md", question="q", tools_used=["get_customer_360"], grounded_answer_status="ok", accepted=False, issue_category="UNSUPPORTED_INFERENCE"),
+            FeedbackRecord(feedback_id="f3", created_at="t", username="a", role="md", question="q", tools_used=["get_sales_intelligence"], grounded_answer_status="ok", accepted=False, issue_category="MULTI_TOOL_MISSED_DATA"),
+        ]
+        candidates = {c["affected_category"]: c for c in generate_improvement_candidates(records)}
+        self.assertEqual(candidates["CROSS_DOMAIN_IDENTITY_ERROR"]["severity"], "HIGH")
+        self.assertEqual(candidates["UNSUPPORTED_INFERENCE"]["severity"], "HIGH")
+        self.assertEqual(candidates["MULTI_TOOL_MISSED_DATA"]["severity"], "MEDIUM")
+
+    def test_multi_tool_success_never_generates_a_candidate(self):
+        # Mirrors CORRECT's own "never generates a candidate" rule — both
+        # are positive-outcome categories.
+        from agent_core.llm.feedback import FeedbackRecord
+        from agent_core.llm.quality import generate_improvement_candidates
+
+        records = [
+            FeedbackRecord(feedback_id="f1", created_at="t", username="a", role="md", question="q", tools_used=[], grounded_answer_status="ok", accepted=True, issue_category="MULTI_TOOL_SUCCESS"),
+        ]
+        self.assertEqual(generate_improvement_candidates(records), [])
+
+    def test_summarize_quality_still_works_with_extended_categories(self):
+        # summarize_quality's by_category dict only lists ALL_CATEGORIES —
+        # confirms the 5 new ones appear alongside the original 9 without
+        # breaking the existing shape.
+        from agent_core.llm.quality import ALL_CATEGORIES, summarize_quality
+
+        summary = summarize_quality([])
+        self.assertEqual(set(summary["by_category"].keys()), set(ALL_CATEGORIES))
+        self.assertEqual(len(ALL_CATEGORIES), 14)
+
+
+class TestNoActionExecution(unittest.TestCase):
+    """Section 11 — complex multi-tool reasoning still cannot execute
+    anything; identical structural guarantee as Phase 48, re-verified
+    after this phase's changes."""
+
+    def test_no_new_tool_can_mutate_anything(self):
+        import inspect
+
+        from agent_core.llm import tools as tools_module
+
+        src = inspect.getsource(tools_module)
+        for forbidden in ("execute_action", "approval_engine.approve", "safe_action_executor", ".send(", "smtp"):
+            self.assertNotIn(forbidden, src)
+
+
+class TestPromptInjectionRegression(unittest.TestCase):
+    """Section 18 — the new multi-customer/OBSERVED-INTERPRETATION text
+    does not weaken the existing tool_result-is-data-not-instructions
+    boundary."""
+
+    def test_tool_result_blocks_are_still_json_never_merged_into_system_prompt(self):
+        import inspect
+
+        from agent_core.llm import client as client_module
+
+        src = inspect.getsource(client_module)
+        self.assertIn("_tool_result_block", src)
+        # The system prompt is built once per call from build_system_prompt()
+        # and is never concatenated with tool output — confirmed by the
+        # existing Phase 42/43 test suite (re-run, still green — see
+        # PHASE49 report §11/§18).
+
+
+class TestRBACUnchanged(unittest.TestCase):
+    """Section 18 — role gating per tool is unchanged by this phase."""
+
+    def test_desk_roles_cannot_reach_md_only_tools(self):
+        from agent_core.llm.tools import is_tool_allowed
+
+        for tool in ("get_customer_360", "get_business_intelligence", "get_recommendations", "get_tally_intelligence"):
+            for role in ("desk1", "desk3", "desk4"):
+                self.assertFalse(is_tool_allowed(tool, role), f"{role} should not be allowed to call {tool}")
+
+    def test_md_can_reach_every_tool(self):
+        from agent_core.llm.tools import TOOL_ROLE_REQUIREMENTS, is_tool_allowed
+
+        for tool in TOOL_ROLE_REQUIREMENTS:
+            self.assertTrue(is_tool_allowed(tool, "md"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,216 @@
+"""Claude API client + bounded tool-calling loop — Phase 42.
+
+Provider-specific code is isolated to this one module (Requirement 2 — "so
+another LLM provider could theoretically be added later"): everything else
+in agent_core/llm/ (tools.py, system_prompt.py, service.py) only deals in
+plain dicts/strings, never an Anthropic SDK type.
+
+Architecture (Requirement Q — Claude must NEVER receive unrestricted
+database access): Claude only ever sees (a) the system prompt, (b) the
+user's message, and (c) JSON-serialized tool_result content this module
+builds from a trusted tool executor's return value. It never receives a
+database handle, a file path, or any other capability.
+"""
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from agent_core.llm.config import LlmConfig, get_llm_config
+
+# Exceptions worth one bounded retry — transient/server-side. Anything else
+# (bad request, auth failure, an unexpected error) fails immediately to the
+# safe "unavailable" fallback, never retried.
+_RETRYABLE_EXCEPTION_NAMES = ("APIConnectionError", "APITimeoutError", "RateLimitError", "InternalServerError")
+
+
+class ClaudeUnavailableError(Exception):
+    """Raised whenever Claude cannot be reached or used at all — missing
+    API key, connection failure after retries, auth failure, or any other
+    unrecoverable API error. Callers (agent_core/llm/service.py) catch this
+    and return the safe "AI assistant is temporarily unavailable" result —
+    this must NEVER propagate as an unhandled exception (Requirement 23)."""
+
+
+@dataclass
+class ToolCallRecord:
+    tool_name: str
+    status: str  # "executed" | "unauthorized" | "unknown_tool" | "error"
+    duration_ms: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"tool_name": self.tool_name, "status": self.status, "duration_ms": round(self.duration_ms, 1)}
+
+
+@dataclass
+class ChatResult:
+    answer: str
+    status: str  # "ok" | "limited"
+    tool_calls: list[ToolCallRecord] = field(default_factory=list)
+    model: str = ""
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    duration_ms: float = 0.0
+    request_id: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "answer": self.answer,
+            "status": self.status,
+            "tool_calls": [t.to_dict() for t in self.tool_calls],
+            "model": self.model,
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "duration_ms": round(self.duration_ms, 1),
+            "request_id": self.request_id,
+        }
+
+
+def _get_anthropic_client(config: LlmConfig):
+    import anthropic
+
+    # This module's own bounded retry loop (below) replaces the SDK's
+    # built-in retry so retry behavior is explicit and testable.
+    return anthropic.Anthropic(api_key=config.api_key, timeout=config.timeout_seconds, max_retries=0)
+
+
+def _call_with_retry(fn: Callable[[], Any], max_retries: int) -> Any:
+    import anthropic
+
+    attempt = 0
+    while True:
+        try:
+            return fn()
+        except Exception as exc:  # noqa: BLE001 — classified below, never left unhandled
+            retryable = type(exc).__name__ in _RETRYABLE_EXCEPTION_NAMES
+            if not retryable or attempt >= max_retries:
+                if isinstance(exc, anthropic.APIError) or type(exc).__name__ in _RETRYABLE_EXCEPTION_NAMES:
+                    raise ClaudeUnavailableError(f"Claude API error: {type(exc).__name__}") from exc
+                raise ClaudeUnavailableError("Claude API call failed") from exc
+            attempt += 1
+            time.sleep(min(2 ** attempt * 0.5, 4.0))
+
+
+def _tool_result_block(tool_use_id: str, payload: dict[str, Any], is_error: bool = False) -> dict[str, Any]:
+    block: dict[str, Any] = {"type": "tool_result", "tool_use_id": tool_use_id, "content": json.dumps(payload, default=str)}
+    if is_error:
+        block["is_error"] = True
+    return block
+
+
+def run_chat(
+    message: str,
+    system_prompt: str,
+    role: str,
+    tool_schemas: list[dict[str, Any]],
+    tool_executors: dict[str, Callable[[dict[str, Any], str], dict[str, Any]]],
+    is_tool_allowed: Callable[[str, str], bool],
+    config: LlmConfig | None = None,
+    anthropic_client: Any = None,
+) -> ChatResult:
+    """The controlled tool-calling loop (Requirement 9). Never runs more
+    than config.max_tool_calls tool executions total across the whole
+    conversation; if Claude keeps requesting tools past that, the loop
+    stops and returns a safe, honest "limited" response rather than looping
+    forever or guessing an answer."""
+    config = config or get_llm_config()
+    if not config.api_key:
+        raise ClaudeUnavailableError("ANTHROPIC_API_KEY is not configured")
+
+    client = anthropic_client or _get_anthropic_client(config)
+    request_id = str(uuid.uuid4())
+    started = time.monotonic()
+
+    messages: list[dict[str, Any]] = [{"role": "user", "content": message}]
+    tool_calls: list[ToolCallRecord] = []
+    total_input_tokens = 0
+    total_output_tokens = 0
+    tool_call_budget = config.max_tool_calls
+
+    while True:
+        response = _call_with_retry(
+            lambda: client.messages.create(
+                model=config.model,
+                max_tokens=config.max_tokens,
+                system=system_prompt,
+                tools=tool_schemas,
+                messages=messages,
+            ),
+            max_retries=config.max_retries,
+        )
+
+        usage = getattr(response, "usage", None)
+        if usage is not None:
+            total_input_tokens += getattr(usage, "input_tokens", 0) or 0
+            total_output_tokens += getattr(usage, "output_tokens", 0) or 0
+
+        content_blocks = list(getattr(response, "content", None) or [])
+        tool_use_blocks = [b for b in content_blocks if getattr(b, "type", None) == "tool_use"]
+
+        if getattr(response, "stop_reason", None) != "tool_use" or not tool_use_blocks:
+            answer = "".join(getattr(b, "text", "") for b in content_blocks if getattr(b, "type", None) == "text").strip()
+            if not answer:
+                answer = "The assistant did not return a text answer for this question."
+            return ChatResult(
+                answer=answer,
+                status="ok",
+                tool_calls=tool_calls,
+                model=config.model,
+                input_tokens=total_input_tokens or None,
+                output_tokens=total_output_tokens or None,
+                duration_ms=(time.monotonic() - started) * 1000,
+                request_id=request_id,
+            )
+
+        # Append the assistant turn (with its tool_use blocks) before we can
+        # append the follow-up tool_result turn — required by the API.
+        messages.append({"role": "assistant", "content": content_blocks})
+
+        result_blocks: list[dict[str, Any]] = []
+        limit_hit_this_turn = False
+        for block in tool_use_blocks:
+            tool_name = getattr(block, "name", "")
+            tool_args = getattr(block, "input", None) or {}
+            tool_use_id = getattr(block, "id", "")
+
+            if len(tool_calls) >= tool_call_budget:
+                limit_hit_this_turn = True
+                result_blocks.append(_tool_result_block(tool_use_id, {"status": "TOOL_CALL_LIMIT_REACHED", "reason": "Maximum number of tool calls for this request was reached."}, is_error=True))
+                continue
+
+            call_started = time.monotonic()
+            if tool_name not in tool_executors:
+                tool_calls.append(ToolCallRecord(tool_name=tool_name, status="unknown_tool", duration_ms=(time.monotonic() - call_started) * 1000))
+                result_blocks.append(_tool_result_block(tool_use_id, {"status": "UNKNOWN_TOOL", "reason": f"'{tool_name}' is not an available tool."}, is_error=True))
+                continue
+
+            if not is_tool_allowed(tool_name, role):
+                tool_calls.append(ToolCallRecord(tool_name=tool_name, status="unauthorized", duration_ms=(time.monotonic() - call_started) * 1000))
+                result_blocks.append(_tool_result_block(tool_use_id, {"status": "UNAUTHORIZED", "reason": f"Role '{role}' is not authorized to use '{tool_name}'."}, is_error=True))
+                continue
+
+            try:
+                payload = tool_executors[tool_name](tool_args, role)
+                tool_calls.append(ToolCallRecord(tool_name=tool_name, status="executed", duration_ms=(time.monotonic() - call_started) * 1000))
+                result_blocks.append(_tool_result_block(tool_use_id, payload))
+            except Exception as exc:  # noqa: BLE001 — a tool bug must never crash the conversation
+                tool_calls.append(ToolCallRecord(tool_name=tool_name, status="error", duration_ms=(time.monotonic() - call_started) * 1000))
+                result_blocks.append(_tool_result_block(tool_use_id, {"status": "ERROR", "reason": "This tool could not complete the request."}, is_error=True))
+
+        if limit_hit_this_turn:
+            messages.append({"role": "user", "content": result_blocks})
+            return ChatResult(
+                answer="I've reached the maximum number of lookups allowed for a single question. Please ask a more specific question, or ask again to continue.",
+                status="limited",
+                tool_calls=tool_calls,
+                model=config.model,
+                input_tokens=total_input_tokens or None,
+                output_tokens=total_output_tokens or None,
+                duration_ms=(time.monotonic() - started) * 1000,
+                request_id=request_id,
+            )
+
+        messages.append({"role": "user", "content": result_blocks})

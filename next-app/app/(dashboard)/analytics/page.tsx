@@ -1,0 +1,49 @@
+"use client";
+import { usePageHeader } from "@/hooks/use-page-header";
+import { RequireRole } from "@/components/shared/auth-guard";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { CardSkeleton, ErrorState } from "@/components/shared/state-views";
+import { INTELLIGENCE_ROLES } from "@/lib/domain/roles";
+import { useSalesYears } from "@/hooks/use-sales";
+import { YearComparisonTab } from "@/components/analytics/year-comparison-tab";
+import { GrowthTab } from "@/components/analytics/growth-tab";
+import { SeasonalTab } from "@/components/analytics/seasonal-tab";
+
+// Port of web/src/pages/Analytics.tsx — md-only
+// (server/src/routes/analytics.routes.ts). All 3 tabs read the same real
+// Excel-based sales register as the already-migrated Sales page
+// (reuses useSalesYears from Batch 2, not a duplicate years lookup).
+function AnalyticsContent() {
+  usePageHeader("Analytics", "Year comparison, growth trends, and seasonal patterns");
+  const years = useSalesYears();
+
+  if (years.isLoading) return <CardSkeleton />;
+  if (years.isError || !years.data) return <ErrorState description="Could not load fiscal years." onRetry={() => years.refetch()} />;
+
+  return (
+    <Tabs defaultValue="year">
+      <TabsList>
+        <TabsTrigger value="year">Year Comparison</TabsTrigger>
+        <TabsTrigger value="growth">Growth Dashboard</TabsTrigger>
+        <TabsTrigger value="seasonal">Seasonal Trends</TabsTrigger>
+      </TabsList>
+      <TabsContent value="year">
+        <YearComparisonTab years={years.data.years} />
+      </TabsContent>
+      <TabsContent value="growth">
+        <GrowthTab years={years.data.years} />
+      </TabsContent>
+      <TabsContent value="seasonal">
+        <SeasonalTab years={years.data.years} />
+      </TabsContent>
+    </Tabs>
+  );
+}
+
+export default function AnalyticsPage() {
+  return (
+    <RequireRole allow={INTELLIGENCE_ROLES}>
+      <AnalyticsContent />
+    </RequireRole>
+  );
+}

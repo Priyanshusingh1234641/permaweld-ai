@@ -1,0 +1,125 @@
+"use client";
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { usePageHeader } from "@/hooks/use-page-header";
+import { RequireRole } from "@/components/shared/auth-guard";
+import { CardSkeleton, ErrorState } from "@/components/shared/state-views";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { MetricCard } from "@/components/dashboard/metric-card";
+import { HeadlineMetric } from "@/components/accounts/headline-metric";
+import { ACCOUNTS_ROLES } from "@/lib/domain/roles";
+import { usePl } from "@/hooks/use-accounts";
+import { sortedMonthEntries } from "@/lib/domain/accounts";
+import { formatCompactInr, formatInr, formatNumber } from "@/lib/utils/format";
+import { CHART_PRIMARY } from "@/lib/utils/chart-colors";
+
+// Port of web/src/pages/Accounts.tsx's PLTab — same 4 headline metrics
+// (Revenue, Gross Profit, EBITDA, Net Profit + margins), plus the real
+// revenue/collection/opex breakdown and monthly revenue trend the legacy
+// tab's own API response already returns but never rendered. No
+// calculation here is new — every figure comes straight from
+// GET /api/accounts/pl (smart_accounts.py::calculate_pl()).
+function PnlContent() {
+  usePageHeader("P&L", "Revenue, margins, and expense breakdown");
+  const { data, isLoading, isError, refetch } = usePl();
+
+  if (isLoading) {
+    return (
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <CardSkeleton key={i} />
+        ))}
+      </div>
+    );
+  }
+  if (isError || !data) return <ErrorState description="Could not load P&L data." onRetry={() => refetch()} />;
+
+  const monthly = sortedMonthEntries(data.monthly_revenue);
+
+  return (
+    <div className="space-y-6">
+      <HeadlineMetric
+        label="Net Profit"
+        value={formatCompactInr(data.net_profit)}
+        tone={data.net_profit >= 0 ? "success" : "danger"}
+        caption={`${data.np_margin.toFixed(1)}% net margin, on ${formatCompactInr(data.total_revenue)} total revenue`}
+      />
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <MetricCard label="Total Revenue" value={formatCompactInr(data.total_revenue)} />
+        <MetricCard label="Gross Profit" value={formatCompactInr(data.gross_profit)} hint={`${data.gp_margin.toFixed(1)}% GP margin`} tone="success" />
+        <MetricCard label="EBITDA" value={formatCompactInr(data.ebitda)} hint={`${data.ebitda_margin.toFixed(1)}% EBITDA margin`} tone="warning" />
+        <MetricCard label="Net Profit" value={formatCompactInr(data.net_profit)} hint={`${data.np_margin.toFixed(1)}% net margin`} tone={data.net_profit >= 0 ? "success" : "danger"} />
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Revenue &amp; Collections</CardTitle>
+          <CardDescription>Billing vs. sales-register revenue, and how much of it has actually been collected.</CardDescription>
+        </CardHeader>
+        <CardContent className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+          <Metric label="Billing Revenue" value={formatInr(data.billing_revenue)} />
+          <Metric label="Sales Revenue" value={formatInr(data.sales_revenue)} />
+          <Metric label="Total Invoices" value={formatNumber(data.total_invoices)} />
+          <Metric label="Collected" value={formatInr(data.total_collected)} />
+          <Metric label="Outstanding" value={formatInr(data.total_outstanding)} />
+          <Metric label="Collection Rate" value={`${data.collection_pct.toFixed(1)}%`} />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Expense Breakdown</CardTitle>
+          <CardDescription>Estimated operating expenses feeding into EBITDA and net profit.</CardDescription>
+        </CardHeader>
+        <CardContent className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+          <Metric label="COGS" value={formatInr(data.cogs)} />
+          <Metric label="Salaries (est.)" value={formatInr(data.salaries_est)} />
+          <Metric label="Rent (est.)" value={formatInr(data.rent_est)} />
+          <Metric label="Admin (est.)" value={formatInr(data.admin_est)} />
+          <Metric label="Travel Expenses" value={formatInr(data.travel_expenses)} />
+          <Metric label="Total Opex" value={formatInr(data.total_opex)} />
+          <Metric label="Tax (est.)" value={formatInr(data.tax_est)} />
+          <Metric label="Employees" value={formatNumber(data.emp_count)} />
+          <Metric label="Revenue / Employee" value={formatInr(data.rev_per_emp)} />
+        </CardContent>
+      </Card>
+
+      {monthly.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Monthly Revenue</CardTitle>
+            <CardDescription>Real per-month totals from the same P&amp;L response, charted for trend visibility.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <ResponsiveContainer width="100%" height={260}>
+              <BarChart data={monthly}>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                <XAxis dataKey="month" tick={{ fontSize: 11 }} />
+                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatCompactInr(Number(v))} />
+                <Tooltip formatter={(v) => formatCompactInr(Number(v ?? 0))} />
+                <Bar dataKey="value" fill={CHART_PRIMARY} radius={[6, 6, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+function Metric({ label, value }: { label: string; value: string }) {
+  return (
+    <div>
+      <p className="text-xs text-muted-foreground">{label}</p>
+      <p className="tabular-nums text-sm font-semibold text-foreground">{value}</p>
+    </div>
+  );
+}
+
+export default function PnlPage() {
+  return (
+    <RequireRole allow={ACCOUNTS_ROLES}>
+      <PnlContent />
+    </RequireRole>
+  );
+}

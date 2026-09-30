@@ -1,0 +1,49 @@
+# Secrets & credentials
+.env
+.env.*
+credentials.json
+token.json
+tokens/
+users.json
+
+# Business data (Excel/DB) — not source, don't version
+data/
+*.db
+*.xlsx
+login_history.json
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Node
+node_modules/
+dist/
+build/
+.vite/
+.next/
+
+# Runtime artifacts (Phase 14 same-machine scheduler lock — a PID file, never source)
+server/.scheduler.lock
+
+# Old backup files
+*.bak2
+*_backup_*.py
+
+# Logs / generated output
+logs/
+outputs/
+backups/
+*.log
+
+# Local tool/runtime config — machine-specific, not source
+.claude/
+.streamlit/
+
+# Real business communication log (contains real phone numbers + message
+# content) and real stock-data debug dumps — same "business data, not
+# source" principle as the data/ and *.xlsx exclusions above.
+PyWhatKit_DB.txt
+stock_debug.csv

@@ -1,0 +1,441 @@
+"use client";
+import * as React from "react";
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { usePageHeader } from "@/hooks/use-page-header";
+import { RequireRole } from "@/components/shared/auth-guard";
+import { useAuthStore } from "@/stores/auth-store";
+import { CardSkeleton, ErrorState, SectionSkeleton, EmptyState } from "@/components/shared/state-views";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { MetricCard } from "@/components/dashboard/metric-card";
+import { MetricComparisonTile } from "@/components/dashboard/metric-comparison-tile";
+import { HeadlineMetric } from "@/components/accounts/headline-metric";
+import { DataTable } from "@/components/shared/data-table";
+import { OutstandingAlertsList } from "@/components/outstanding/outstanding-alerts-list";
+import { CustomerIntelligenceTable } from "@/components/outstanding/customer-intelligence-table";
+import { CollectionDetailDialog } from "@/components/outstanding/collection-detail-dialog";
+import { RiskBadge, SourceBadge, Badge } from "@/components/ui/badge";
+import { ACCOUNTS_ROLES } from "@/lib/domain/roles";
+import { useOutstanding } from "@/hooks/use-accounts";
+import { useOutstandingComparison, useOutstandingIntelligence } from "@/hooks/use-outstanding-intelligence";
+import {
+  useCollectionDashboard,
+  useCollectionTasks,
+  useRunCollectionSweepNow,
+  useUpdateCollectionConfig,
+  useUpdateCollectionTask,
+} from "@/hooks/use-collection-intelligence";
+import type { CollectionTask, CollectionTaskStatus } from "@/types/collection-intelligence";
+import { sortedAgingEntries } from "@/lib/domain/accounts";
+import { formatCompactInr, formatInr, formatLongDate } from "@/lib/utils/format";
+import { CHART_PRIMARY } from "@/lib/utils/chart-colors";
+import { ClipboardList, RefreshCw } from "lucide-react";
+
+// Phase 59 — Payment Collection Intelligence & Cash Flow Monitoring.
+function CollectionTaskRow({ task }: { task: CollectionTask }) {
+  const update = useUpdateCollectionTask();
+  async function setStatus(status: CollectionTaskStatus) {
+    await update.mutateAsync({ taskId: task.task_id, input: { status } });
+  }
+  return (
+    <li className="rounded-[var(--radius-control)] border border-border p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <p className="text-sm font-medium text-foreground">{task.customer_name}</p>
+          <p className="text-xs text-muted-foreground">
+            assigned to {task.assigned_to} &middot; due {task.due_date} &middot; {task.priority}
+            {task.related_amount !== null && <> &middot; {formatInr(task.related_amount)}</>}
+          </p>
+          {task.reason && <p className="text-xs text-muted-foreground">{task.reason}</p>}
+        </div>
+        <div className="flex items-center gap-2">
+          <Badge variant={task.status === "COMPLETED" ? "success" : task.status === "CANCELLED" ? "danger" : "neutral"}>{task.status}</Badge>
+          {task.status === "PENDING" && (
+            <>
+              <Button size="sm" variant="outline" onClick={() => setStatus("COMPLETED")} disabled={update.isPending}>
+                Complete
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => setStatus("POSTPONED")} disabled={update.isPending}>
+                Postpone
+              </Button>
+            </>
+          )}
+        </div>
+      </div>
+    </li>
+  );
+}
+
+function CollectionConfigForm({ autoTaskCreationEnabled, autoTaskMinRisk }: { autoTaskCreationEnabled: boolean; autoTaskMinRisk: string }) {
+  const mutation = useUpdateCollectionConfig();
+  const [enabled, setEnabled] = React.useState(autoTaskCreationEnabled);
+  const [minRisk, setMinRisk] = React.useState(autoTaskMinRisk);
+
+  return (
+    <div className="space-y-3">
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+        Automatically create follow-up tasks for high-risk customers (internal only — never sends a customer message)
+      </label>
+      <div className="space-y-1.5">
+        <Label htmlFor="min-risk">Minimum risk level for an automatic task</Label>
+        <select
+          id="min-risk"
+          className="w-full rounded-[var(--radius-control)] border border-border bg-surface px-3 py-2 text-sm"
+          value={minRisk}
+          onChange={(e) => setMinRisk(e.target.value)}
+        >
+          <option value="HIGH">HIGH</option>
+          <option value="CRITICAL">CRITICAL</option>
+        </select>
+      </div>
+      <Button
+        size="sm"
+        onClick={() => mutation.mutate({ auto_task_creation_enabled: enabled, auto_task_min_risk: minRisk as "HIGH" | "CRITICAL" })}
+        disabled={mutation.isPending}
+      >
+        {mutation.isPending ? "Saving…" : "Save Configuration"}
+      </Button>
+    </div>
+  );
+}
+
+// New real page — not present as a distinct tab in
+// web/src/pages/Accounts.tsx (the legacy Cash Flow tab only shows the
+// aggregate `total_outstanding` figure). Built entirely on
+// GET /api/accounts/outstanding (smart_accounts.calculate_outstanding_analysis()),
+// which FULL_MIGRATION_AUDIT.md confirmed is real and already correct
+// (Phase 2.5 fix) but was never rendered by any web/ page.
+//
+// DATA AUTHORITY: this endpoint is the SOLE authoritative source for
+// outstanding totals system-wide (DATA_AUTHORITY_FINAL_AUDIT.md) — a
+// separate SQLite forecasting pipeline (ForecastingAgent.trend_projection)
+// can disagree and is NEVER fetched, shown, averaged, or merged here.
+// There is exactly one outstanding figure on this page, from exactly one
+// source, labeled as such.
+export function OutstandingContent() {
+  usePageHeader("Outstanding", "Accounts receivable pending collection, by age and by client");
+  const { data, isLoading, isError, refetch } = useOutstanding();
+  const role = useAuthStore((s) => s.user?.role);
+  const intelligence = useOutstandingIntelligence();
+  const comparison = useOutstandingComparison(role === "md");
+  const collectionDashboard = useCollectionDashboard();
+  const collectionTasks = useCollectionTasks();
+  const sweep = useRunCollectionSweepNow();
+  const [selectedCustomer, setSelectedCustomer] = React.useState<{ client: string; totalOutstanding: number } | null>(null);
+  const isMd = role === "md";
+
+  if (isLoading) {
+    return (
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <CardSkeleton key={i} />
+        ))}
+      </div>
+    );
+  }
+  if (isError || !data) return <ErrorState description="Could not load outstanding data." onRetry={() => refetch()} />;
+
+  const aging = sortedAgingEntries(data.aging);
+  const topOutstanding = data.top_outstanding.map((r) => ({ Client: r.client, Amount: formatInr(r.amount) }));
+
+  return (
+    <div className="space-y-6">
+      <HeadlineMetric
+        label="Total Outstanding"
+        value={formatCompactInr(data.total_outstanding)}
+        tone={data.od_pct > 80 ? "danger" : data.od_pct > 60 ? "warning" : "neutral"}
+        caption="Source: OutstandingAgent (smart_accounts.py, Phase 2.5-corrected) — the sole authoritative outstanding figure system-wide."
+      />
+
+      {/* Smart Features Phase 3 — Daily Status + Alerts, immediately visible */}
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between space-y-0">
+          <div>
+            <CardTitle>Daily Outstanding Status</CardTitle>
+            <CardDescription>Derived from OutstandingAgent&rsquo;s existing worst-client-risk classification — no new threshold.</CardDescription>
+          </div>
+          {intelligence.data?.daily_status.status && intelligence.data.daily_status.status !== "DATA_NOT_AVAILABLE" && (
+            <RiskBadge level={intelligence.data.daily_status.status.toLowerCase() as "low" | "medium" | "high" | "critical"} />
+          )}
+        </CardHeader>
+        <CardContent>
+          {intelligence.isLoading && <CardSkeleton />}
+          {intelligence.isError && (
+            <ErrorState description="Could not load Outstanding Intelligence." onRetry={() => intelligence.refetch()} />
+          )}
+          {intelligence.data && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                {intelligence.data.aging_reconciled === true && (
+                  <>
+                    <SourceBadge kind="REAL" />
+                    <span className="text-muted-foreground">Aging buckets reconcile with the authoritative total.</span>
+                  </>
+                )}
+                {intelligence.data.aging_reconciled === false && (
+                  <>
+                    <RiskBadge level="critical" />
+                    <span className="font-medium text-danger">
+                      DATA RECONCILIATION ERROR — aging buckets do not sum to the authoritative total (see alerts below).
+                    </span>
+                  </>
+                )}
+                {intelligence.data.aging_reconciled === null && (
+                  <>
+                    <SourceBadge kind="DATA NOT AVAILABLE" />
+                    <span className="text-muted-foreground">Aging reconciliation status unavailable.</span>
+                  </>
+                )}
+              </div>
+              <OutstandingAlertsList alerts={intelligence.data.alerts} />
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {role === "md" && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Compared With Previous Snapshot</CardTitle>
+            <CardDescription>
+              {comparison.data?.comparison.status === "AVAILABLE"
+                ? `Compared with: ${formatLongDate(comparison.data.previous_snapshot_date)}`
+                : "Historical outstanding comparison — md only."}
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {comparison.isLoading && <CardSkeleton />}
+            {comparison.data?.comparison.status === "DATA_NOT_AVAILABLE" && (
+              <p className="text-sm italic text-muted-foreground">
+                {comparison.data.comparison.reason ?? "Historical trend will become available as more daily snapshots are collected."}
+              </p>
+            )}
+            {comparison.data?.comparison.status === "AVAILABLE" && (
+              <MetricComparisonTile
+                label={`Outstanding — ${comparison.data.comparison.direction}`}
+                comparison={comparison.data.comparison}
+                formatValue={(v) => formatCompactInr(v)}
+                higherIsBetter={false}
+              />
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <MetricCard label="OD Limit" value={formatCompactInr(data.od_limit)} />
+        <MetricCard label="OD Used" value={`${data.od_pct.toFixed(1)}%`} tone={data.od_pct > 80 ? "danger" : data.od_pct > 60 ? "warning" : "success"} />
+        <MetricCard label="OD Free" value={formatCompactInr(data.od_free)} tone="success" />
+        <MetricCard label="Overdue Bills" value={data.overdue_count} />
+      </div>
+
+      {data.critical_amount > 0 && (
+        <MetricCard
+          label="Critical (>360 days)"
+          value={formatCompactInr(data.critical_amount)}
+          hint={`${data.critical_count} bill(s)`}
+          tone="danger"
+        />
+      )}
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Aging Breakdown</CardTitle>
+          <CardDescription>Pending amount by days-overdue bucket.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {aging.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No aging breakdown available in the current data.</p>
+          ) : (
+            <ResponsiveContainer width="100%" height={260}>
+              <BarChart data={aging}>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatCompactInr(Number(v))} />
+                <Tooltip formatter={(v) => formatCompactInr(Number(v ?? 0))} />
+                <Bar dataKey="value" fill={CHART_PRIMARY} radius={[6, 6, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Top Outstanding Clients</CardTitle>
+          <CardDescription>The 10 clients with the largest pending balance.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <DataTable rows={topOutstanding} emptyLabel="No outstanding balances found." />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Customer Intelligence</CardTitle>
+          <CardDescription>
+            Every customer with an outstanding balance — risk and collection priority reuse OutstandingAgent&rsquo;s existing deterministic
+            classification.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {intelligence.isLoading && <CardSkeleton />}
+          {intelligence.data && (
+            <CustomerIntelligenceTable
+              customers={intelligence.data.customers}
+              onSelectCustomer={(client, totalOutstanding) => setSelectedCustomer({ client, totalOutstanding })}
+            />
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Phase 59 — Payment Collection Intelligence & Cash Flow Monitoring */}
+      <Card>
+        <CardHeader>
+          <CardTitle>Near-term Cash Visibility</CardTitle>
+          <CardDescription>
+            Real outstanding bills bucketed by their recorded due date — the amount contractually due in each window, not a forecast or a
+            prediction of collection.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {collectionDashboard.isLoading && <SectionSkeleton rows={3} />}
+          {collectionDashboard.isError && (
+            <ErrorState description="Could not load cash visibility." onRetry={() => collectionDashboard.refetch()} />
+          )}
+          {collectionDashboard.data && collectionDashboard.data.cash_visibility.status === "DATA_NOT_AVAILABLE" && (
+            <p className="text-sm italic text-muted-foreground">
+              {collectionDashboard.data.cash_visibility.reason ?? "No usable due-date data available."}
+            </p>
+          )}
+          {collectionDashboard.data && collectionDashboard.data.cash_visibility.status === "AVAILABLE" && (
+            <div className="space-y-2">
+              <p className="text-xs text-muted-foreground">
+                As of {collectionDashboard.data.cash_visibility.as_of} &middot; total scheduled:{" "}
+                {formatInr(collectionDashboard.data.cash_visibility.total_scheduled_amount)}
+              </p>
+              <ul className="space-y-1">
+                {collectionDashboard.data.cash_visibility.buckets.map((b) => (
+                  <li key={b.label} className="flex items-center justify-between text-sm">
+                    <span className="text-foreground">{b.label}</span>
+                    <span className="tabular-nums text-muted-foreground">
+                      {formatInr(b.amount)} ({b.bill_count} bill(s))
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              {collectionDashboard.data.cash_visibility.excluded_unknown_due_date.bill_count > 0 && (
+                <p className="text-xs italic text-muted-foreground">
+                  {collectionDashboard.data.cash_visibility.excluded_unknown_due_date.bill_count} bill(s) totalling{" "}
+                  {formatInr(collectionDashboard.data.cash_visibility.excluded_unknown_due_date.amount)} have no recorded due date and are
+                  excluded from the buckets above — never assumed due or not-due.
+                </p>
+              )}
+              <p className="text-xs text-muted-foreground">{collectionDashboard.data.cash_visibility.data_authority_note}</p>
+            </div>
+          )}
+          {collectionDashboard.data && (
+            <p className="mt-3 border-t border-border pt-2 text-xs text-muted-foreground">
+              Outstanding source freshness: {collectionDashboard.data.outstanding_freshness.status}
+              {collectionDashboard.data.outstanding_freshness.last_checked_at &&
+                ` (last checked ${formatDateTime(collectionDashboard.data.outstanding_freshness.last_checked_at)})`}
+            </p>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Collection Follow-up Tasks</CardTitle>
+          <CardDescription>Internal tasks only — open a customer above (&ldquo;Receipts &amp; Follow-up&rdquo;) to create one.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {collectionTasks.isLoading && <SectionSkeleton rows={3} />}
+          {collectionTasks.isError && (
+            <ErrorState description="Could not load collection follow-up tasks." onRetry={() => collectionTasks.refetch()} />
+          )}
+          {collectionTasks.data && collectionTasks.data.tasks.length === 0 && (
+            <EmptyState icon={ClipboardList} title="No collection follow-up tasks yet" description="Open a customer above to create one." />
+          )}
+          {collectionTasks.data && collectionTasks.data.tasks.length > 0 && (
+            <ul className="space-y-2">
+              {collectionTasks.data.tasks.map((t) => (
+                <CollectionTaskRow key={t.task_id} task={t} />
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+
+      {isMd && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <RefreshCw className="size-4" /> Collection Sweep
+            </CardTitle>
+            <CardDescription>
+              Runs the same idempotent collection-task sweep the hourly scheduler runs — never sends a customer-facing message.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Button size="sm" variant="outline" onClick={() => sweep.mutate()} disabled={sweep.isPending}>
+              {sweep.isPending ? "Running…" : "Run Sweep Now"}
+            </Button>
+            {sweep.data && (
+              <p className="mt-2 text-xs text-muted-foreground">
+                {sweep.data.status === "completed"
+                  ? `${sweep.data.tasks_created.length} task(s) created, ${sweep.data.notifications_sent.length} internal notification(s) sent.`
+                  : `Skipped: ${sweep.data.reason}`}
+              </p>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {isMd && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Collection Configuration</CardTitle>
+            <CardDescription>md-only. Automatic task creation is off by default and only ever creates internal tasks.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {collectionDashboard.isLoading && <SectionSkeleton rows={2} />}
+            {collectionDashboard.data && (
+              <CollectionConfigForm
+                key={collectionDashboard.data.config.updated_at ?? "initial"}
+                autoTaskCreationEnabled={collectionDashboard.data.config.auto_task_creation_enabled}
+                autoTaskMinRisk={collectionDashboard.data.config.auto_task_min_risk}
+              />
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {selectedCustomer && (
+        <CollectionDetailDialog
+          clientName={selectedCustomer.client}
+          customerKey={null}
+          outstandingAmount={selectedCustomer.totalOutstanding}
+          open={Boolean(selectedCustomer)}
+          onOpenChange={(o) => !o && setSelectedCustomer(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+function formatDateTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return new Intl.DateTimeFormat("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(d);
+}
+
+export default function OutstandingPage() {
+  return (
+    <RequireRole allow={ACCOUNTS_ROLES}>
+      <OutstandingContent />
+    </RequireRole>
+  );
+}

@@ -1,0 +1,61 @@
+"use client";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  addUser,
+  clearLoginHistory,
+  deleteUser,
+  editUser,
+  getBackupList,
+  getBackupStats,
+  getLoginHistory,
+  getUsers,
+  resetUserPassword,
+  runBackupNow,
+} from "@/lib/api/admin";
+import type { EditUserFormState, NewUserFormState } from "@/types/admin";
+
+export function useAdminUsers() {
+  return useQuery({ queryKey: ["admin-users"], queryFn: getUsers });
+}
+
+export function useAdminUserMutations() {
+  const qc = useQueryClient();
+  const invalidate = () => qc.invalidateQueries({ queryKey: ["admin-users"] });
+  const add = useMutation({ mutationFn: addUser, onSuccess: invalidate });
+  const edit = useMutation({ mutationFn: ({ username, patch }: { username: string; patch: EditUserFormState }) => editUser(username, patch), onSuccess: invalidate });
+  const remove = useMutation({ mutationFn: deleteUser, onSuccess: invalidate });
+  const resetPassword = useMutation({ mutationFn: ({ username, newPassword }: { username: string; newPassword: string }) => resetUserPassword(username, newPassword) });
+  return { add, edit, remove, resetPassword };
+}
+
+export function useLoginHistory() {
+  return useQuery({ queryKey: ["login-history"], queryFn: getLoginHistory });
+}
+
+export function useClearLoginHistoryMutation() {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: clearLoginHistory, onSuccess: () => qc.invalidateQueries({ queryKey: ["login-history"] }) });
+}
+
+export function useBackupStats() {
+  return useQuery({ queryKey: ["backup-stats"], queryFn: getBackupStats });
+}
+
+export function useBackupList() {
+  return useQuery({ queryKey: ["backup-list"], queryFn: getBackupList });
+}
+
+export function useRunBackupMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: runBackupNow,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["backup-stats"] });
+      qc.invalidateQueries({ queryKey: ["backup-list"] });
+    },
+  });
+}
+
+// NewUserFormState re-exported for form-state typing convenience in the
+// Users tab component.
+export type { NewUserFormState };

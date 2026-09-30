@@ -1,0 +1,13 @@
+{
+  "name": "permaweld-ai-web",
+  "private": true,
+  "scripts": {
+    "dev:py": "cd fastapi_service && uvicorn main:app --reload --port 8000",
+    "dev:api": "cd server && npm run dev",
+    "dev:web": "cd web && npm run dev",
+    "dev": "concurrently -n PY,API,WEB -c blue,green,magenta \"npm:dev:py\" \"npm:dev:api\" \"npm:dev:web\""
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}

@@ -1,0 +1,114 @@
+import json
+
+from fastapi import APIRouter
+from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel
+
+from core import config  # noqa: F401 — sets sys.path to C:\Users\rajpu\Desktop\permaweld_ai
+from services.cache import get_or_set, invalidate
+
+router = APIRouter()
+
+OD_FILE = r"C:\Users\rajpu\Desktop\permaweld_ai\data\od_settings.json"
+
+
+@router.get("/pl")
+def pl(year: str | None = None):
+    from smart_accounts import calculate_pl
+    data, _ = get_or_set(f"accounts:pl:{year or 'all'}", ttl=600, loader=lambda: calculate_pl(year))
+    return data
+
+
+@router.get("/working-capital")
+def working_capital():
+    from smart_accounts import calculate_working_capital
+    data, _ = get_or_set("accounts:wc", ttl=600, loader=calculate_working_capital)
+    return data
+
+
+@router.get("/gst")
+def gst(year: str | None = None):
+    from smart_accounts import calculate_gst_analysis
+    data, _ = get_or_set(f"accounts:gst:{year or 'all'}", ttl=600, loader=lambda: calculate_gst_analysis(year))
+    return data
+
+
+@router.get("/salary")
+def salary():
+    from smart_accounts import calculate_salary_analysis
+    data, _ = get_or_set("accounts:salary", ttl=600, loader=calculate_salary_analysis)
+    return data
+
+
+@router.get("/outstanding")
+def outstanding():
+    from smart_accounts import calculate_outstanding_analysis
+    data, _ = get_or_set("accounts:outstanding", ttl=600, loader=calculate_outstanding_analysis)
+    return data
+
+
+@router.get("/cashflow")
+def cashflow():
+    def compute():
+        from smart_accounts import calculate_pl, calculate_outstanding_analysis, load_all_billing
+        pl_data = calculate_pl()
+        out_data = calculate_outstanding_analysis()
+        billing = load_all_billing()
+
+        payment_status = []
+        monthly_billing = []
+        if not billing.empty:
+            if "payment_status" in billing.columns:
+                counts = billing["payment_status"].astype(str).value_counts()
+                payment_status = [{"status": k, "count": int(v)} for k, v in counts.items()]
+            if "date" in billing.columns and "invoice_amount" in billing.columns:
+                import pandas as pd
+                billing["date"] = pd.to_datetime(billing["date"], errors="coerce")
+                billing["invoice_amount"] = pd.to_numeric(billing["invoice_amount"], errors="coerce").fillna(0)
+                grouped = billing.dropna(subset=["date"]).groupby(billing["date"].dt.to_period("M"))["invoice_amount"].sum()
+                monthly_billing = [{"month": str(k), "amount": float(v)} for k, v in grouped.items()]
+
+        return {
+            "total_revenue": pl_data.get("total_revenue", 0),
+            "total_outstanding": out_data.get("total_outstanding", 0),
+            "payment_status": payment_status,
+            "monthly_billing": monthly_billing,
+        }
+
+    data, _ = get_or_set("accounts:cashflow", ttl=600, loader=compute)
+    return data
+
+
+@router.get("/od-settings")
+def od_settings():
+    try:
+        with open(OD_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {"od_limit": 0, "bank": "", "rate": 0}
+
+
+class OdSettingsRequest(BaseModel):
+    od_limit: float
+    bank: str = ""
+    rate: float = 0
+
+
+@router.post("/od-settings")
+def update_od_settings(body: OdSettingsRequest):
+    with open(OD_FILE, "w", encoding="utf-8") as f:
+        json.dump(body.model_dump(), f)
+    invalidate("accounts:")
+    return {"status": "ok"}
+
+
+class AskRequest(BaseModel):
+    query: str
+    history: list[dict] = []
+
+
+@router.post("/ask")
+async def ask(body: AskRequest):
+    from smart_accounts import ask_ca_agent
+    answer = await run_in_threadpool(ask_ca_agent, body.query, body.history)
+    return {"answer": answer}

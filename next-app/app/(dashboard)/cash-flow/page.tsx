@@ -1,0 +1,95 @@
+"use client";
+import { Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { usePageHeader } from "@/hooks/use-page-header";
+import { RequireRole } from "@/components/shared/auth-guard";
+import { CardSkeleton, ErrorState } from "@/components/shared/state-views";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { MetricCard } from "@/components/dashboard/metric-card";
+import { ACCOUNTS_ROLES } from "@/lib/domain/roles";
+import { useCashflow } from "@/hooks/use-accounts";
+import { formatCompactInr } from "@/lib/utils/format";
+import { CHART_PRIMARY, categoricalColor } from "@/lib/utils/chart-colors";
+
+// Port of web/src/pages/Accounts.tsx's CashFlowTab — same 2 KPI cards,
+// same Payment Status pie + Monthly Billing bar. `total_outstanding` here
+// comes from the same calculate_outstanding_analysis() call the dedicated
+// Outstanding page uses (fastapi_service/routers/accounts.py's cashflow()
+// calls it directly) — the two pages will always agree, by construction,
+// not by coincidence.
+function CashFlowContent() {
+  usePageHeader("Cash Flow", "Revenue, outstanding, and billing trend");
+  const { data, isLoading, isError, refetch } = useCashflow();
+
+  if (isLoading) {
+    return (
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        {Array.from({ length: 2 }).map((_, i) => (
+          <CardSkeleton key={i} />
+        ))}
+      </div>
+    );
+  }
+  if (isError || !data) return <ErrorState description="Could not load cash flow data." onRetry={() => refetch()} />;
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <MetricCard label="Total Revenue" value={formatCompactInr(data.total_revenue)} tone="success" />
+        <MetricCard label="Outstanding" value={formatCompactInr(data.total_outstanding)} tone="warning" />
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle>Payment Status</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {data.payment_status.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No payment-status data available.</p>
+            ) : (
+              <ResponsiveContainer width="100%" height={240}>
+                <PieChart>
+                  <Pie data={data.payment_status} dataKey="count" nameKey="status" innerRadius={40} outerRadius={80}>
+                    {data.payment_status.map((_, i) => (
+                      <Cell key={i} fill={categoricalColor(i)} />
+                    ))}
+                  </Pie>
+                  <Tooltip />
+                </PieChart>
+              </ResponsiveContainer>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Monthly Billing</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {data.monthly_billing.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No monthly billing data available.</p>
+            ) : (
+              <ResponsiveContainer width="100%" height={240}>
+                <BarChart data={data.monthly_billing}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                  <XAxis dataKey="month" tick={{ fontSize: 10 }} />
+                  <YAxis tick={{ fontSize: 10 }} tickFormatter={(v) => formatCompactInr(Number(v))} />
+                  <Tooltip formatter={(v) => formatCompactInr(Number(v ?? 0))} />
+                  <Bar dataKey="amount" fill={CHART_PRIMARY} radius={[6, 6, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+export default function CashFlowPage() {
+  return (
+    <RequireRole allow={ACCOUNTS_ROLES}>
+      <CashFlowContent />
+    </RequireRole>
+  );
+}

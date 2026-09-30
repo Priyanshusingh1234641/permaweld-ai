@@ -1,0 +1,110 @@
+# Phase 11 — Smart Feature Roadmap
+
+Companion to `PHASE11_FUTURE_FEATURES_AUDIT.md` (full evidence) and `PHASE11_DATA_READINESS_MATRIX.md` (per-feature table). 52 candidate features were investigated across sections A-I of the audit brief. This document sorts them into the four required priority categories and gives a recommended build order within Priority A.
+
+**Important framing note**: 7 of the 52 candidates (A7, A8, B6, B7, E3, E5, I3) turned out to be **already built and live** during this audit — they are listed under Priority A for completeness but should not be scheduled as new work; at most they need better surfacing/visibility. A6, F1's content, and G1 are **already implemented but not yet wired into a live surface** — genuinely "ready now," but real (small) integration work remains.
+
+---
+
+## PRIORITY A — HIGH VALUE + READY NOW
+*Can be built safely using existing real data, with no missing business rule and no new data collection required.*
+
+| # | Feature | What's actually left to do |
+|---|---|---|
+| A7 | Fast-moving product intelligence | Nothing — already live. |
+| A8 | No recent movement alerts | Nothing — already live. |
+| B6 | Follow-up priority recommendations | Nothing — already live; consider more prominent UI surfacing. |
+| B7 | Collection ageing intelligence | Nothing — already live; consider more prominent UI surfacing. |
+| E3 | Areas requiring management attention | Nothing — already live. |
+| E5 | Data quality warnings | Nothing — already live. |
+| I3 | Role-aware "what needs my attention" voice queries | Nothing — already live. |
+| A6 | Purchase/reorder suggestions (candidate list) | Wire `REORDER_RECOMMENDATIONS` into `stock_intelligence_service.py`'s live mode list and surface on `/stock-intelligence`. |
+| A4 | Dispatch-based consumption trends | New time-bucketed aggregation over already-loaded real dispatch data. No rule needed. |
+| B1 | Daily collection progress | No code/rule blocker — needs the existing 7am snapshot job to keep running for real days to accumulate comparison history. |
+| B8 | MD daily collection briefing | Compose from B6+B7 (real, ready) now; disclose the trend component as "insufficient history yet" until B1 resolves. |
+| C4 | Product sales trends | New trend view over already-loaded real sales data, direct extension of `_product_analysis`. |
+| E1 | Top 5 business risks today | Trivial extension — change existing `.slice(0,3)` to `.slice(0,5)`. |
+| E2 | Biggest changes since yesterday (existing 4 metrics) | No code/rule blocker — same operational wait as B1. |
+| F1 | Daily MD briefing (as a sent notification) | Content ready (`build_daily_briefing()`); needs one small delivery-parameter decision (recipient/schedule/channel) before the send job is built. |
+| F2 | Critical outstanding alert | New scheduled check + Kill-Switch-gated send, reusing fully real, already-computed data. |
+| F3 | Critical stock alert | Same as F2, reusing fully real stock intelligence. |
+| F6 | Data quality alert | Same pattern, reusing the existing real Data Quality Summary. |
+| G1 | Standalone recommendation feed | Expose the existing real `build_daily_briefing()` composition as its own page/API — no new business logic. |
+| I1 | Specific stock voice queries | New deterministic intent using the existing `GET /stock/products/:name` endpoint. |
+| I2 | Follow-up/context-aware voice commands | Pure frontend session-state work — no new data or backend calculation needed. |
+
+**Recommended build order within Priority A** (value vs. effort, dependencies respected):
+1. Wire A6 (reorder suggestions) into the live stock-intelligence surface — highest value, smallest effort, code already exists.
+2. Ship G1 (standalone recommendation feed) — same reasoning, real compose function exists.
+3. Build A4 (consumption trends) and C4 (product sales trends) — pure arithmetic on real, already-loaded data.
+4. Extend E1 to 5 items — near-zero effort.
+5. Decide F1's delivery parameters, then build F1/F2/F3/F6 together as one small notification-scheduling batch (same Kill-Switch pattern, same infra).
+6. Confirm operational commitment to keep the 7am snapshot job running uninterrupted so B1/B8/E2 mature naturally — track separately as an operations item, not a dev task.
+7. I1/I2 as a small voice-system batch once the above data endpoints exist.
+
+---
+
+## PRIORITY B — HIGH VALUE BUT NEEDS BUSINESS RULE
+*Data exists (or is close to existing); a business decision, threshold, definition, or target is the only blocker.*
+
+| # | Feature | What decision is needed, and from whom |
+|---|---|---|
+| A3 | Stock shortage prediction | MD/desk4: acceptable staleness-disclosure standard, or wait for fresher dispatch data. |
+| B2 | Collection target vs actual | MD: a real collection target figure/period. |
+| C1 | Monthly sales target vs actual | MD: a real sales target figure/period. |
+| C3 | Customer growth/decline | MD: a "significant" change threshold. |
+| C5 | Lost customer detection | MD: the exact silence window (trailing 12 months vs. fiscal-year boundary). |
+| C6 | Repeat customer analysis | MD: confirm the "repeat" definition (≥2 years vs. ≥2 transactions). |
+| C7 | New customer analysis | MD: confirm the "new" definition (first-ever vs. first-in-year). |
+| C8 | Sales opportunity detection | MD: define what signal(s) constitute an opportunity — currently completely undefined. |
+| D4 | Quotation history per customer | MD: a canonical customer-identity policy (see Priority D note on D1-D3-D5 below) before integrating. |
+| D6 | Visit history per customer | Same identity-policy decision as D4. |
+| D8 | Customer activity timeline | Same identity-policy decision. |
+| E2 (extended) | Biggest changes — beyond the current 4 metrics | MD: which additional metrics matter enough to add to the snapshot schema. |
+| F4 | Major sales drop alert | MD: a numeric/percentage drop threshold. |
+| F5 | Automation failure alert | MD or ops: what failure pattern should actually trigger an alert. |
+| G2 | Per-item recommendation confidence | MD/dev: whether per-item confidence is worth the added complexity, and what it should be based on. |
+| I4 | MD-only deeper intelligence voice queries | Depends on Section E features being scoped/built first — not a business rule exactly, but a sequencing dependency. |
+
+None of these require new data collection — they require a decision. Recommend batching the "definition" items (C5, C6, C7, C8) into a single short conversation with MD, since they're all the same category of question (what counts as X).
+
+---
+
+## PRIORITY C — NEEDS NEW DATA
+*Cannot honestly be built yet — the underlying data does not exist and must be collected operationally, not just decided.*
+
+| # | Feature | What data is missing |
+|---|---|---|
+| A1 | Smart reorder recommendations (quantity) | Minimum stock level + reorder-quantity policy per product. |
+| A2 | Product-specific minimum stock levels | The minimum-stock field itself — doesn't exist anywhere. |
+| A5 | Expected stock requirement | Same as A1/A2 — do not build separately. |
+| B3 | Customer payment behaviour trends | Payment-date/payment-received history — only current balances exist today. |
+| B4 | Expected collection forecasting | Same as B3. |
+| B5 | Customers whose outstanding is increasing (per-client) | A per-client daily outstanding capture — needs a `snapshot_capture.py` extension plus weeks of accumulated history. |
+| C2 | Salesperson performance | A populated salesperson/rep field — currently always empty in the source data. |
+| E4 | Department performance comparison | No per-desk/department metric exists in any snapshot; also needs a comparability decision (see Priority D note). |
+| E6 | Business anomaly detection | **HISTORICAL DATA REQUIRED** — months of accumulated daily snapshots, which cannot be fabricated or shortcut. |
+
+---
+
+## PRIORITY D — DO NOT BUILD
+*Would be unreliable, unsafe, duplicate existing functionality, or encourage fabricated intelligence.*
+
+| # | Feature | Why not |
+|---|---|---|
+| D1, D2, D3, D5 (further extension) | Customer 360 / sales / outstanding / tender history per customer | These already ship today via `/api/client/:name` using **substring-match** customer identity with no canonical ID — confirmed real evidence of colliding name variants (e.g. four distinct "Demo Customer 35" strings, three different Federal-Mogul spellings across sources). Extending this further without first fixing the identity-matching approach would compound an already-live risk. **Recommend this existing feature be reviewed/hardened before any further building on top of it, independent of what else Phase 12 covers.** |
+| D7 | Customer risk summary | No risk-scoring rule exists anywhere; would combine an already-risky identity join with an invented weighting scheme. This is exactly the "fabricated customer risk score" the brief explicitly prohibits. |
+| I5 | "Do X" voice action commands, as direct execution | Would bypass the Approval Engine entirely for an external/business-affecting action. Only buildable if it strictly creates a `SafeActionType` record and routes through the existing (currently production-unused) Approval Engine — never a direct write from voice. |
+
+Also **not a feature but a standing recommendation**: do not automate any of the 3 legacy email jobs' or any new notification feature's send step beyond Kill-Switch gating without also closing the still-open cross-process duplicate-execution guard (Phase 10 finding #4) — a duplicate process would double-send every notification.
+
+---
+
+## Summary counts
+
+- Priority A: 21 (7 already live, 3 already implemented pending wiring, 11 genuinely new-but-unblocked)
+- Priority B: 16
+- Priority C: 9
+- Priority D: 6 (counting D1/D2/D3/D5 as one grouped risk item, plus D7 and I5)
+
+(52 total candidates investigated; see `PHASE11_FUTURE_FEATURES_AUDIT.md` for the full per-feature reasoning behind every placement.)

@@ -1,0 +1,143 @@
+"use client";
+import { Activity, GaugeCircle, Gauge, ListChecks } from "lucide-react";
+import { usePageHeader } from "@/hooks/use-page-header";
+import { useAutomationStatus } from "@/hooks/use-automation-status";
+import { RequireRole } from "@/components/shared/auth-guard";
+import { CardSkeleton, ErrorState } from "@/components/shared/state-views";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { MetricCard } from "@/components/dashboard/metric-card";
+import { KillSwitchPanel } from "@/components/automation/kill-switch-panel";
+import { ComponentHealthGrid } from "@/components/automation/component-health-grid";
+import { CircuitBreakerList } from "@/components/automation/circuit-breaker-list";
+import { FailureList } from "@/components/automation/failure-list";
+import { HealthBadge } from "@/components/ui/badge";
+import { formatRelativeTime } from "@/lib/utils/format";
+
+function AutomationCenterContent() {
+  usePageHeader("Automation Center", "Live health, kill switch, and reliability controls for the automation layer");
+  const { data, isLoading, isError, refetch } = useAutomationStatus();
+
+  if (isLoading) {
+    return (
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <CardSkeleton key={i} />
+        ))}
+      </div>
+    );
+  }
+
+  if (isError || !data) {
+    return <ErrorState description="Could not load automation status from the backend." onRetry={() => refetch()} />;
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <Card>
+          <CardContent className="flex items-center justify-between p-5">
+            <div>
+              <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">System Status</p>
+              <div className="mt-2">
+                <HealthBadge status={data.system_status} />
+              </div>
+            </div>
+            <GaugeCircle className="size-5 text-muted-foreground" />
+          </CardContent>
+        </Card>
+        <MetricCard label="Active Workflows" value={data.active_workflows} icon={Activity} />
+        <MetricCard
+          label="Failed Workflows"
+          value={data.failed_workflows}
+          icon={ListChecks}
+          tone={data.failed_workflows > 0 ? "warning" : "neutral"}
+        />
+        <MetricCard
+          label="Last Activity"
+          value={data.last_activity ? formatRelativeTime(data.last_activity) : "No activity yet"}
+          icon={Gauge}
+        />
+      </div>
+
+      <KillSwitchPanel status={data.kill_switch} />
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Component Health</CardTitle>
+          <CardDescription>Real checks against each automation component — never a hardcoded status.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <ComponentHealthGrid components={data.component_health} />
+        </CardContent>
+      </Card>
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle>Circuit Breakers</CardTitle>
+            <CardDescription>One breaker per agent — opens after repeated dispatch failures.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <CircuitBreakerList breakers={data.circuit_breakers} />
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Rate Limiting</CardTitle>
+            <CardDescription>In-process limits on automation-triggering actions.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="space-y-2">
+              {Object.entries(data.event_rate_limits).map(([name, info]) => (
+                <div key={name} className="flex items-center justify-between rounded-[var(--radius-control)] border border-border px-3 py-2 text-sm">
+                  <span className="capitalize text-foreground">{name.replace(/_/g, " ")}</span>
+                  <span className="tabular-nums text-muted-foreground">
+                    {info.limit} / {info.window_seconds}s
+                  </span>
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Recent Failures</CardTitle>
+          <CardDescription>
+            {data.failure_summary.total_failures} tracked this process — {data.failure_summary.recoverable_count} retried,{" "}
+            {data.failure_summary.non_recoverable_count} not retryable.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <FailureList failures={data.recent_failures} />
+        </CardContent>
+      </Card>
+
+      {Object.keys(data.data_quality_summary).length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Data Quality Summary (recent workflow runs)</CardTitle>
+          </CardHeader>
+          <CardContent className="flex gap-3">
+            {Object.entries(data.data_quality_summary).map(([quality, count]) => (
+              <div key={quality} className="rounded-[var(--radius-control)] border border-border px-3 py-2 text-sm">
+                <span className="font-medium text-foreground">{count}</span>{" "}
+                <span className="text-muted-foreground">{quality}</span>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+export default function AutomationCenterPage() {
+  return (
+    <RequireRole allow={["md"]}>
+      <AutomationCenterContent />
+    </RequireRole>
+  );
+}

@@ -1,0 +1,62 @@
+import { apiPost } from "./client";
+import type { AiChatResult } from "@/types/ai-chat";
+
+// Phase 42 — any authenticated role may call this; per-tool authorization
+// is enforced server-side (agent_core/llm/tools.py). role/username always
+// come from the verified JWT on the server, never sent by this client.
+//
+// Phase 52 — `channel` ("text", the default, or "voice") is passed
+// straight through to the same server-side ask_business_question() the
+// text Ask Business AI panel already calls (see agent_core/llm/service.py)
+// — it only selects a brevity instruction and a telemetry bucket, never a
+// different Claude client, different tools, or different RBAC path.
+export function askBusinessAi(message: string, channel: "text" | "voice" = "text") {
+  return apiPost<AiChatResult>("/api/ai/chat", { message, channel });
+}
+
+// Phase 48 Sections 2-4 — minimal operational feedback on one AI chat
+// answer. request_id/latency_ms/tool_call_count/tokens are carried
+// straight through from the AiChatResult the browser already has —
+// nothing new is computed client-side. Idempotent server-side by
+// (request_id, username): resubmitting for the same turn updates rather
+// than duplicates.
+export type AiFeedbackCategory =
+  | "CORRECT"
+  | "NEEDS_CLARIFICATION"
+  | "INCORRECT_FACT"
+  | "WRONG_CUSTOMER"
+  | "MISSING_DATA"
+  | "WRONG_TOOL"
+  | "UNHELPFUL_REASONING"
+  | "SYSTEM_ERROR"
+  | "OTHER";
+
+export interface SubmitAiFeedbackInput {
+  question: string;
+  toolsUsed: string[];
+  groundedAnswerStatus: string;
+  accepted: boolean;
+  issueCategory?: AiFeedbackCategory;
+  explanation?: string;
+  requestId?: string | null;
+  latencyMs?: number | null;
+  toolCallCount?: number;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+}
+
+export function submitAiFeedback(input: SubmitAiFeedbackInput) {
+  return apiPost<{ status: string; feedback_id: string }>("/api/ai/feedback", {
+    question: input.question,
+    tools_used: input.toolsUsed,
+    grounded_answer_status: input.groundedAnswerStatus,
+    accepted: input.accepted,
+    issue_category: input.issueCategory,
+    explanation: input.explanation,
+    request_id: input.requestId ?? undefined,
+    latency_ms: input.latencyMs ?? undefined,
+    tool_call_count: input.toolCallCount,
+    input_tokens: input.inputTokens ?? undefined,
+    output_tokens: input.outputTokens ?? undefined,
+  });
+}

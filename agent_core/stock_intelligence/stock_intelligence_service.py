@@ -1,0 +1,84 @@
+"""Current Smart Stock Intelligence — Smart Features Phase 4.
+
+Composes InventoryAgent (unmodified) with the per-product enrichment in
+`product_intelligence.py`, the reconciliation check in
+`stock_reconciliation.py`, the health rollup in `stock_health_summary.py`,
+and the alert derivation in `stock_alerts.py`. No parallel stock
+calculation exists anywhere in this module — InventoryAgent's own
+SUMMARY/LOW_STOCK/STOCK_VALUE/MOVEMENT_ANALYSIS/FAST_MOVING modes are
+dispatched unchanged, and `product_intelligence.py` reads the exact same
+`_shared_inventory_data` accessors InventoryAgent itself uses.
+
+md/desk4 only — mirrors InventoryAgent's own registered permission
+(agent_core/integrations/registration.py: `inventory_agent -> md/desk4`)
+and the existing Stock Overview/Stock Movement pages' role gate
+(STOCK_ROLES).
+"""
+from __future__ import annotations
+
+from typing import Any
+
+ALLOWED_ROLES = ("md", "desk4")
+
+
+class UnauthorizedStockIntelligenceError(Exception):
+    pass
+
+
+def get_current_stock_intelligence(role: str = "md") -> dict[str, Any]:
+    if role not in ALLOWED_ROLES:
+        raise UnauthorizedStockIntelligenceError(
+            f"role {role!r} is not permitted to access Stock Intelligence (md/desk4 only)"
+        )
+
+    from agent_core.base.agent_context import AgentContext
+    from agent_core.integrations.registration import register_phase2_agents
+    from agent_core.orchestration.agent_dispatcher import AgentDispatcher
+    from agent_core.registry.agent_registry import get_registry
+    from agent_core.stock_intelligence.product_intelligence import build_product_table
+    from agent_core.stock_intelligence.stock_alerts import build_stock_alerts
+    from agent_core.stock_intelligence.stock_health_summary import build_stock_health_summary
+    from agent_core.stock_intelligence.stock_reconciliation import build_stock_reconciliation
+
+    registry = register_phase2_agents(get_registry())
+    dispatcher = AgentDispatcher(registry)
+    context = AgentContext(
+        trigger="stock_intelligence",
+        user_role=role,
+        input_data={
+            "modes": ["SUMMARY", "LOW_STOCK", "STOCK_VALUE", "MOVEMENT_ANALYSIS", "FAST_MOVING", "REORDER_RECOMMENDATIONS"]
+        },
+    )
+    inventory_result = dispatcher.dispatch_one("inventory_agent", context).to_dict()
+
+    product_table = build_product_table()
+    reconciliation = build_stock_reconciliation(product_table)
+    alerts = build_stock_alerts(inventory_result, product_table, reconciliation)
+    stock_value_section = (inventory_result.get("data") or {}).get("stock_value") or {}
+    health_summary = build_stock_health_summary(product_table, stock_value_section)
+    # Phase 12: surface InventoryAgent's own already-implemented, already-tested
+    # STRONG/WEAK reorder classification (Phase 3) — this was computed by every
+    # dispatch of inventory_agent already since REORDER_RECOMMENDATIONS is in its
+    # DEFAULT_MODES, but was never requested by this service, so it never reached
+    # the live /stock-intelligence page. No new calculation added.
+    reorder_recommendations = (inventory_result.get("data") or {}).get("reorder_recommendations") or {
+        "status": "DATA_NOT_AVAILABLE"
+    }
+
+    return {
+        "status": inventory_result.get("status"),
+        "inventory_agent_result": inventory_result,
+        "health_summary": health_summary,
+        "products": product_table,
+        "reconciliation": reconciliation,
+        "reorder_recommendations": reorder_recommendations,
+        "alerts": alerts,
+        "data_authority_note": (
+            "Current stock and opening stock are read directly from the live Excel stock "
+            "source (utils/stock_loader.py, REAL). Verified dispatched quantity is read "
+            "exclusively from the Dispatch Log (the only reliable movement source — the stock "
+            "sheet's own 'dispatched' column is confirmed ~99% empty and is never used). Stock "
+            "VALUE (currency), where shown, comes only from the separate, already-known-STALE "
+            "SQLite source and is never presented as a live current-stock figure."
+        ),
+    }

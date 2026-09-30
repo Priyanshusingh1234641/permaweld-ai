@@ -1,0 +1,153 @@
+import cookieParser from "cookie-parser";
+import cors from "cors";
+import express from "express";
+import rateLimit from "express-rate-limit";
+import helmet from "helmet";
+
+import { env } from "./config/env";
+import { errorHandler } from "./middleware/errorHandler";
+import accountsRoutes from "./routes/accounts.routes";
+import agentCoreApprovalsRoutes from "./routes/agentCoreApprovals.routes";
+import agentCoreOperationsRoutes from "./routes/agentCoreOperations.routes";
+import agentCoreTestRoutes from "./routes/agentCoreTest.routes";
+import adminRoutes from "./routes/admin.routes";
+import alertAcknowledgementsRoutes from "./routes/alertAcknowledgements.routes";
+import alertsRoutes from "./routes/alerts.routes";
+import alertHistoryRoutes from "./routes/alertHistory.routes";
+import analyticsRoutes from "./routes/analytics.routes";
+import authRoutes from "./routes/auth.routes";
+import backupRoutes from "./routes/backup.routes";
+import clientRoutes from "./routes/client.routes";
+import customerHistoryRoutes from "./routes/customerHistory.routes";
+import customerIdentityRoutes from "./routes/customerIdentity.routes";
+import businessIntelligenceRoutes from "./routes/businessIntelligence.routes";
+import businessPerformanceRoutes from "./routes/businessPerformance.routes";
+import actionCenterRoutes from "./routes/actionCenter.routes";
+import aiChatRoutes from "./routes/aiChat.routes";
+import commandCenterRoutes from "./routes/commandCenter.routes";
+import dailySnapshotRoutes from "./routes/dailySnapshot.routes";
+import dataEntryRoutes from "./routes/dataEntry.routes";
+import dataIngestionRoutes from "./routes/dataIngestion.routes";
+import dailyReportRoutes from "./routes/dailyReport.routes";
+import quotationFollowupRoutes from "./routes/quotationFollowup.routes";
+import collectionIntelligenceRoutes from "./routes/collectionIntelligence.routes";
+import docReaderRoutes from "./routes/docReader.routes";
+import forecastingRoutes from "./routes/forecasting.routes";
+import gmailRoutes from "./routes/gmail.routes";
+import importPlanningRoutes from "./routes/importPlanning.routes";
+import invoicesRoutes from "./routes/invoices.routes";
+import learningRoutes from "./routes/learning.routes";
+import liveSyncRoutes from "./routes/liveSync.routes";
+import notificationsRoutes from "./routes/notifications.routes";
+import outstandingIntelligenceRoutes from "./routes/outstandingIntelligence.routes";
+import overviewRoutes from "./routes/overview.routes";
+import patternIntelligenceRoutes from "./routes/patternIntelligence.routes";
+import predictionsRoutes from "./routes/predictions.routes";
+import presentationRoutes from "./routes/presentation.routes";
+import quarterValidationRoutes from "./routes/quarterValidation.routes";
+import quotationRoutes from "./routes/quotation.routes";
+import reportsRoutes from "./routes/reports.routes";
+import salesRoutes from "./routes/sales.routes";
+import schedulerRoutes from "./routes/scheduler.routes";
+import searchRoutes from "./routes/search.routes";
+import settingsRoutes from "./routes/settings.routes";
+import stockRoutes from "./routes/stock.routes";
+import stockIntelligenceRoutes from "./routes/stockIntelligence.routes";
+import tallyConnectRoutes from "./routes/tallyConnect.routes";
+import tallyRoutes from "./routes/tally.routes";
+import tenderRoutes from "./routes/tender.routes";
+import visitTrackerRoutes from "./routes/visitTracker.routes";
+
+// Phase 14, Part 1 — extracted from index.ts (which previously built the app
+// AND called app.listen()/started schedulers in one file, making it
+// impossible to import the app for testing without binding a real port and
+// starting real cron schedulers as a side effect). This file is responsible
+// ONLY for building and configuring the Express app object — creation,
+// middleware, and routes. It does NOT call app.listen() and does NOT start
+// any scheduler. index.ts remains the only place that does either, so
+// importing this module (e.g. from a test) is always side-effect-free.
+//
+// Every middleware/route line below is copied verbatim, in the same order,
+// from index.ts's prior single-file version — no behavior change.
+const app = express();
+
+app.use(helmet());
+if (env.isProd && env.corsAllowedOrigins === false) {
+  console.warn(
+    "[CORS] No CORS_ALLOWED_ORIGINS (or legacy WEB_ORIGIN) configured in production — " +
+      "all cross-origin requests will be rejected. Set CORS_ALLOWED_ORIGINS to the real " +
+      "deployed frontend origin(s) if any browser client needs to call this API cross-origin."
+  );
+}
+app.use(
+  cors({
+    origin: env.corsAllowedOrigins,
+    credentials: true,
+  })
+);
+app.use(express.json());
+app.use(cookieParser());
+
+const globalLimiter = rateLimit({ windowMs: 60 * 1000, limit: 120 });
+app.use("/api", globalLimiter);
+
+const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 5, message: { error: "Too many login attempts, try again later" } });
+app.use("/api/auth/login", loginLimiter);
+
+app.get("/health", (_req, res) => res.json({ status: "ok" }));
+
+app.use("/api/auth", authRoutes);
+app.use("/api/overview", overviewRoutes);
+app.use("/api/stock", stockRoutes);
+app.use("/api/search", searchRoutes);
+app.use("/api/sales", salesRoutes);
+app.use("/api/tender", tenderRoutes);
+app.use("/api/accounts", accountsRoutes);
+app.use("/api/agent-core-test", agentCoreTestRoutes);
+app.use("/api/agent-core/approvals", agentCoreApprovalsRoutes);
+app.use("/api/agent-core/operations", agentCoreOperationsRoutes);
+app.use("/api/client", clientRoutes);
+app.use("/api/customer-history", customerHistoryRoutes);
+app.use("/api/customer-identity", customerIdentityRoutes);
+app.use("/api/business-intelligence", businessIntelligenceRoutes);
+app.use("/api/business-performance", businessPerformanceRoutes);
+app.use("/api/action-center", actionCenterRoutes);
+app.use("/api/ai", aiChatRoutes);
+app.use("/api/data-entry", dataEntryRoutes);
+app.use("/api/data-ingestion", dataIngestionRoutes);
+app.use("/api/daily-report", dailyReportRoutes);
+app.use("/api/quotation-followup", quotationFollowupRoutes);
+app.use("/api/collection-intelligence", collectionIntelligenceRoutes);
+app.use("/api/tally", tallyRoutes);
+app.use("/api/alerts", alertsRoutes);
+app.use("/api/alert-acknowledgements", alertAcknowledgementsRoutes);
+app.use("/api/alert-history", alertHistoryRoutes);
+app.use("/api/predictions", predictionsRoutes);
+app.use("/api/analytics", analyticsRoutes);
+app.use("/api/quotation", quotationRoutes);
+app.use("/api/visit-tracker", visitTrackerRoutes);
+app.use("/api/backup", backupRoutes);
+app.use("/api/reports", reportsRoutes);
+app.use("/api/admin", adminRoutes);
+app.use("/api/tally-connect", tallyConnectRoutes);
+app.use("/api/forecasting", forecastingRoutes);
+app.use("/api/import-planning", importPlanningRoutes);
+app.use("/api/invoices", invoicesRoutes);
+app.use("/api/learning", learningRoutes);
+app.use("/api/presentation", presentationRoutes);
+app.use("/api/doc-reader", docReaderRoutes);
+app.use("/api/gmail", gmailRoutes);
+app.use("/api/notifications", notificationsRoutes);
+app.use("/api/live-sync", liveSyncRoutes);
+app.use("/api/settings", settingsRoutes);
+app.use("/api/scheduler", schedulerRoutes);
+app.use("/api/quarter-validation", quarterValidationRoutes);
+app.use("/api/command-center", commandCenterRoutes);
+app.use("/api/daily-snapshot", dailySnapshotRoutes);
+app.use("/api/outstanding-intelligence", outstandingIntelligenceRoutes);
+app.use("/api/stock-intelligence", stockIntelligenceRoutes);
+app.use("/api/pattern-intelligence", patternIntelligenceRoutes);
+
+app.use(errorHandler);
+
+export default app;

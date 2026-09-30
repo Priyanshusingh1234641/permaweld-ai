@@ -1,0 +1,82 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --font-sans: 'DM Sans', sans-serif;
+  --font-display: 'Space Grotesk', sans-serif;
+
+  --color-brand-dark: #020617;
+  --color-brand-deep: #0f172a;
+  --color-brand-forest: #1e293b;
+  --color-brand-green: #334155;
+  --color-brand-primary: #b45309;
+  --color-brand-light: #d97706;
+  --color-brand-mint: #fbbf24;
+  --color-brand-tint: #fef3c7;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.brand-sidebar-gradient {
+  background: linear-gradient(135deg, #020617 0%, #0f172a 40%, #1e293b 70%, #020617 100%);
+}
+
+.brand-login-gradient {
+  background: linear-gradient(135deg, #0f172a 0%, #1e293b 40%, #334155 70%, #0f172a 100%);
+}
+
+/* Thin, brand-tinted scrollbars everywhere instead of the default chunky OS bar. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(251, 191, 36, 0.25) transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  background: rgba(251, 191, 36, 0.25);
+  border-radius: 999px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(251, 191, 36, 0.45);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-brand-mint);
+  outline-offset: 2px;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle per-page entrance — used by AppLayout so navigating feels responsive
+   rather than an abrupt content swap. */
+@keyframes page-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.animate-page-in {
+  animation: page-in 0.28s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-page-in {
+    animation: none;
+  }
+}

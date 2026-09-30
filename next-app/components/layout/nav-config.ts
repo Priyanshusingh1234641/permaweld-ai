@@ -1,0 +1,248 @@
+import type { LucideIcon } from "lucide-react";
+import type { Role } from "@/types/auth";
+import {
+  DATA_ENTRY_ROLES,
+  TENDER_ROLES,
+  SALES_ROLES,
+  QUOTATION_ROLES,
+  INVOICES_ROLES,
+  ACCOUNTS_ROLES,
+  STOCK_ROLES,
+  TALLY_ROLES,
+  INTELLIGENCE_ROLES,
+  RAG_SEARCH_ROLES,
+  ADMIN_ROLES,
+} from "@/lib/domain/roles";
+import {
+  LayoutDashboard,
+  Newspaper,
+  FileSpreadsheet,
+  TrendingUp,
+  FileText,
+  Receipt,
+  ClipboardList,
+  MapPin,
+  Wallet,
+  Landmark,
+  FileBarChart,
+  UserSearch,
+  UserCheck,
+  Users,
+  Package,
+  PackageSearch,
+  BarChart3,
+  RefreshCw,
+  CalendarCheck,
+  Sparkles,
+  Presentation,
+  FileScan,
+  BrainCircuit,
+  LineChart,
+  Search,
+  HeartPulse,
+  ShieldCheck,
+  Mail,
+  Settings,
+  Plug,
+  MessageSquare,
+  PiggyBank,
+  History,
+  Boxes,
+  Brain,
+  Radar,
+  BellRing,
+  ScrollText,
+  Lightbulb,
+  ListChecks,
+} from "lucide-react";
+
+// Phase 15, Part 10 — every real desk role (used by Alert Center/History,
+// the only pages open to all 5 roles) — copied verbatim from those pages'
+// own real RequireRole allow={...} array, not a new permission concept.
+const ALL_DESK_ROLES: Role[] = ["md", "desk1", "desk2", "desk3", "desk4"];
+
+export interface NavItem {
+  label: string;
+  href: string;
+  icon: LucideIcon;
+  /** false = built and wired to a real API; true = a real, audited feature
+   * from web/ not yet migrated — clicking shows an honest "not migrated
+   * yet" state, never fake data. Never used for a feature that doesn't
+   * actually exist anywhere (see FULL_MIGRATION_AUDIT.md's Reconciliation/
+   * Roles decisions — those have no nav entry at all, not a Soon one). */
+  comingSoon?: boolean;
+  /** Phase 15, Part 1/10 — the exact same role array as this item's own
+   * destination page's `RequireRole allow={...}` (verified 1:1 against
+   * every page file this phase, never invented or approximated). Used only
+   * to decide whether to RENDER this link for the current user — the real
+   * enforcement remains each page's own RequireRole plus the backend
+   * requireRole(...) it mirrors, exactly as before. Before this field
+   * existed, every nav item was shown to every authenticated role
+   * regardless of permission (Phase 15 Role Journey Audit finding) — this
+   * closes that discoverability gap without changing what was already,
+   * correctly, blocked underneath. */
+  roles: Role[];
+}
+
+export interface NavGroup {
+  label: string;
+  items: NavItem[];
+}
+
+// Full real-functionality structure approved for the web/ → next-app
+// migration (see NEXTAPP_MIGRATION_PLAN.md and the user's approved
+// decisions on DECIDE items). Every item here corresponds to a real,
+// audited page/feature in web/ (FULL_MIGRATION_AUDIT.md) — nothing
+// invented. "Reconciliation" and a "Roles" management page are
+// deliberately absent (not even comingSoon) — they do not exist anywhere
+// in this codebase and inventing a placeholder for them was explicitly
+// ruled out. "Tally Connect" was added in Batch 4 — a real, working page
+// (web/src/pages/TallyConnect.tsx) the originally-approved tree omitted;
+// found and added per the user's explicit "any other real Inventory or
+// Tally functionality identified in the migration audit" instruction.
+// "CA Chat" was added in Batch 5 — deferred at Batch 3 pending a home
+// decision, placed here (AI & Automation) per the user's explicit
+// instruction to group it with Intelligence/AI work rather than
+// Financial Operations. "Working Capital" was added in Batch 6 —
+// deferred at Batch 3, explicitly scheduled since
+// (NEXTAPP_MIGRATION_BACKLOG.md), completing the Accounts domain.
+export const NAV_GROUPS: NavGroup[] = [
+  {
+    label: "Overview",
+    items: [
+      { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard, roles: ["md"] },
+      { label: "Command Center", href: "/command-center", icon: Radar, roles: ["md"] },
+      { label: "Daily Intelligence", href: "/daily-intelligence", icon: Newspaper, roles: INTELLIGENCE_ROLES },
+    ],
+  },
+  {
+    label: "Operations",
+    items: [
+      { label: "Data Entry", href: "/data-entry", icon: FileSpreadsheet, roles: DATA_ENTRY_ROLES },
+      { label: "Sales", href: "/sales", icon: TrendingUp, roles: SALES_ROLES },
+      { label: "Sales Intelligence", href: "/sales-intelligence", icon: LineChart, roles: SALES_ROLES },
+      { label: "Quotations", href: "/quotations", icon: FileText, roles: QUOTATION_ROLES },
+      { label: "Invoices", href: "/invoices", icon: Receipt, roles: INVOICES_ROLES },
+      { label: "Tender", href: "/tender", icon: ClipboardList, roles: TENDER_ROLES },
+      { label: "Visits", href: "/visits", icon: MapPin, roles: SALES_ROLES },
+    ],
+  },
+  {
+    label: "Accounts",
+    items: [
+      { label: "P&L", href: "/pnl", icon: Wallet, roles: ACCOUNTS_ROLES },
+      { label: "Cash Flow", href: "/cash-flow", icon: Landmark, roles: ACCOUNTS_ROLES },
+      { label: "GST", href: "/gst", icon: FileBarChart, roles: ACCOUNTS_ROLES },
+      { label: "Outstanding", href: "/outstanding", icon: ClipboardList, roles: ACCOUNTS_ROLES },
+      { label: "Salary", href: "/salary", icon: Users, roles: ACCOUNTS_ROLES },
+      { label: "Working Capital", href: "/working-capital", icon: PiggyBank, roles: ACCOUNTS_ROLES },
+      // Customer Lookup is gated INTELLIGENCE_ROLES (md-only) at the page
+      // level, not ACCOUNTS_ROLES — kept in this nav group for topical
+      // grouping (it lives beside Outstanding), but its role here matches
+      // its real page gate exactly, not the group it's filed under.
+      { label: "Customer Lookup", href: "/customer-lookup", icon: UserSearch, roles: INTELLIGENCE_ROLES },
+      // Phase 30 — same real page gate (RequireRole allow={INTELLIGENCE_ROLES},
+      // backend requireRole("md")) as Customer Lookup, filed alongside it.
+      { label: "Customer Identity Review", href: "/customer-identity-review", icon: UserCheck, roles: INTELLIGENCE_ROLES },
+      // Phase 32 — same real page gate (RequireRole allow={INTELLIGENCE_ROLES},
+      // backend requireRole("md")) as Customer Identity Review, filed alongside it.
+      { label: "Pattern Intelligence", href: "/pattern-intelligence", icon: BarChart3, roles: INTELLIGENCE_ROLES },
+    ],
+  },
+  {
+    label: "Inventory",
+    items: [
+      { label: "Stock Overview", href: "/stock", icon: Package, roles: STOCK_ROLES },
+      { label: "Stock Movement", href: "/stock-movement", icon: PackageSearch, roles: STOCK_ROLES },
+      { label: "Stock Intelligence", href: "/stock-intelligence", icon: Boxes, roles: STOCK_ROLES },
+      // Import Planning is gated TALLY_ROLES (md-only) at the page level,
+      // despite living in the Inventory nav group topically.
+      { label: "Import Planning", href: "/import-planning", icon: BarChart3, roles: TALLY_ROLES },
+    ],
+  },
+  {
+    label: "Tally",
+    items: [
+      { label: "Live Tally", href: "/tally", icon: Landmark, roles: TALLY_ROLES },
+      { label: "Tally Connect", href: "/tally-connect", icon: Plug, roles: TALLY_ROLES },
+      { label: "Sync", href: "/tally-sync", icon: RefreshCw, roles: TALLY_ROLES },
+    ],
+  },
+  {
+    label: "Intelligence",
+    items: [
+      { label: "Historical Intelligence", href: "/historical-intelligence", icon: History, roles: INTELLIGENCE_ROLES },
+      { label: "Analytics", href: "/analytics", icon: BarChart3, roles: INTELLIGENCE_ROLES },
+      { label: "Quarter Validation", href: "/quarter-validation", icon: CalendarCheck, roles: INTELLIGENCE_ROLES },
+      { label: "Predictions", href: "/predictions", icon: Sparkles, roles: INTELLIGENCE_ROLES },
+      { label: "Reports", href: "/reports", icon: FileBarChart, roles: INTELLIGENCE_ROLES },
+      { label: "Presentation Maker", href: "/presentation", icon: Presentation, roles: INTELLIGENCE_ROLES },
+      // Doc Reader is gated RAG_SEARCH_ROLES (md/desk1/desk2/desk3), wider
+      // than the rest of this md-only group.
+      { label: "Doc Reader", href: "/doc-reader", icon: FileScan, roles: RAG_SEARCH_ROLES },
+    ],
+  },
+  {
+    label: "AI & Automation",
+    items: [
+      { label: "AI Command Center", href: "/agents", icon: BrainCircuit, roles: ["md"] },
+      { label: "Forecasting", href: "/forecasting", icon: LineChart, roles: INTELLIGENCE_ROLES },
+      { label: "RAG Search", href: "/rag-search", icon: Search, roles: RAG_SEARCH_ROLES },
+      // CA Chat is gated ACCOUNTS_ROLES (md/desk3) despite living in this
+      // AI & Automation group, per the user's own explicit Batch 5 grouping
+      // instruction (grouped with Intelligence/AI, not Accounts).
+      { label: "CA Chat", href: "/ca-chat", icon: MessageSquare, roles: ACCOUNTS_ROLES },
+      { label: "Agent Insights", href: "/insights", icon: Sparkles, roles: ["md"] },
+      { label: "Alert Center", href: "/alert-center", icon: BellRing, roles: ALL_DESK_ROLES },
+      { label: "Alert History", href: "/alert-history", icon: ScrollText, roles: ALL_DESK_ROLES },
+      { label: "Recommendations", href: "/recommendations", icon: Lightbulb, roles: INTELLIGENCE_ROLES },
+      // Phase 23 — Continuous Learning Foundation. md-only, matching the
+      // same INTELLIGENCE_ROLES-equivalent gate the page's own
+      // RequireRole uses (kept as a literal ["md"] here since the page
+      // itself uses RequireRole allow={["md"]}, not the INTELLIGENCE_ROLES
+      // constant, to stay independent of any future change to that
+      // shared array).
+      { label: "Learning Intelligence", href: "/learning-intelligence", icon: Brain, roles: ["md"] },
+      // Phase 57 — Daily Business Intelligence & Automated PDF Reporting.
+      // md-only, matching the page's own RequireRole allow={["md"]}.
+      { label: "Daily Business Report", href: "/daily-report", icon: FileText, roles: ["md"] },
+      // Phase 58 — Customer Follow-up & Quotation-to-Order Automation.
+      // md/desk1/desk2, matching the page's own RequireRole and the
+      // existing quotation feature's own RBAC gate.
+      { label: "Customer Follow-up", href: "/quotation-followup", icon: ClipboardList, roles: ["md", "desk1", "desk2"] },
+      { label: "Automation Center", href: "/automation", icon: HeartPulse, roles: ["md"] },
+      { label: "Approval Center", href: "/approvals", icon: ShieldCheck, roles: ["md"] },
+      // Phase 38 — Management Action Center. md-only, matching the page's
+      // own RequireRole allow={["md"]} (same literal-array convention as
+      // Learning Intelligence/Agent Insights above, not INTELLIGENCE_ROLES).
+      { label: "Action Center", href: "/action-center", icon: ListChecks, roles: ["md"] },
+    ],
+  },
+  {
+    label: "Communication",
+    items: [{ label: "Gmail", href: "/gmail", icon: Mail, roles: RAG_SEARCH_ROLES }],
+  },
+  {
+    label: "Admin",
+    items: [
+      { label: "Users", href: "/admin/users", icon: Users, roles: ADMIN_ROLES },
+      { label: "Settings", href: "/admin/settings", icon: Settings, roles: ADMIN_ROLES },
+    ],
+  },
+];
+
+export const ALL_NAV_ITEMS: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
+
+// Phase 15, Part 10 — filters the nav tree down to what the given role can
+// actually open, using each item's own `roles` (copied verbatim from its
+// destination page's real RequireRole gate — see the NavItem doc comment
+// above). A group with zero visible items is dropped entirely rather than
+// shown empty. `role: undefined` (not yet authenticated) sees nothing —
+// callers should not render nav at all in that case regardless.
+export function getVisibleNavGroups(role: Role | undefined): NavGroup[] {
+  if (!role) return [];
+  return NAV_GROUPS.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => item.roles.includes(role)),
+  })).filter((group) => group.items.length > 0);
+}
