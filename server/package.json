@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "nodemon --watch src --exec ts-node src/index.ts",
     "build": "tsc -p .",
-    "start": "node dist/index.js",
+    "start": "set \"NODE_ENV=production\" && node dist/index.js",
     "migrate-users": "ts-node scripts/migrateUsers.ts",
     "test": "vitest run"
   },

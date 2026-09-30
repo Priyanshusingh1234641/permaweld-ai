@@ -25,6 +25,15 @@ from datetime import datetime, timedelta
 BASE_DIR   = r"C:\Users\rajpu\Desktop\permaweld_ai"
 BACKUP_DIR = r"C:\Users\rajpu\Desktop\permaweld_ai\backups"
 LOG_FILE   = r"C:\Users\rajpu\Desktop\permaweld_ai\logs\backup_log.txt"
+# Production Readiness Remediation (PRODUCTION_READINESS_AUDIT.md E3/D4):
+# a genuinely separate physical/logical disk from BACKUP_DIR (both currently
+# live on the same C: volume as the source data itself — a single disk
+# failure previously destroyed both at once). D: is a real, separate drive
+# already present and writable on this machine — confirmed before this
+# constant was added, not assumed. If D: is ever unavailable (unplugged,
+# different machine), the secondary copy step degrades gracefully (logs a
+# warning, does not fail the primary backup) — see _copy_to_secondary().
+SECONDARY_BACKUP_DIR = r"D:\PermaweldBackups"
 
 # Files to backup
 BACKUP_FILES = [
@@ -267,6 +276,7 @@ def run_backup(backup_type: str = "auto") -> dict:
 
     # Create ZIP
     zip_path = backup_path + ".zip"
+    zip_verified = False
     try:
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
             for root, dirs, files in os.walk(backup_path):
@@ -279,17 +289,43 @@ def run_backup(backup_type: str = "auto") -> dict:
         shutil.rmtree(backup_path)
         zip_size = os.path.getsize(zip_path) / 1024  # KB
         log(f"✅ ZIP created: {os.path.basename(zip_path)} ({zip_size:.1f} KB)")
+
+        # PRODUCTION_READINESS_AUDIT.md D4/E3 — a backup that was never
+        # confirmed readable is not a backup, it's a hope. testzip() reads
+        # every member's CRC and returns the name of the first corrupt
+        # member (or None if every member is intact) — this is a real
+        # integrity check, not a re-statement that the file exists.
+        with zipfile.ZipFile(zip_path, "r") as zf_check:
+            bad_member = zf_check.testzip()
+        if bad_member is not None:
+            log(f"❌ ZIP FAILED INTEGRITY CHECK: member {bad_member!r} is corrupt in {os.path.basename(zip_path)}")
+            failed.append(f"ZIP_INTEGRITY:{bad_member}")
+        else:
+            zip_verified = True
+            log(f"✅ ZIP integrity verified: {os.path.basename(zip_path)} ({len(zf_check.namelist())} member(s), testzip passed)")
     except Exception as e:
         log(f"❌ ZIP error: {e}")
         zip_path = backup_path  # fallback to folder
 
-    # Clean old backups (keep last 30)
-    cleaned = clean_old_backups(keep=30)
+    # PRODUCTION_READINESS_AUDIT.md E3 — copy the verified zip to a
+    # genuinely separate disk (see SECONDARY_BACKUP_DIR comment above).
+    # Never the only copy's source of truth for restore — this is purely
+    # additive protection against the primary disk failing; the original
+    # zip under BACKUP_DIR is untouched either way.
+    secondary_copied = _copy_to_secondary(zip_path) if zip_verified else False
+
+    # Clean old backups — calendar-based retention (see clean_old_backups'
+    # own docstring for why this changed from a raw run-count).
+    cleaned = clean_old_backups(days=30)
+    cleaned_secondary = clean_old_backups(days=30, backup_dir=SECONDARY_BACKUP_DIR) if os.path.isdir(SECONDARY_BACKUP_DIR) else 0
 
     result = {
-        "status":       "success" if not failed else "partial",
+        "status":       "success" if (not failed and zip_verified) else "partial",
         "backup_name":  backup_name,
         "zip_path":     zip_path,
+        "zip_verified": zip_verified,
+        "secondary_copied": secondary_copied,
+        "secondary_dir": SECONDARY_BACKUP_DIR,
         "files_backed_up": len(backed_up),
         "files_failed":    len(failed),
         "backed_up":    backed_up,
@@ -297,39 +333,73 @@ def run_backup(backup_type: str = "auto") -> dict:
         "skipped":      skipped,
         "manifest":     manifest,
         "cleaned":      cleaned,
+        "cleaned_secondary": cleaned_secondary,
         "timestamp":    timestamp,
     }
 
-    log(f"Backup complete: {len(backed_up)} files | {len(failed)} failed | {len(skipped)} skipped (not found) | {cleaned} old backups removed")
+    log(
+        f"Backup complete: {len(backed_up)} files | {len(failed)} failed | {len(skipped)} skipped (not found) | "
+        f"zip_verified={zip_verified} | secondary_copied={secondary_copied} | "
+        f"{cleaned} old primary + {cleaned_secondary} old secondary backups removed"
+    )
     return result
 
 
-def clean_old_backups(keep: int = 30) -> int:
-    """Remove backups older than 'keep' days"""
+def _copy_to_secondary(zip_path: str) -> bool:
+    """Best-effort copy of one verified backup zip to SECONDARY_BACKUP_DIR
+    (a separate disk). Never raises — a missing/unavailable secondary disk
+    degrades to a logged warning, exactly like this codebase's existing
+    Tally/AI-unavailable degradation pattern, since the primary backup on
+    BACKUP_DIR must still succeed on its own regardless of this step."""
+    if not os.path.isfile(zip_path):
+        return False
     try:
-        backups = []
-        for f in os.listdir(BACKUP_DIR):
-            if f.startswith("Permaweld_Backup_") and (f.endswith(".zip") or os.path.isdir(os.path.join(BACKUP_DIR, f))):
-                full_path = os.path.join(BACKUP_DIR, f)
-                mtime     = os.path.getmtime(full_path)
-                backups.append((mtime, full_path))
+        os.makedirs(SECONDARY_BACKUP_DIR, exist_ok=True)
+        dst = os.path.join(SECONDARY_BACKUP_DIR, os.path.basename(zip_path))
+        shutil.copy2(zip_path, dst)
+        log(f"✅ Copied to secondary disk: {dst}")
+        return True
+    except Exception as e:
+        log(f"⚠️ Could not copy to secondary disk ({SECONDARY_BACKUP_DIR}): {e} — primary backup on {BACKUP_DIR} is unaffected.")
+        return False
 
-        # Sort by time — oldest first
-        backups.sort(key=lambda x: x[0])
 
-        # Remove oldest if more than 'keep'
+def clean_old_backups(days: int = 30, backup_dir: str = None) -> int:
+    """Remove backups older than `days` CALENDAR days.
+
+    PRODUCTION_READINESS_AUDIT.md E4 — this previously kept the most recent
+    `keep` backups by RUN COUNT, not by calendar age, despite this file's
+    own docstring and setup_backup_scheduler.bat both documenting "30 days."
+    A burst of test/audit-triggered runs (this environment has real
+    evidence of 6 backups created within one hour) could crowd out and
+    delete the single oldest real backup well before 30 calendar days
+    actually passed. This now does exactly what it always claimed to do:
+    remove anything older than `days`, regardless of how many backups
+    exist in between."""
+    target_dir = backup_dir or BACKUP_DIR
+    try:
+        if not os.path.isdir(target_dir):
+            return 0
+        cutoff = datetime.now().timestamp() - (days * 86400)
         removed = 0
-        while len(backups) > keep:
-            _, old_path = backups.pop(0)
+        for f in os.listdir(target_dir):
+            if not f.startswith("Permaweld_Backup_"):
+                continue
+            full_path = os.path.join(target_dir, f)
+            if not (f.endswith(".zip") or os.path.isdir(full_path)):
+                continue
+            mtime = os.path.getmtime(full_path)
+            if mtime >= cutoff:
+                continue  # newer than the retention window — keep
             try:
-                if os.path.isdir(old_path):
-                    shutil.rmtree(old_path)
+                if os.path.isdir(full_path):
+                    shutil.rmtree(full_path)
                 else:
-                    os.remove(old_path)
+                    os.remove(full_path)
                 removed += 1
-                log(f"  🗑️ Removed old backup: {os.path.basename(old_path)}")
+                log(f"  🗑️ Removed backup older than {days} days: {os.path.basename(full_path)} (from {target_dir})")
             except Exception as e:
-                log(f"  ❌ Could not remove {old_path}: {e}")
+                log(f"  ❌ Could not remove {full_path}: {e}")
 
         return removed
     except Exception as e:
@@ -362,9 +432,21 @@ def list_backups() -> list:
     return backups
 
 
-def restore_backup(zip_path: str) -> dict:
-    """Restore files from a backup ZIP"""
+def restore_backup(zip_path: str, dest_dir: str = None) -> dict:
+    """Restore files from a backup ZIP.
+
+    `dest_dir` (PRODUCTION_READINESS_AUDIT.md remediation — "perform a safe
+    restore test using an isolated test destination, never overwrite live
+    business data during testing") defaults to None, which preserves the
+    exact original behavior: write into the real BASE_DIR. Passing a
+    different, empty scratch directory redirects EVERY write this function
+    makes — BACKUP_FILES, every AGENT_REPORTS_DIRS entry, every
+    DYNAMIC_FILES entry — into that directory instead, so a restore can be
+    fully exercised (extraction, every copy step, every result code path)
+    without touching a single real file. The default (real) behavior is
+    completely unchanged for every existing caller that doesn't pass this."""
     result = {"status": "failed", "restored": [], "failed": [], "skipped": []}
+    effective_dest = dest_dir or BASE_DIR
     try:
         if not os.path.exists(zip_path):
             return {"status": "failed", "error": "Backup file not found"}
@@ -383,12 +465,12 @@ def restore_backup(zip_path: str) -> dict:
         # this function always had).
         for rel_path in BACKUP_FILES:
             src = os.path.join(temp_dir, rel_path)
-            dst = os.path.join(BASE_DIR, rel_path)
+            dst = os.path.join(effective_dest, rel_path)
             if os.path.exists(src):
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 shutil.copy2(src, dst)
                 result["restored"].append(rel_path)
-                log(f"  ✅ Restored: {rel_path}")
+                log(f"  ✅ Restored: {rel_path} -> {dst}")
             else:
                 result["failed"].append(rel_path)
 
@@ -396,7 +478,8 @@ def restore_backup(zip_path: str) -> dict:
         # folder or file just means this particular backup predates Phase
         # 10.1, or that Smart Feature genuinely had nothing recorded yet at
         # backup time — recorded in "skipped", not "failed".
-        for zip_prefix, real_dir in AGENT_REPORTS_DIRS.items():
+        for zip_prefix, real_dir_abs in AGENT_REPORTS_DIRS.items():
+            real_dir = os.path.join(effective_dest, os.path.relpath(real_dir_abs, BASE_DIR)) if dest_dir else real_dir_abs
             src_dir = os.path.join(temp_dir, "dynamic", zip_prefix)
             if not os.path.isdir(src_dir):
                 result["skipped"].append(f"dynamic/{zip_prefix}/ (not present in this backup)")
@@ -415,7 +498,8 @@ def restore_backup(zip_path: str) -> dict:
                     result["failed"].append(rel)
                     log(f"  ❌ Could not restore {rel}: {e}")
 
-        for rel_zip_path, real_dst in DYNAMIC_FILES.items():
+        for rel_zip_path, real_dst_abs in DYNAMIC_FILES.items():
+            real_dst = os.path.join(effective_dest, os.path.relpath(real_dst_abs, BASE_DIR)) if dest_dir else real_dst_abs
             rel = f"dynamic/{rel_zip_path}"
             src = os.path.join(temp_dir, "dynamic", rel_zip_path)
             if not os.path.exists(src):
@@ -425,7 +509,7 @@ def restore_backup(zip_path: str) -> dict:
                 os.makedirs(os.path.dirname(real_dst), exist_ok=True)
                 shutil.copy2(src, real_dst)
                 result["restored"].append(rel)
-                log(f"  ✅ Restored: {rel}")
+                log(f"  ✅ Restored: {rel} -> {real_dst}")
             except Exception as e:
                 result["failed"].append(rel)
                 log(f"  ❌ Could not restore {rel}: {e}")

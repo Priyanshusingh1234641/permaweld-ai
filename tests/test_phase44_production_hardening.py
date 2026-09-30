@@ -453,6 +453,131 @@ class TestBackupAndIsolatedRestoreEndToEnd(unittest.TestCase):
         # assertion above is the proof no production path was ever the
         # destination of a write in this test.
 
+    def test_zip_was_integrity_verified_not_just_assumed(self):
+        # Production Readiness Remediation (PRODUCTION_READINESS_AUDIT.md
+        # D4/E3) — run_backup() now actually calls zipfile.testzip() before
+        # reporting success, rather than only confirming the zip file
+        # exists on disk.
+        self.assertTrue(self.result["zip_verified"])
+
+    def test_restore_backup_via_dest_dir_matches_production_byte_for_byte(self):
+        # Same proof as test_isolated_restore_matches_production_byte_for_byte,
+        # but now exercising the REAL restore_backup() function end-to-end
+        # (all three category loops: BACKUP_FILES, AGENT_REPORTS_DIRS,
+        # DYNAMIC_FILES) via its new dest_dir parameter, instead of a
+        # hand-rolled zip extraction — this is the actual code path an
+        # operator's safe restore test would run.
+        import hashlib
+        import tempfile
+
+        def sha256(path):
+            h = hashlib.sha256()
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(65536), b""):
+                    h.update(chunk)
+            return h.hexdigest()
+
+        with tempfile.TemporaryDirectory(prefix="phase44_restore_dest_dir_regression_") as tmp:
+            result = self.backup_system.restore_backup(self.result["zip_path"], dest_dir=tmp)
+            self.assertIn(result["status"], ("success", "partial"))  # "partial" only from pre-existing skipped/not-found files, not a new failure
+            self.assertGreater(len(result["restored"]), 0)
+
+            extracted_identity = os.path.join(tmp, "data", "customer_identity", "customer_identity_store.json")
+            real_identity = os.path.join(self.backup_system.BASE_DIR, "data", "customer_identity", "customer_identity_store.json")
+            self.assertTrue(os.path.exists(extracted_identity))
+            self.assertEqual(sha256(extracted_identity), sha256(real_identity))
+
+    def test_restore_backup_default_still_targets_real_base_dir(self):
+        # Confirms dest_dir is purely additive — omitting it must resolve
+        # to the exact same real-path behavior this function always had.
+        import inspect
+
+        sig = inspect.signature(self.backup_system.restore_backup)
+        self.assertIsNone(sig.parameters["dest_dir"].default)
+
+
+class TestBackupRetentionAndSecondaryDisk(unittest.TestCase):
+    """Production Readiness Remediation — PRODUCTION_READINESS_AUDIT.md
+    E3 (backups previously lived only on the source disk) and E4
+    (retention was run-count-based, not the calendar-day-based retention
+    every doc already claimed). Fully isolated: monkeypatches BACKUP_DIR/
+    SECONDARY_BACKUP_DIR to temp directories — never touches the real
+    backups/ or D:\\PermaweldBackups\\ directories."""
+
+    def setUp(self):
+        import tempfile
+
+        import backup_system
+
+        self.backup_system = backup_system
+        self._tmp = tempfile.TemporaryDirectory(prefix="phase_remediation_backup_isolation_")
+        self._orig_backup_dir = backup_system.BACKUP_DIR
+        self._orig_secondary_dir = backup_system.SECONDARY_BACKUP_DIR
+        backup_system.BACKUP_DIR = os.path.join(self._tmp.name, "backups")
+        backup_system.SECONDARY_BACKUP_DIR = os.path.join(self._tmp.name, "secondary")
+        os.makedirs(backup_system.BACKUP_DIR, exist_ok=True)
+
+    def tearDown(self):
+        self.backup_system.BACKUP_DIR = self._orig_backup_dir
+        self.backup_system.SECONDARY_BACKUP_DIR = self._orig_secondary_dir
+        self._tmp.cleanup()
+
+    def _make_fake_backup(self, name: str, age_days: float) -> str:
+        path = os.path.join(self.backup_system.BACKUP_DIR, f"Permaweld_Backup_{name}.zip")
+        with open(path, "wb") as f:
+            f.write(b"fake")
+        import time
+
+        mtime = time.time() - (age_days * 86400)
+        os.utime(path, (mtime, mtime))
+        return path
+
+    def test_backups_older_than_the_window_are_removed(self):
+        old = self._make_fake_backup("auto_old", age_days=45)
+        self.assertTrue(os.path.exists(old))
+        removed = self.backup_system.clean_old_backups(days=30)
+        self.assertEqual(removed, 1)
+        self.assertFalse(os.path.exists(old))
+
+    def test_backups_within_the_window_are_kept_regardless_of_how_many_there_are(self):
+        # The exact real-world scenario audit finding E4 described: many
+        # backups created close together must NOT crowd out a real backup
+        # that is still within the retention window.
+        paths = [self._make_fake_backup(f"burst_{i}", age_days=1) for i in range(10)]
+        removed = self.backup_system.clean_old_backups(days=30)
+        self.assertEqual(removed, 0)
+        for p in paths:
+            self.assertTrue(os.path.exists(p))
+
+    def test_a_29_day_old_backup_is_kept_a_31_day_old_backup_is_removed(self):
+        kept = self._make_fake_backup("kept", age_days=29)
+        removed_path = self._make_fake_backup("removed", age_days=31)
+        removed = self.backup_system.clean_old_backups(days=30)
+        self.assertEqual(removed, 1)
+        self.assertTrue(os.path.exists(kept))
+        self.assertFalse(os.path.exists(removed_path))
+
+    def test_secondary_copy_lands_on_the_configured_secondary_directory(self):
+        real_zip = os.path.join(self.backup_system.BACKUP_DIR, "Permaweld_Backup_test_secondary.zip")
+        with open(real_zip, "wb") as f:
+            f.write(b"fake-zip-bytes")
+        copied = self.backup_system._copy_to_secondary(real_zip)
+        self.assertTrue(copied)
+        dst = os.path.join(self.backup_system.SECONDARY_BACKUP_DIR, "Permaweld_Backup_test_secondary.zip")
+        self.assertTrue(os.path.exists(dst))
+        with open(dst, "rb") as f:
+            self.assertEqual(f.read(), b"fake-zip-bytes")
+
+    def test_secondary_copy_failure_is_a_logged_warning_never_an_exception(self):
+        # An unavailable secondary disk (unplugged, different machine) must
+        # never take down the primary backup that already succeeded.
+        self.backup_system.SECONDARY_BACKUP_DIR = "Z:\\this_drive_does_not_exist\\nested\\path"
+        real_zip = os.path.join(self.backup_system.BACKUP_DIR, "Permaweld_Backup_test_secondary2.zip")
+        with open(real_zip, "wb") as f:
+            f.write(b"fake-zip-bytes")
+        copied = self.backup_system._copy_to_secondary(real_zip)  # must not raise
+        self.assertFalse(copied)
+
 
 class TestClaudeConfigRestartSafety(unittest.TestCase):
     """Phase 44 Section 10 — Claude configuration must be safe to pick up

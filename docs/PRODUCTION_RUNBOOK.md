@@ -25,7 +25,7 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8000
 # 2. Express (from server/) — separate terminal
 cd server
 npm run build   # tsc -p .   (or npm run dev for ts-node in development)
-node dist/index.js
+npm start        # = set "NODE_ENV=production" && node dist/index.js
 
 # 3. Frontend (from next-app/) — separate terminal
 cd next-app
@@ -40,6 +40,54 @@ serving a single request) if `JWT_SECRET`, `JWT_REFRESH_SECRET`, or
 not a silently-insecure running service. Confirm the process actually
 started by checking `GET /health` (Express: `http://localhost:4000/health`
 proxies nothing and always responds if Express is up).
+
+### Production configuration (Remediation R2 / X1 / S1 — read before restarting the live server)
+
+- **`npm start` now explicitly sets `NODE_ENV=production`** (`server/package.json`).
+  Previously the documented command was bare `node dist/index.js`, which left
+  `NODE_ENV` unset in practice — confirmed live (audit finding R2): the
+  currently-running production process was started this way and has
+  `env.isProd === false` right now. Setting it correctly activates two
+  already-coded but previously-dormant protections:
+  - **Cookie `Secure` flag** (`server/src/routes/auth.routes.ts`): becomes
+    `true`. The browser will then refuse to send the refresh cookie back
+    over plain HTTP.
+  - **CORS lockdown** (`server/src/config/env.ts`): with neither
+    `CORS_ALLOWED_ORIGINS` nor `WEB_ORIGIN` set (current `.env` has
+    neither), production mode denies all cross-origin requests instead of
+    falling back to the dev `localhost:5173`/`:3000` allow-list.
+  - **BLOCKER — do not restart the live server with the new `npm start`
+    until TLS is in front of it.** This deployment has **no TLS/reverse
+    proxy anywhere** (confirmed — no nginx/Caddy config, no cert files
+    found). If the live process is restarted with `NODE_ENV=production`
+    while users reach it over plain HTTP, the now-`Secure` cookie will stop
+    being sent by the browser and **login/session-refresh will break for
+    every real user**, with no error surfaced server-side. Verified safe
+    in isolation only: a throwaway instance on a spare port
+    (`SERVER_PORT=4999 npm start`) was started, confirmed
+    `NODE_ENV=production` was active and the CORS-lockdown warning fired
+    correctly, then killed — the real live process (its own PID) was never
+    touched. Restarting the real process requires either (a) TLS
+    configured first, or (b) explicit approval to accept a login outage
+    during a coordinated restart window. Do not do this without the user's
+    sign-off.
+- **Express now binds to `127.0.0.1` only by default** (`server/src/index.ts`,
+  `server/src/config/env.ts`'s new `serverBindHost`, default `127.0.0.1`,
+  overridable via `BIND_HOST`). Previously `app.listen(port)` bound to
+  every interface (`0.0.0.0`), reachable from the LAN with no TLS (audit
+  finding X1). Confirmed safe to change: `next-app` is Express's only real
+  client and always reaches it via `EXPRESS_ORIGIN` defaulting to
+  `http://localhost:4000` (`next-app/next.config.ts`; confirmed unset in
+  `.env`) — same machine, same as before. Verified live: after rebuilding,
+  a throwaway instance (`SERVER_PORT=4999 npm start`) bound to
+  `127.0.0.1:4999`, confirmed via `Get-NetTCPConnection`, then killed.
+  **This change is safe to apply on the next real restart independently of
+  the TLS blocker above** — it does not touch cookies or CORS.
+- **next-app's own bind** (`next start`, port 3000, all interfaces by
+  default) was deliberately left unchanged — unlike Express, real LAN users
+  may depend on reaching the dashboard directly at `next-app`'s port, and
+  there is no evidence either way. This is an open question for the site
+  operator, not something this remediation silently decided.
 
 ## 2. Shutdown
 
@@ -80,6 +128,36 @@ clean shutdown and safely reclaimed if the holding PID is gone (see §4).
   expected, safe state, not an incident.
 - **DEPENDENCY_UNAVAILABLE** (HTTP 503): a core dependency itself failed to
   construct. This is a real incident — see §8.
+
+### Automated periodic monitoring (Production Readiness Remediation, Step 5)
+
+`health_monitor.py` polls the endpoints above (plus a plain TCP connect to
+`next-app`'s port 3000, which has no dedicated infra health endpoint of its
+own) every 5 minutes via Windows Scheduled Task **"PermaweldHealthCheck"**
+(`setup_health_monitor_scheduler.bat` registers it — same current-user,
+no-elevation-required pattern as `PermaweldDailyBackup`, see §7). It reuses
+the existing endpoints above — no new health endpoint was added.
+
+- **Alerts only on a state change** (healthy→down, or down→recovered), via
+  `logs/health_monitor_state.json` — not on every single poll during an
+  ongoing outage. This reuses `alerts/alert_agent.py`'s existing Gmail-SMTP
+  `AlertAgent.send_email()` (the same infrastructure already used for
+  business alerts like payment-overdue) — no new alerting channel was
+  built.
+- Log: `logs/health_monitor_log.txt`.
+- Verify the task: `schtasks /query /tn "PermaweldHealthCheck" /v /fo LIST`.
+- **Simulated-failure verification**: `tests/test_health_monitor.py` (14
+  tests) exercises every check function and the full `main()` alert
+  pipeline against guaranteed-unreachable ports/hosts — never the real
+  Express/FastAPI/next-app processes — with the email function mocked, and
+  proves an outage is detected, alerts exactly once, then alerts exactly
+  once more on recovery, with no further alerts while state is unchanged.
+  Live-verified separately: a dry run (`send_email_fn` mocked) against the
+  real running services confirmed all 4 report healthy; the scheduled task
+  was then triggered for real (`schtasks /run`, `Last Result: 0`) and
+  correctly sent **no** alert, since real state was unchanged from the dry
+  run's baseline — proving the anti-duplicate-alert logic also holds in
+  the real, unattended, scheduled-task invocation path, not only in tests.
 
 Tally is deliberately **not** probed by `/health/ready` (a live check on
 every poll would itself be an unwanted live Tally connection). Check real
@@ -137,6 +215,23 @@ Tally integration never blocks core operation:
 
 ## 7. Backup
 
+**Automated schedule (Production Readiness Remediation, fixes audit
+finding E2 — this task was documented but never actually registered):**
+a Windows Scheduled Task named `PermaweldDailyBackup` runs
+`backup_system.py` (via the project's own `.venv` Python, by full path —
+not a bare `python` that depends on PATH resolution) daily at 23:00, as
+the current user (registered without `/ru SYSTEM` so it needs no stored
+credential — it runs while that user has an active Windows session; see
+`setup_backup_scheduler.bat`'s own top-of-file comment for the tradeoff
+and how to change it if unattended/logged-out execution is later
+approved). Verify registration and history at any time:
+
+```powershell
+schtasks /query /tn "PermaweldDailyBackup" /v /fo LIST
+```
+
+**Manual trigger** (same underlying function either way):
+
 ```bash
 python -c "import backup_system; print(backup_system.run_backup('manual'))"
 ```
@@ -149,24 +244,56 @@ python -c "import backup_system; print(backup_system.run_backup('manual'))"
   `PHASE44_PRODUCTION_READINESS_REPORT.md` §Fixes), and the fixed-path
   dynamic files (quotation log, quote counter, cross-desk notifications)
   into a new timestamped zip under `backups/`.
+- **Integrity-verified before being trusted** (fixes audit finding
+  D4/E3): after the zip is created, `zipfile.testzip()` reads every
+  member's CRC; a corrupt member marks the whole backup `partial`/failed
+  rather than silently reporting success.
+- **Copied to a second, separate disk** (fixes audit finding E3 — backups
+  previously lived only on the same disk as the source data they
+  protect): `D:\PermaweldBackups\` on this machine. If that disk is ever
+  unavailable, the primary backup on `backups/` still succeeds — the
+  secondary copy degrades to a logged warning, never a hard failure.
 - Writes `manifest.json` inside the zip: `included`, `skipped_not_found`,
   `failed`, and `excluded_by_design` (secrets, generated PDFs, in-memory-
   only Approval Engine state).
 - `.env`, `credentials.json`, `token.json` are never backed up
   (`NEVER_BACKUP_NAMES`), by design.
-- Old backups beyond the most recent 30 are pruned automatically
-  (`clean_old_backups`).
+- **Retention is calendar-based** (fixes audit finding E4 — previously
+  "keep the most recent 30 runs," which a burst of test/audit backups
+  could empty out well before 30 real calendar days passed): anything
+  older than 30 days is removed from both `backups/` and
+  `D:\PermaweldBackups\` after every run.
 - Additive only: never touches a source data file. Safe to run at any
   time, including against a live production instance.
 
 ## 8. Restore
 
 **`backup_system.restore_backup(zip_path)` writes directly back into the
-real application data paths.** Do not run it against a real zip unless you
-intend to actually overwrite current production data with that backup's
-contents.
+real application data paths by default.** Do not run it without
+`dest_dir` unless you intend to actually overwrite current production
+data with that backup's contents.
 
-Recommended procedure:
+**Safe restore test (Production Readiness Remediation — proves a backup
+is genuinely restorable without touching live data, fixing the "never
+verified restorable" half of audit finding D4/E3):**
+
+```python
+import backup_system
+result = backup_system.restore_backup(
+    r"backups\<some backup>.zip",
+    dest_dir=r"C:\Users\<you>\AppData\Local\Temp\permaweld_restore_test",
+)
+print(result["status"], len(result["restored"]), result["failed"])
+```
+
+`dest_dir` redirects every single write this function makes (every
+`BACKUP_FILES` entry, every `AGENT_REPORTS_DIRS` store, every
+`DYNAMIC_FILES` entry) into that directory instead of the real app paths
+— the real restore procedure below is completely unaffected by this
+parameter's existence; omitting it preserves the exact original,
+real-path behavior.
+
+**Real restore procedure** (when `dest_dir` is omitted):
 
 1. Stop Express and FastAPI (avoid a partial read during the restore
    window).
@@ -258,6 +385,10 @@ DEGRADED state, not a startup failure):**
   production if neither is set.
 - `FASTAPI_URL` (default `http://127.0.0.1:8000`), `SERVER_PORT` (default
   4000), `FASTAPI_PORT`.
+- `BIND_HOST` (default `127.0.0.1`) — Express's network bind address. Leave
+  at the default unless a reviewed, deliberate reason to expose Express
+  directly to the LAN exists (see §1's Remediation note) — and never set it
+  to `0.0.0.0` without the TLS layer §1/S1 requires first.
 - Integrations not required for core operation: `GMAIL_APP_PASSWORD`,
   `GMAIL_USER`, `ALERT_TO_EMAIL`, `REPORT_EMAIL_TO`, `WHATSAPP_*`,
   `TWILIO_*`, `GREENAPI_*` — each integration degrades independently if

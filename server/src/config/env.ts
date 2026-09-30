@@ -51,6 +51,18 @@ export const env = {
   fastapiUrl: process.env.FASTAPI_URL || "http://127.0.0.1:8000",
   fastapiSharedSecret: required("FASTAPI_SHARED_SECRET"),
   serverPort: Number(process.env.SERVER_PORT || 4000),
+  // Production Readiness Remediation (PRODUCTION_READINESS_AUDIT.md X1,
+  // HIGH) — this process previously called app.listen(port) with no host,
+  // which binds to every network interface (0.0.0.0), making it reachable
+  // from the LAN (and beyond, with port-forwarding) with no TLS in front of
+  // it. next-app (next-app/next.config.ts) is this server's only real
+  // client and always reaches it via http://localhost:4000 on the same
+  // machine (EXPRESS_ORIGIN, confirmed unset in .env) — nothing legitimate
+  // needs this process reachable from another host. Default to loopback-
+  // only; BIND_HOST is an explicit, deliberate opt-in for anyone who later
+  // has a real reason to expose it directly (which should not happen
+  // without the TLS layer required by S1).
+  serverBindHost: process.env.BIND_HOST || "127.0.0.1",
   corsAllowedOrigins: resolveCorsOrigins(),
   isProd,
 };
