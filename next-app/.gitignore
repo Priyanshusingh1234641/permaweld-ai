@@ -24,6 +24,10 @@
 .DS_Store
 *.pem
 
+# TLS certs/keys for the Production Finalization Plan's custom HTTPS
+# server (server.js) — generated locally per machine, never committed.
+/certs/
+
 # debug
 npm-debug.log*
 yarn-debug.log*

@@ -213,6 +213,13 @@ the Phase A + health-monitor combination should not wait on it.
 
 ## 3. Blocker 1 — TLS/HTTPS Implementation Plan
 
+**Status: Phase 1 (HTTPS alongside HTTP) implemented and re-verified in
+full isolation (fresh scratch-port test, session refresh end-to-end
+confirmed). NOT live** — the real `next-app` process still serves plain
+HTTP only; no trusted certificate exists (`next-app/certs/`'s cert is
+self-signed, confirmed `issuer == subject`), so the Phase 3 cutover was
+correctly not performed. Full evidence: `TLS_NSSM_PREPARATION_REPORT.md`.
+
 ### 3.1 Prerequisites (get these before starting)
 
 1. **A decision on certificate trust scope** (§3.3) — self-signed (works
@@ -439,6 +446,13 @@ administrator rights, same as Blocker 2 Phase B.
 ---
 
 ## 4. Blocker 2 — Process Supervisor Implementation Plan
+
+**Status: Phase A (Scheduled Tasks) fully done and live-recovery-tested
+— see §4.2a. Phase B (NSSM) fully prepared (`setup_nssm_services.ps1`)
+but NOT executed** — administrator access still unavailable, NSSM still
+not installed, both re-confirmed. No Windows Service exists yet; the
+three Scheduled Tasks remain the only real supervision mechanism, and
+were deliberately left untouched. Full evidence: `TLS_NSSM_PREPARATION_REPORT.md`.
 
 ### 4.1 Prerequisites
 
