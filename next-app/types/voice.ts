@@ -125,3 +125,13 @@ export interface VoiceHistoryEntry {
   resultSummary: string;
   executionKind: VoiceExecutionKind;
 }
+
+// Phase 62 — Continuous Voice Conversation Mode. A distinct state space
+// from VoiceRecognitionState above: that type describes the single-shot
+// assistant's per-utterance outcome (idle/listening/.../success/error);
+// this one describes the conversation MODE itself, which persists across
+// many utterances. "stopped" = conversation mode is off (the default);
+// "muted" = mode is on but the mic is deliberately suppressed;
+// "reconnecting" = recovering from repeated recognition errors, never a
+// silent infinite retry loop — see use-voice-conversation.ts.
+export type ConversationState = "stopped" | "listening" | "processing" | "speaking" | "muted" | "reconnecting";

@@ -213,6 +213,16 @@ export function useVoiceCommands() {
 
   const handleTranscript = React.useCallback(
     async (transcript: string) => {
+      // Phase 62 (Continuous Voice Conversation) — barge-in: if a new
+      // result arrives while the assistant is still speaking a previous
+      // answer, stop that playback IMMEDIATELY, before any async
+      // processing of the new transcript begins. Previously the old
+      // utterance only stopped once a NEW answer was ready to speak
+      // (synthesis.speak()'s own internal cancel()), which could be
+      // several seconds later for an "answered" (Claude) turn — a real
+      // latency gap this closes for both the single-shot assistant and
+      // the new continuous conversation mode built on top of it.
+      if (synthesis.isSpeaking) synthesis.cancel();
       setCommandPhase("processing");
       const match = matchIntent(transcript);
 
@@ -343,7 +353,7 @@ export function useVoiceCommands() {
         });
       }
     },
-    [finish, queryClient, router, role]
+    [finish, queryClient, router, role, synthesis]
   );
 
   const recognition = useVoiceRecognition(handleTranscript);
@@ -390,6 +400,16 @@ export function useVoiceCommands() {
     speechSynthesisSupported: synthesis.isSupported,
     voicePreferenceLabel: synthesis.preference.label,
     isSpeaking: synthesis.isSpeaking,
+    // Phase 62 (Continuous Voice Conversation) — the RAW underlying
+    // SpeechRecognition status, distinct from `state` above (which
+    // overlays commandPhase/isSpeaking on top of it). A continuous-mode
+    // caller needs to know specifically "is the mic itself currently
+    // live" to decide whether calling startListening() again would be
+    // redundant (or throw, starting a second concurrent recognition
+    // instance) — `state` alone can't answer that, since it reads
+    // "speaking" or "processing" even while the mic is also separately
+    // idle/active.
+    recognitionStatus: recognition.status,
     startListening,
     stopListening: recognition.stop,
     stopSpeaking,

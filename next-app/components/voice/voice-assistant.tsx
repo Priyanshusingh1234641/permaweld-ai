@@ -13,6 +13,7 @@ import { VoiceTranscript } from "./voice-transcript";
 import { VoiceFeedback } from "./voice-feedback";
 import { VoiceHistory } from "./voice-history";
 import { VoiceHelp } from "./voice-help";
+import { VoiceConversationPanel } from "./voice-conversation-panel";
 
 // Smart Features Phase 6 — the premium Voice Assistant, mounted once in
 // app/(dashboard)/layout.tsx (the same place CommandBar already lives).
@@ -73,6 +74,10 @@ export function VoiceAssistant() {
                     </Button>
                   </div>
                 )}
+
+                <div className="border-t border-border pt-3">
+                  <VoiceConversationPanel />
+                </div>
               </>
             )}
 

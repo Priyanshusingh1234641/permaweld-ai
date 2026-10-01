@@ -32,6 +32,7 @@ Companion to `PHASE11_FUTURE_FEATURES_AUDIT.md` (full evidence) and `PHASE11_DAT
 | G1 | Standalone recommendation feed | Expose the existing real `build_daily_briefing()` composition as its own page/API — no new business logic. |
 | I1 | Specific stock voice queries | New deterministic intent using the existing `GET /stock/products/:name` endpoint. |
 | I2 | Follow-up/context-aware voice commands | Pure frontend session-state work — no new data or backend calculation needed. |
+| I6 | Continuous (hands-free) voice conversation mode | **DONE (Phase 62)** — see `PHASE62_COMPLETION_REPORT.md`. Not one of the original 52 audited candidates; added as a UX layer on top of the existing I1-I3 voice pipeline (continuous listening, turn-taking, barge-in, mute/end controls, bounded reconnect) — no new chat/agent backend, no new persistence. |
 
 **Recommended build order within Priority A** (value vs. effort, dependencies respected):
 1. Wire A6 (reorder suggestions) into the live stock-intelligence surface — highest value, smallest effort, code already exists.
