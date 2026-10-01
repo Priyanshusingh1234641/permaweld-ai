@@ -46,7 +46,17 @@ interface AlertObservationJobStatus {
   lastRun: string | null;
   lastResult: "success" | "error" | null;
   lastError?: string;
-  lastSummary?: { new: string[]; reactivated: string[]; resolved: string[]; total_active: number; total_observed: number };
+  lastSummary?: {
+    new: string[];
+    reactivated: string[];
+    resolved: string[];
+    total_active: number;
+    total_observed: number;
+    // Phase 61 — true when this run's new/reactivated alerts included at
+    // least one CRITICAL severity record and the notification email was
+    // sent (agent_core/alerts/alert_lifecycle_service.py::run_observation()).
+    critical_notification_sent: boolean;
+  };
 }
 
 const status: AlertObservationJobStatus = { lastRun: null, lastResult: null };

@@ -26,9 +26,9 @@ Companion to `PHASE11_FUTURE_FEATURES_AUDIT.md` (full evidence) and `PHASE11_DAT
 | E1 | Top 5 business risks today | Trivial extension — change existing `.slice(0,3)` to `.slice(0,5)`. |
 | E2 | Biggest changes since yesterday (existing 4 metrics) | No code/rule blocker — same operational wait as B1. |
 | F1 | Daily MD briefing (as a sent notification) | Content ready (`build_daily_briefing()`); needs one small delivery-parameter decision (recipient/schedule/channel) before the send job is built. |
-| F2 | Critical outstanding alert | New scheduled check + Kill-Switch-gated send, reusing fully real, already-computed data. |
-| F3 | Critical stock alert | Same as F2, reusing fully real stock intelligence. |
-| F6 | Data quality alert | Same pattern, reusing the existing real Data Quality Summary. |
+| F2 | Critical outstanding alert | **DONE (Phase 61)** — see `PHASE61_COMPLETION_REPORT.md`. The existing hourly alert-observation job now sends one Kill-Switch-gated email via the existing `AlertAgent` when a CRITICAL-severity outstanding alert newly appears/reactivates. |
+| F3 | Critical stock alert | **DONE (Phase 61)** — same mechanism as F2 (not a separate check; the existing observation job already covers both `outstanding` and `stock` categories uniformly). |
+| F6 | Data quality alert | **Still open.** `data_quality` is explicitly excluded from the lifecycle-tracked categories (Phase 9 Decision 2 — see `ALERT_LIFECYCLE_ARCHITECTURE.md`), so Phase 61's new/reactivated-detection mechanism does not cover it yet. Closing this would need either lifting that exclusion (a Phase-9 architectural decision, not Phase 61's to reverse unilaterally) or a separate, smaller check — not bundled into Phase 61 to keep it narrowly scoped. |
 | G1 | Standalone recommendation feed | Expose the existing real `build_daily_briefing()` composition as its own page/API — no new business logic. |
 | I1 | Specific stock voice queries | New deterministic intent using the existing `GET /stock/products/:name` endpoint. |
 | I2 | Follow-up/context-aware voice commands | Pure frontend session-state work — no new data or backend calculation needed. |

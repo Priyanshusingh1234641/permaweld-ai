@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -312,9 +313,148 @@ class TestAlertLifecycleService(unittest.TestCase):
         """run_observation() (the function the scheduler triggers) really
         calls the live observers and persists whatever comes back — not a
         mock. This environment has real data, so at least the machinery
-        must complete without raising."""
+        must complete without raising.
+
+        send_email_fn is explicitly mocked here — Phase 61 added a real
+        email side effect to run_observation() for any genuinely CRITICAL
+        new/reactivated alert, and this environment's real data may well
+        contain one (critical outstanding dues are real and current).
+        Without this, a pure "does the machinery complete" test would
+        risk sending a real email on every test run."""
         from agent_core.alerts.alert_lifecycle_service import run_observation
 
-        result = run_observation()
-        for key in ("observed_at", "new", "reactivated", "resolved", "total_active", "total_observed"):
+        mock_send = mock.Mock(return_value=True)
+        result = run_observation(send_email_fn=mock_send)
+        for key in ("observed_at", "new", "reactivated", "resolved", "total_active", "total_observed", "critical_notification_sent"):
             self.assertIn(key, result)
+
+
+class TestCriticalAlertNotification(unittest.TestCase):
+    """Phase 61 — notifies on a genuinely new/reactivated CRITICAL alert,
+    reusing the exact AlertAgent.send_email() mechanism health_monitor.py
+    already uses. Every test here injects send_email_fn as a mock — none
+    ever opens a real SMTP connection."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+
+    def _store(self):
+        from agent_core.alerts.alert_lifecycle_store import AlertLifecycleStore
+
+        return AlertLifecycleStore(store_dir=self._tmp.name)
+
+    def test_no_email_when_nothing_is_new_or_reactivated(self):
+        from agent_core.alerts.alert_lifecycle_service import _notify_new_critical_alerts
+
+        store = self._store()
+        summary = store.record_observation([_alert("outstanding:x:y", severity="CRITICAL")])
+        # Second, identical observation — same alert, already active, so
+        # new_ids/reactivated_ids are both empty even though it IS critical.
+        summary2 = store.record_observation([_alert("outstanding:x:y", severity="CRITICAL")])
+        mock_send = mock.Mock(return_value=True)
+
+        sent = _notify_new_critical_alerts(summary2, store, send_email_fn=mock_send)
+        self.assertFalse(sent)
+        mock_send.assert_not_called()
+
+    def test_no_email_when_the_new_alert_is_not_critical(self):
+        from agent_core.alerts.alert_lifecycle_service import _notify_new_critical_alerts
+
+        store = self._store()
+        summary = store.record_observation([_alert("stock:x:y", severity="HIGH")])
+        mock_send = mock.Mock(return_value=True)
+
+        sent = _notify_new_critical_alerts(summary, store, send_email_fn=mock_send)
+        self.assertFalse(sent)
+        mock_send.assert_not_called()
+
+    def test_email_sent_when_a_new_alert_is_critical(self):
+        from agent_core.alerts.alert_lifecycle_service import _notify_new_critical_alerts
+
+        store = self._store()
+        summary = store.record_observation([_alert("outstanding:x:y", severity="CRITICAL", explanation="ClientX overdue")])
+        mock_send = mock.Mock(return_value=True)
+
+        sent = _notify_new_critical_alerts(summary, store, send_email_fn=mock_send)
+        self.assertTrue(sent)
+        mock_send.assert_called_once()
+        subject, body = mock_send.call_args[0]
+        self.assertIn("Critical Alert", subject)
+        self.assertIn("ClientX overdue", body)
+
+    def test_no_email_when_the_kill_switch_is_active(self):
+        """PHASE11_SMART_FEATURE_ROADMAP.md's own original design for this
+        exact feature says "Kill-Switch-gated send" — verified here with
+        an isolated kill switch instance (never the real, shared one)."""
+        import agent_core.operations.kill_switch as ks_module
+        from agent_core.alerts.alert_lifecycle_service import _notify_new_critical_alerts
+
+        ks_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(ks_tmp.cleanup)
+        orig_switch = ks_module._KILL_SWITCH
+        ks_module._KILL_SWITCH = ks_module.AutomationKillSwitch(state_dir=ks_tmp.name)
+        self.addCleanup(setattr, ks_module, "_KILL_SWITCH", orig_switch)
+        ks_module.get_kill_switch().activate("test_md", "md", reason="Phase 61 test")
+
+        store = self._store()
+        summary = store.record_observation([_alert("outstanding:x:y", severity="CRITICAL", explanation="ClientX overdue")])
+        mock_send = mock.Mock(return_value=True)
+
+        sent = _notify_new_critical_alerts(summary, store, send_email_fn=mock_send)
+        self.assertFalse(sent)
+        mock_send.assert_not_called()
+
+    def test_email_sent_when_a_resolved_then_reactivated_alert_is_critical(self):
+        from agent_core.alerts.alert_lifecycle_service import _notify_new_critical_alerts
+
+        store = self._store()
+        store.record_observation([_alert("stock:x:y", severity="CRITICAL")])
+        store.record_observation([])  # genuinely absent -> resolved
+        summary = store.record_observation([_alert("stock:x:y", severity="CRITICAL")])  # seen again -> reactivated
+        mock_send = mock.Mock(return_value=True)
+
+        sent = _notify_new_critical_alerts(summary, store, send_email_fn=mock_send)
+        self.assertTrue(sent)
+        mock_send.assert_called_once()
+
+    def test_multiple_new_criticals_produce_exactly_one_combined_email(self):
+        from agent_core.alerts.alert_lifecycle_service import _notify_new_critical_alerts
+
+        store = self._store()
+        summary = store.record_observation([
+            _alert("outstanding:a:b", severity="CRITICAL", explanation="Client A overdue"),
+            _alert("stock:c:d", severity="CRITICAL", explanation="Item C out of stock"),
+            _alert("quotation:e:f", severity="MEDIUM", explanation="possible duplicate"),
+        ])
+        mock_send = mock.Mock(return_value=True)
+
+        sent = _notify_new_critical_alerts(summary, store, send_email_fn=mock_send)
+        self.assertTrue(sent)
+        mock_send.assert_called_once()
+        subject, body = mock_send.call_args[0]
+        self.assertIn("2 new", subject)
+        self.assertIn("Client A overdue", body)
+        self.assertIn("Item C out of stock", body)
+        self.assertNotIn("possible duplicate", body)
+
+    def test_run_observation_wires_the_notification_through(self):
+        """End-to-end through run_observation() itself (the real function
+        the scheduler calls), with the store isolated and send_email_fn
+        mocked — proves the wiring, not just the helper in isolation."""
+        import agent_core.alerts.alert_lifecycle_store as lifecycle_module
+        from agent_core.alerts.alert_lifecycle_service import run_observation
+        import agent_core.alerts.alert_observation as ao
+
+        orig_store = lifecycle_module._STORE
+        orig_observers = ao._OBSERVERS
+        lifecycle_module._STORE = lifecycle_module.AlertLifecycleStore(store_dir=self._tmp.name)
+        ao._OBSERVERS = (lambda: [_alert("outstanding:z:z", severity="CRITICAL", explanation="forced critical for this test")],)
+        try:
+            mock_send = mock.Mock(return_value=True)
+            result = run_observation(send_email_fn=mock_send)
+            self.assertTrue(result["critical_notification_sent"])
+            mock_send.assert_called_once()
+        finally:
+            lifecycle_module._STORE = orig_store
+            ao._OBSERVERS = orig_observers
