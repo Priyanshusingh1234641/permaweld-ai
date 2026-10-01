@@ -19,6 +19,26 @@ Design:
 - Email alerting reuses alerts/alert_agent.py's AlertAgent.send_email() —
   the same Gmail-SMTP infrastructure already used for business alerts
   (payment overdue, etc.). No new alerting channel was built.
+
+Active recovery (PRODUCTION_FINALIZATION_PLAN.md §4.2a) — added after two
+disposable Task Scheduler dry-runs confirmed that a scheduled task's own
+`RestartOnFailure` setting does NOT restart a process that started
+successfully and later crashed; it only covers Task Scheduler itself
+failing to *launch* the action (confirmed against a Microsoft-hosted
+forum archive and directly reproduced: a bad-exit-code action never
+retried in 5 minutes of polling, while a genuinely unlaunchable action
+retried exactly 3 times on schedule). `attempt_recovery()` below is the
+real fix: on every poll where a service is DOWN, it issues a direct,
+on-demand `schtasks /run` for that service's Scheduled Task — a call
+confirmed reliable in every dry-run above, and NOT subject to the
+RestartOnFailure limitation, since it does not depend on that mechanism
+at all. Deliberately attempted on every poll while down (not just the
+transition), since each attempt is cheap, and the task's own
+`MultipleInstancesPolicy: IgnoreNew` makes a redundant attempt harmless
+by design. The corresponding PermaweldExpress/PermaweldFastAPI/
+PermaweldNextApp tasks are NOT registered as of this change — until they
+are, `attempt_recovery()` degrades to a harmless, logged no-op failure
+("the system cannot find the file specified"), never an exception.
 """
 import sys
 
@@ -51,6 +71,18 @@ CHECKS = {
     # is the minimal-footprint liveness check: proves the process is
     # accepting connections without rendering a page or touching auth.
     "nextapp": {"kind": "tcp", "host": "127.0.0.1", "port": 3000},
+}
+
+# Maps each CHECKS key to the Scheduled Task that would relaunch its
+# underlying process. "fastapi" and "fastapi_ready" deliberately map to
+# the SAME task name — both check the one real FastAPI process, so an
+# outage must trigger exactly one /run attempt, never two (see
+# attempt_recovery()'s deduplication-by-task-name below).
+RECOVERY_TASK_NAMES = {
+    "express": "PermaweldExpress",
+    "fastapi": "PermaweldFastAPI",
+    "fastapi_ready": "PermaweldFastAPI",
+    "nextapp": "PermaweldNextApp",
 }
 
 
@@ -157,6 +189,56 @@ def format_alert_body(transitions: list) -> str:
     return rows
 
 
+def _schtasks_run(task_name: str) -> bool:
+    """Real implementation of a recovery attempt: `schtasks /run /tn
+    <task_name>`, a direct on-demand launch. Never raises — a missing
+    task ("the system cannot find the file specified", expected until
+    PermaweldExpress/PermaweldFastAPI/PermaweldNextApp are registered),
+    a missing schtasks.exe, a timeout, or any other failure all degrade
+    to a logged False, never an exception that could crash the monitor."""
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            ["schtasks", "/run", "/tn", task_name],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        return result.returncode == 0
+    except Exception as e:
+        log(f"[recovery] schtasks /run /tn \"{task_name}\" raised {type(e).__name__}: {e}")
+        return False
+
+
+def attempt_recovery(results: dict, run_fn=None) -> dict:
+    """For every DOWN check with a mapped recovery task (RECOVERY_TASK_NAMES),
+    attempt one on-demand relaunch via schtasks /run — deduplicated by
+    task name, so "fastapi" and "fastapi_ready" both being down (the same
+    real process) triggers exactly one attempt. `run_fn` is injected
+    (defaults to the real `_schtasks_run`) so this is fully unit-testable
+    without ever invoking a real scheduled task. Returns {task_name: ok}
+    for every attempt actually made — an empty dict when everything is
+    healthy, which is the common case on every real poll today."""
+    if run_fn is None:
+        run_fn = _schtasks_run
+
+    down_task_names = set()
+    for name, (ok, _detail) in results.items():
+        if ok:
+            continue
+        task_name = RECOVERY_TASK_NAMES.get(name)
+        if task_name:
+            down_task_names.add(task_name)
+
+    attempts = {}
+    for task_name in sorted(down_task_names):
+        success = run_fn(task_name)
+        attempts[task_name] = success
+        log(f"[recovery] schtasks /run /tn \"{task_name}\" -> {'ok' if success else 'failed'}")
+    return attempts
+
+
 def send_alert(transitions: list, send_email_fn) -> bool:
     """send_email_fn is injected (AlertAgent().send_email by default in
     main()) so this can be unit-tested without ever opening a real SMTP
@@ -169,11 +251,13 @@ def send_alert(transitions: list, send_email_fn) -> bool:
     return send_email_fn(subject, body)
 
 
-def main(send_email_fn=None) -> dict:
+def main(send_email_fn=None, run_fn=None) -> dict:
     """send_email_fn defaults to a real AlertAgent's send_email — imported
     lazily inside main() (not at module level) so importing this module for
     unit testing never requires alerts/alert_agent.py's pandas/dotenv
-    dependencies to be importable, and never has a side effect."""
+    dependencies to be importable, and never has a side effect. run_fn
+    defaults to the real _schtasks_run, same lazy-injection reasoning —
+    see attempt_recovery()."""
     if send_email_fn is None:
         from alerts.alert_agent import AlertAgent
 
@@ -193,9 +277,13 @@ def main(send_email_fn=None) -> dict:
     else:
         log("No state change since last check — no alert sent.")
 
+    recovery_attempts = attempt_recovery(results, run_fn=run_fn)
+    if recovery_attempts:
+        log(f"Recovery attempted for {len(recovery_attempts)} task(s): {recovery_attempts}")
+
     save_state({name: {"ok": ok, "detail": detail, "checked_at": datetime.now().isoformat()} for name, (ok, detail) in results.items()})
 
-    return {"results": results, "transitions": transitions, "alert_sent": alert_sent}
+    return {"results": results, "transitions": transitions, "alert_sent": alert_sent, "recovery_attempts": recovery_attempts}
 
 
 if __name__ == "__main__":

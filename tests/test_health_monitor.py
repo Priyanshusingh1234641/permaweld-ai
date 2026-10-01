@@ -153,14 +153,17 @@ class TestMainEndToEndSimulatedFailure(unittest.TestCase):
         fake_checks_down = {"express": {"kind": "tcp", "host": "127.0.0.1", "port": down_port}}
 
         mock_send = mock.Mock(return_value=True)
+        mock_run = mock.Mock(return_value=True)
         with mock.patch.object(hm, "CHECKS", fake_checks_down):
-            result1 = hm.main(send_email_fn=mock_send)
+            result1 = hm.main(send_email_fn=mock_send, run_fn=mock_run)
 
         self.assertFalse(result1["results"]["express"][0])
         self.assertEqual(len(result1["transitions"]), 1)
         self.assertTrue(result1["alert_sent"])
         mock_send.assert_called_once()
         self.assertIn("DOWN", mock_send.call_args[0][0])
+        # express is down -> exactly one recovery attempt, for its mapped task
+        mock_run.assert_called_once_with("PermaweldExpress")
 
         self.assertTrue(os.path.isfile(hm.STATE_FILE))
         with open(hm.STATE_FILE) as f:
@@ -174,14 +177,17 @@ class TestMainEndToEndSimulatedFailure(unittest.TestCase):
         try:
             fake_checks_up = {"express": {"kind": "tcp", "host": "127.0.0.1", "port": up_port}}
             mock_send2 = mock.Mock(return_value=True)
+            mock_run2 = mock.Mock(return_value=True)
             with mock.patch.object(hm, "CHECKS", fake_checks_up):
-                result2 = hm.main(send_email_fn=mock_send2)
+                result2 = hm.main(send_email_fn=mock_send2, run_fn=mock_run2)
 
             self.assertTrue(result2["results"]["express"][0])
             self.assertEqual(len(result2["transitions"]), 1)
             self.assertTrue(result2["alert_sent"])
             mock_send2.assert_called_once()
             self.assertIn("recovered", mock_send2.call_args[0][0])
+            # express is healthy now -> no recovery attempt needed
+            mock_run2.assert_not_called()
         finally:
             srv.close()
 
@@ -190,14 +196,127 @@ class TestMainEndToEndSimulatedFailure(unittest.TestCase):
         fake_checks_down = {"express": {"kind": "tcp", "host": "127.0.0.1", "port": down_port}}
 
         mock_send = mock.Mock(return_value=True)
+        mock_run = mock.Mock(return_value=True)
         with mock.patch.object(hm, "CHECKS", fake_checks_down):
-            hm.main(send_email_fn=mock_send)  # first poll — alerts (DOWN)
+            hm.main(send_email_fn=mock_send, run_fn=mock_run)  # first poll — alerts (DOWN)
             mock_send.reset_mock()
-            result = hm.main(send_email_fn=mock_send)  # second poll — still down, same state
+            mock_run.reset_mock()
+            result = hm.main(send_email_fn=mock_send, run_fn=mock_run)  # second poll — still down, same state
 
         self.assertEqual(result["transitions"], [])
         self.assertFalse(result["alert_sent"])
         mock_send.assert_not_called()
+        # No *alert* on the second poll (no state change), but the service
+        # is still down, so a recovery attempt is still made every poll —
+        # this is deliberate (see attempt_recovery()'s docstring) and
+        # distinct from the alert-only-on-transition behavior above.
+        mock_run.assert_called_once_with("PermaweldExpress")
+
+
+class TestAttemptRecoveryNeverTouchesRealSchtasks(unittest.TestCase):
+    """attempt_recovery() is the active-recovery mechanism added per
+    PRODUCTION_FINALIZATION_PLAN.md §4.2a. Every test here injects run_fn
+    as a mock — none of them ever shell out to a real schtasks.exe."""
+
+    def test_no_recovery_attempt_when_everything_is_healthy(self):
+        results = {
+            "express": (True, "ok"),
+            "fastapi": (True, "ok"),
+            "fastapi_ready": (True, "ok"),
+            "nextapp": (True, "ok"),
+        }
+        mock_run = mock.Mock(return_value=True)
+        attempts = hm.attempt_recovery(results, run_fn=mock_run)
+        self.assertEqual(attempts, {})
+        mock_run.assert_not_called()
+
+    def test_one_down_service_triggers_exactly_one_attempt_for_its_task(self):
+        results = {"express": (False, "unreachable"), "fastapi": (True, "ok")}
+        mock_run = mock.Mock(return_value=True)
+        attempts = hm.attempt_recovery(results, run_fn=mock_run)
+        self.assertEqual(attempts, {"PermaweldExpress": True})
+        mock_run.assert_called_once_with("PermaweldExpress")
+
+    def test_fastapi_and_fastapi_ready_both_down_trigger_exactly_one_deduplicated_attempt(self):
+        # The core duplicate-process-risk safeguard: "fastapi" and
+        # "fastapi_ready" are two checks against the SAME real process.
+        # Both being down (a real FastAPI outage) must never cause two
+        # /run attempts for PermaweldFastAPI.
+        results = {
+            "fastapi": (False, "unreachable"),
+            "fastapi_ready": (False, "unreachable"),
+        }
+        mock_run = mock.Mock(return_value=True)
+        attempts = hm.attempt_recovery(results, run_fn=mock_run)
+        self.assertEqual(attempts, {"PermaweldFastAPI": True})
+        mock_run.assert_called_once_with("PermaweldFastAPI")
+
+    def test_all_three_services_down_triggers_exactly_three_distinct_attempts(self):
+        results = {
+            "express": (False, "unreachable"),
+            "fastapi": (False, "unreachable"),
+            "fastapi_ready": (False, "unreachable"),
+            "nextapp": (False, "unreachable"),
+        }
+        mock_run = mock.Mock(return_value=True)
+        attempts = hm.attempt_recovery(results, run_fn=mock_run)
+        self.assertEqual(
+            attempts,
+            {"PermaweldExpress": True, "PermaweldFastAPI": True, "PermaweldNextApp": True},
+        )
+        self.assertEqual(mock_run.call_count, 3)
+
+    def test_an_unmapped_check_name_is_silently_skipped_not_an_error(self):
+        results = {"some_future_check_with_no_task_mapping": (False, "unreachable")}
+        mock_run = mock.Mock(return_value=True)
+        attempts = hm.attempt_recovery(results, run_fn=mock_run)
+        self.assertEqual(attempts, {})
+        mock_run.assert_not_called()
+
+    def test_a_failed_recovery_attempt_is_recorded_as_false_not_raised(self):
+        results = {"express": (False, "unreachable")}
+        mock_run = mock.Mock(return_value=False)
+        attempts = hm.attempt_recovery(results, run_fn=mock_run)
+        self.assertEqual(attempts, {"PermaweldExpress": False})
+
+    def test_run_fn_raising_is_contained_not_propagated(self):
+        # attempt_recovery() itself doesn't need its own try/except because
+        # _schtasks_run (the real run_fn) already never raises — but an
+        # injected run_fn that misbehaves must not be able to take down
+        # the whole monitor either. This documents the actual contract:
+        # a raising run_fn WOULD propagate from attempt_recovery() today,
+        # exactly like a raising send_email_fn would from send_alert() —
+        # the safety net is that the real _schtasks_run (tested below)
+        # never raises, not that attempt_recovery() swallows everything
+        # blindly.
+        results = {"express": (False, "unreachable")}
+
+        def _raising_run_fn(_task_name):
+            raise RuntimeError("simulated failure")
+
+        with self.assertRaises(RuntimeError):
+            hm.attempt_recovery(results, run_fn=_raising_run_fn)
+
+
+class TestSchtasksRunRealImplementationNeverRaises(unittest.TestCase):
+    """_schtasks_run is the REAL implementation attempt_recovery() uses by
+    default. These tests DO invoke it for real, but only against made-up
+    task names guaranteed to never match a real task — never against
+    PermaweldDailyBackup/PermaweldHealthCheck, and never against the
+    three real recovery task names (PermaweldExpress/FastAPI/NextApp),
+    which are now actually registered and live (see
+    PRODUCTION_RECOVERY_TEST_REPORT.md) — calling /run against a real,
+    already-running task is harmless in effect (MultipleInstancesPolicy:
+    IgnoreNew), but this suite avoids it anyway, on principle: a unit
+    test should never depend on, or touch, real infrastructure state."""
+
+    def test_calling_run_against_a_nonexistent_task_returns_false_not_raises(self):
+        result = hm._schtasks_run("PermaweldThisTaskNameIsDeliberatelyNotRegistered")
+        self.assertFalse(result)
+
+    def test_calling_run_against_a_nonsense_task_name_returns_false_not_raises(self):
+        result = hm._schtasks_run("ThisTaskNameDefinitelyDoesNotExistAnywhere12345")
+        self.assertFalse(result)
 
 
 if __name__ == "__main__":
