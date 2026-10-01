@@ -61,10 +61,16 @@ class TestToolCallBudgetUnchanged(unittest.TestCase):
 
         self.assertEqual(DEFAULT_MAX_TOOL_CALLS, 6)
 
-    def test_tool_allowlist_is_still_exactly_eight_read_only_tools(self):
+    def test_tool_allowlist_is_still_exactly_nine_read_only_tools(self):
         # Phase 60 deliberately added get_business_performance (md-only,
         # read-only, same allowlist pattern as every other tool here) — 8
-        # is the new intentional baseline, not a regression.
+        # was that intentional baseline. Phase 63 deliberately added
+        # get_collection_intelligence (md/desk3, read-only, same pattern —
+        # closes the real gap where Phase 59's payment collection/cash-flow
+        # intelligence had no path into the AI assistant at all) — 9 is the
+        # new intentional baseline, not a regression. See
+        # tests/test_phase63_unified_assistant.py::TestCollectionIntelligenceTool
+        # for that tool's own dedicated coverage.
         from agent_core.llm.tools import TOOL_ROLE_REQUIREMENTS
 
         self.assertEqual(
@@ -72,7 +78,7 @@ class TestToolCallBudgetUnchanged(unittest.TestCase):
             {
                 "get_customer_360", "get_sales_intelligence", "get_outstanding_intelligence",
                 "get_inventory_intelligence", "get_business_intelligence", "get_recommendations",
-                "get_tally_intelligence", "get_business_performance",
+                "get_tally_intelligence", "get_business_performance", "get_collection_intelligence",
             },
         )
         for name in TOOL_ROLE_REQUIREMENTS:

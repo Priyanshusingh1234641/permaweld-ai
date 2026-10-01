@@ -21,9 +21,23 @@ router.use(requireAuth);
 // agent_core/llm/service.py::ask_business_question()'s own docstring —
 // this never selects a different Claude client, tool set, or RBAC path,
 // only a brevity instruction and a telemetry bucket.
+//
+// Phase 63 — `history` is optional (defaults to none, byte-identical
+// behavior to every pre-Phase-63 caller), carrying the CALLER's own
+// already-displayed prior turns of this same conversation — no new
+// backend session store. Validated strictly here (role enum, bounded
+// length/size) purely to reject a malformed/oversized request outright;
+// the real, smaller truncation bound is applied server-side in
+// agent_core/llm/service.py._sanitize_history(), the only place that
+// matters for what actually reaches Claude.
 const chatSchema = z.object({
   message: z.string().trim().min(1).max(2000),
   channel: z.enum(["text", "voice"]).optional().default("text"),
+  history: z
+    .array(z.object({ role: z.enum(["user", "assistant"]), content: z.string().trim().min(1).max(4000) }))
+    .max(40)
+    .optional()
+    .default([]),
 });
 
 router.post("/chat", validate(chatSchema), async (req, res, next) => {
@@ -32,6 +46,7 @@ router.post("/chat", validate(chatSchema), async (req, res, next) => {
       await pyClient.post("/ai/chat", {
         message: req.body.message,
         channel: req.body.channel,
+        history: req.body.history,
         role: req.user!.role,
         username: req.user!.username,
       })

@@ -19,6 +19,13 @@ import type { AiChatResult } from "@/types/ai-chat";
 // asks for (correct / needs clarification / incorrect + optional
 // explanation) directly on each turn. Deliberately not a redesign: three
 // small buttons and one optional textarea, no new page, no modal.
+//
+// Phase 63 — follow-up questions now carry conversational context: each
+// submit() sends the last few answered turns (buildHistory() below)
+// alongside the new question, so "and what about last month?" resolves
+// against what was actually just discussed. This is ephemeral UI state
+// only — the SAME `turns` array already kept here for display, never a
+// new store, never persisted beyond this component's lifetime.
 interface Turn {
   question: string;
   result?: AiChatResult;
@@ -116,16 +123,35 @@ function TurnView({ turn, onFeedback }: { turn: Turn; onFeedback: (turn: Turn, c
   );
 }
 
+// Phase 63 — the last few ANSWERED turns, oldest first, as plain
+// {role, content} pairs for the backend's conversational-context
+// parameter. Only answered turns (a real question + a real tool-grounded
+// answer) are included — an error turn carries no business content worth
+// Claude treating as prior context. Capped client-side too (backend caps
+// independently via MAX_HISTORY_MESSAGES) so the request body itself
+// never grows unbounded in a very long session.
+const MAX_HISTORY_TURNS = 5;
+
+function buildHistory(turns: Turn[]): { role: "user" | "assistant"; content: string }[] {
+  return turns
+    .filter((t): t is Turn & { result: AiChatResult } => Boolean(t.result))
+    .slice(-MAX_HISTORY_TURNS)
+    .flatMap((t) => [
+      { role: "user" as const, content: t.question },
+      { role: "assistant" as const, content: t.result.answer },
+    ]);
+}
+
 export function BusinessAiChatPanel() {
   const [question, setQuestion] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
 
   const mutation = useMutation({
-    mutationFn: (message: string) => askBusinessAi(message),
-    onSuccess: (result, message) => {
+    mutationFn: ({ message, history }: { message: string; history: ReturnType<typeof buildHistory> }) => askBusinessAi(message, "text", history),
+    onSuccess: (result, { message }) => {
       setTurns((prev) => [...prev, { question: message, result }]);
     },
-    onError: (error: unknown, message) => {
+    onError: (error: unknown, { message }) => {
       setTurns((prev) => [...prev, { question: message, error: error instanceof Error ? error.message : "Could not reach the AI assistant." }]);
     },
   });
@@ -133,7 +159,7 @@ export function BusinessAiChatPanel() {
   const submit = () => {
     const trimmed = question.trim();
     if (!trimmed || mutation.isPending) return;
-    mutation.mutate(trimmed);
+    mutation.mutate({ message: trimmed, history: buildHistory(turns) });
     setQuestion("");
   };
 
@@ -169,8 +195,9 @@ export function BusinessAiChatPanel() {
           <Sparkles className="size-4" /> Ask Business AI
         </CardTitle>
         <CardDescription>
-          Answers come only from real Permaweld tools (Customer 360, Sales, Outstanding, Stock, Business Intelligence,
-          Recommendations, Tally) — never invented.
+          Answers come only from real Permaweld tools (Customer 360, Sales, Outstanding, Stock, Collection &amp; Cash
+          Flow, Business Intelligence, Recommendations, Tally) — never invented. Remembers this conversation&apos;s
+          recent turns, so you can ask follow-up questions naturally.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">

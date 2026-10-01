@@ -35,7 +35,7 @@ import { getAlertHistory } from "@/lib/api/alert-history";
 import { askBusinessAi } from "@/lib/api/ai-chat";
 import { toSpokenText } from "@/lib/voice/speech-utils";
 import type { Role } from "@/types/auth";
-import type { VoiceCommandResult, VoiceRecognitionState } from "@/types/voice";
+import type { VoiceCommandResult, VoiceHistoryEntry, VoiceRecognitionState } from "@/types/voice";
 
 // Smart Features Phase 6 — orchestrates recognition → deterministic intent
 // match → role permission check → execution (navigate, and for query
@@ -167,11 +167,32 @@ async function fetchAndBuildQueryResponse(
   }
 }
 
+// Phase 63 — maps the existing, ephemeral voiceStore history (newest
+// first, ALL command kinds) into the last few {role, content} pairs the
+// backend's conversational-context parameter expects, oldest first — the
+// exact same shape/purpose as BusinessAiChatPanel's own buildHistory(),
+// just sourced from voiceStore instead of local component state, since
+// voice has no separate "turns" state of its own to reuse. No new
+// storage: voiceStore.history already exists (Phase 6), unchanged here.
+const MAX_VOICE_HISTORY_TURNS = 5;
+
+function buildVoiceHistory(history: VoiceHistoryEntry[]): { role: "user" | "assistant"; content: string }[] {
+  return history
+    .filter((h) => h.transcript.trim() && h.resultSummary.trim())
+    .slice(0, MAX_VOICE_HISTORY_TURNS)
+    .reverse()
+    .flatMap((h) => [
+      { role: "user" as const, content: h.transcript },
+      { role: "assistant" as const, content: h.resultSummary },
+    ]);
+}
+
 export function useVoiceCommands() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const role = useAuthStore((s) => s.user?.role);
   const addHistoryEntry = useVoiceStore((s) => s.addHistoryEntry);
+  const voiceHistory = useVoiceStore((s) => s.history);
   const { voiceResponseEnabled } = useVoicePreferences();
   const synthesis = useSpeechSynthesis();
 
@@ -240,7 +261,11 @@ export function useVoiceCommands() {
       // language business Q&A without gaining any new authority.
       if (match.status === "unknown") {
         try {
-          const result = await askBusinessAi(transcript, "voice");
+          // Phase 63 — the same conversational-context parameter the text
+          // panel now sends, sourced from this session's own voiceStore
+          // history so a spoken follow-up ("and for last month?") can
+          // resolve naturally too.
+          const result = await askBusinessAi(transcript, "voice", buildVoiceHistory(voiceHistory));
           finish("success", {
             transcript,
             recognized: true,
@@ -353,7 +378,7 @@ export function useVoiceCommands() {
         });
       }
     },
-    [finish, queryClient, router, role, synthesis]
+    [finish, queryClient, router, role, synthesis, voiceHistory]
   );
 
   const recognition = useVoiceRecognition(handleTranscript);

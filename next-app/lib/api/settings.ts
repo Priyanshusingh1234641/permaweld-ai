@@ -1,5 +1,5 @@
 import { apiGet, apiPost } from "./client";
-import type { SchedulerStatusResponse, WhatsappSettingsResponse } from "@/types/settings";
+import type { AllSchedulerStatusResponse, SchedulerStatusResponse, WhatsappSettingsResponse } from "@/types/settings";
 
 // Reuses the identical Express routes web/src/pages/Settings.tsx calls
 // (server/src/routes/settings.routes.ts, server/src/routes/scheduler.routes.ts) —
@@ -25,6 +25,13 @@ export function saveEmailSettings(form: Record<string, string>) {
 
 export function getSchedulerStatus() {
   return apiGet<SchedulerStatusResponse>("/api/scheduler/status");
+}
+
+// Phase 63 — all 8 registered schedulers in one call, for the Automation
+// Center's new "Scheduled Jobs" section. Read-only; reuses the same
+// md-only /api/scheduler/* gate as getSchedulerStatus() above.
+export function getAllSchedulerStatus() {
+  return apiGet<AllSchedulerStatusResponse>("/api/scheduler/status/all");
 }
 
 export function runSchedulerJobNow(job: string) {

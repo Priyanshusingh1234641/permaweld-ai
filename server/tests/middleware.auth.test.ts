@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Request, Response } from "express";
-import { requireAuth, requireMd, requireRole } from "../src/middleware/auth";
+import { requireAuth, requireMd, requireOwnRoleOrMd, requireRole } from "../src/middleware/auth";
 import { signAccessToken } from "../src/auth/jwt";
 
 // Phase 13, Track C — Priority A test #1/#2. Pure middleware functions,
@@ -135,5 +135,59 @@ describe("requireMd", () => {
     requireMd(req, res, next);
     expect(next).toHaveBeenCalledOnce();
     expect(res.status).not.toHaveBeenCalled();
+  });
+});
+
+describe("requireOwnRoleOrMd", () => {
+  // Phase 63 — closes a real cross-account access bug: gmail.routes.ts
+  // previously relied on requireRole alone, which only confirms the
+  // caller has SOME valid desk role, never that the URL's :role actually
+  // belongs to them. Any desk1/2/3/md user could read/send as any OTHER
+  // role's connected Gmail account just by changing the path param.
+  it("calls next() when the URL's :role matches the caller's own role", () => {
+    const req = { user: { username: "u", role: "desk1", name: "U" }, params: { role: "desk1" } } as unknown as Request;
+    const res = mockRes();
+    const next = vi.fn();
+    requireOwnRoleOrMd("role")(req, res, next);
+    expect(next).toHaveBeenCalledOnce();
+    expect(res.status).not.toHaveBeenCalled();
+  });
+
+  it("returns 403 when a non-md user requests a DIFFERENT role's resource", () => {
+    const req = { user: { username: "u", role: "desk1", name: "U" }, params: { role: "md" } } as unknown as Request;
+    const res = mockRes();
+    const next = vi.fn();
+    requireOwnRoleOrMd("role")(req, res, next);
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).toHaveBeenCalledWith({ error: "You can only access your own account" });
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("allows md through for ANY :role (md can view all desks' inboxes by design)", () => {
+    for (const target of ["md", "desk1", "desk2", "desk3"]) {
+      const req = { user: { username: "u", role: "md", name: "U" }, params: { role: target } } as unknown as Request;
+      const res = mockRes();
+      const next = vi.fn();
+      requireOwnRoleOrMd("role")(req, res, next);
+      expect(next).toHaveBeenCalledOnce();
+      expect(res.status).not.toHaveBeenCalled();
+    }
+  });
+
+  it("returns 403 when req.user is missing entirely", () => {
+    const req = { params: { role: "md" } } as unknown as Request;
+    const res = mockRes();
+    const next = vi.fn();
+    requireOwnRoleOrMd("role")(req, res, next);
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("supports a custom param name", () => {
+    const req = { user: { username: "u", role: "desk3", name: "U" }, params: { ownerRole: "desk3" } } as unknown as Request;
+    const res = mockRes();
+    const next = vi.fn();
+    requireOwnRoleOrMd("ownerRole")(req, res, next);
+    expect(next).toHaveBeenCalledOnce();
   });
 });

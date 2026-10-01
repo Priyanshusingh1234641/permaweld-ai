@@ -28,6 +28,47 @@ from agent_core.llm.tools import AGENT_CORE_TOOL_EXECUTORS, TOOL_SCHEMAS, is_too
 
 UNAVAILABLE_MESSAGE = "AI assistant is temporarily unavailable. Existing business intelligence remains available."
 
+# Phase 63 — multi-turn conversational context. Bounded to the last 10
+# messages (5 user/assistant turn pairs) — enough for a real follow-up
+# ("and what about last month?") to resolve the customer/date/period the
+# previous turn established, without letting an unbounded conversation
+# grow token cost/latency without limit. A deterministic cap, never an
+# LLM decision.
+MAX_HISTORY_MESSAGES = 10
+
+
+def _sanitize_history(history: list[dict[str, Any]] | None) -> list[dict[str, str]]:
+    """Defensive, deterministic normalization of caller-supplied prior
+    turns (Requirement 23: a malformed caller input must never crash the
+    chat endpoint, and must never be sent to the Claude API in a shape
+    that endpoint would reject). Drops anything not a well-formed
+    {"role": "user"|"assistant", "content": non-empty str} entry, collapses
+    consecutive same-role entries (the Claude API requires strict
+    alternation) by keeping the later one, trims a trailing "user" entry
+    (the caller's new message is always appended as a fresh "user" turn
+    right after this), and caps to MAX_HISTORY_MESSAGES, oldest first.
+    The worst case for any malformed input is simply "no history was
+    used" — never an exception, never a corrupted request to Claude."""
+    if not history:
+        return []
+    cleaned: list[dict[str, str]] = []
+    for entry in history:
+        if not isinstance(entry, dict):
+            continue
+        role_value = entry.get("role")
+        content_value = entry.get("content")
+        if role_value not in ("user", "assistant"):
+            continue
+        if not isinstance(content_value, str) or not content_value.strip():
+            continue
+        if cleaned and cleaned[-1]["role"] == role_value:
+            cleaned.pop()
+        cleaned.append({"role": role_value, "content": content_value.strip()[:4000]})
+    cleaned = cleaned[-MAX_HISTORY_MESSAGES:]
+    if cleaned and cleaned[-1]["role"] == "user":
+        cleaned.pop()
+    return cleaned
+
 
 def _unavailable_result(reason: str) -> dict[str, Any]:
     return {
@@ -50,14 +91,22 @@ def ask_business_question(
     extra_tool_executors: dict[str, Callable[[dict[str, Any], str], dict[str, Any]]] | None = None,
     telemetry: AiChatTelemetry | None = None,
     channel: str = "text",
+    history: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Phase 52 — `channel` ("text" or "voice") is the ONLY new surface
-    this phase adds here. It is not a second Claude client or a second
-    reasoning pipeline: same config, same tools, same RBAC, same grounding
-    — it only selects whether build_system_prompt() appends the
-    voice-brevity note (system_prompt.py) and which telemetry bucket the
-    request is tallied into (telemetry.py). Any other value is treated as
-    "text" (fails safe, never crashes on an unexpected caller)."""
+    """Phase 52 — `channel` ("text" or "voice") selects whether
+    build_system_prompt() appends the voice-brevity note (system_prompt.py)
+    and which telemetry bucket the request is tallied into (telemetry.py).
+    Any other value is treated as "text" (fails safe, never crashes on an
+    unexpected caller). Not a second Claude client or reasoning pipeline
+    either way: same config, same tools, same RBAC, same grounding.
+
+    Phase 63 — `history` (new) is the caller's own record of this SAME
+    conversation's prior turns (the frontend's already-displayed question/
+    answer pairs — no new backend session store). Sanitized and bounded by
+    _sanitize_history() before use; never trusted or sent to Claude as-is.
+    This is conversational CONTEXT only, never training data and never
+    persisted here — distinct from, and not to be confused with, the
+    separate approved-examples/dataset concepts in outcomes.py/dataset.py."""
     telemetry = telemetry or get_ai_chat_telemetry()
     channel = channel if channel == "voice" else "text"
 
@@ -85,6 +134,7 @@ def ask_business_question(
             tool_executors=executors,
             is_tool_allowed=is_tool_allowed,
             config=config,
+            history=_sanitize_history(history),
         )
     except ClaudeUnavailableError as exc:
         result = _unavailable_result(str(exc))

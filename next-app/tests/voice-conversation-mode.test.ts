@@ -403,8 +403,10 @@ describe("RBAC/Kill-Switch parity (requirement 6) — conversation mode gains no
     act(() => FakeSpeechRecognition.lastInstance!.speak("tell me what is happening with Demo Customer 41"));
     await waitFor(() => expect(result.current.lastResult).not.toBeNull());
 
-    expect(spy).toHaveBeenCalledWith("tell me what is happening with Demo Customer 41", "voice");
-    expect(spy.mock.calls[0]).toHaveLength(2); // no role/username smuggled through
+    // Phase 63 — a 3rd argument (conversational history, [] for a fresh
+    // session) is now always sent too; still never a role/username.
+    expect(spy).toHaveBeenCalledWith("tell me what is happening with Demo Customer 41", "voice", []);
+    expect(spy.mock.calls[0]).toHaveLength(3); // no role/username smuggled through
   });
 
   it("a role-restricted deterministic command is still denied through continuous mode exactly as it is for a click", async () => {

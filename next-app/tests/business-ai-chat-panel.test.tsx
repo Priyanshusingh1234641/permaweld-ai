@@ -79,4 +79,66 @@ describe("BusinessAiChatPanel", () => {
     expect(button).toBeDisabled();
     expect(aiChatApi.askBusinessAi).not.toHaveBeenCalled();
   });
+
+  // Phase 63 — conversational context: a follow-up question sends the
+  // prior answered turn(s) as history, so the backend can resolve "and
+  // last month?"-style references without the user repeating the customer
+  // or period.
+  describe("conversational history (Phase 63)", () => {
+    it("the first question is asked with no history", async () => {
+      const { default: userEvent } = await import("@testing-library/user-event");
+      const user = userEvent.setup();
+      vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(makeResult());
+
+      renderWithQueryClient(<BusinessAiChatPanel />);
+      await user.type(screen.getByPlaceholderText(/Steer Engineering/), "What is Acme's outstanding?");
+      await user.click(screen.getByRole("button", { name: /ask/i }));
+      await screen.findByText("What is Acme's outstanding?");
+
+      expect(aiChatApi.askBusinessAi).toHaveBeenCalledWith("What is Acme's outstanding?", "text", []);
+    });
+
+    it("a follow-up question sends the prior answered turn as history", async () => {
+      const { default: userEvent } = await import("@testing-library/user-event");
+      const user = userEvent.setup();
+      vi.spyOn(aiChatApi, "askBusinessAi")
+        .mockResolvedValueOnce(makeResult({ answer: "Acme's outstanding is Rs 5,00,000." }))
+        .mockResolvedValueOnce(makeResult({ answer: "Last month it was Rs 4,50,000." }));
+
+      renderWithQueryClient(<BusinessAiChatPanel />);
+      const input = screen.getByPlaceholderText(/Steer Engineering/);
+
+      await user.type(input, "What is Acme's outstanding?");
+      await user.click(screen.getByRole("button", { name: /ask/i }));
+      await screen.findByText("Acme's outstanding is Rs 5,00,000.");
+
+      await user.type(input, "And what about last month?");
+      await user.click(screen.getByRole("button", { name: /ask/i }));
+      await screen.findByText("Last month it was Rs 4,50,000.");
+
+      expect(aiChatApi.askBusinessAi).toHaveBeenLastCalledWith("And what about last month?", "text", [
+        { role: "user", content: "What is Acme's outstanding?" },
+        { role: "assistant", content: "Acme's outstanding is Rs 5,00,000." },
+      ]);
+    });
+
+    it("an errored turn is never included in history (no real answer to carry forward)", async () => {
+      const { default: userEvent } = await import("@testing-library/user-event");
+      const user = userEvent.setup();
+      vi.spyOn(aiChatApi, "askBusinessAi").mockRejectedValueOnce(new Error("network down")).mockResolvedValueOnce(makeResult());
+
+      renderWithQueryClient(<BusinessAiChatPanel />);
+      const input = screen.getByPlaceholderText(/Steer Engineering/);
+
+      await user.type(input, "first question");
+      await user.click(screen.getByRole("button", { name: /ask/i }));
+      await screen.findByText(/network down/);
+
+      await user.type(input, "second question");
+      await user.click(screen.getByRole("button", { name: /ask/i }));
+      await screen.findByText(makeResult().answer);
+
+      expect(aiChatApi.askBusinessAi).toHaveBeenLastCalledWith("second question", "text", []);
+    });
+  });
 });

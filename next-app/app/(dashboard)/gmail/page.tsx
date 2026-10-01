@@ -30,6 +30,12 @@ const ROLES = ["md", "desk1", "desk2", "desk3"];
 function GmailContent() {
   usePageHeader("Gmail", "Read, categorize, and reply to business emails");
   const user = useAuthStore((s) => s.user);
+  // Security fix — the backend now rejects any :role other than the
+  // caller's own (md excepted, matching agents/gmail_agent.py's documented
+  // design: "MD -> own inbox + can view all desks' emails"). The role
+  // selector must offer only roles the request will actually succeed for,
+  // so desk1/2/3 never see a dropdown that silently 403s.
+  const selectableRoles = user?.role === "md" ? ROLES : user?.role && ROLES.includes(user.role) ? [user.role] : [];
   const [role, setRole] = React.useState<string>(user?.role && ROLES.includes(user.role) ? user.role : "md");
   const status = useGmailStatus(role);
   const emails = useGmailEmails(role, status.data?.connected === true);
@@ -46,8 +52,13 @@ function GmailContent() {
   return (
     <div>
       <div className="mb-4 flex items-center gap-3">
-        <select className={`${nativeSelectClass} w-fit`} value={role} onChange={(e) => setRole(e.target.value)}>
-          {ROLES.map((r) => (
+        <select
+          className={`${nativeSelectClass} w-fit`}
+          value={role}
+          onChange={(e) => setRole(e.target.value)}
+          disabled={selectableRoles.length <= 1}
+        >
+          {selectableRoles.map((r) => (
             <option key={r} value={r}>
               {r.toUpperCase()}
             </option>

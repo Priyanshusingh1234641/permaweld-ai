@@ -40,6 +40,7 @@ TOOL_ROLE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "get_recommendations": ("md",),
     "get_tally_intelligence": ("md",),
     "get_business_performance": ("md",),  # Phase 60 — matches business_intelligence's own md-only gate
+    "get_collection_intelligence": ("md", "desk3"),  # Phase 63 — matches collection_intelligence_service's own ALLOWED_ROLES (same as outstanding)
 }
 
 ALLOWED_TOOL_NAMES = frozenset(TOOL_ROLE_REQUIREMENTS.keys())
@@ -103,6 +104,35 @@ def _resolve_customer_identity(customer_name: str | None, canonical_customer_id:
             "reason": f"'{customer_name}' matches more than one plausible existing customer — ask the user for the exact customer (or a canonical_customer_id) before showing history.",
         }
     return {"resolved": False, "status": "UNMATCHED", "reason": f"No existing VERIFIED customer record matches '{customer_name}'."}
+
+
+# ---------------------------------------------------------------------------
+# Data freshness (Phase 63) — reuses the EXISTING Phase 55 ingestion
+# freshness store (agent_core.data_ingestion.freshness) verbatim, never a
+# new computation. Several tool outputs already carried freshness ad hoc
+# (e.g. collection_intelligence_service.get_dashboard()'s own
+# outstanding_freshness field); this gives the remaining business-data
+# tools below (outstanding, sales, stock) the same honest "which source,
+# how fresh" citation Claude can pass through in its answer — distinct
+# from DataQualityBadge's REAL/ESTIMATED/HEURISTIC/STALE vocabulary at the
+# UI layer, but reading the identical underlying record.
+# ---------------------------------------------------------------------------
+def _data_freshness(source_id: str) -> dict[str, Any]:
+    from agent_core.data_ingestion.freshness import get_source_status_store
+
+    record = get_source_status_store().get(source_id)
+    if record is None:
+        return {"source_id": source_id, "status": "NEVER_SYNCED", "last_checked_at": None, "last_successful_refresh_at": None}
+    # Data minimization (Requirement 11) — only the business-relevant
+    # fields; `path`/hashes are internal ingestion-pipeline detail with no
+    # meaning to a business answer and are never sent to Claude.
+    return {
+        "source_id": record.source_id,
+        "status": record.status,
+        "last_checked_at": record.last_checked_at,
+        "last_successful_refresh_at": record.last_successful_refresh_at,
+        "last_error": record.last_error,
+    }
 
 
 def _dispatch_agent(agent_id: str, role: str, input_data: dict[str, Any]) -> dict[str, Any]:
@@ -187,6 +217,10 @@ def tool_get_sales_intelligence(args: dict[str, Any], role: str) -> dict[str, An
         "recommendations": (result.get("recommendations") or [])[:5],
         "sales_summary": data.get("sales_summary"),
         "growth_analysis": data.get("growth_analysis"),
+        # Phase 63 — lets the answer honestly cite how fresh the real
+        # sales source is, matching the UI's own REAL/STALE vocabulary at
+        # the data layer (agent_core.data_ingestion.freshness, Phase 55).
+        "data_freshness": _data_freshness("sales_data.xlsx"),
     }
 
 
@@ -216,6 +250,7 @@ def tool_get_outstanding_intelligence(args: dict[str, Any], role: str) -> dict[s
             "canonical_customer_id": identity["canonical_customer_id"],
             "display_name": identity["display_name"],
             "customer": matches[0] if matches else None,
+            "data_freshness": _data_freshness("outstanding_data.xlsx"),
         }
 
     top_customers = sorted(result.get("customers") or [], key=lambda c: c.get("total_outstanding") or 0, reverse=True)[:10]
@@ -225,6 +260,7 @@ def tool_get_outstanding_intelligence(args: dict[str, Any], role: str) -> dict[s
         "daily_status": result.get("daily_status"),
         "top_customers": top_customers,
         "alerts": (result.get("alerts") or [])[:10],
+        "data_freshness": _data_freshness("outstanding_data.xlsx"),
     }
 
 
@@ -244,13 +280,14 @@ def tool_get_inventory_intelligence(args: dict[str, Any], role: str) -> dict[str
     if product_name:
         needle = product_name.strip().casefold()
         matches = [p for p in products if needle in str(p.get("product", "")).strip().casefold()]
-        return {"status": "OBSERVED" if matches else "NOT_AVAILABLE", "products": matches[:10]}
+        return {"status": "OBSERVED" if matches else "NOT_AVAILABLE", "products": matches[:10], "data_freshness": _data_freshness("stock_data.xlsx")}
 
     return {
         "status": result.get("status"),
         "health_summary": result.get("health_summary"),
         "alerts": (result.get("alerts") or [])[:10],
         "reorder_recommendations": result.get("reorder_recommendations"),
+        "data_freshness": _data_freshness("stock_data.xlsx"),
     }
 
 
@@ -330,13 +367,17 @@ def tool_get_tally_intelligence(args: dict[str, Any], role: str) -> dict[str, An
 
 
 # ---------------------------------------------------------------------------
-# The dispatch table run_chat() uses. get_recommendations is deliberately
-# ABSENT here — its implementation lives at the FastAPI layer
-# (fastapi_service/routers/ai_chat.py), the one place in this codebase
-# allowed to import fastapi_service.services.daily_summary.
-# build_recommendation_feed(), mirroring the exact same layering
-# fastapi_service/routers/business_intelligence.py already established for
-# the same reason. The router merges it into this map before each request.
+# The dispatch table run_chat() uses. get_recommendations and (Phase 63)
+# get_collection_intelligence are deliberately ABSENT here — their
+# implementations live at the FastAPI layer (fastapi_service/routers/
+# ai_chat.py), the one place in this codebase allowed to import
+# fastapi_service.services.* (daily_summary.build_recommendation_feed(),
+# collection_intelligence_service.get_dashboard()), mirroring the exact
+# same layering fastapi_service/routers/business_intelligence.py already
+# established for the same reason. The router merges both into this map
+# (via extra_tool_executors) before each request — their SCHEMA and role
+# gate (TOOL_SCHEMAS / TOOL_ROLE_REQUIREMENTS above) still live here, same
+# as every other tool.
 # ---------------------------------------------------------------------------
 AGENT_CORE_TOOL_EXECUTORS: dict[str, Callable[[dict[str, Any], str], dict[str, Any]]] = {
     "get_customer_360": tool_get_customer_360,
@@ -420,6 +461,25 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "forecast, never a reason for the change — only the real, sourced numeric decomposition."
         ),
         "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "get_collection_intelligence",
+        "description": (
+            "Get real payment collection and cash-flow intelligence: near-term cash visibility (bills bucketed by "
+            "due date, only when the outstanding source actually has a due_date column — otherwise honestly "
+            "reports DATA_NOT_AVAILABLE for this part, never a guess), and recorded receipts/payments (from both a "
+            "manual desk3-entered log and real Tally RECEIPT/PAYMENT vouchers — customer-level only, never linked "
+            "to a specific bill). Use this for 'which invoices are overdue and by how much', 'what payments were "
+            "received', or 'cash flow' questions. Omit customer_name for a business-wide summary; provide it for "
+            "one specific VERIFIED customer's collection priority and recorded receipts."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "customer_name": {"type": "string", "description": "Optional — a specific customer's name."},
+                "canonical_customer_id": {"type": "string"},
+            },
+        },
     },
     {
         "name": "get_tally_intelligence",

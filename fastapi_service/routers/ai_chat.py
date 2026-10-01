@@ -15,13 +15,24 @@ fastapi_service). Same 4-agent dispatch pattern already used there.
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from core import config  # noqa: F401 — sets sys.path to C:\Users\rajpu\Desktop\permaweld_ai
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 router = APIRouter()
+
+
+# Phase 63 — one prior turn of THIS conversation, as the frontend's own
+# already-displayed question/answer pair. Validated strictly here (role
+# literal, bounded length) so a malformed request fails fast with a clear
+# 422 — agent_core.llm.service._sanitize_history() is the defense-in-depth
+# layer behind this for anything that reaches it some other way, never the
+# only check.
+class AiChatHistoryMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=4000)
 
 
 class AiChatRequest(BaseModel):
@@ -33,6 +44,13 @@ class AiChatRequest(BaseModel):
     # (agent_core/llm/service.py's own doc) — never a second Claude client
     # or a different tool/RBAC path.
     channel: str = "text"
+    # Phase 63 — prior turns of this conversation, oldest first, as the
+    # caller's own already-displayed history (no new backend session
+    # store). Capped generously here (service.py applies the real,
+    # smaller MAX_HISTORY_MESSAGES bound) — this limit exists only to
+    # reject a pathological request body outright rather than silently
+    # truncating a huge one.
+    history: list[AiChatHistoryMessage] = Field(default_factory=list, max_length=40)
 
 
 def _tool_get_recommendations(args: dict[str, Any], role: str) -> dict[str, Any]:
@@ -89,6 +107,76 @@ def _tool_get_sales_intelligence_cached(args: dict[str, Any], role: str) -> dict
     return data
 
 
+# Phase 63 — closes a real gap found by audit: Phase 59's Payment
+# Collection Intelligence & Cash Flow Monitoring (near-term cash
+# visibility buckets, recorded receipts from both the manual desk3 form
+# and real Tally RECEIPT/PAYMENT vouchers, collection priority/risk) was
+# built but never exposed to the AI assistant — "which invoices are
+# overdue, and by how much" / "what payments were received" had no tool
+# path at all until this one. Lives here (not agent_core/llm/tools.py)
+# for the same reason get_recommendations/get_business_intelligence do:
+# services.collection_intelligence_service is a fastapi_service-layer
+# module, and agent_core never imports fastapi_service.
+#
+# get_dashboard(role) takes no arguments (role only), so — exactly like
+# the two cached tools above — a role-keyed 300s cache is the complete,
+# correct key; customer_name filtering happens AFTER the cached fetch,
+# never as part of the cache key, mirroring
+# agent_core.llm.tools.tool_get_outstanding_intelligence's own pattern.
+def _tool_get_collection_intelligence(args: dict[str, Any], role: str) -> dict[str, Any]:
+    from services.cache import get_or_set
+    from services.collection_intelligence_service import get_customer_receipts, get_dashboard
+
+    from agent_core.customer_history.keys import normalize_customer_name
+    from agent_core.llm.tools import _data_freshness, _resolve_customer_identity
+
+    try:
+        dashboard, _ = get_or_set(f"ai-tool:collection-intelligence:{role}", 300, lambda: get_dashboard(role))
+    except PermissionError as exc:
+        return {"status": "UNAUTHORIZED", "reason": str(exc)}
+
+    # Data minimization (Requirement 11) — the dashboard's own
+    # outstanding_freshness already carries internal fields (path, hashes)
+    # with no meaning to a business answer; _data_freshness() reads the
+    # SAME underlying record but returns only the business-relevant ones,
+    # the identical trimming every other tool's freshness citation uses.
+    outstanding_freshness = _data_freshness("outstanding_data.xlsx")
+
+    customer_name = args.get("customer_name")
+    canonical_customer_id = args.get("canonical_customer_id")
+    if customer_name or canonical_customer_id:
+        identity = _resolve_customer_identity(customer_name, canonical_customer_id)
+        if not identity["resolved"]:
+            return {"status": identity["status"], "reason": identity["reason"]}
+
+        priorities = dashboard.get("collection_priorities") or []
+        matches = [p for p in priorities if normalize_customer_name(p.get("client", "")) in identity["match_names"]]
+
+        try:
+            receipts = get_customer_receipts(identity["display_name"], role)
+        except PermissionError as exc:
+            receipts = {"status": "UNAUTHORIZED", "reason": str(exc)}
+
+        return {
+            "status": "OBSERVED" if matches else "NOT_AVAILABLE",
+            "canonical_customer_id": identity["canonical_customer_id"],
+            "display_name": identity["display_name"],
+            "collection_priority": matches[0] if matches else None,
+            "recorded_receipts": receipts,
+            "outstanding_freshness": outstanding_freshness,
+        }
+
+    top_priorities = sorted(dashboard.get("collection_priorities") or [], key=lambda c: c.get("total_outstanding") or 0, reverse=True)[:10]
+    return {
+        "generated_for_date": dashboard.get("generated_for_date"),
+        "number_of_customers_with_outstanding": dashboard.get("number_of_customers_with_outstanding"),
+        "top_collection_priorities": top_priorities,
+        "cash_visibility": dashboard.get("cash_visibility"),
+        "outstanding_freshness": outstanding_freshness,
+        "data_authority_note": dashboard.get("data_authority_note"),
+    }
+
+
 @router.post("")
 @router.post("/")
 def ai_chat(body: AiChatRequest) -> dict[str, Any]:
@@ -136,8 +224,10 @@ def ai_chat(body: AiChatRequest) -> dict[str, Any]:
                 "get_recommendations": _tool_get_recommendations,
                 "get_business_intelligence": _tool_get_business_intelligence_cached,
                 "get_sales_intelligence": _tool_get_sales_intelligence_cached,
+                "get_collection_intelligence": _tool_get_collection_intelligence,
             },
             channel=channel,
+            history=[m.model_dump() for m in body.history],
         )
     except Exception:  # noqa: BLE001 — see module docstring
         return {

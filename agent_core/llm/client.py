@@ -110,12 +110,23 @@ def run_chat(
     is_tool_allowed: Callable[[str, str], bool],
     config: LlmConfig | None = None,
     anthropic_client: Any = None,
+    history: list[dict[str, str]] | None = None,
 ) -> ChatResult:
     """The controlled tool-calling loop (Requirement 9). Never runs more
     than config.max_tool_calls tool executions total across the whole
     conversation; if Claude keeps requesting tools past that, the loop
     stops and returns a safe, honest "limited" response rather than looping
-    forever or guessing an answer."""
+    forever or guessing an answer.
+
+    `history` (new) — prior turns of THIS conversation, each a plain
+    {"role": "user"|"assistant", "content": str} dict, oldest first.
+    Prepended verbatim before the new user message so Claude can resolve
+    a follow-up question's customer/date/period context from what was
+    actually said earlier in this session — never a second reasoning
+    pass, never a different tool/RBAC path. Truncation/size bounds are
+    the CALLER's responsibility (agent_core/llm/service.py), not this
+    module's — run_chat() stays a thin mechanical wrapper over the
+    Anthropic messages format, same as the rest of this file."""
     config = config or get_llm_config()
     if not config.api_key:
         raise ClaudeUnavailableError("ANTHROPIC_API_KEY is not configured")
@@ -124,7 +135,7 @@ def run_chat(
     request_id = str(uuid.uuid4())
     started = time.monotonic()
 
-    messages: list[dict[str, Any]] = [{"role": "user", "content": message}]
+    messages: list[dict[str, Any]] = [*(history or []), {"role": "user", "content": message}]
     tool_calls: list[ToolCallRecord] = []
     total_input_tokens = 0
     total_output_tokens = 0

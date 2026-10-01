@@ -125,16 +125,65 @@ def generate_reply(role: str, body: ReplyRequest):
     return {"reply": _account(role).generate_reply(body.email, body.tone, body.extra_context)}
 
 
+def _check_automation_allowed() -> None:
+    """Phase 63 — the legacy Gmail send path previously had NO Kill Switch
+    check at all, meaning an active Kill Switch (which is supposed to block
+    every automated external-message path, per
+    agent_core/actions/safe_action_registry.py's FORBIDDEN_ACTION_TYPES
+    including EXTERNAL_MESSAGES) silently did not cover it. Checked at both
+    prepare-send (fail fast, before the user even sees "ready to send") and
+    at the actual send (defense in depth against the switch being flipped
+    on in between)."""
+    from agent_core.operations.kill_switch import get_kill_switch
+
+    if get_kill_switch().is_active:
+        raise HTTPException(status_code=503, detail="Automation Kill Switch is active — sending email is blocked until an authorized user deactivates it.")
+
+
+class PrepareSendRequest(BaseModel):
+    to_email: str
+    subject: str
+    body: str
+    email_id: str | None = None
+    thread_id: str | None = None
+
+
+@router.post("/prepare-send/{role}")
+def prepare_send(role: str, body: PrepareSendRequest):
+    """Phase 63 — the explicit 'show the final draft and require
+    confirmation for that specific message' step. Issues a short-lived
+    token bound to this EXACT (to/subject/body/thread) payload; send-reply
+    and send below only succeed if the caller later submits the identical
+    payload together with this token — editing the text after this call
+    invalidates the token, forcing a fresh prepare-send (i.e. a fresh
+    'here is what will actually be sent' confirmation) before anything can
+    go out. Never sends anything itself."""
+    _check_automation_allowed()
+    from agent_core.communication.send_confirmation import get_send_confirmation_store
+
+    payload = body.model_dump()
+    token = get_send_confirmation_store().issue(role, payload)
+    return {"send_token": token, "expires_in_seconds": 600}
+
+
 class SendReplyRequest(BaseModel):
     email_id: str
     thread_id: str
     to_email: str
     subject: str
     body: str
+    send_token: str
 
 
 @router.post("/send-reply/{role}")
 def send_reply(role: str, body: SendReplyRequest):
+    _check_automation_allowed()
+    from agent_core.communication.send_confirmation import get_send_confirmation_store
+
+    payload = {"to_email": body.to_email, "subject": body.subject, "body": body.body, "email_id": body.email_id, "thread_id": body.thread_id}
+    if not get_send_confirmation_store().consume(body.send_token, role, payload):
+        raise HTTPException(status_code=409, detail="This draft was not confirmed, has already been sent, or was edited after confirming — call prepare-send again with the final text.")
+
     ok = _account(role).send_reply(body.email_id, body.thread_id, body.to_email, body.subject, body.body)
     if not ok:
         raise HTTPException(status_code=500, detail="Failed to send reply")
@@ -145,10 +194,21 @@ class SendEmailRequest(BaseModel):
     to_email: str
     subject: str
     body: str
+    send_token: str
 
 
 @router.post("/send/{role}")
 def send_new_email(role: str, body: SendEmailRequest):
+    _check_automation_allowed()
+    from agent_core.communication.send_confirmation import get_send_confirmation_store
+
+    # email_id/thread_id included (as None) so this payload shape matches
+    # PrepareSendRequest.model_dump() byte-for-byte for a new (non-reply)
+    # email, where the caller simply omits those two fields.
+    payload = {"to_email": body.to_email, "subject": body.subject, "body": body.body, "email_id": None, "thread_id": None}
+    if not get_send_confirmation_store().consume(body.send_token, role, payload):
+        raise HTTPException(status_code=409, detail="This draft was not confirmed, has already been sent, or was edited after confirming — call prepare-send again with the final text.")
+
     ok = _account(role).send_new_email(body.to_email, body.subject, body.body)
     if not ok:
         raise HTTPException(status_code=500, detail="Failed to send email")

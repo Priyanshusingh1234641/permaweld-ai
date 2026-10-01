@@ -19,6 +19,26 @@ vi.mock("../src/services/scheduler", () => ({
   runJobNow: (...args: unknown[]) => runJobNow(...args),
 }));
 
+// Phase 63 — GET /status/all aggregates all 8 registered schedulers (the
+// 3 above plus these 5, whose own getXSchedulerStatus() functions were
+// real and correct but never imported by any route before this phase —
+// see that route's own comment in scheduler.routes.ts).
+const getSnapshotSchedulerStatus = vi.fn();
+const getTallyIngestionSchedulerStatus = vi.fn();
+const getAlertObservationSchedulerStatus = vi.fn();
+const getDataIngestionSchedulerStatus = vi.fn();
+const getDailyReportSchedulerStatus = vi.fn();
+const getQuotationFollowupSchedulerStatus = vi.fn();
+const getCollectionFollowupSchedulerStatus = vi.fn();
+
+vi.mock("../src/services/snapshotScheduler", () => ({ getSnapshotSchedulerStatus: (...a: unknown[]) => getSnapshotSchedulerStatus(...a) }));
+vi.mock("../src/services/tallyIngestionScheduler", () => ({ getTallyIngestionSchedulerStatus: (...a: unknown[]) => getTallyIngestionSchedulerStatus(...a) }));
+vi.mock("../src/services/alertObservationScheduler", () => ({ getAlertObservationSchedulerStatus: (...a: unknown[]) => getAlertObservationSchedulerStatus(...a) }));
+vi.mock("../src/services/dataIngestionScheduler", () => ({ getDataIngestionSchedulerStatus: (...a: unknown[]) => getDataIngestionSchedulerStatus(...a) }));
+vi.mock("../src/services/dailyReportScheduler", () => ({ getDailyReportSchedulerStatus: (...a: unknown[]) => getDailyReportSchedulerStatus(...a) }));
+vi.mock("../src/services/quotationFollowupScheduler", () => ({ getQuotationFollowupSchedulerStatus: (...a: unknown[]) => getQuotationFollowupSchedulerStatus(...a) }));
+vi.mock("../src/services/collectionFollowupScheduler", () => ({ getCollectionFollowupSchedulerStatus: (...a: unknown[]) => getCollectionFollowupSchedulerStatus(...a) }));
+
 function tokenFor(role: string) {
   return signAccessToken({ username: `test_${role}`, role, name: `Test ${role}` });
 }
@@ -82,5 +102,72 @@ describe("scheduler routes — md-only, with real error handling (Phase R1 fix)"
     const res = await request(app).get("/api/scheduler/status").set("Authorization", `Bearer ${tokenFor("md")}`);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ dailyAlertCheck: { lastRun: null } });
+  });
+});
+
+// Phase 63 — GET /status/all: closes a real audit finding. 5 of the 8
+// registered cron schedulers had a correct, working getXSchedulerStatus()
+// function that no route ever imported — real status, invisible to the
+// Automation Center. This endpoint is purely additive aggregation; no new
+// scheduler, no new store.
+describe("GET /api/scheduler/status/all — all 8 schedulers, md-only", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("returns 401 with no token", async () => {
+    const app = await makeApp();
+    const res = await request(app).get("/api/scheduler/status/all");
+    expect(res.status).toBe(401);
+  });
+
+  it("returns 403 for a non-md role", async () => {
+    const app = await makeApp();
+    const res = await request(app).get("/api/scheduler/status/all").set("Authorization", `Bearer ${tokenFor("desk1")}`);
+    expect(res.status).toBe(403);
+  });
+
+  it("flattens the 3-job core scheduler into 3 separate entries and includes all 5 previously-orphaned ones", async () => {
+    getSchedulerStatus.mockReturnValue({
+      schedule: { dailyAlertCheck: "0 9 * * *", eveningSummary: "0 18 * * *", autoStockReport: "0 8 * * 1" },
+      status: {
+        dailyAlertCheck: { lastRun: "2026-10-01T09:00:00.000Z", lastResult: "success" },
+        eveningSummary: { lastRun: null, lastResult: null },
+        autoStockReport: { lastRun: null, lastResult: null },
+      },
+    });
+    getSnapshotSchedulerStatus.mockReturnValue({ schedule: "0 7 * * *", status: { lastRun: null, lastResult: null } });
+    getTallyIngestionSchedulerStatus.mockReturnValue({ schedule: "*/30 * * * *", status: { lastRun: null, lastResult: null } });
+    getAlertObservationSchedulerStatus.mockReturnValue({ schedule: "0 * * * *", status: { lastRun: "2026-10-01T10:00:00.000Z", lastResult: "success", lastSummary: { new: [], reactivated: [], resolved: [], total_active: 0, total_observed: 0, critical_notification_sent: false } } });
+    getDataIngestionSchedulerStatus.mockReturnValue({ schedule: "*/15 * * * *", status: { lastRun: null, lastResult: null } });
+    getDailyReportSchedulerStatus.mockReturnValue({ schedule: "0 7 * * *", status: { lastRun: null, lastResult: null } });
+    getQuotationFollowupSchedulerStatus.mockReturnValue({ schedule: "0 * * * *", status: { lastRun: null, lastResult: null } });
+    getCollectionFollowupSchedulerStatus.mockReturnValue({ schedule: "15 * * * *", status: { lastRun: null, lastResult: null } });
+
+    const app = await makeApp();
+    const res = await request(app).get("/api/scheduler/status/all").set("Authorization", `Bearer ${tokenFor("md")}`);
+
+    expect(res.status).toBe(200);
+    const keys = res.body.jobs.map((j: { key: string }) => j.key);
+    expect(keys).toEqual([
+      "core.dailyAlertCheck",
+      "core.eveningSummary",
+      "core.autoStockReport",
+      "snapshot",
+      "tallyIngestion",
+      "alertObservation",
+      "dataIngestion",
+      "dailyReport",
+      "quotationFollowup",
+      "collectionFollowup",
+    ]);
+    expect(res.body.jobs).toHaveLength(10); // 3 flattened core jobs + 7 single-job schedulers
+
+    const core1 = res.body.jobs.find((j: { key: string }) => j.key === "core.dailyAlertCheck");
+    expect(core1.schedule).toBe("0 9 * * *");
+    expect(core1.status).toEqual({ lastRun: "2026-10-01T09:00:00.000Z", lastResult: "success" });
+
+    const alertObs = res.body.jobs.find((j: { key: string }) => j.key === "alertObservation");
+    expect(alertObs.status.lastSummary.total_active).toBe(0); // domain-specific extra field preserved, not forced into a lossy common shape
   });
 });

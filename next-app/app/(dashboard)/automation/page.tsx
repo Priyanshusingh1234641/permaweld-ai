@@ -2,6 +2,7 @@
 import { Activity, GaugeCircle, Gauge, ListChecks } from "lucide-react";
 import { usePageHeader } from "@/hooks/use-page-header";
 import { useAutomationStatus } from "@/hooks/use-automation-status";
+import { useAllSchedulerStatus } from "@/hooks/use-settings";
 import { RequireRole } from "@/components/shared/auth-guard";
 import { CardSkeleton, ErrorState } from "@/components/shared/state-views";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -10,12 +11,18 @@ import { KillSwitchPanel } from "@/components/automation/kill-switch-panel";
 import { ComponentHealthGrid } from "@/components/automation/component-health-grid";
 import { CircuitBreakerList } from "@/components/automation/circuit-breaker-list";
 import { FailureList } from "@/components/automation/failure-list";
+import { ScheduledJobsList } from "@/components/automation/scheduled-jobs-list";
 import { HealthBadge } from "@/components/ui/badge";
 import { formatRelativeTime } from "@/lib/utils/format";
 
 function AutomationCenterContent() {
   usePageHeader("Automation Center", "Live health, kill switch, and reliability controls for the automation layer");
   const { data, isLoading, isError, refetch } = useAutomationStatus();
+  // Phase 63 — a separate, independent query: this section's data comes
+  // from the Express-side scheduler registry, not the FastAPI operations
+  // aggregation the rest of this page reads, so a failure here must never
+  // block the primary health view above from rendering.
+  const schedulerJobs = useAllSchedulerStatus();
 
   if (isLoading) {
     return (
@@ -68,6 +75,25 @@ function AutomationCenterContent() {
         </CardHeader>
         <CardContent>
           <ComponentHealthGrid components={data.component_health} />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Scheduled Jobs</CardTitle>
+          <CardDescription>
+            Every registered cron job — status, last run, and last result. No &quot;next run&quot; is shown for a job that
+            does not compute one; that is left honestly blank rather than estimated.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {schedulerJobs.isLoading ? (
+            <CardSkeleton />
+          ) : schedulerJobs.isError || !schedulerJobs.data ? (
+            <ErrorState description="Could not load scheduled job status." onRetry={() => schedulerJobs.refetch()} />
+          ) : (
+            <ScheduledJobsList jobs={schedulerJobs.data.jobs} />
+          )}
         </CardContent>
       </Card>
 

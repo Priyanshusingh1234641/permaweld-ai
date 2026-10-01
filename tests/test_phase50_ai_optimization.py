@@ -199,10 +199,16 @@ class TestRBACAndSecurityPreservation(unittest.TestCase):
 
     def test_tool_allowlist_unchanged(self):
         # Phase 60 deliberately added one new tool (get_business_performance,
-        # md-only) — 8 is the new intentional baseline, not a regression.
+        # md-only) — 8 was that intentional baseline. Phase 63 deliberately
+        # added one more (get_collection_intelligence, md/desk3 — closes the
+        # real gap where Phase 59's payment collection/cash-flow
+        # intelligence had no path into the AI assistant at all) — 9 is the
+        # new intentional baseline, not a regression. See
+        # tests/test_phase63_unified_assistant.py::TestCollectionIntelligenceTool
+        # for that tool's own dedicated coverage.
         from agent_core.llm.tools import TOOL_ROLE_REQUIREMENTS
 
-        self.assertEqual(len(TOOL_ROLE_REQUIREMENTS), 8)
+        self.assertEqual(len(TOOL_ROLE_REQUIREMENTS), 9)
 
     def test_cached_wrappers_still_enforce_the_same_role_gate_as_the_uncached_tool(self):
         # The cached wrapper calls the real tool function internally —

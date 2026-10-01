@@ -6,4 +6,10 @@ python-dotenv==1.0.0
 reportlab==4.1.0
 schedule==1.2.1
 requests==2.31.0
- 
+# Phase 63 — the Gmail integration (agents/gmail_agent.py,
+# fastapi_service/routers/gmail.py) already existed in code but these were
+# never declared here, so every Gmail API call 500'd until installed by
+# hand. Declaring them now so a fresh environment doesn't hit the same gap.
+google-auth==2.59.1
+google-auth-oauthlib==1.5.0
+google-api-python-client==2.201.0

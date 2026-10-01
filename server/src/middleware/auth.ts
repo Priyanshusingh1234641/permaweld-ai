@@ -46,3 +46,20 @@ export function requireMd(req: Request, res: Response, next: NextFunction) {
   if (req.user?.role !== "md") return res.status(403).json({ error: "Only MD can perform this action" });
   next();
 }
+
+// Restricts a route whose path carries a `:role` param representing WHOSE
+// resource is being accessed (e.g. a per-desk connected Gmail inbox) to
+// that same desk's own authenticated user — md is the sole exception,
+// matching agents/gmail_agent.py's own stated design ("MD -> own inbox +
+// can view all desks' emails; Desk1/2/3 -> own inbox only"). Without this,
+// requireRole(...) alone only confirms the CALLER has some valid desk
+// role, never that the `:role` in the URL belongs to them — any
+// desk1/2/3/md user could otherwise read or send as ANY other role's
+// connected account merely by changing the path param.
+export function requireOwnRoleOrMd(paramName = "role") {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const targetRole = req.params[paramName];
+    if (req.user?.role === "md" || req.user?.role === targetRole) return next();
+    return res.status(403).json({ error: "You can only access your own account" });
+  };
+}

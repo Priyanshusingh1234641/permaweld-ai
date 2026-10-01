@@ -129,7 +129,11 @@ describe("C — Claude routing: unrecognized transcript falls back to the SAME a
 
     await speakAndWait(result, "tell me what is happening with Demo Customer 41");
 
-    expect(spy).toHaveBeenCalledWith("tell me what is happening with Demo Customer 41", "voice");
+    // Phase 63 — a 3rd argument (conversational history, [] for a fresh
+    // session) is now always sent too; see voice-conversation-mode.test.ts
+    // and this file's own RBAC section below for that argument's own
+    // dedicated coverage.
+    expect(spy).toHaveBeenCalledWith("tell me what is happening with Demo Customer 41", "voice", []);
     expect(result.current.lastResult?.executionKind).toBe("answered");
     expect(result.current.lastResult?.responseText).toBe(makeResult().answer);
   });
@@ -151,6 +155,42 @@ describe("C — Claude routing: unrecognized transcript falls back to the SAME a
     await speakAndWait(result, "compare this customer's revenue trend and their pending dues");
 
     expect(result.current.lastResult?.aiChatResult?.tool_calls).toHaveLength(2);
+  });
+});
+
+describe("Phase 63 — conversational history is threaded from voiceStore into the Claude fallback call", () => {
+  it("sends the most recent voiceStore entries as history, oldest first, mapped to role/content pairs", async () => {
+    // voiceStore prepends newest-first (stores/voice-store.ts); the
+    // backend's conversational-context parameter expects oldest-first.
+    useVoiceStore.setState({
+      history: [
+        { id: "2", timestamp: "t2", transcript: "second question", resultSummary: "second answer", executionKind: "answered" },
+        { id: "1", timestamp: "t1", transcript: "first question", resultSummary: "first answer", executionKind: "answered" },
+      ],
+    });
+    const spy = vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(makeResult());
+    const { result } = renderHook(() => useVoiceCommands(), { wrapper });
+
+    await speakAndWait(result, "a brand new unrecognized question");
+
+    expect(spy).toHaveBeenCalledWith("a brand new unrecognized question", "voice", [
+      { role: "user", content: "first question" },
+      { role: "assistant", content: "first answer" },
+      { role: "user", content: "second question" },
+      { role: "assistant", content: "second answer" },
+    ]);
+  });
+
+  it("omits an entry with no real resultSummary (e.g. a denied/blocked command) from history", async () => {
+    useVoiceStore.setState({
+      history: [{ id: "1", timestamp: "t1", transcript: "make a payment", resultSummary: "", executionKind: "blocked" }],
+    });
+    const spy = vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(makeResult());
+    const { result } = renderHook(() => useVoiceCommands(), { wrapper });
+
+    await speakAndWait(result, "a brand new unrecognized question");
+
+    expect(spy).toHaveBeenCalledWith("a brand new unrecognized question", "voice", []);
   });
 });
 
@@ -303,11 +343,13 @@ describe("E — RBAC: voice never gains more permission than a text request", ()
     await speakAndWait(result, "tell me what is happening with Demo Customer 41");
 
     // askBusinessAi's own signature (lib/api/ai-chat.ts) takes only
-    // (message, channel) — there is structurally no argument here through
-    // which the voice hook could smuggle a different role than the
-    // server's own JWT-derived one.
-    expect(spy).toHaveBeenCalledWith("tell me what is happening with Demo Customer 41", "voice");
-    expect(spy.mock.calls[0]).toHaveLength(2);
+    // (message, channel, history) — history is plain conversational text
+    // the user already said/heard in THIS session, never a role or
+    // username; there is structurally no argument here through which the
+    // voice hook could smuggle a different role than the server's own
+    // JWT-derived one.
+    expect(spy).toHaveBeenCalledWith("tell me what is happening with Demo Customer 41", "voice", []);
+    expect(spy.mock.calls[0]).toHaveLength(3);
   });
 
   it("a role-restricted deterministic intent is still denied through voice exactly as it would be for a click (unchanged permission path)", async () => {

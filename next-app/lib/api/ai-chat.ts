@@ -10,8 +10,19 @@ import type { AiChatResult } from "@/types/ai-chat";
 // text Ask Business AI panel already calls (see agent_core/llm/service.py)
 // — it only selects a brevity instruction and a telemetry bucket, never a
 // different Claude client, different tools, or different RBAC path.
-export function askBusinessAi(message: string, channel: "text" | "voice" = "text") {
-  return apiPost<AiChatResult>("/api/ai/chat", { message, channel });
+//
+// Phase 63 — `history`: the caller's own already-displayed prior turns of
+// THIS conversation (oldest first), so a follow-up question ("and last
+// month?") can resolve the customer/date/period the previous turn
+// established. No new client-side storage — callers build this from
+// state they already keep (BusinessAiChatPanel's own `turns`,
+// useVoiceStore's own history). Never persisted by this function itself.
+export function askBusinessAi(
+  message: string,
+  channel: "text" | "voice" = "text",
+  history: { role: "user" | "assistant"; content: string }[] = []
+) {
+  return apiPost<AiChatResult>("/api/ai/chat", { message, channel, history });
 }
 
 // Phase 48 Sections 2-4 — minimal operational feedback on one AI chat

@@ -67,10 +67,12 @@ describe("POST /api/ai/chat", () => {
       .send({ message: "hi", role: "md", username: "attacker_impersonation" });
 
     // Phase 52 — chatSchema now defaults `channel` to "text" (see
-    // aiChat.routes.ts); the assertion is updated to this new, intentional
-    // shape, not weakened — role/username still must come only from the
-    // verified JWT, never the request body.
-    expect(pyClientPost).toHaveBeenCalledWith("/ai/chat", { message: "hi", channel: "text", role: "desk3", username: "priya" });
+    // aiChat.routes.ts). Phase 63 — chatSchema now also defaults `history`
+    // to [] (conversational context — see that file's own comment). Both
+    // assertions are updated to this new, intentional shape, not
+    // weakened — role/username still must come only from the verified
+    // JWT, never the request body.
+    expect(pyClientPost).toHaveBeenCalledWith("/ai/chat", { message: "hi", channel: "text", history: [], role: "desk3", username: "priya" });
   });
 
   it("returns the real backend result body unchanged", async () => {
