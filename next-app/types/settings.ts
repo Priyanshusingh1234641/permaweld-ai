@@ -33,3 +33,15 @@ export interface SchedulerJobEntry {
 export interface AllSchedulerStatusResponse {
   jobs: SchedulerJobEntry[];
 }
+
+// Phase 64 — per-job enable/disable state (agent_core/operations/automation_config.py).
+// Keyed by the exact same job key /status/all already uses.
+export interface AutomationJobConfig {
+  enabled: boolean;
+  updated_at: string | null;
+  updated_by: string | null;
+}
+
+export interface AutomationConfigResponse {
+  jobs: Record<string, AutomationJobConfig>;
+}

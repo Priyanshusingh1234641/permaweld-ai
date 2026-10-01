@@ -50,6 +50,38 @@ router.get("/automation-status", async (req, res, next) => {
   }
 });
 
+// Phase 64 — per-automation enable/disable, browser-facing side. The
+// schedulers themselves (server/src/services/*Scheduler.ts) read the same
+// FastAPI-backed store directly via automationConfigClient.ts, not
+// through this route — this exists only so the Automation Center page can
+// show and change the current state.
+router.get("/automation-config", async (req, res, next) => {
+  try {
+    const data = await pyClient.post("/agent-core/operations/automation-config", { role: req.user!.role });
+    res.json(data);
+  } catch (err) {
+    forwardFastApiError(err, res, next);
+  }
+});
+
+const automationConfigSetSchema = z.object({
+  job_key: z.string().min(1),
+  enabled: z.boolean(),
+});
+
+router.post("/automation-config/set", validate(automationConfigSetSchema), async (req, res, next) => {
+  try {
+    const data = await pyClient.post("/agent-core/operations/automation-config/set", {
+      ...req.body,
+      role: req.user!.role,
+      username: req.user!.username,
+    });
+    res.json(data);
+  } catch (err) {
+    forwardFastApiError(err, res, next);
+  }
+});
+
 router.get("/kill-switch", async (req, res, next) => {
   try {
     const data = await pyClient.post("/agent-core/operations/kill-switch", { role: req.user!.role });

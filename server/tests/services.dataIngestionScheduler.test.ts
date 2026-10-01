@@ -102,4 +102,50 @@ describe("dataIngestionScheduler", () => {
       else process.env.DATA_INGESTION_REFRESH_CRON = original;
     }
   });
+
+  // Phase 64 — per-automation enable/disable, overlap protection, run history.
+  it("skips the real refresh entirely when disabled via Automation Center", async () => {
+    pyClientPost.mockImplementation(async (path: string) => {
+      if (path === "/agent-core/operations/automation-config") return { jobs: { dataIngestion: { enabled: false } } };
+      throw new Error(`unexpected post to ${path}`);
+    });
+    const { runDataIngestionJobNow, getDataIngestionSchedulerStatus } = await import("../src/services/dataIngestionScheduler");
+
+    await runDataIngestionJobNow();
+
+    const { status } = getDataIngestionSchedulerStatus();
+    expect(status.lastResult).toBe("skipped");
+    expect(status.lastReason).toBe("disabled");
+  });
+
+  it("a second overlapping run is skipped while the first is still in flight", async () => {
+    let resolveFirst!: (v: unknown) => void;
+    pyClientPost.mockImplementation((path: string) => {
+      if (path === "/agent-core/operations/automation-config") return Promise.resolve({ jobs: {} });
+      return new Promise((resolve) => (resolveFirst = resolve));
+    });
+    const { runDataIngestionJobNow, getDataIngestionSchedulerStatus } = await import("../src/services/dataIngestionScheduler");
+
+    const firstRun = runDataIngestionJobNow();
+    while (!resolveFirst) await new Promise((r) => setTimeout(r, 0));
+    const secondRun = runDataIngestionJobNow();
+    resolveFirst({ sources: [], changed_count: 0, failed_count: 0, not_available_count: 0 });
+    await Promise.all([firstRun, secondRun]);
+
+    const refreshCalls = pyClientPost.mock.calls.filter((c) => c[0] === "/data-ingestion/refresh");
+    expect(refreshCalls).toHaveLength(1);
+    expect(getDataIngestionSchedulerStatus().status.lastResult).toBe("success");
+  });
+
+  it("run history accumulates, newest first", async () => {
+    pyClientPost.mockResolvedValue({ sources: [], changed_count: 0, failed_count: 0, not_available_count: 0 });
+    const { runDataIngestionJobNow, getDataIngestionSchedulerStatus } = await import("../src/services/dataIngestionScheduler");
+
+    await runDataIngestionJobNow();
+    await runDataIngestionJobNow();
+
+    const { status } = getDataIngestionSchedulerStatus();
+    expect(status.history.length).toBeGreaterThanOrEqual(2);
+    expect(status.history[0].result).toBe("success");
+  });
 });

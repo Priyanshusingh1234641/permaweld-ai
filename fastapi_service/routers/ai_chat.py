@@ -53,7 +53,7 @@ class AiChatRequest(BaseModel):
     history: list[AiChatHistoryMessage] = Field(default_factory=list, max_length=40)
 
 
-def _tool_get_recommendations(args: dict[str, Any], role: str) -> dict[str, Any]:
+def _tool_get_recommendations(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
     if role != "md":
         return {"status": "UNAUTHORIZED", "reason": f"role {role!r} is not authorized to view recommendations"}
     try:
@@ -89,7 +89,7 @@ def _tool_get_recommendations(args: dict[str, Any], role: str) -> dict[str, Any]
 # imports fastapi_service (see business_intelligence.py's own docstring)
 # — same reason _tool_get_recommendations above lives here rather than in
 # tools.py, and the same override-via-extra_tool_executors mechanism.
-def _tool_get_business_intelligence_cached(args: dict[str, Any], role: str) -> dict[str, Any]:
+def _tool_get_business_intelligence_cached(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
     from services.cache import get_or_set
 
     from agent_core.llm.tools import tool_get_business_intelligence
@@ -98,7 +98,7 @@ def _tool_get_business_intelligence_cached(args: dict[str, Any], role: str) -> d
     return data
 
 
-def _tool_get_sales_intelligence_cached(args: dict[str, Any], role: str) -> dict[str, Any]:
+def _tool_get_sales_intelligence_cached(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
     from services.cache import get_or_set
 
     from agent_core.llm.tools import tool_get_sales_intelligence
@@ -123,7 +123,7 @@ def _tool_get_sales_intelligence_cached(args: dict[str, Any], role: str) -> dict
 # correct key; customer_name filtering happens AFTER the cached fetch,
 # never as part of the cache key, mirroring
 # agent_core.llm.tools.tool_get_outstanding_intelligence's own pattern.
-def _tool_get_collection_intelligence(args: dict[str, Any], role: str) -> dict[str, Any]:
+def _tool_get_collection_intelligence(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
     from services.cache import get_or_set
     from services.collection_intelligence_service import get_customer_receipts, get_dashboard
 

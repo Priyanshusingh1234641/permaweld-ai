@@ -1,13 +1,13 @@
 import { Router } from "express";
 import { requireAuth, requireMd } from "../middleware/auth";
 import { getSchedulerStatus, runJobNow } from "../services/scheduler";
-import { getSnapshotSchedulerStatus } from "../services/snapshotScheduler";
-import { getTallyIngestionSchedulerStatus } from "../services/tallyIngestionScheduler";
-import { getAlertObservationSchedulerStatus } from "../services/alertObservationScheduler";
-import { getDataIngestionSchedulerStatus } from "../services/dataIngestionScheduler";
-import { getDailyReportSchedulerStatus } from "../services/dailyReportScheduler";
-import { getQuotationFollowupSchedulerStatus } from "../services/quotationFollowupScheduler";
-import { getCollectionFollowupSchedulerStatus } from "../services/collectionFollowupScheduler";
+import { getSnapshotSchedulerStatus, runSnapshotJobNow } from "../services/snapshotScheduler";
+import { getTallyIngestionSchedulerStatus, runTallyIngestionJobNow } from "../services/tallyIngestionScheduler";
+import { getAlertObservationSchedulerStatus, runObservationJobNow } from "../services/alertObservationScheduler";
+import { getDataIngestionSchedulerStatus, runDataIngestionJobNow } from "../services/dataIngestionScheduler";
+import { getDailyReportSchedulerStatus, runDailyReportTickNow } from "../services/dailyReportScheduler";
+import { getQuotationFollowupSchedulerStatus, runQuotationFollowUpSweepNow } from "../services/quotationFollowupScheduler";
+import { getCollectionFollowupSchedulerStatus, runCollectionFollowUpSweepNow } from "../services/collectionFollowupScheduler";
 
 const router = Router();
 router.use(requireAuth);
@@ -69,6 +69,42 @@ router.post("/run/:job", requireMd, async (req, res, next) => {
   try {
     const ok = await runJobNow(req.params.job);
     if (!ok) return res.status(400).json({ error: "Unknown job" });
+    res.json({ status: "ok" });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Phase 64 — manual "Run Now" for ALL 8 schedulers, keyed by the exact
+// same `key` values /status/all already uses (so the Automation Center UI
+// can trigger a run using the same identifier it displays status for).
+// Every one of these runXJobNow() functions already existed (added by
+// its own originating phase, see each scheduler file's own comment) —
+// this route is the only genuinely new piece: exposing them. The
+// 3 "core" jobs keep working through the pre-existing /run/:job above
+// too (unchanged, still used by the Settings page) — this is additive,
+// not a replacement. Each run function already applies this phase's own
+// overlap guard and enabled-check internally, so calling this while a
+// cron tick is mid-run, or while the job is disabled, is already a safe,
+// well-defined no-op — never a route-level concern.
+const RUN_NOW_BY_KEY: Record<string, () => Promise<void>> = {
+  "core.dailyAlertCheck": () => runJobNow("dailyAlertCheck").then(() => undefined),
+  "core.eveningSummary": () => runJobNow("eveningSummary").then(() => undefined),
+  "core.autoStockReport": () => runJobNow("autoStockReport").then(() => undefined),
+  snapshot: runSnapshotJobNow,
+  tallyIngestion: runTallyIngestionJobNow,
+  alertObservation: runObservationJobNow,
+  dataIngestion: runDataIngestionJobNow,
+  dailyReport: runDailyReportTickNow,
+  quotationFollowup: runQuotationFollowUpSweepNow,
+  collectionFollowup: runCollectionFollowUpSweepNow,
+};
+
+router.post("/run-job/:key", requireMd, async (req, res, next) => {
+  try {
+    const run = RUN_NOW_BY_KEY[req.params.key];
+    if (!run) return res.status(400).json({ error: "Unknown job key" });
+    await run();
     res.json({ status: "ok" });
   } catch (err) {
     next(err);

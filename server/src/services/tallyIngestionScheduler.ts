@@ -1,5 +1,9 @@
 import cron from "node-cron";
 import { pyClient } from "./pyClient";
+import { isJobEnabled } from "./automationConfigClient";
+import { OverlapGuard, pushRunHistory } from "./automationJobGuards";
+
+const JOB_KEY = "tallyIngestion";
 
 /**
  * Isolated Tally Historical Ingestion scheduler — Phase 27.
@@ -35,17 +39,26 @@ import { pyClient } from "./pyClient";
  */
 const SCHEDULE = "30 5 * * *"; // 5:30 AM daily — ahead of the 7am snapshot job
 
-type TallyIngestionResult = "success" | "partial_error" | "unavailable" | "error";
+type TallyIngestionResult = "success" | "partial_error" | "unavailable" | "error" | "skipped";
+
+interface RunHistoryEntry {
+  startedAt: string;
+  result: TallyIngestionResult;
+  recordsAdded?: number;
+  error?: string;
+}
 
 interface TallyIngestionStatus {
   lastRun: string | null;
   lastSuccess: string | null;
   lastFailure: string | null;
   lastResult: TallyIngestionResult | null;
+  lastReason?: string;
   lastError?: string;
   recordsFetched?: number;
   recordsAdded?: number;
   duplicatesSkipped?: number;
+  history: RunHistoryEntry[];
 }
 
 const status: TallyIngestionStatus = {
@@ -53,7 +66,9 @@ const status: TallyIngestionStatus = {
   lastSuccess: null,
   lastFailure: null,
   lastResult: null,
+  history: [],
 };
+const overlapGuard = new OverlapGuard();
 
 interface IngestionResponse {
   status: "OK" | "PARTIAL_ERROR" | "TALLY_UNAVAILABLE";
@@ -64,9 +79,21 @@ interface IngestionResponse {
 }
 
 async function runTallyIngestionJob(): Promise<void> {
+  if (!overlapGuard.tryEnter()) {
+    console.warn("[tallyIngestionScheduler] skipped — a previous ingestion run is still running");
+    return;
+  }
   const now = new Date().toISOString();
   status.lastRun = now;
   try {
+    if (!(await isJobEnabled(JOB_KEY))) {
+      status.lastResult = "skipped";
+      status.lastReason = "disabled";
+      delete status.lastError;
+      pushRunHistory(status.history, { startedAt: now, result: "skipped" });
+      return;
+    }
+    delete status.lastReason;
     const data = await pyClient.post<IngestionResponse>("/tally-connect/ingest-historical", {
       role: "md",
       triggered_by: "scheduler",
@@ -80,18 +107,24 @@ async function runTallyIngestionJob(): Promise<void> {
       status.lastResult = "success";
       status.lastSuccess = now;
       delete status.lastError;
+      pushRunHistory(status.history, { startedAt: now, result: "success", recordsAdded: status.recordsAdded });
     } else if (data?.status === "TALLY_UNAVAILABLE") {
       status.lastResult = "unavailable";
       status.lastError = data?.errors?.[0];
+      pushRunHistory(status.history, { startedAt: now, result: "unavailable", error: status.lastError });
     } else {
       status.lastResult = "partial_error";
       status.lastError = data?.errors?.join("; ");
+      pushRunHistory(status.history, { startedAt: now, result: "partial_error", recordsAdded: status.recordsAdded, error: status.lastError });
     }
   } catch (err: any) {
     status.lastResult = "error";
     status.lastFailure = now;
     status.lastError = err.message;
+    pushRunHistory(status.history, { startedAt: now, result: "error", error: err.message });
     console.warn("[tallyIngestionScheduler] ingestion run failed (isolated, non-fatal to other jobs):", err.message);
+  } finally {
+    overlapGuard.exit();
   }
 }
 

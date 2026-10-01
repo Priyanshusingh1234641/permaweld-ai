@@ -84,6 +84,48 @@ def automation_status(body: RoleOnlyRequest):
     return get_automation_status()
 
 
+class AutomationConfigChangeRequest(BaseModel):
+    role: str
+    username: str
+    job_key: str
+    enabled: bool
+
+
+# Phase 64 — per-automation enable/disable. Every TypeScript scheduler
+# (server/src/services/*Scheduler.ts) checks this before doing any real
+# work, via the exact same role="md"/username="scheduler" trusted-internal-
+# caller convention alertObservationScheduler.ts and
+# collectionFollowupScheduler.ts already use for their own existing
+# FastAPI calls — no new auth mechanism. Claude's own automation-control
+# tool (agent_core/llm/tools.py) reads/writes the SAME store directly,
+# in-process, never through this HTTP layer — this endpoint exists only
+# for the Express/browser side.
+@router.post("/operations/automation-config")
+def automation_config(body: RoleOnlyRequest):
+    _require_operator(body.role)
+    from agent_core.operations.automation_config import get_automation_config_store
+
+    return {"jobs": get_automation_config_store().list_all()}
+
+
+@router.post("/operations/automation-config/set")
+def automation_config_set(body: AutomationConfigChangeRequest):
+    from agent_core.operations.automation_config import (
+        UnauthorizedAutomationConfigChangeError,
+        UnknownAutomationJobError,
+        get_automation_config_store,
+    )
+
+    try:
+        config = get_automation_config_store().set_enabled(body.job_key, body.enabled, body.role, body.username)
+    except UnauthorizedAutomationConfigChangeError:
+        raise HTTPException(status_code=403, detail=f"Role '{body.role}' cannot change automation configuration (md only)")
+    except UnknownAutomationJobError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    _log("automation_config", "set_enabled", f"job_key={body.job_key} username={body.username}", {"active": config.enabled}, "success")
+    return {"job_key": body.job_key, **config.to_dict()}
+
+
 @router.post("/operations/kill-switch")
 def kill_switch_status(body: RoleOnlyRequest):
     _require_operator(body.role)

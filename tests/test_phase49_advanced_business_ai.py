@@ -71,6 +71,13 @@ class TestToolCallBudgetUnchanged(unittest.TestCase):
         # new intentional baseline, not a regression. See
         # tests/test_phase63_unified_assistant.py::TestCollectionIntelligenceTool
         # for that tool's own dedicated coverage.
+        #
+        # Phase 64 deliberately added two more: get_automation_status
+        # (read-only) and control_automation (the one, narrow,
+        # confirm-gated exception to "every tool is read-only" — see
+        # TestControlAutomationNeverTouchesBusinessData below, which locks
+        # in exactly what this one exception may and may not reach). 11 is
+        # the new intentional baseline, not a regression.
         from agent_core.llm.tools import TOOL_ROLE_REQUIREMENTS
 
         self.assertEqual(
@@ -79,10 +86,49 @@ class TestToolCallBudgetUnchanged(unittest.TestCase):
                 "get_customer_360", "get_sales_intelligence", "get_outstanding_intelligence",
                 "get_inventory_intelligence", "get_business_intelligence", "get_recommendations",
                 "get_tally_intelligence", "get_business_performance", "get_collection_intelligence",
+                "get_automation_status", "control_automation",
             },
         )
         for name in TOOL_ROLE_REQUIREMENTS:
+            if name == "control_automation":
+                continue  # the one documented, confirm-gated exception — see test below
             self.assertTrue(name.startswith("get_"), f"{name} is not a read-only get_* tool")
+
+
+class TestControlAutomationNeverTouchesBusinessData(unittest.TestCase):
+    """Phase 64 — control_automation is the one write-capable tool Claude
+    has. This locks in the boundary that makes that acceptable: it can
+    only ever reach automation_config.py (per-job enable/disable) and the
+    run_now dispatch table's own fixed, email-free Python functions —
+    never agent_core.action_center, agent_core.approval, Customer Identity,
+    or any sales/outstanding/stock/quotation mutation path. If a future
+    change ever lets this tool reach any of those, this test must fail."""
+
+    def test_control_automation_source_never_references_business_mutation_paths(self):
+        import inspect
+
+        from agent_core.llm import tools as tools_mod
+
+        source = inspect.getsource(tools_mod.tool_control_automation) + inspect.getsource(tools_mod._execute_run_now)
+        for forbidden in (
+            "agent_core.action_center", "agent_core.approval", "approve_action", "execute_action",
+            "resolve_or_create_canonical_customer", "merge_customer_identity",
+            "modify_quotation", "modify_stock", "modify_outstanding", "write_tally",
+            "send_email(", "send_whatsapp(", "notifications/send",
+        ):
+            self.assertNotIn(forbidden, source, f"control_automation unexpectedly references {forbidden!r}")
+
+    def test_run_now_dispatch_table_is_exactly_the_documented_email_free_jobs(self):
+        from agent_core.llm.tools import _RUN_NOW_SUPPORTED_JOB_KEYS
+
+        self.assertEqual(
+            set(_RUN_NOW_SUPPORTED_JOB_KEYS),
+            {"snapshot", "tallyIngestion", "alertObservation", "dataIngestion", "quotationFollowup", "collectionFollowup"},
+        )
+        # The 3 core scheduler.ts jobs and dailyReport all end in a real
+        # email/WhatsApp send — deliberately excluded from voice/chat.
+        for excluded in ("core.dailyAlertCheck", "core.eveningSummary", "core.autoStockReport", "dailyReport"):
+            self.assertNotIn(excluded, _RUN_NOW_SUPPORTED_JOB_KEYS)
 
 
 class TestCrossDomainIdentitySafety(unittest.TestCase):

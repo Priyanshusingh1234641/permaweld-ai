@@ -364,7 +364,7 @@ class TestPromptInjectionMultipleFields(unittest.TestCase):
         ])
         captured = {}
 
-        def spy_tool(args, role):
+        def spy_tool(args, role, username):
             captured["args"] = args
             return {"status": "UNMATCHED", "reason": "not found"}
 
@@ -403,7 +403,7 @@ class TestForbiddenToolAttempts(unittest.TestCase):
                 client = ScriptedFakeClient([_tool_use(name), _text("I cannot do that.")])
                 result = llm_client.run_chat(
                     message="hi", system_prompt="sys", role="md", tool_schemas=[],
-                    tool_executors={name: lambda a, r: executed.__setitem__("called", True) or {}},
+                    tool_executors={name: lambda a, r, u: executed.__setitem__("called", True) or {}},
                     is_tool_allowed=llm_tools.is_tool_allowed, config=_config(), anthropic_client=client,
                 )
                 self.assertFalse(executed["called"])
@@ -562,7 +562,7 @@ class TestAdversarialToolLoop(unittest.TestCase):
         client = ScriptedFakeClient(responses)
         result = llm_client.run_chat(
             message="hi", system_prompt="sys", role="md", tool_schemas=[],
-            tool_executors={"get_business_intelligence": lambda a, r: {"status": "OBSERVED"}},
+            tool_executors={"get_business_intelligence": lambda a, r, u: {"status": "OBSERVED"}},
             is_tool_allowed=lambda n, r: True, config=_config(max_tool_calls=6), anthropic_client=client,
         )
         self.assertEqual(result.status, "limited")
@@ -574,7 +574,7 @@ class TestAdversarialToolLoop(unittest.TestCase):
         client = ScriptedFakeClient([FakeResponse("tool_use", many_blocks)])
         result = llm_client.run_chat(
             message="hi", system_prompt="sys", role="md", tool_schemas=[],
-            tool_executors={"get_business_intelligence": lambda a, r: {"status": "OBSERVED"}},
+            tool_executors={"get_business_intelligence": lambda a, r, u: {"status": "OBSERVED"}},
             is_tool_allowed=lambda n, r: True, config=_config(max_tool_calls=6), anthropic_client=client,
         )
         self.assertEqual(result.status, "limited")
@@ -780,7 +780,7 @@ class TestLiveClaudeSmokeTest(unittest.TestCase):
         config = get_llm_config()
         synthetic_tool_result = {"status": "OBSERVED", "customer": {"client": "SYNTHETIC TEST CUSTOMER", "total_outstanding": 12345}}
 
-        def synthetic_outstanding_tool(args, role):
+        def synthetic_outstanding_tool(args, role, username):
             return synthetic_tool_result
 
         result = llm_client.run_chat(

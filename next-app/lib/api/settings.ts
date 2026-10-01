@@ -1,5 +1,5 @@
 import { apiGet, apiPost } from "./client";
-import type { AllSchedulerStatusResponse, SchedulerStatusResponse, WhatsappSettingsResponse } from "@/types/settings";
+import type { AllSchedulerStatusResponse, AutomationConfigResponse, SchedulerStatusResponse, WhatsappSettingsResponse } from "@/types/settings";
 
 // Reuses the identical Express routes web/src/pages/Settings.tsx calls
 // (server/src/routes/settings.routes.ts, server/src/routes/scheduler.routes.ts) —
@@ -36,4 +36,23 @@ export function getAllSchedulerStatus() {
 
 export function runSchedulerJobNow(job: string) {
   return apiPost<{ status: string }>(`/api/scheduler/run/${encodeURIComponent(job)}`);
+}
+
+// Phase 64 — manual "Run Now" for any of the 10 job keys /status/all
+// reports (the 3 "core" jobs included, via their own key). Separate from
+// runSchedulerJobNow above (which only ever took the 3 core job names) —
+// this is additive, not a replacement.
+export function runScheduledJobByKey(jobKey: string) {
+  return apiPost<{ status: string }>(`/api/scheduler/run-job/${encodeURIComponent(jobKey)}`);
+}
+
+export function getAutomationConfig() {
+  return apiGet<AutomationConfigResponse>("/api/agent-core/operations/automation-config");
+}
+
+export function setAutomationConfig(jobKey: string, enabled: boolean) {
+  return apiPost<{ job_key: string; enabled: boolean }>("/api/agent-core/operations/automation-config/set", {
+    job_key: jobKey,
+    enabled,
+  });
 }

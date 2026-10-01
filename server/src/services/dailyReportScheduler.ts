@@ -1,5 +1,9 @@
 import cron from "node-cron";
 import { pyClient } from "./pyClient";
+import { isJobEnabled } from "./automationConfigClient";
+import { OverlapGuard, pushRunHistory } from "./automationJobGuards";
+
+const JOB_KEY = "dailyReport";
 
 /**
  * Isolated Daily Business Report scheduler — Phase 57.
@@ -33,19 +37,29 @@ import { pyClient } from "./pyClient";
  */
 const TICK_SCHEDULE = "*/5 * * * *"; // every 5 minutes — checks whether it's time yet
 
+interface RunHistoryEntry {
+  startedAt: string;
+  result: "sent" | "skipped" | "error" | "not_due";
+  reason?: string;
+  error?: string;
+}
+
 interface DailyReportSchedulerStatus {
   lastTick: string | null;
   lastTriggerAttempt: string | null;
   lastResult: "sent" | "skipped" | "error" | "not_due" | null;
   lastReason?: string;
   lastError?: string;
+  history: RunHistoryEntry[];
 }
 
 const status: DailyReportSchedulerStatus = {
   lastTick: null,
   lastTriggerAttempt: null,
   lastResult: null,
+  history: [],
 };
+const overlapGuard = new OverlapGuard();
 
 interface DailyReportConfig {
   enabled: boolean;
@@ -81,18 +95,37 @@ function isDue(config: DailyReportConfig): boolean {
 }
 
 async function runDailyReportTick(): Promise<void> {
+  if (!overlapGuard.tryEnter()) {
+    console.warn("[dailyReportScheduler] skipped — a previous tick is still running");
+    return;
+  }
   const now = new Date().toISOString();
   status.lastTick = now;
   try {
+    // Phase 64 — the automation-level enable/disable (Automation Center),
+    // deliberately checked BEFORE and separately from the pre-existing,
+    // daily-report-FEATURE-specific `config.enabled` below — two distinct
+    // layers: this one is "should the recurring tick run at all," the
+    // other is "is daily reporting itself configured to send." Both must
+    // say yes for a report to go out.
+    if (!(await isJobEnabled(JOB_KEY))) {
+      status.lastResult = "skipped";
+      status.lastReason = "disabled via Automation Center";
+      delete status.lastError;
+      pushRunHistory(status.history, { startedAt: now, result: "skipped", reason: "disabled via Automation Center" });
+      return;
+    }
     const config = await pyClient.get<DailyReportConfig>("/daily-report/config", { role: "md" });
     if (!config.enabled) {
       status.lastResult = "not_due";
       status.lastReason = "Daily reporting is disabled in configuration.";
+      pushRunHistory(status.history, { startedAt: now, result: "not_due", reason: status.lastReason });
       return;
     }
     if (!isDue(config)) {
       status.lastResult = "not_due";
       delete status.lastReason;
+      pushRunHistory(status.history, { startedAt: now, result: "not_due" });
       return;
     }
 
@@ -106,14 +139,19 @@ async function runDailyReportTick(): Promise<void> {
     if (result.status === "completed") {
       status.lastResult = "sent";
       delete status.lastError;
+      pushRunHistory(status.history, { startedAt: now, result: "sent" });
     } else {
       status.lastResult = "skipped";
       status.lastReason = result.reason;
+      pushRunHistory(status.history, { startedAt: now, result: "skipped", reason: result.reason });
     }
   } catch (err: any) {
     status.lastResult = "error";
     status.lastError = err.message;
+    pushRunHistory(status.history, { startedAt: now, result: "error", error: err.message });
     console.warn("[dailyReportScheduler] tick failed (isolated, non-fatal to other jobs):", err.message);
+  } finally {
+    overlapGuard.exit();
   }
 }
 

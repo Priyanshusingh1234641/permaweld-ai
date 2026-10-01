@@ -106,11 +106,12 @@ def run_chat(
     system_prompt: str,
     role: str,
     tool_schemas: list[dict[str, Any]],
-    tool_executors: dict[str, Callable[[dict[str, Any], str], dict[str, Any]]],
+    tool_executors: dict[str, Callable[[dict[str, Any], str, str], dict[str, Any]]],
     is_tool_allowed: Callable[[str, str], bool],
     config: LlmConfig | None = None,
     anthropic_client: Any = None,
     history: list[dict[str, str]] | None = None,
+    username: str = "",
 ) -> ChatResult:
     """The controlled tool-calling loop (Requirement 9). Never runs more
     than config.max_tool_calls tool executions total across the whole
@@ -126,7 +127,18 @@ def run_chat(
     pass, never a different tool/RBAC path. Truncation/size bounds are
     the CALLER's responsibility (agent_core/llm/service.py), not this
     module's — run_chat() stays a thin mechanical wrapper over the
-    Anthropic messages format, same as the rest of this file."""
+    Anthropic messages format, same as the rest of this file.
+
+    `username` (Phase 64) — forwarded to every tool executor alongside
+    `role`, resolved server-side from the same verified JWT
+    ask_business_question()'s own caller already has — never trusted from
+    anything Claude itself says. Every pre-existing read-only tool simply
+    ignores it; it exists so a WRITE-capable tool (the one Phase 64 adds,
+    agent_core/llm/tools.py's control_automation) can record a real,
+    specific `updated_by` in its own audit trail rather than a generic
+    placeholder — the same real username every other write path in this
+    codebase (Kill Switch, Approval Engine, config stores) already
+    records."""
     config = config or get_llm_config()
     if not config.api_key:
         raise ClaudeUnavailableError("ANTHROPIC_API_KEY is not configured")
@@ -204,7 +216,7 @@ def run_chat(
                 continue
 
             try:
-                payload = tool_executors[tool_name](tool_args, role)
+                payload = tool_executors[tool_name](tool_args, role, username)
                 tool_calls.append(ToolCallRecord(tool_name=tool_name, status="executed", duration_ms=(time.monotonic() - call_started) * 1000))
                 result_blocks.append(_tool_result_block(tool_use_id, payload))
             except Exception as exc:  # noqa: BLE001 — a tool bug must never crash the conversation

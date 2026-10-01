@@ -206,9 +206,15 @@ class TestRBACAndSecurityPreservation(unittest.TestCase):
         # new intentional baseline, not a regression. See
         # tests/test_phase63_unified_assistant.py::TestCollectionIntelligenceTool
         # for that tool's own dedicated coverage.
+        #
+        # Phase 64 deliberately added two more (get_automation_status,
+        # control_automation — see
+        # tests/test_phase49_advanced_business_ai.py::TestControlAutomationNeverTouchesBusinessData
+        # for the dedicated boundary coverage on the one write-capable
+        # tool) — 11 is the new intentional baseline, not a regression.
         from agent_core.llm.tools import TOOL_ROLE_REQUIREMENTS
 
-        self.assertEqual(len(TOOL_ROLE_REQUIREMENTS), 9)
+        self.assertEqual(len(TOOL_ROLE_REQUIREMENTS), 11)
 
     def test_cached_wrappers_still_enforce_the_same_role_gate_as_the_uncached_tool(self):
         # The cached wrapper calls the real tool function internally —

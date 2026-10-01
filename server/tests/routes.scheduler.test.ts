@@ -31,13 +31,45 @@ const getDailyReportSchedulerStatus = vi.fn();
 const getQuotationFollowupSchedulerStatus = vi.fn();
 const getCollectionFollowupSchedulerStatus = vi.fn();
 
-vi.mock("../src/services/snapshotScheduler", () => ({ getSnapshotSchedulerStatus: (...a: unknown[]) => getSnapshotSchedulerStatus(...a) }));
-vi.mock("../src/services/tallyIngestionScheduler", () => ({ getTallyIngestionSchedulerStatus: (...a: unknown[]) => getTallyIngestionSchedulerStatus(...a) }));
-vi.mock("../src/services/alertObservationScheduler", () => ({ getAlertObservationSchedulerStatus: (...a: unknown[]) => getAlertObservationSchedulerStatus(...a) }));
-vi.mock("../src/services/dataIngestionScheduler", () => ({ getDataIngestionSchedulerStatus: (...a: unknown[]) => getDataIngestionSchedulerStatus(...a) }));
-vi.mock("../src/services/dailyReportScheduler", () => ({ getDailyReportSchedulerStatus: (...a: unknown[]) => getDailyReportSchedulerStatus(...a) }));
-vi.mock("../src/services/quotationFollowupScheduler", () => ({ getQuotationFollowupSchedulerStatus: (...a: unknown[]) => getQuotationFollowupSchedulerStatus(...a) }));
-vi.mock("../src/services/collectionFollowupScheduler", () => ({ getCollectionFollowupSchedulerStatus: (...a: unknown[]) => getCollectionFollowupSchedulerStatus(...a) }));
+// Phase 64 — POST /run-job/:key exposes every scheduler's own runXJobNow(),
+// previously only reachable for the 3 "core" jobs via the pre-existing
+// /run/:job above.
+const runSnapshotJobNow = vi.fn();
+const runTallyIngestionJobNow = vi.fn();
+const runObservationJobNow = vi.fn();
+const runDataIngestionJobNow = vi.fn();
+const runDailyReportTickNow = vi.fn();
+const runQuotationFollowUpSweepNow = vi.fn();
+const runCollectionFollowUpSweepNow = vi.fn();
+
+vi.mock("../src/services/snapshotScheduler", () => ({
+  getSnapshotSchedulerStatus: (...a: unknown[]) => getSnapshotSchedulerStatus(...a),
+  runSnapshotJobNow: (...a: unknown[]) => runSnapshotJobNow(...a),
+}));
+vi.mock("../src/services/tallyIngestionScheduler", () => ({
+  getTallyIngestionSchedulerStatus: (...a: unknown[]) => getTallyIngestionSchedulerStatus(...a),
+  runTallyIngestionJobNow: (...a: unknown[]) => runTallyIngestionJobNow(...a),
+}));
+vi.mock("../src/services/alertObservationScheduler", () => ({
+  getAlertObservationSchedulerStatus: (...a: unknown[]) => getAlertObservationSchedulerStatus(...a),
+  runObservationJobNow: (...a: unknown[]) => runObservationJobNow(...a),
+}));
+vi.mock("../src/services/dataIngestionScheduler", () => ({
+  getDataIngestionSchedulerStatus: (...a: unknown[]) => getDataIngestionSchedulerStatus(...a),
+  runDataIngestionJobNow: (...a: unknown[]) => runDataIngestionJobNow(...a),
+}));
+vi.mock("../src/services/dailyReportScheduler", () => ({
+  getDailyReportSchedulerStatus: (...a: unknown[]) => getDailyReportSchedulerStatus(...a),
+  runDailyReportTickNow: (...a: unknown[]) => runDailyReportTickNow(...a),
+}));
+vi.mock("../src/services/quotationFollowupScheduler", () => ({
+  getQuotationFollowupSchedulerStatus: (...a: unknown[]) => getQuotationFollowupSchedulerStatus(...a),
+  runQuotationFollowUpSweepNow: (...a: unknown[]) => runQuotationFollowUpSweepNow(...a),
+}));
+vi.mock("../src/services/collectionFollowupScheduler", () => ({
+  getCollectionFollowupSchedulerStatus: (...a: unknown[]) => getCollectionFollowupSchedulerStatus(...a),
+  runCollectionFollowUpSweepNow: (...a: unknown[]) => runCollectionFollowUpSweepNow(...a),
+}));
 
 function tokenFor(role: string) {
   return signAccessToken({ username: `test_${role}`, role, name: `Test ${role}` });
@@ -169,5 +201,67 @@ describe("GET /api/scheduler/status/all — all 8 schedulers, md-only", () => {
 
     const alertObs = res.body.jobs.find((j: { key: string }) => j.key === "alertObservation");
     expect(alertObs.status.lastSummary.total_active).toBe(0); // domain-specific extra field preserved, not forced into a lossy common shape
+  });
+});
+
+// Phase 64 — POST /run-job/:key, md-only, covering all 8 jobs (not just
+// the 3 the pre-existing /run/:job already handled).
+describe("POST /api/scheduler/run-job/:key — manual run for all 8 schedulers, md-only", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("returns 401 with no token", async () => {
+    const app = await makeApp();
+    const res = await request(app).post("/api/scheduler/run-job/collectionFollowup");
+    expect(res.status).toBe(401);
+  });
+
+  it("returns 403 for a non-md role", async () => {
+    const app = await makeApp();
+    const res = await request(app).post("/api/scheduler/run-job/collectionFollowup").set("Authorization", `Bearer ${tokenFor("desk1")}`);
+    expect(res.status).toBe(403);
+    expect(runCollectionFollowUpSweepNow).not.toHaveBeenCalled();
+  });
+
+  it("returns a clean 400 (not a crash) for an unknown job key", async () => {
+    const app = await makeApp();
+    const res = await request(app).post("/api/scheduler/run-job/not-a-real-job").set("Authorization", `Bearer ${tokenFor("md")}`);
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: "Unknown job key" });
+  });
+
+  it.each([
+    ["core.dailyAlertCheck", () => runJobNow],
+    ["core.eveningSummary", () => runJobNow],
+    ["core.autoStockReport", () => runJobNow],
+    ["snapshot", () => runSnapshotJobNow],
+    ["tallyIngestion", () => runTallyIngestionJobNow],
+    ["alertObservation", () => runObservationJobNow],
+    ["dataIngestion", () => runDataIngestionJobNow],
+    ["dailyReport", () => runDailyReportTickNow],
+    ["quotationFollowup", () => runQuotationFollowUpSweepNow],
+    ["collectionFollowup", () => runCollectionFollowUpSweepNow],
+  ])("md triggering '%s' calls the real underlying run-now function and returns ok", async (key, getFn) => {
+    runJobNow.mockResolvedValue(true);
+    const fn = getFn();
+    fn.mockResolvedValue(undefined);
+    const app = await makeApp();
+
+    const res = await request(app).post(`/api/scheduler/run-job/${key}`).set("Authorization", `Bearer ${tokenFor("md")}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ status: "ok" });
+    expect(fn).toHaveBeenCalled();
+  });
+
+  it("a rejected run function is routed through errorHandler as a clean 500, never an unhandled rejection", async () => {
+    runCollectionFollowUpSweepNow.mockRejectedValue(new Error("boom — sweep threw unexpectedly"));
+    const app = await makeApp();
+
+    const res = await request(app).post("/api/scheduler/run-job/collectionFollowup").set("Authorization", `Bearer ${tokenFor("md")}`);
+
+    expect(res.status).toBe(500);
+    expect(res.body).toEqual({ error: "boom — sweep threw unexpectedly" });
   });
 });

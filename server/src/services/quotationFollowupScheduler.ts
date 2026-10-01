@@ -1,5 +1,9 @@
 import cron from "node-cron";
 import { pyClient } from "./pyClient";
+import { isJobEnabled } from "./automationConfigClient";
+import { OverlapGuard, pushRunHistory } from "./automationJobGuards";
+
+const JOB_KEY = "quotationFollowup";
 
 /**
  * Isolated Quotation Follow-up scheduler — Phase 58.
@@ -35,6 +39,15 @@ interface SweepResult {
   notifications_sent: string[];
 }
 
+interface RunHistoryEntry {
+  startedAt: string;
+  result: "completed" | "skipped" | "error";
+  reason?: string;
+  error?: string;
+  expiredCount?: number;
+  tasksCreatedCount?: number;
+}
+
 interface QuotationFollowUpSchedulerStatus {
   lastRun: string | null;
   lastResult: "completed" | "skipped" | "error" | null;
@@ -42,14 +55,27 @@ interface QuotationFollowUpSchedulerStatus {
   lastError?: string;
   lastExpiredCount?: number;
   lastTasksCreatedCount?: number;
+  history: RunHistoryEntry[];
 }
 
-const status: QuotationFollowUpSchedulerStatus = { lastRun: null, lastResult: null };
+const status: QuotationFollowUpSchedulerStatus = { lastRun: null, lastResult: null, history: [] };
+const overlapGuard = new OverlapGuard();
 
 async function runQuotationFollowUpSweep(): Promise<void> {
+  if (!overlapGuard.tryEnter()) {
+    console.warn("[quotationFollowupScheduler] skipped — a previous sweep is still running");
+    return;
+  }
   const now = new Date().toISOString();
   status.lastRun = now;
   try {
+    if (!(await isJobEnabled(JOB_KEY))) {
+      status.lastResult = "skipped";
+      status.lastReason = "disabled";
+      delete status.lastError;
+      pushRunHistory(status.history, { startedAt: now, result: "skipped", reason: "disabled" });
+      return;
+    }
     const result = await pyClient.post<SweepResult>("/quotation-followup/sweep", {
       role: "md",
       username: "scheduler",
@@ -60,10 +86,20 @@ async function runQuotationFollowUpSweep(): Promise<void> {
     status.lastExpiredCount = result.expired?.length ?? 0;
     status.lastTasksCreatedCount = result.tasks_created?.length ?? 0;
     delete status.lastError;
+    pushRunHistory(status.history, {
+      startedAt: now,
+      result: result.status,
+      reason: result.reason,
+      expiredCount: result.expired?.length ?? 0,
+      tasksCreatedCount: result.tasks_created?.length ?? 0,
+    });
   } catch (err: any) {
     status.lastResult = "error";
     status.lastError = err.message;
+    pushRunHistory(status.history, { startedAt: now, result: "error", error: err.message });
     console.warn("[quotationFollowupScheduler] sweep failed (isolated, non-fatal to other jobs):", err.message);
+  } finally {
+    overlapGuard.exit();
   }
 }
 

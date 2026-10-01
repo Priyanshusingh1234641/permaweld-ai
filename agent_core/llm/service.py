@@ -135,6 +135,7 @@ def ask_business_question(
             is_tool_allowed=is_tool_allowed,
             config=config,
             history=_sanitize_history(history),
+            username=username,
         )
     except ClaudeUnavailableError as exc:
         result = _unavailable_result(str(exc))

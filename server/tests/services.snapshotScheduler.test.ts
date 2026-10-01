@@ -110,4 +110,53 @@ describe("snapshotScheduler — recommendation evidence capture", () => {
     expect(getSnapshotSchedulerStatus().status.lastResult).toBe("success");
     expect(getLearningCaptureStatus().status.lastResult).toBe("error");
   });
+
+  // Phase 64 — per-automation enable/disable, overlap protection, run history.
+  it("skips BOTH the snapshot capture and the dependent learning-evidence capture when disabled via Automation Center", async () => {
+    pyClientPost.mockImplementation(async (path: string) => {
+      if (path === "/agent-core/operations/automation-config") return { jobs: { snapshot: { enabled: false } } };
+      throw new Error(`unexpected post to ${path}`);
+    });
+    const { runSnapshotJobNow, getSnapshotSchedulerStatus } = await import("../src/services/snapshotScheduler");
+
+    await runSnapshotJobNow();
+
+    const { status } = getSnapshotSchedulerStatus();
+    expect(status.lastResult).toBe("skipped");
+    expect(status.lastReason).toBe("disabled");
+    expect(pyClientPost).not.toHaveBeenCalledWith("/daily-snapshot/capture", expect.anything());
+    expect(pyClientPost).not.toHaveBeenCalledWith("/learning/evidence/capture-recommendations", expect.anything());
+  });
+
+  it("a second overlapping run is skipped while the first is still in flight", async () => {
+    let resolveFirst!: (v: unknown) => void;
+    pyClientPost.mockImplementation((path: string) => {
+      if (path === "/agent-core/operations/automation-config") return Promise.resolve({ jobs: {} });
+      if (path === "/daily-snapshot/capture") return new Promise((resolve) => (resolveFirst = resolve));
+      return Promise.resolve({ recommendations_observed: 0, total_recommendation_evidence: 0 });
+    });
+    const { runSnapshotJobNow, getSnapshotSchedulerStatus } = await import("../src/services/snapshotScheduler");
+
+    const firstRun = runSnapshotJobNow();
+    while (!resolveFirst) await new Promise((r) => setTimeout(r, 0));
+    const secondRun = runSnapshotJobNow();
+    resolveFirst({ snapshot_date: "2026-09-07" });
+    await Promise.all([firstRun, secondRun]);
+
+    const captureCalls = pyClientPost.mock.calls.filter((c) => c[0] === "/daily-snapshot/capture");
+    expect(captureCalls).toHaveLength(1);
+    expect(getSnapshotSchedulerStatus().status.lastResult).toBe("success");
+  });
+
+  it("run history accumulates, newest first", async () => {
+    pyClientPost.mockResolvedValue({ snapshot_date: "2026-09-07" });
+    const { runSnapshotJobNow, getSnapshotSchedulerStatus } = await import("../src/services/snapshotScheduler");
+
+    await runSnapshotJobNow();
+    await runSnapshotJobNow();
+
+    const { status } = getSnapshotSchedulerStatus();
+    expect(status.history.length).toBeGreaterThanOrEqual(2);
+    expect(status.history[0].result).toBe("success");
+  });
 });

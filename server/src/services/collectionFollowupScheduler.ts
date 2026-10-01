@@ -1,5 +1,9 @@
 import cron from "node-cron";
 import { pyClient } from "./pyClient";
+import { isJobEnabled } from "./automationConfigClient";
+import { OverlapGuard, pushRunHistory } from "./automationJobGuards";
+
+const JOB_KEY = "collectionFollowup";
 
 /**
  * Isolated Collection Follow-up scheduler — Phase 59.
@@ -49,20 +53,49 @@ interface SweepResult {
   notifications_sent: string[];
 }
 
+interface RunHistoryEntry {
+  startedAt: string;
+  result: "completed" | "skipped" | "error";
+  reason?: string;
+  error?: string;
+  tasksCreatedCount?: number;
+}
+
 interface CollectionFollowupSchedulerStatus {
   lastRun: string | null;
   lastResult: "completed" | "skipped" | "error" | null;
   lastReason?: string;
   lastError?: string;
   lastTasksCreatedCount?: number;
+  history: RunHistoryEntry[];
 }
 
-const status: CollectionFollowupSchedulerStatus = { lastRun: null, lastResult: null };
+const status: CollectionFollowupSchedulerStatus = { lastRun: null, lastResult: null, history: [] };
+// Phase 64 — overlap protection: a slow sweep still in flight when the
+// next hourly tick (or a manual/voice "Run Now") lands must never run a
+// second, concurrent sweep.
+const overlapGuard = new OverlapGuard();
 
 async function runCollectionFollowUpSweep(): Promise<void> {
+  if (!overlapGuard.tryEnter()) {
+    console.warn("[collectionFollowupScheduler] skipped — a previous sweep is still running");
+    return;
+  }
   const now = new Date().toISOString();
   status.lastRun = now;
   try {
+    // Phase 64 — per-automation enable/disable: checked first, before any
+    // real work, so a disabled job is a true no-op whether triggered by
+    // its own cron tick, the Automation Center's "Run Now" button, or a
+    // voice/chat "run this now" request — all three paths call this exact
+    // same function.
+    if (!(await isJobEnabled(JOB_KEY))) {
+      status.lastResult = "skipped";
+      status.lastReason = "disabled";
+      delete status.lastError;
+      pushRunHistory(status.history, { startedAt: now, result: "skipped", reason: "disabled" });
+      return;
+    }
     const result = await pyClient.post<SweepResult>("/collection-intelligence/sweep", {
       role: "md",
       username: "scheduler",
@@ -72,10 +105,14 @@ async function runCollectionFollowUpSweep(): Promise<void> {
     status.lastReason = result.reason;
     status.lastTasksCreatedCount = result.tasks_created?.length ?? 0;
     delete status.lastError;
+    pushRunHistory(status.history, { startedAt: now, result: result.status, reason: result.reason, tasksCreatedCount: result.tasks_created?.length ?? 0 });
   } catch (err: any) {
     status.lastResult = "error";
     status.lastError = err.message;
+    pushRunHistory(status.history, { startedAt: now, result: "error", error: err.message });
     console.warn("[collectionFollowupScheduler] sweep failed (isolated, non-fatal to other jobs):", err.message);
+  } finally {
+    overlapGuard.exit();
   }
 }
 

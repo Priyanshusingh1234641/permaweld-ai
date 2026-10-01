@@ -191,14 +191,30 @@ class TestFastApiChannelField(unittest.TestCase):
 
 class TestActionBoundaryRegressionGuard(unittest.TestCase):
     """Section 19/29-J backend-side guard: the tool registry Claude can
-    call from EITHER channel must remain 100% read-only. If a future phase
-    ever added a write-capable tool, this test would catch it immediately
-    — voice's own safety depends entirely on this being true, since voice
-    adds no separate action boundary of its own."""
+    call from EITHER channel must remain 100% read-only, with exactly one
+    documented exception. If a future phase ever added ANOTHER
+    write-capable tool, this test would catch it immediately — voice's own
+    safety depends entirely on this being true, since voice adds no
+    separate action boundary of its own.
 
-    def test_every_advertised_tool_name_starts_with_get(self):
+    Phase 64 added that one exception: control_automation. It is still
+    held to the same safety standard a read-only tool gets for free, just
+    enforced differently — not by its name, but by its own mandatory
+    two-step confirmation gate (tested in test_phase64_automation_center.py)
+    and by never being able to reach business data at all (locked in by
+    tests/test_phase49_advanced_business_ai.py::
+    TestControlAutomationNeverTouchesBusinessData). Any OTHER
+    non-get_-prefixed tool is still exactly what this test exists to catch."""
+
+    def test_every_advertised_tool_name_starts_with_get_except_the_one_documented_control_tool(self):
         for schema in TOOL_SCHEMAS:
+            if schema["name"] == "control_automation":
+                continue
             self.assertTrue(schema["name"].startswith("get_"), f"non-read-only-looking tool name: {schema['name']}")
+
+    def test_control_automation_is_the_only_non_get_tool(self):
+        non_get_tools = {schema["name"] for schema in TOOL_SCHEMAS if not schema["name"].startswith("get_")}
+        self.assertEqual(non_get_tools, {"control_automation"})
 
 
 if __name__ == "__main__":

@@ -1,5 +1,18 @@
 import cron from "node-cron";
 import { pyClient } from "./pyClient";
+import { isJobEnabled } from "./automationConfigClient";
+import { OverlapGuard, pushRunHistory } from "./automationJobGuards";
+
+// Phase 64 — the automation_config.py / scheduler.routes.ts "/status/all"
+// job keys for these 3 jobs are prefixed "core." (they're flattened out
+// of this file's single shared SCHEDULE/status record there) — reused
+// verbatim here so a toggle in the Automation Center always matches the
+// same key this file checks.
+const JOB_KEYS: Record<string, string> = {
+  dailyAlertCheck: "core.dailyAlertCheck",
+  eveningSummary: "core.eveningSummary",
+  autoStockReport: "core.autoStockReport",
+};
 
 // Replaces the old Windows Task Scheduler + .bat file approach (daily alert
 // email, evening summary, auto PDF report) with in-process cron jobs. Times
@@ -11,16 +24,35 @@ const SCHEDULE = {
   autoStockReport: "0 8 * * 1", // 8:00 AM every Monday
 };
 
+interface RunHistoryEntry {
+  startedAt: string;
+  result: "success" | "error" | "skipped";
+  reason?: string;
+  error?: string;
+}
+
 interface JobStatus {
   lastRun: string | null;
   lastResult: "success" | "error" | "skipped" | null;
+  lastReason?: string;
   lastError?: string;
+  history: RunHistoryEntry[];
 }
 
 const status: Record<string, JobStatus> = {
-  dailyAlertCheck: { lastRun: null, lastResult: null },
-  eveningSummary: { lastRun: null, lastResult: null },
-  autoStockReport: { lastRun: null, lastResult: null },
+  dailyAlertCheck: { lastRun: null, lastResult: null, history: [] },
+  eveningSummary: { lastRun: null, lastResult: null, history: [] },
+  autoStockReport: { lastRun: null, lastResult: null, history: [] },
+};
+
+// Phase 64 — one overlap guard per job (not one shared across all 3): a
+// slow dailyAlertCheck run must never block a concurrent, unrelated
+// eveningSummary manual trigger, only a second overlapping run of the
+// SAME job.
+const overlapGuards: Record<string, OverlapGuard> = {
+  dailyAlertCheck: new OverlapGuard(),
+  eveningSummary: new OverlapGuard(),
+  autoStockReport: new OverlapGuard(),
 };
 
 function recipientList(): string[] {
@@ -56,15 +88,38 @@ async function isKillSwitchActive(): Promise<boolean> {
 }
 
 async function runJob(name: string, fn: () => Promise<void>) {
+  const guard = overlapGuards[name];
+  if (guard && !guard.tryEnter()) {
+    console.warn(`[scheduler] ${name} skipped — a previous run is still in progress`);
+    return;
+  }
+  const now = new Date().toISOString();
+  const history = status[name]?.history ?? [];
   try {
+    // Phase 64 — per-automation enable/disable, checked before the
+    // pre-existing Kill Switch check below. Two distinct gates: this one
+    // is "should this automation run at all" (an MD-operated on/off
+    // switch for the job itself); the Kill Switch below is the existing,
+    // broader "stop every automation's external effects right now" gate.
+    // Both must allow it.
+    if (!(await isJobEnabled(JOB_KEYS[name] ?? name))) {
+      status[name] = { lastRun: now, lastResult: "skipped", lastReason: "disabled via Automation Center", history };
+      pushRunHistory(history, { startedAt: now, result: "skipped", reason: "disabled via Automation Center" });
+      return;
+    }
     if (await isKillSwitchActive()) {
-      status[name] = { lastRun: new Date().toISOString(), lastResult: "skipped", lastError: "Automation kill switch is active" };
+      status[name] = { lastRun: now, lastResult: "skipped", lastError: "Automation kill switch is active", history };
+      pushRunHistory(history, { startedAt: now, result: "skipped", reason: "Automation kill switch is active" });
       return;
     }
     await fn();
-    status[name] = { lastRun: new Date().toISOString(), lastResult: "success" };
+    status[name] = { lastRun: now, lastResult: "success", history };
+    pushRunHistory(history, { startedAt: now, result: "success" });
   } catch (err: any) {
-    status[name] = { lastRun: new Date().toISOString(), lastResult: "error", lastError: err.message };
+    status[name] = { lastRun: now, lastResult: "error", lastError: err.message, history };
+    pushRunHistory(history, { startedAt: now, result: "error", error: err.message });
+  } finally {
+    guard?.exit();
   }
 }
 

@@ -4,7 +4,14 @@ Every tool here is a thin, read-only wrapper around an EXISTING,
 already-tested agent_core service (or, for get_sales_intelligence, the same
 AgentDispatcher/agent-registry path every other phase already uses). No
 tool computes a business figure itself, writes anything, executes a Safe
-Action, or touches Customer Identity, Action Center, or the Approval Engine.
+Action, or touches Customer Identity, Action Center, or the Approval Engine
+— with two Phase 64 exceptions, both narrow and explicit: (1)
+get_automation_status does a READ-only Approval Engine list(state=PENDING)
+call to report a count, never approve/reject/execute; (2) control_automation
+is the one write-capable tool, confirm-gated (see its own docstring below)
+and reaching ONLY automation_config.py and its own fixed, email-free
+run_now dispatch table — never Customer Identity, Action Center, or the
+Approval Engine.
 
 Identity safety (Requirement 5): the ONLY place a customer name is ever
 resolved to an identity is `_resolve_customer_identity()` below, which
@@ -41,6 +48,8 @@ TOOL_ROLE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "get_tally_intelligence": ("md",),
     "get_business_performance": ("md",),  # Phase 60 — matches business_intelligence's own md-only gate
     "get_collection_intelligence": ("md", "desk3"),  # Phase 63 — matches collection_intelligence_service's own ALLOWED_ROLES (same as outstanding)
+    "get_automation_status": ("md",),  # Phase 64 — matches the Automation Center's own md-only gate
+    "control_automation": ("md",),  # Phase 64 — consequential; md-only, same as automation_config.py's own _check_role
 }
 
 ALLOWED_TOOL_NAMES = frozenset(TOOL_ROLE_REQUIREMENTS.keys())
@@ -155,7 +164,7 @@ def _dispatch_agent(agent_id: str, role: str, input_data: dict[str, Any]) -> dic
 # ---------------------------------------------------------------------------
 # Tool implementations
 # ---------------------------------------------------------------------------
-def tool_get_customer_360(args: dict[str, Any], role: str) -> dict[str, Any]:
+def tool_get_customer_360(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
     identity = _resolve_customer_identity(args.get("customer_name"), args.get("canonical_customer_id"))
     if not identity["resolved"]:
         return {"status": identity["status"], "reason": identity["reason"]}
@@ -205,7 +214,7 @@ def tool_get_customer_360(args: dict[str, Any], role: str) -> dict[str, Any]:
     }
 
 
-def tool_get_sales_intelligence(args: dict[str, Any], role: str) -> dict[str, Any]:
+def tool_get_sales_intelligence(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
     result = _dispatch_agent("sales_intelligence_agent", role, {"capabilities": ["SALES_SUMMARY", "GROWTH_ANALYSIS", "SALES_ANOMALIES", "SALES_RISK"]})
     if result.get("status") == "UNAUTHORIZED":
         return result
@@ -224,7 +233,7 @@ def tool_get_sales_intelligence(args: dict[str, Any], role: str) -> dict[str, An
     }
 
 
-def tool_get_outstanding_intelligence(args: dict[str, Any], role: str) -> dict[str, Any]:
+def tool_get_outstanding_intelligence(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
     from agent_core.outstanding_intelligence.outstanding_intelligence_service import (
         UnauthorizedOutstandingIntelligenceError,
         get_current_outstanding_intelligence,
@@ -264,7 +273,7 @@ def tool_get_outstanding_intelligence(args: dict[str, Any], role: str) -> dict[s
     }
 
 
-def tool_get_inventory_intelligence(args: dict[str, Any], role: str) -> dict[str, Any]:
+def tool_get_inventory_intelligence(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
     from agent_core.stock_intelligence.stock_intelligence_service import (
         UnauthorizedStockIntelligenceError,
         get_current_stock_intelligence,
@@ -291,7 +300,7 @@ def tool_get_inventory_intelligence(args: dict[str, Any], role: str) -> dict[str
     }
 
 
-def tool_get_business_intelligence(args: dict[str, Any], role: str) -> dict[str, Any]:
+def tool_get_business_intelligence(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
     from agent_core.business_intelligence.service import UnauthorizedBusinessIntelligenceError, management_business_intelligence
 
     try:
@@ -319,7 +328,7 @@ def tool_get_business_intelligence(args: dict[str, Any], role: str) -> dict[str,
     }
 
 
-def tool_get_business_performance(args: dict[str, Any], role: str) -> dict[str, Any]:
+def tool_get_business_performance(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
     """Phase 60 — real sales period-over-period comparison and the
     customer/product decomposition of that change. Answers 'what changed in
     sales compared with the previous period' and 'which products show
@@ -350,7 +359,7 @@ def tool_get_business_performance(args: dict[str, Any], role: str) -> dict[str, 
     }
 
 
-def tool_get_tally_intelligence(args: dict[str, Any], role: str) -> dict[str, Any]:
+def tool_get_tally_intelligence(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
     canonical_customer_id = args.get("canonical_customer_id")
     customer_name = args.get("customer_name")
     if customer_name and not canonical_customer_id:
@@ -367,6 +376,182 @@ def tool_get_tally_intelligence(args: dict[str, Any], role: str) -> dict[str, An
 
 
 # ---------------------------------------------------------------------------
+# Phase 64 — Advanced Business Automation visibility + control.
+#
+# get_automation_status is read-only, mirroring the existing Automation
+# Center's own data sources exactly (agent_core.operations.automation_status,
+# automation_config.py's per-job enable/disable flags, and the Approval
+# Engine's own pending queue) — never a new status computation.
+#
+# control_automation is the one genuinely consequential tool this phase
+# adds. It reuses agent_core.communication.send_confirmation's existing
+# issue()/consume() two-step pattern (built for the Email Copilot's
+# confirm-before-send gate, Phase 63) for an unrelated purpose: pause/
+# resume/run-now confirmation. The first call for any (action, job_key)
+# NEVER changes anything — it only returns a confirmation_token and a
+# plain description of the intended action. Only a SECOND call presenting
+# that exact token executes for real. This is mechanical, not a trust
+# decision Claude makes itself: system_prompt.py instructs Claude to only
+# ever supply that token immediately after the user has explicitly
+# confirmed that specific action in their own words.
+#
+# run_now is deliberately only available for automations whose entire real
+# work is already a pure, in-process Python call with no email/WhatsApp
+# side effect — this phase explicitly excludes any new email integration.
+# The 3 "core" scheduler.ts jobs (dailyAlertCheck/eveningSummary/
+# autoStockReport) and dailyReport all end in a real notification send and
+# are honestly declined here; their manual run stays Automation-Center-only
+# (the existing, already-approved /run-job/:key route).
+# ---------------------------------------------------------------------------
+_RUN_NOW_SUPPORTED_JOB_KEYS: tuple[str, ...] = (
+    "snapshot",
+    "tallyIngestion",
+    "alertObservation",
+    "dataIngestion",
+    "quotationFollowup",
+    "collectionFollowup",
+)
+
+
+def _execute_run_now(job_key: str, role: str, username: str) -> dict[str, Any]:
+    """Each branch calls the exact same underlying Python function the
+    corresponding FastAPI endpoint (and therefore the existing TS
+    scheduler) already calls — never a second implementation of the job
+    itself. alertObservation explicitly suppresses its own optional
+    critical-alert email for this manual/voice path only (the scheduled
+    job's own normal run is unaffected and still sends it)."""
+    if job_key == "snapshot":
+        from agent_core.snapshots.snapshot_capture import capture_daily_snapshot
+
+        return capture_daily_snapshot(role="md", snapshot_date=None, triggered_by="voice_control_automation")
+    if job_key == "tallyIngestion":
+        from agent_core.tally_history.ingestion import run_ingestion
+
+        return run_ingestion()
+    if job_key == "alertObservation":
+        from agent_core.alerts.alert_lifecycle_service import run_observation
+
+        return run_observation(send_email_fn=lambda subject, body: False)
+    if job_key == "dataIngestion":
+        from services.data_ingestion import refresh_all
+
+        return refresh_all()
+    if job_key == "quotationFollowup":
+        from services.quotation_followup_service import sweep_now
+
+        return sweep_now(role, username or "voice_control_automation")
+    if job_key == "collectionFollowup":
+        from services.collection_intelligence_service import sweep_now
+
+        return sweep_now(role, username or "voice_control_automation")
+    raise ValueError(f"run_now is not available for {job_key!r} from this tool")
+
+
+def tool_get_automation_status(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    from agent_core.approval.approval_engine import get_approval_engine
+    from agent_core.approval.approval_models import ApprovalState
+    from agent_core.operations.automation_config import get_automation_config_store
+    from agent_core.operations.automation_status import get_automation_status
+
+    status = get_automation_status()
+    pending = get_approval_engine().list(state=ApprovalState.PENDING)
+
+    return {
+        "status": "OBSERVED",
+        "system_status": status["system_status"],
+        "checked_at": status["checked_at"],
+        "kill_switch": status["kill_switch"],
+        "active_workflows": status["active_workflows"],
+        "failed_workflows": status["failed_workflows"],
+        "recent_failures": status["recent_failures"],
+        "circuit_breakers": status["circuit_breakers"],
+        "component_health": status["component_health"],
+        "jobs": get_automation_config_store().list_all(),
+        "run_now_available_for": list(_RUN_NOW_SUPPORTED_JOB_KEYS),
+        "pending_approvals_count": len(pending),
+        "pending_approvals": [
+            {
+                "approval_id": r.approval_id,
+                "recommended_action": r.context.recommended_action,
+                "risk_level": r.context.risk_level.value,
+                "created_at": r.created_at.isoformat(),
+            }
+            for r in pending[:10]
+        ],
+    }
+
+
+def tool_control_automation(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    from agent_core.communication.send_confirmation import get_send_confirmation_store
+    from agent_core.operations.automation_config import (
+        KNOWN_JOB_KEYS,
+        UnauthorizedAutomationConfigChangeError,
+        UnknownAutomationJobError,
+        get_automation_config_store,
+    )
+    from agent_core.operations.kill_switch import get_kill_switch
+
+    action = args.get("action")
+    job_key = args.get("job_key")
+    confirmation_token = args.get("confirmation_token")
+
+    if action not in ("enable", "disable", "run_now"):
+        return {"status": "INVALID_ACTION", "reason": f"action must be one of enable, disable, run_now — got {action!r}."}
+    if action == "run_now":
+        if job_key not in _RUN_NOW_SUPPORTED_JOB_KEYS:
+            return {
+                "status": "RUN_NOW_NOT_AVAILABLE",
+                "reason": (
+                    f"Manual run-now for {job_key!r} is only available from the Automation Center screen, "
+                    "not through chat/voice, because it can send a real notification."
+                ),
+            }
+    elif job_key not in KNOWN_JOB_KEYS:
+        return {"status": "UNKNOWN_JOB", "reason": f"{job_key!r} is not a known automation job key."}
+
+    payload = {"action": action, "job_key": job_key}
+    store = get_send_confirmation_store()
+
+    if not confirmation_token:
+        token = store.issue(role, payload)
+        return {
+            "status": "CONFIRMATION_REQUIRED",
+            "action": action,
+            "job_key": job_key,
+            "confirmation_token": token,
+            "message": (
+                f"State this intended action to the user in plain words and wait for their explicit confirmation "
+                f"before proceeding: {action} the automation {job_key!r}. Only call control_automation again with "
+                "this exact confirmation_token after that explicit confirmation — never infer confirmation from "
+                "ordinary conversation."
+            ),
+        }
+
+    if not store.consume(confirmation_token, role, payload):
+        return {"status": "CONFIRMATION_EXPIRED_OR_INVALID", "reason": "Please state the action again so a fresh confirmation can be requested."}
+
+    if action in ("enable", "disable"):
+        try:
+            config = get_automation_config_store().set_enabled(job_key, action == "enable", role, username or "voice_control_automation")
+        except UnauthorizedAutomationConfigChangeError as exc:
+            return {"status": "UNAUTHORIZED", "reason": str(exc)}
+        except UnknownAutomationJobError as exc:
+            return {"status": "UNKNOWN_JOB", "reason": str(exc)}
+        return {"status": "DONE", "action": action, "job_key": job_key, "enabled": config.enabled}
+
+    # action == "run_now"
+    if get_kill_switch().is_active:
+        return {"status": "BLOCKED_BY_KILL_SWITCH", "reason": "The Kill Switch is currently active — no automation may run until it is turned off."}
+    if not get_automation_config_store().is_enabled(job_key):
+        return {"status": "BLOCKED_DISABLED", "reason": f"{job_key!r} is currently disabled. Enable it first before running it manually."}
+    try:
+        result = _execute_run_now(job_key, role, username)
+    except Exception as exc:  # noqa: BLE001 — a tool bug must never crash the conversation
+        return {"status": "ERROR", "reason": f"{job_key!r} could not be run: {type(exc).__name__}"}
+    return {"status": "DONE", "action": "run_now", "job_key": job_key, "result": result}
+
+
+# ---------------------------------------------------------------------------
 # The dispatch table run_chat() uses. get_recommendations and (Phase 63)
 # get_collection_intelligence are deliberately ABSENT here — their
 # implementations live at the FastAPI layer (fastapi_service/routers/
@@ -379,7 +564,7 @@ def tool_get_tally_intelligence(args: dict[str, Any], role: str) -> dict[str, An
 # gate (TOOL_SCHEMAS / TOOL_ROLE_REQUIREMENTS above) still live here, same
 # as every other tool.
 # ---------------------------------------------------------------------------
-AGENT_CORE_TOOL_EXECUTORS: dict[str, Callable[[dict[str, Any], str], dict[str, Any]]] = {
+AGENT_CORE_TOOL_EXECUTORS: dict[str, Callable[[dict[str, Any], str, str], dict[str, Any]]] = {
     "get_customer_360": tool_get_customer_360,
     "get_sales_intelligence": tool_get_sales_intelligence,
     "get_outstanding_intelligence": tool_get_outstanding_intelligence,
@@ -387,6 +572,8 @@ AGENT_CORE_TOOL_EXECUTORS: dict[str, Callable[[dict[str, Any], str], dict[str, A
     "get_business_intelligence": tool_get_business_intelligence,
     "get_tally_intelligence": tool_get_tally_intelligence,
     "get_business_performance": tool_get_business_performance,
+    "get_automation_status": tool_get_automation_status,
+    "control_automation": tool_control_automation,
 }
 
 
@@ -495,6 +682,44 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "customer_name": {"type": "string", "description": "Optional — a specific customer's name, for a customer-scoped question."},
                 "canonical_customer_id": {"type": "string"},
             },
+        },
+    },
+    {
+        "name": "get_automation_status",
+        "description": (
+            "Get the real current automation/operations status: overall system health, Kill Switch state, "
+            "active/failed workflow counts, recent failures, circuit breaker states, which automations are "
+            "currently enabled or disabled, which ones support a manual run-now from chat, and pending "
+            "approvals awaiting MD review. Read-only — never changes anything. Use this for 'which automations "
+            "are active', 'what failed today', 'show pending approvals', or similar status questions."
+        ),
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "control_automation",
+        "description": (
+            "Pause (disable), resume (enable), or manually run one specific automation job right now. "
+            "CONSEQUENTIAL — always requires two calls for the exact same action and job_key. The first call "
+            "(omit confirmation_token) makes NO change; it only returns a confirmation_token plus a description "
+            "of the intended action. Before calling again with that token, you MUST state the exact intended "
+            "action in plain words and wait for the user's explicit, unambiguous confirmation of THIS SPECIFIC "
+            "action — never infer confirmation from ordinary conversation or an ambiguous reply. Only call again "
+            "with the token immediately after that explicit confirmation. job_key must be one of the automation "
+            "names returned by get_automation_status. 'run_now' is only available for automations that never "
+            "send an email/WhatsApp message as a side effect (see run_now_available_for in get_automation_status); "
+            "for any other job, honestly report that a manual run is only available from the Automation Center screen."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["enable", "disable", "run_now"], "description": "What to do."},
+                "job_key": {"type": "string", "description": "The automation's job key, exactly as returned by get_automation_status."},
+                "confirmation_token": {
+                    "type": "string",
+                    "description": "Omit on the first call. Pass the exact token from the first call's response only after the user has explicitly confirmed this specific action.",
+                },
+            },
+            "required": ["action", "job_key"],
         },
     },
 ]

@@ -1,5 +1,9 @@
 import cron from "node-cron";
 import { pyClient } from "./pyClient";
+import { isJobEnabled } from "./automationConfigClient";
+import { OverlapGuard, pushRunHistory } from "./automationJobGuards";
+
+const JOB_KEY = "dataIngestion";
 
 /**
  * Isolated Data Ingestion Freshness scheduler — Phase 55.
@@ -45,17 +49,27 @@ function resolveSchedule(): string {
 
 const SCHEDULE = resolveSchedule();
 
-type RefreshResult = "success" | "partial_error" | "error";
+type RefreshResult = "success" | "partial_error" | "error" | "skipped";
+
+interface RunHistoryEntry {
+  startedAt: string;
+  result: RefreshResult;
+  changedCount?: number;
+  failedCount?: number;
+  error?: string;
+}
 
 interface DataIngestionStatus {
   lastRun: string | null;
   lastSuccess: string | null;
   lastFailure: string | null;
   lastResult: RefreshResult | null;
+  lastReason?: string;
   lastError?: string;
   changedCount?: number;
   failedCount?: number;
   notAvailableCount?: number;
+  history: RunHistoryEntry[];
 }
 
 const status: DataIngestionStatus = {
@@ -63,7 +77,9 @@ const status: DataIngestionStatus = {
   lastSuccess: null,
   lastFailure: null,
   lastResult: null,
+  history: [],
 };
+const overlapGuard = new OverlapGuard();
 
 interface RefreshAllResponse {
   sources: Array<{ source_id: string; status: string; last_error?: string | null }>;
@@ -73,9 +89,21 @@ interface RefreshAllResponse {
 }
 
 async function runDataIngestionJob(): Promise<void> {
+  if (!overlapGuard.tryEnter()) {
+    console.warn("[dataIngestionScheduler] skipped — a previous refresh is still running");
+    return;
+  }
   const now = new Date().toISOString();
   status.lastRun = now;
   try {
+    if (!(await isJobEnabled(JOB_KEY))) {
+      status.lastResult = "skipped";
+      status.lastReason = "disabled";
+      delete status.lastError;
+      pushRunHistory(status.history, { startedAt: now, result: "skipped" });
+      return;
+    }
+    delete status.lastReason;
     const data = await pyClient.post<RefreshAllResponse>("/data-ingestion/refresh", {
       role: "md",
       triggered_by: "scheduler",
@@ -89,16 +117,21 @@ async function runDataIngestionJob(): Promise<void> {
       status.lastResult = "partial_error";
       const failedIds = (data?.sources ?? []).filter((s) => s.status === "FAILED").map((s) => `${s.source_id}: ${s.last_error ?? "unknown error"}`);
       status.lastError = failedIds.join("; ");
+      pushRunHistory(status.history, { startedAt: now, result: "partial_error", changedCount: status.changedCount, failedCount: status.failedCount, error: status.lastError });
     } else {
       status.lastResult = "success";
       status.lastSuccess = now;
       delete status.lastError;
+      pushRunHistory(status.history, { startedAt: now, result: "success", changedCount: status.changedCount, failedCount: 0 });
     }
   } catch (err: any) {
     status.lastResult = "error";
     status.lastFailure = now;
     status.lastError = err.message;
+    pushRunHistory(status.history, { startedAt: now, result: "error", error: err.message });
     console.warn("[dataIngestionScheduler] refresh run failed (isolated, non-fatal to other jobs):", err.message);
+  } finally {
+    overlapGuard.exit();
   }
 }
 

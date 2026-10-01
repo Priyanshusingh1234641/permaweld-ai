@@ -36,11 +36,18 @@ describe("dailyReportScheduler", () => {
     vi.useFakeTimers();
     isoNowAtUtc(8, 0); // 08:00 IST, before the default 09:00
     pyClientGet.mockResolvedValue({ enabled: true, send_time: "09:00", timezone: "Asia/Kolkata" });
+    // Phase 64 — the automation-level enable/disable check also calls
+    // pyClient.post (a separate endpoint); real coverage for THAT check
+    // lives in its own test below ("skips entirely when disabled via
+    // Automation Center"). This test's own concern — a real send is never
+    // triggered before the configured time — is asserted against the
+    // specific send endpoint, not "never called at all."
+    pyClientPost.mockResolvedValue({ jobs: { dailyReport: { enabled: true } } });
     const { runDailyReportTickNow, getDailyReportSchedulerStatus } = await import("../src/services/dailyReportScheduler");
 
     await runDailyReportTickNow();
 
-    expect(pyClientPost).not.toHaveBeenCalled();
+    expect(pyClientPost).not.toHaveBeenCalledWith("/daily-report/send", expect.anything());
     expect(getDailyReportSchedulerStatus().status.lastResult).toBe("not_due");
     vi.useRealTimers();
   });
@@ -63,11 +70,12 @@ describe("dailyReportScheduler", () => {
     vi.useFakeTimers();
     isoNowAtUtc(9, 0);
     pyClientGet.mockResolvedValue({ enabled: false, send_time: "09:00", timezone: "Asia/Kolkata" });
+    pyClientPost.mockResolvedValue({ jobs: { dailyReport: { enabled: true } } });
     const { runDailyReportTickNow, getDailyReportSchedulerStatus } = await import("../src/services/dailyReportScheduler");
 
     await runDailyReportTickNow();
 
-    expect(pyClientPost).not.toHaveBeenCalled();
+    expect(pyClientPost).not.toHaveBeenCalledWith("/daily-report/send", expect.anything());
     expect(getDailyReportSchedulerStatus().status.lastReason).toContain("disabled");
     vi.useRealTimers();
   });

@@ -1,5 +1,9 @@
 import cron from "node-cron";
 import { pyClient } from "./pyClient";
+import { isJobEnabled } from "./automationConfigClient";
+import { OverlapGuard, pushRunHistory } from "./automationJobGuards";
+
+const JOB_KEY = "alertObservation";
 
 /**
  * Isolated Alert Observation scheduler — Smart Features Phase 9 Part A.
@@ -44,7 +48,8 @@ const SCHEDULE = "0 * * * *"; // hourly, on the hour
 
 interface AlertObservationJobStatus {
   lastRun: string | null;
-  lastResult: "success" | "error" | null;
+  lastResult: "success" | "skipped" | "error" | null;
+  lastReason?: string;
   lastError?: string;
   lastSummary?: {
     new: string[];
@@ -57,9 +62,19 @@ interface AlertObservationJobStatus {
     // sent (agent_core/alerts/alert_lifecycle_service.py::run_observation()).
     critical_notification_sent: boolean;
   };
+  history: RunHistoryEntry[];
 }
 
-const status: AlertObservationJobStatus = { lastRun: null, lastResult: null };
+interface RunHistoryEntry {
+  startedAt: string;
+  result: "success" | "skipped" | "error";
+  reason?: string;
+  error?: string;
+  totalActive?: number;
+}
+
+const status: AlertObservationJobStatus = { lastRun: null, lastResult: null, history: [] };
+const overlapGuard = new OverlapGuard();
 
 async function observeAlerts(): Promise<void> {
   const data = await pyClient.post("/agent-core/alert-lifecycle/observe", { role: "md" });
@@ -67,19 +82,38 @@ async function observeAlerts(): Promise<void> {
 }
 
 async function runObservationJob(): Promise<void> {
+  if (!overlapGuard.tryEnter()) {
+    console.warn("[alertObservationScheduler] skipped — a previous observation is still running");
+    return;
+  }
+  const now = new Date().toISOString();
   try {
+    if (!(await isJobEnabled(JOB_KEY))) {
+      status.lastRun = now;
+      status.lastResult = "skipped";
+      status.lastReason = "disabled";
+      delete status.lastError;
+      pushRunHistory(status.history, { startedAt: now, result: "skipped", reason: "disabled" });
+      return;
+    }
     await observeAlerts();
-    status.lastRun = new Date().toISOString();
+    status.lastRun = now;
     status.lastResult = "success";
+    delete status.lastError;
+    delete status.lastReason;
+    pushRunHistory(status.history, { startedAt: now, result: "success", totalActive: status.lastSummary?.total_active });
   } catch (err: any) {
     // A failed observation must never crash the process or silently
     // pretend an observation happened — it is recorded honestly as an
     // error so PHASE9_KNOWN_LIMITATIONS.md's "observation gaps" concept
     // has real evidence to point to, and the next successful run's gap
     // detection will surface the resulting real gap.
-    status.lastRun = new Date().toISOString();
+    status.lastRun = now;
     status.lastResult = "error";
     status.lastError = err.message;
+    pushRunHistory(status.history, { startedAt: now, result: "error", error: err.message });
+  } finally {
+    overlapGuard.exit();
   }
 }
 

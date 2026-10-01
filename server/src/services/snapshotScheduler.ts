@@ -1,5 +1,9 @@
 import cron from "node-cron";
 import { pyClient } from "./pyClient";
+import { isJobEnabled } from "./automationConfigClient";
+import { OverlapGuard, pushRunHistory } from "./automationJobGuards";
+
+const JOB_KEY = "snapshot";
 
 /**
  * Isolated Daily Snapshot scheduler — Smart Features Phase 2.
@@ -31,14 +35,24 @@ import { pyClient } from "./pyClient";
  */
 const SCHEDULE = "0 7 * * *"; // 7:00 AM daily — ahead of the existing 9:00 AM alert check
 
-interface SnapshotJobStatus {
-  lastRun: string | null;
-  lastResult: "success" | "error" | null;
-  lastError?: string;
-  lastSnapshotDate?: string;
+interface RunHistoryEntry {
+  startedAt: string;
+  result: "success" | "skipped" | "error";
+  reason?: string;
+  error?: string;
 }
 
-const status: SnapshotJobStatus = { lastRun: null, lastResult: null };
+interface SnapshotJobStatus {
+  lastRun: string | null;
+  lastResult: "success" | "skipped" | "error" | null;
+  lastReason?: string;
+  lastError?: string;
+  lastSnapshotDate?: string;
+  history: RunHistoryEntry[];
+}
+
+const status: SnapshotJobStatus = { lastRun: null, lastResult: null, history: [] };
+const overlapGuard = new OverlapGuard();
 
 // Phase 26, Part 7 — a small, additive status tracker for the learning
 // evidence capture step specifically, mirroring SnapshotJobStatus exactly.
@@ -93,16 +107,43 @@ async function captureRecommendationEvidence(): Promise<void> {
 }
 
 async function runSnapshotJob(): Promise<void> {
-  try {
-    await captureDailySnapshot();
-    status.lastRun = new Date().toISOString();
-    status.lastResult = "success";
-  } catch (err: any) {
-    status.lastRun = new Date().toISOString();
-    status.lastResult = "error";
-    status.lastError = err.message;
+  if (!overlapGuard.tryEnter()) {
+    console.warn("[snapshotScheduler] skipped — a previous run is still in progress");
+    return;
   }
-  await captureRecommendationEvidence();
+  const now = new Date().toISOString();
+  try {
+    if (!(await isJobEnabled(JOB_KEY))) {
+      status.lastRun = now;
+      status.lastResult = "skipped";
+      status.lastReason = "disabled";
+      delete status.lastError;
+      pushRunHistory(status.history, { startedAt: now, result: "skipped", reason: "disabled" });
+      return; // deliberately also skips the dependent learning-evidence capture below
+    }
+    delete status.lastReason;
+    try {
+      await captureDailySnapshot();
+      status.lastRun = now;
+      status.lastResult = "success";
+      delete status.lastError;
+      pushRunHistory(status.history, { startedAt: now, result: "success" });
+    } catch (err: any) {
+      status.lastRun = now;
+      status.lastResult = "error";
+      status.lastError = err.message;
+      pushRunHistory(status.history, { startedAt: now, result: "error", error: err.message });
+    }
+    // Deliberately UNCONDITIONAL even if the snapshot capture above just
+    // failed — preserved exactly, see captureRecommendationEvidence()'s
+    // own docstring ("a learning-evidence failure must never mark the
+    // more established, more critical snapshot job as failed," and the
+    // reverse also held true before this phase: a snapshot failure never
+    // skipped the evidence capture either).
+    await captureRecommendationEvidence();
+  } finally {
+    overlapGuard.exit();
+  }
 }
 
 let started = false;

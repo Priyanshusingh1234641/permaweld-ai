@@ -242,7 +242,7 @@ class TestMaxToolCallLimit(unittest.TestCase):
         client = ScriptedFakeClient(responses)
         result = llm_client.run_chat(
             message="hi", system_prompt="sys", role="md", tool_schemas=[],
-            tool_executors={"get_business_intelligence": lambda args, role: {"status": "OBSERVED"}},
+            tool_executors={"get_business_intelligence": lambda args, role, username: {"status": "OBSERVED"}},
             is_tool_allowed=lambda n, r: True, config=_config(max_tool_calls=3), anthropic_client=client,
         )
         self.assertEqual(result.status, "limited")
@@ -254,7 +254,7 @@ class TestMaxToolCallLimit(unittest.TestCase):
         client = ScriptedFakeClient(responses)
         result = llm_client.run_chat(
             message="hi", system_prompt="sys", role="md", tool_schemas=[],
-            tool_executors={"get_business_intelligence": lambda args, role: {"status": "OBSERVED"}},
+            tool_executors={"get_business_intelligence": lambda args, role, username: {"status": "OBSERVED"}},
             is_tool_allowed=lambda n, r: True, config=_config(max_tool_calls=3), anthropic_client=client,
         )
         self.assertEqual(result.status, "ok")
@@ -381,7 +381,7 @@ class TestAuthorizationRoleRestrictions(unittest.TestCase):
     def test_loop_denies_an_unauthorized_tool_call_without_executing_it(self):
         executed = {"called": False}
 
-        def spy_tool(args, role):
+        def spy_tool(args, role, username):
             executed["called"] = True
             return {"status": "OBSERVED"}
 
@@ -435,7 +435,7 @@ class TestNoDirectDbAccess(unittest.TestCase):
 # R. No action execution
 # ===========================================================================
 class TestNoActionExecution(unittest.TestCase):
-    def test_llm_package_never_imports_action_center_approval_or_safe_actions(self):
+    def test_llm_package_never_imports_action_center_or_safe_actions(self):
         import inspect
 
         from agent_core.llm import client as client_mod
@@ -444,8 +444,34 @@ class TestNoActionExecution(unittest.TestCase):
 
         for module in (client_mod, service_mod, tools_mod):
             source = inspect.getsource(module)
-            for forbidden in ("agent_core.action_center", "agent_core.approval", "agent_core.actions", "SafeActionExecutor", "approve_action", "execute_action"):
+            for forbidden in ("agent_core.action_center", "agent_core.actions", "SafeActionExecutor"):
                 self.assertNotIn(forbidden, source, f"{module.__name__} unexpectedly references {forbidden!r}")
+
+    def test_client_and_service_never_touch_the_approval_engine_at_all(self):
+        # Phase 64 — tools.py gained one narrow, documented exception
+        # (get_automation_status's read-only pending-approvals count, see
+        # test_tools_only_ever_lists_approvals_never_approves_rejects_or_executes
+        # below), but client.py and service.py must stay completely
+        # untouched by the Approval Engine, same as always.
+        import inspect
+
+        from agent_core.llm import client as client_mod
+        from agent_core.llm import service as service_mod
+
+        for module in (client_mod, service_mod):
+            source = inspect.getsource(module)
+            for forbidden in ("agent_core.approval", "approve_action", "execute_action"):
+                self.assertNotIn(forbidden, source, f"{module.__name__} unexpectedly references {forbidden!r}")
+
+    def test_tools_only_ever_lists_approvals_never_approves_rejects_or_executes(self):
+        import inspect
+
+        from agent_core.llm import tools as tools_mod
+
+        source = inspect.getsource(tools_mod)
+        for forbidden in ("approve_action", "execute_action", ".approve(", ".reject(", ".execute(", "reject_action"):
+            self.assertNotIn(forbidden, source, f"tools.py unexpectedly references {forbidden!r}")
+        self.assertIn("get_approval_engine().list(state=ApprovalState.PENDING)", source)
 
 
 # ===========================================================================
@@ -492,7 +518,7 @@ class TestGroundedResponse(unittest.TestCase):
     def test_tool_result_payload_is_passed_through_unmodified_to_claude(self):
         captured = {}
 
-        def spy_tool(args, role):
+        def spy_tool(args, role, username):
             captured["seen_args"] = args
             return {"status": "OBSERVED", "total_pending": 500000}
 

@@ -2,7 +2,7 @@
 import { Activity, GaugeCircle, Gauge, ListChecks } from "lucide-react";
 import { usePageHeader } from "@/hooks/use-page-header";
 import { useAutomationStatus } from "@/hooks/use-automation-status";
-import { useAllSchedulerStatus } from "@/hooks/use-settings";
+import { useAllSchedulerStatus, useAutomationConfig } from "@/hooks/use-settings";
 import { RequireRole } from "@/components/shared/auth-guard";
 import { CardSkeleton, ErrorState } from "@/components/shared/state-views";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -23,6 +23,11 @@ function AutomationCenterContent() {
   // aggregation the rest of this page reads, so a failure here must never
   // block the primary health view above from rendering.
   const schedulerJobs = useAllSchedulerStatus();
+  // Phase 64 — a third, independent query for the same reason: a failure
+  // here must never block the jobs list itself from rendering. The list
+  // falls back to its own fail-open default (enabled) when this hasn't
+  // loaded yet, matching automation_config.py's own fail-open philosophy.
+  const automationConfig = useAutomationConfig();
 
   if (isLoading) {
     return (
@@ -92,7 +97,7 @@ function AutomationCenterContent() {
           ) : schedulerJobs.isError || !schedulerJobs.data ? (
             <ErrorState description="Could not load scheduled job status." onRetry={() => schedulerJobs.refetch()} />
           ) : (
-            <ScheduledJobsList jobs={schedulerJobs.data.jobs} />
+            <ScheduledJobsList jobs={schedulerJobs.data.jobs} config={automationConfig.data?.jobs} />
           )}
         </CardContent>
       </Card>
