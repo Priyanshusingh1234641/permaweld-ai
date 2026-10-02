@@ -29,7 +29,20 @@ import json
 from pathlib import Path
 from typing import Any
 
-DEFAULT_STORE_DIR = Path("data") / "agent_reports"
+# Phase 65 — found via the same class of bug Phase 45 already fixed once
+# for agent_core/customer_identity/store.py: this was a bare relative
+# Path("data") / "agent_reports", resolved against the *process's* cwd.
+# The real FastAPI service runs with cwd=fastapi_service/, so every real
+# daily snapshot capture was silently writing into
+# fastapi_service/data/agent_reports/daily_snapshots.json instead of the
+# repo-root data/agent_reports/ every test, and any repo-root-run code,
+# actually reads from — confirmed live: a real 2026-10-02 snapshot (real
+# outstanding/inventory/sales figures) was sitting in the former, not the
+# latter. Anchored to this file's own location the same way
+# customer_identity/store.py already is (agent_core/snapshots/
+# daily_snapshot_store.py -> parents[2] == repo root) so the result no
+# longer depends on the importing process's cwd.
+DEFAULT_STORE_DIR = Path(__file__).resolve().parents[2] / "data" / "agent_reports"
 DEFAULT_STORE_FILE = "daily_snapshots.json"
 
 

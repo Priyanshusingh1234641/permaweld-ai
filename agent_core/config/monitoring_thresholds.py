@@ -10,13 +10,26 @@ percentage-of-revenue assumptions, not real expense/payroll records — an
 definitionally impossible (it would just track revenue). PROFIT_DROP_PERCENT
 and EXPENSE_INCREASE_PERCENT are therefore deliberately NOT defined here.
 
-OUTSTANDING_INCREASE_PERCENT (period-over-period) is also not defined: the
-outstanding data source is a single current snapshot with no stored history
-of a prior period's total anywhere in the codebase, so a period-over-period
-percentage cannot be computed today. OUTSTANDING_AGING_CRITICAL_AMOUNT is
-used instead — a real, currently-computable signal (rupee amount sitting in
-the oldest aging bucket of the correct, verified outstanding source — see
-PHASE2_PREFLIGHT_REPORT.md Issue 8).
+OUTSTANDING_AGING_CRITICAL_AMOUNT (below) predates the Phase 2 Daily
+Snapshot Store (agent_core/snapshots/daily_snapshot_store.py) — at the time
+it was written, the outstanding data source really was a single current
+snapshot with no stored history anywhere, so a period-over-period
+percentage could not be computed. It remains useful as a real,
+currently-computable signal (rupee amount sitting in the oldest aging
+bucket of the correct, verified outstanding source — see
+PHASE2_PREFLIGHT_REPORT.md Issue 8) and is NOT replaced by the thresholds
+below.
+
+OUTSTANDING_CHANGE_PERCENT and STOCK_COUNT_CHANGE_PERCENT (Phase 65) ARE
+now computable: agent_core.snapshots.snapshot_comparison.build_daily_comparison()
+already compares the two most recently captured daily snapshots and
+returns a real percentage_change for outstanding, low_stock, and
+out_of_stock — this module only supplies the materiality bar for when that
+real, already-computed change counts as a business-intelligence insight
+worth surfacing, the same role REVENUE_DROP_PERCENT already plays for
+sales. When fewer than two snapshots exist yet, that comparison honestly
+reports DATA_NOT_AVAILABLE — these thresholds are never applied to an
+estimated or interpolated figure.
 
 These are policy defaults a business owner can tune — nothing in this module
 enforces anything by itself; agents read these values.
@@ -84,6 +97,27 @@ class MonitoringThresholds:
     # year-over-year comparison — an objective completeness check on real
     # transaction counts, not an invented fiscal-year-end date.
     PRODUCT_TREND_MIN_YEAR_COMPLETENESS_RATIO: float = 0.5
+
+    # Proactive Business Analyst (Phase 65): the materiality bar for the two
+    # most recently captured daily snapshots' real percentage_change
+    # (agent_core.snapshots.snapshot_comparison.build_daily_comparison())
+    # to become a BUSINESS_INTELLIGENCE insight, the same role
+    # REVENUE_DROP_PERCENT plays for sales. Set to match REVENUE_DROP_PERCENT
+    # exactly — one consistent materiality bar across sales, outstanding,
+    # and stock, rather than three independently-tuned numbers with no
+    # principled reason to differ.
+    OUTSTANDING_CHANGE_PERCENT: float = 15.0
+    STOCK_COUNT_CHANGE_PERCENT: float = 15.0
+
+    # Customer Intelligence (Phase 65): a VERIFIED customer with no real
+    # recorded sales activity (from Customer 360's own already-computed
+    # sales_history/timeline — no new data source) for at least this many
+    # days is classified "inactive/declining" for evidence-based follow-up
+    # suggestions. One fiscal quarter of silence — a documented, explicit,
+    # tunable definition, not an inferred one; a customer with insufficient
+    # history to evaluate this (too few recorded events, or none at all) is
+    # reported DATA_NOT_AVAILABLE rather than guessed.
+    CUSTOMER_INACTIVITY_DAYS: int = 90
 
 
 DEFAULT_THRESHOLDS = MonitoringThresholds()

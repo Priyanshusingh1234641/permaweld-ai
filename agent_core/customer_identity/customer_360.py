@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from agent_core.customer_history.profile import (
+    classify_customer_activity,
     compute_display_name,
     compute_metrics_from_timeline,
     compute_product_relationship,
@@ -77,6 +78,12 @@ def build_customer_360(canonical_customer_id: str, store: CustomerIdentityStore 
         "last_seen": all_dates[-1] if all_dates else record.last_seen or NOT_AVAILABLE,
         "source_records": [s.to_dict() for s in record.source_records] or NOT_AVAILABLE,
         "sales_history": metric_or_na("total_sales", "sales_count", "last_sale_date"),
+        # Phase 65 — Customer Intelligence: inactivity classification and
+        # purchasing-frequency trend, computed from this SAME merged
+        # timeline (no new data source). See
+        # agent_core.customer_history.profile.classify_customer_activity
+        # for the exact, documented thresholds.
+        "activity_classification": classify_customer_activity(merged),
         "outstanding_history": metric_or_na("outstanding_amount", "outstanding_observation_count"),
         "quotation_history": metric_or_na("quotation_count", "quotation_value_total", "last_quotation_date"),
         "purchase_relationship": metric_or_na("total_purchases", "purchase_count"),

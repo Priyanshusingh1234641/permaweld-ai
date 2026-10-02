@@ -50,6 +50,7 @@ TOOL_ROLE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "get_collection_intelligence": ("md", "desk3"),  # Phase 63 — matches collection_intelligence_service's own ALLOWED_ROLES (same as outstanding)
     "get_automation_status": ("md",),  # Phase 64 — matches the Automation Center's own md-only gate
     "control_automation": ("md",),  # Phase 64 — consequential; md-only, same as automation_config.py's own _check_role
+    "get_forecast": ("md",),  # Phase 65 — matches forecasting_agent's own allowed_roles=["md"] registration
 }
 
 ALLOWED_TOOL_NAMES = frozenset(TOOL_ROLE_REQUIREMENTS.keys())
@@ -204,6 +205,7 @@ def tool_get_customer_360(args: dict[str, Any], role: str, username: str = "") -
         "first_seen": result.get("first_seen"),
         "last_seen": result.get("last_seen"),
         "sales_history": result.get("sales_history"),
+        "activity_classification": result.get("activity_classification"),
         "outstanding_history": outstanding_history,
         "outstanding_history_caveat": outstanding_caveat,
         "quotation_history": result.get("quotation_history"),
@@ -230,6 +232,36 @@ def tool_get_sales_intelligence(args: dict[str, Any], role: str, username: str =
         # sales source is, matching the UI's own REAL/STALE vocabulary at
         # the data layer (agent_core.data_ingestion.freshness, Phase 55).
         "data_freshness": _data_freshness("sales_data.xlsx"),
+    }
+
+
+def tool_get_forecast(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    """Phase 65 — thin wire-up of the existing, already-built
+    ForecastingAgent (agent_core/agents/forecasting_agent.py, Phase 4) into
+    the Claude tool registry; no new forecasting logic is added here. That
+    agent was fully built and tested but unreachable from chat/voice before
+    this phase — every forecast it returns already reports its own method,
+    data_period, data_freshness, confidence, and limitations, which are
+    passed through unchanged, never summarized away or re-labeled as more
+    certain than the agent itself states."""
+    capabilities = args.get("capabilities")
+    if capabilities is not None and (not isinstance(capabilities, list) or not all(isinstance(c, str) for c in capabilities)):
+        return {"status": "INVALID_ARGS", "reason": "capabilities, if provided, must be a list of strings."}
+
+    result = _dispatch_agent("forecasting_agent", role, {"capabilities": capabilities} if capabilities else {})
+    if result.get("status") == "UNAUTHORIZED":
+        return result
+
+    data = result.get("data") or {}
+    return {
+        "status": result.get("status"),
+        "summary": result.get("summary"),
+        "sales_forecast": data.get("sales_forecast"),
+        "demand_forecast": data.get("demand_forecast"),
+        "inventory_forecast": data.get("inventory_forecast"),
+        "trend_projection": data.get("trend_projection"),
+        "findings": (result.get("findings") or [])[:10],
+        "recommendations": (result.get("recommendations") or [])[:5],
     }
 
 
@@ -574,6 +606,7 @@ AGENT_CORE_TOOL_EXECUTORS: dict[str, Callable[[dict[str, Any], str, str], dict[s
     "get_business_performance": tool_get_business_performance,
     "get_automation_status": tool_get_automation_status,
     "control_automation": tool_control_automation,
+    "get_forecast": tool_get_forecast,
 }
 
 
@@ -582,12 +615,14 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "name": "get_customer_360",
         "description": (
             "Get a VERIFIED customer's real profile: sales history, outstanding, quotations, products purchased, "
-            "and recent activity. Provide customer_name (free text as the user said it) or canonical_customer_id "
-            "if already known from an earlier tool result. If the customer's identity is not yet VERIFIED "
-            "(pending review, in conflict, or genuinely unmatched), this returns an explanation instead of data. "
-            "NOTE: outstanding_history's amount is this customer's most recently recorded observation, not "
-            "always a live current total — check outstanding_history_caveat in the result, and prefer "
-            "get_outstanding_intelligence (with this customer's name) when the user needs today's current "
+            "recent activity, and an activity_classification (real ACTIVE/INACTIVE status based on days since the "
+            "last recorded sale, plus a purchasing-frequency trend — both DATA_NOT_AVAILABLE, never guessed, when "
+            "there isn't enough recorded sale history). Provide customer_name (free text as the user said it) or "
+            "canonical_customer_id if already known from an earlier tool result. If the customer's identity is not "
+            "yet VERIFIED (pending review, in conflict, or genuinely unmatched), this returns an explanation "
+            "instead of data. NOTE: outstanding_history's amount is this customer's most recently recorded "
+            "observation, not always a live current total — check outstanding_history_caveat in the result, and "
+            "prefer get_outstanding_intelligence (with this customer's name) when the user needs today's current "
             "outstanding position specifically."
         ),
         "input_schema": {
@@ -602,6 +637,28 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "name": "get_sales_intelligence",
         "description": "Get real, business-wide sales findings: summary, growth analysis, anomalies, and risk, from the existing Sales Intelligence Agent.",
         "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "get_forecast",
+        "description": (
+            "Get a real, transparent forecast or projection — sales (next month revenue), inventory demand, "
+            "fastest-moving products, or deterministic business-risk trend checks. Every forecast explicitly states "
+            "its method, the input data period, how fresh that data is, a confidence/reliability label, and its own "
+            "limitations — never presents an estimate as a guaranteed figure. When a forecast's status is "
+            "DATA_NOT_AVAILABLE or STALE_DATA or HEURISTIC_FORECAST, say so plainly rather than treating the number "
+            "as current or precise. Omit capabilities for the default set (sales, demand, trend); pass specific "
+            "capabilities to narrow or to add inventory."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "capabilities": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["SALES_FORECAST", "DEMAND_FORECAST", "INVENTORY_FORECAST", "TREND_PROJECTION"]},
+                    "description": "Optional — which forecast types to include. Defaults to SALES_FORECAST, DEMAND_FORECAST, and TREND_PROJECTION.",
+                },
+            },
+        },
     },
     {
         "name": "get_outstanding_intelligence",

@@ -111,6 +111,86 @@ def compute_metrics_from_timeline(timeline: list[dict[str, Any]]) -> dict[str, A
     return metrics
 
 
+def classify_customer_activity(timeline: list[dict[str, Any]], *, as_of_date: str | None = None) -> dict[str, Any]:
+    """Phase 65 — Customer Intelligence. Classifies a VERIFIED customer's
+    recent real SALE activity from the SAME merged timeline
+    compute_metrics_from_timeline() already uses — no new data source, no
+    invented activity.
+
+    Inactivity: DEFAULT_THRESHOLDS.CUSTOMER_INACTIVITY_DAYS (documented,
+    tunable) days with no recorded sale -> INACTIVE, otherwise ACTIVE. A
+    customer with no sale events at all is DATA_NOT_AVAILABLE, never
+    guessed as either.
+
+    Purchasing-frequency trend: reuses the exact same
+    DISPATCH_TREND_MIN_EVENTS / DISPATCH_TREND_CHANGE_PERCENT thresholds
+    agent_core.stock_intelligence.dispatch_trends already uses for product
+    dispatch trends, and the identical split-the-available-window-at-its-
+    midpoint / compare-the-two-halves method — the same "is there enough
+    evidence to call this a trend, and how much change counts as real"
+    question, just asked of customer sale-event dates instead of product
+    dispatch dates. A customer with too few distinct sale dates is
+    DATA_NOT_AVAILABLE, never guessed."""
+    from datetime import date as date_cls
+
+    from agent_core.config.monitoring_thresholds import DEFAULT_THRESHOLDS
+
+    as_of = date_cls.fromisoformat(as_of_date) if as_of_date else date_cls.today()
+    sales = [e for e in timeline if e.get("event_type") == "SALE" and e.get("event_date")]
+    sale_dates = sorted(date_cls.fromisoformat(e["event_date"]) for e in sales)
+
+    if not sale_dates:
+        return {
+            "status": "DATA_NOT_AVAILABLE",
+            "reason": "No recorded sale events exist for this customer.",
+            "last_sale_date": None,
+            "days_since_last_sale": None,
+            "inactivity_threshold_days": DEFAULT_THRESHOLDS.CUSTOMER_INACTIVITY_DAYS,
+            "purchasing_trend": {"status": "DATA_NOT_AVAILABLE", "reason": "No recorded sale events exist for this customer."},
+        }
+
+    last_sale = sale_dates[-1]
+    days_since_last_sale = (as_of - last_sale).days
+    inactivity_threshold = DEFAULT_THRESHOLDS.CUSTOMER_INACTIVITY_DAYS
+    activity_status = "INACTIVE" if days_since_last_sale >= inactivity_threshold else "ACTIVE"
+
+    min_events = DEFAULT_THRESHOLDS.DISPATCH_TREND_MIN_EVENTS
+    change_pct = DEFAULT_THRESHOLDS.DISPATCH_TREND_CHANGE_PERCENT
+    distinct_dates = sorted(set(sale_dates))
+    if len(distinct_dates) < min_events:
+        purchasing_trend: dict[str, Any] = {
+            "status": "DATA_NOT_AVAILABLE",
+            "reason": f"Only {len(distinct_dates)} distinct recorded sale date(s) — below the {min_events}-event confidence floor for calling a trend.",
+        }
+    else:
+        date_min, date_max = sale_dates[0], sale_dates[-1]
+        midpoint = date_min + (date_max - date_min) / 2
+        earlier_half = sum(1 for d in sale_dates if d <= midpoint)
+        recent_half = sum(1 for d in sale_dates if d > midpoint)
+        if earlier_half <= 0:
+            trend = "INCREASING" if recent_half > 0 else "STEADY"
+        else:
+            pct_change = ((recent_half - earlier_half) / earlier_half) * 100
+            trend = "INCREASING" if pct_change >= change_pct else "DECREASING" if pct_change <= -change_pct else "STEADY"
+        purchasing_trend = {
+            "status": "OBSERVED",
+            "trend": trend,
+            "earlier_half_order_count": earlier_half,
+            "recent_half_order_count": recent_half,
+            "distinct_sale_dates": len(distinct_dates),
+            "window": f"{date_min.isoformat()} to {date_max.isoformat()}",
+            "method": f"Available sale-date window split at its midpoint; a {change_pct:.0f}%+ change in order count between halves is INCREASING/DECREASING, otherwise STEADY.",
+        }
+
+    return {
+        "status": activity_status,
+        "last_sale_date": last_sale.isoformat(),
+        "days_since_last_sale": days_since_last_sale,
+        "inactivity_threshold_days": inactivity_threshold,
+        "purchasing_trend": purchasing_trend,
+    }
+
+
 def _completeness_note(metrics: dict[str, Any]) -> str:
     missing = []
     if "sales_count" not in metrics:

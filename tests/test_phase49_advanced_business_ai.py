@@ -76,7 +76,10 @@ class TestToolCallBudgetUnchanged(unittest.TestCase):
         # (read-only) and control_automation (the one, narrow,
         # confirm-gated exception to "every tool is read-only" — see
         # TestControlAutomationNeverTouchesBusinessData below, which locks
-        # in exactly what this one exception may and may not reach). 11 is
+        # in exactly what this one exception may and may not reach). 11 was
+        # that intentional baseline. Phase 65 deliberately added one more:
+        # get_forecast (read-only, md-only — a thin wire-up of the
+        # already-built ForecastingAgent, no new forecasting logic). 12 is
         # the new intentional baseline, not a regression.
         from agent_core.llm.tools import TOOL_ROLE_REQUIREMENTS
 
@@ -86,7 +89,7 @@ class TestToolCallBudgetUnchanged(unittest.TestCase):
                 "get_customer_360", "get_sales_intelligence", "get_outstanding_intelligence",
                 "get_inventory_intelligence", "get_business_intelligence", "get_recommendations",
                 "get_tally_intelligence", "get_business_performance", "get_collection_intelligence",
-                "get_automation_status", "control_automation",
+                "get_automation_status", "control_automation", "get_forecast",
             },
         )
         for name in TOOL_ROLE_REQUIREMENTS:

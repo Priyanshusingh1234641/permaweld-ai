@@ -252,6 +252,88 @@ def _stock_insights(role: str) -> tuple[list[dict[str, Any]], str]:
     return insights, DQ_SUFFICIENT
 
 
+def _snapshot_change_insights(role: str) -> tuple[list[dict[str, Any]], str]:
+    """Phase 65 — Proactive Business Analyst. Turns the real day-over-day
+    percentage_change agent_core.snapshots.snapshot_comparison.build_daily_comparison()
+    already computes (Phase 2's Daily Snapshot Store, two most recently
+    captured snapshots) into outstanding/stock insights, following the
+    exact same materiality-threshold builder pattern _performance_insights()
+    already uses for sales — no new comparison calculation here, only a
+    threshold-gated insight wrapper. Sales change is deliberately NOT
+    duplicated here — _performance_insights() already covers it via a
+    different (fiscal-year) comparison; adding a second, day-level sales
+    insight here would be a repetitive finding for the same underlying
+    metric. Honestly reports INSUFFICIENT_DATA (never a guess) until at
+    least two daily snapshots exist."""
+    from agent_core.config.monitoring_thresholds import DEFAULT_THRESHOLDS
+    from agent_core.snapshots.snapshot_comparison import build_daily_comparison
+
+    result = build_daily_comparison()
+    if result.get("status") != "AVAILABLE":
+        return [], DQ_INSUFFICIENT
+
+    comparisons = result.get("comparisons") or {}
+    latest_date = result.get("latest_snapshot_date")
+    previous_date = result.get("previous_snapshot_date")
+    insights: list[dict[str, Any]] = []
+
+    outstanding = comparisons.get("outstanding") or {}
+    if outstanding.get("status") == "AVAILABLE" and outstanding.get("percentage_change") is not None:
+        pct = outstanding["percentage_change"]
+        threshold = DEFAULT_THRESHOLDS.OUTSTANDING_CHANGE_PERCENT
+        if abs(pct) >= threshold:
+            direction = "increased" if pct > 0 else "decreased"
+            # Rising outstanding is the adverse direction for cash position.
+            severity = "HIGH" if pct >= 2 * threshold else "MEDIUM" if pct > 0 else "LOW"
+            insights.append(
+                _make_insight(
+                    CATEGORY_OUTSTANDING_CASH,
+                    title=f"Total outstanding {direction} {abs(pct):.1f}% since {previous_date}",
+                    summary=(
+                        f"Total outstanding moved from ₹{outstanding['previous_value']:,.2f} on {previous_date} "
+                        f"to ₹{outstanding['current_value']:,.2f} on {latest_date} — the two most recently "
+                        "captured daily snapshots."
+                    ),
+                    severity=severity,
+                    source_modules=["snapshots.snapshot_comparison", "snapshots.daily_snapshot_store"],
+                    evidence=outstanding,
+                    reason="Real day-over-day comparison of the two most recently captured Daily Snapshot records — no new calculation.",
+                    data_quality=DQ_SUFFICIENT,
+                    issue_type="OUTSTANDING_SNAPSHOT_CHANGE",
+                )
+            )
+
+    for key, label, category in (("low_stock", "Low-stock product count", CATEGORY_STOCK), ("out_of_stock", "Out-of-stock product count", CATEGORY_STOCK)):
+        section = comparisons.get(key) or {}
+        if section.get("status") != "AVAILABLE" or section.get("percentage_change") is None:
+            continue
+        pct = section["percentage_change"]
+        threshold = DEFAULT_THRESHOLDS.STOCK_COUNT_CHANGE_PERCENT
+        if abs(pct) < threshold:
+            continue
+        direction = "increased" if pct > 0 else "decreased"
+        # A rising low/out-of-stock count is the adverse direction.
+        severity = "HIGH" if pct >= 2 * threshold else "MEDIUM" if pct > 0 else "LOW"
+        insights.append(
+            _make_insight(
+                category,
+                title=f"{label} {direction} {abs(pct):.1f}% since {previous_date}",
+                summary=(
+                    f"{label} moved from {section['previous_value']:.0f} on {previous_date} to "
+                    f"{section['current_value']:.0f} on {latest_date} — the two most recently captured daily snapshots."
+                ),
+                severity=severity,
+                source_modules=["snapshots.snapshot_comparison", "snapshots.daily_snapshot_store"],
+                evidence=section,
+                reason="Real day-over-day comparison of the two most recently captured Daily Snapshot records — no new calculation.",
+                data_quality=DQ_SUFFICIENT,
+                issue_type=f"{key.upper()}_SNAPSHOT_CHANGE",
+            )
+        )
+
+    return insights, DQ_SUFFICIENT
+
+
 def _sales_dispatch(role: str) -> dict[str, Any]:
     from agent_core.base.agent_context import AgentContext
     from agent_core.integrations.registration import register_phase2_agents
@@ -535,6 +617,14 @@ def management_business_intelligence(
     all_insights += performance_insights
     data_quality_by_category[CATEGORY_PERFORMANCE] = dq
 
+    # Phase 65 — Proactive Business Analyst. Additive only: if fewer than
+    # two daily snapshots exist yet, this contributes zero insights and
+    # never downgrades CATEGORY_OUTSTANDING_CASH/CATEGORY_STOCK's own
+    # data_quality_by_category entry (already set above from each
+    # category's own live-source check).
+    snapshot_change_insights, _snapshot_dq = _snapshot_change_insights(role)
+    all_insights += snapshot_change_insights
+
     tally_insights, dq, tally_status = _tally_insights()
     all_insights += tally_insights
     data_quality_by_category[CATEGORY_TALLY] = dq
@@ -566,7 +656,7 @@ def management_business_intelligence(
         "source_modules_used": [
             "outstanding_intelligence_service", "stock_intelligence_service", "sales_intelligence_agent",
             "quotation.intelligence_summary", "tally_intelligence.analytics", "tally_history.data_quality",
-            "customer_identity.store", "business_performance.driver_analysis",
+            "customer_identity.store", "business_performance.driver_analysis", "snapshots.snapshot_comparison",
         ],
     }
 
