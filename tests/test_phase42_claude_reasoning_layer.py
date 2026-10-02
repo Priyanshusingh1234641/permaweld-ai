@@ -270,22 +270,28 @@ class _IdentityMixin:
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.store = CustomerIdentityStore(store_dir=Path(self._tmp.name))
-        # Two separate patch targets — agent_core.customer_identity.tools's
-        # own _resolve_customer_identity() does a fresh deferred import each
-        # call (patching the defining module is enough), but
+        # Single source of truth, not two patched function references.
         # customer_360.py imports get_customer_identity_store into its OWN
-        # module namespace at import time, so once that module has been
-        # imported anywhere in the process, only patching THIS second
-        # target is actually observed by build_customer_360()'s default
-        # fallback. Same two-binding gotcha documented across every earlier
-        # phase's tests in this project.
-        patchers = [
-            patch("agent_core.customer_identity.store.get_customer_identity_store", return_value=self.store),
-            patch("agent_core.customer_identity.customer_360.get_customer_identity_store", return_value=self.store),
-        ]
-        for p in patchers:
-            p.start()
-            self.addCleanup(p.stop)
+        # module namespace at import time, so patching
+        # agent_core.customer_identity.store.get_customer_identity_store
+        # alone would not be observed by build_customer_360()'s default
+        # fallback (the documented two-binding gotcha) — but BOTH bindings
+        # are the exact same function object, and that function's only
+        # real behavior is `global _STORE; if _STORE is None: _STORE =
+        # CustomerIdentityStore(); return _STORE`. Setting the module's
+        # _STORE global directly (rather than replacing the function
+        # itself with a mock.patch per binding) means every caller, no
+        # matter which import path it used, sees this one isolated store —
+        # with nothing left to independently fail to restore. addCleanup
+        # runs even when the test fails, so _STORE is always put back to
+        # whatever it actually was immediately before this test — never
+        # hardcoded to None, so a real store some earlier test already
+        # initialized is never discarded either.
+        import agent_core.customer_identity.store as identity_store_module
+
+        original_store = identity_store_module._STORE
+        self.addCleanup(setattr, identity_store_module, "_STORE", original_store)
+        identity_store_module._STORE = self.store
 
 
 class TestVerifiedCustomer(_IdentityMixin, unittest.TestCase):
