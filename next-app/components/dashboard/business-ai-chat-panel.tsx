@@ -145,9 +145,15 @@ function buildHistory(turns: Turn[]): { role: "user" | "assistant"; content: str
 export function BusinessAiChatPanel() {
   const [question, setQuestion] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
+  // Phase 66 — one stable id for the life of this panel, so the NEW
+  // opt-in persistent memory store (if the user has turned it on in
+  // Settings) groups this session's turns together for a later "delete
+  // this conversation" request. Purely a grouping key — has no effect on
+  // `history` above or on how this same turn is actually answered.
+  const [conversationId] = useState(() => `text_${crypto.randomUUID()}`);
 
   const mutation = useMutation({
-    mutationFn: ({ message, history }: { message: string; history: ReturnType<typeof buildHistory> }) => askBusinessAi(message, "text", history),
+    mutationFn: ({ message, history }: { message: string; history: ReturnType<typeof buildHistory> }) => askBusinessAi(message, "text", history, conversationId),
     onSuccess: (result, { message }) => {
       setTurns((prev) => [...prev, { question: message, result }]);
     },

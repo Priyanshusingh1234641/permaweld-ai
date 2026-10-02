@@ -79,8 +79,14 @@ class TestToolCallBudgetUnchanged(unittest.TestCase):
         # in exactly what this one exception may and may not reach). 11 was
         # that intentional baseline. Phase 65 deliberately added one more:
         # get_forecast (read-only, md-only — a thin wire-up of the
-        # already-built ForecastingAgent, no new forecasting logic). 12 is
-        # the new intentional baseline, not a regression.
+        # already-built ForecastingAgent, no new forecasting logic). 12 was
+        # that intentional baseline. Phase 66 deliberately added two more:
+        # get_conversation_memory and get_preferences — both read-only,
+        # both self-scoped by username (no role gate beyond "any
+        # authenticated role" since neither tool accepts a username
+        # argument from Claude, so there is structurally no way to request
+        # a different user's data). 14 is the new intentional baseline,
+        # not a regression.
         from agent_core.llm.tools import TOOL_ROLE_REQUIREMENTS
 
         self.assertEqual(
@@ -90,6 +96,7 @@ class TestToolCallBudgetUnchanged(unittest.TestCase):
                 "get_inventory_intelligence", "get_business_intelligence", "get_recommendations",
                 "get_tally_intelligence", "get_business_performance", "get_collection_intelligence",
                 "get_automation_status", "control_automation", "get_forecast",
+                "get_conversation_memory", "get_preferences",
             },
         )
         for name in TOOL_ROLE_REQUIREMENTS:

@@ -132,8 +132,12 @@ describe("C — Claude routing: unrecognized transcript falls back to the SAME a
     // Phase 63 — a 3rd argument (conversational history, [] for a fresh
     // session) is now always sent too; see voice-conversation-mode.test.ts
     // and this file's own RBAC section below for that argument's own
-    // dedicated coverage.
-    expect(spy).toHaveBeenCalledWith("tell me what is happening with Demo Customer 41", "voice", []);
+    // dedicated coverage. Phase 66 — a 4th argument (an opaque, randomly
+    // generated per-session conversation_id for the new opt-in memory
+    // store) is now always sent too; asserted only by shape here, not by
+    // exact value — see test_phase66_ai_memory.py for the backend's own
+    // consent-gated save behavior this id feeds into.
+    expect(spy).toHaveBeenCalledWith("tell me what is happening with Demo Customer 41", "voice", [], expect.stringMatching(/^voice_/));
     expect(result.current.lastResult?.executionKind).toBe("answered");
     expect(result.current.lastResult?.responseText).toBe(makeResult().answer);
   });
@@ -178,7 +182,7 @@ describe("Phase 63 — conversational history is threaded from voiceStore into t
       { role: "assistant", content: "first answer" },
       { role: "user", content: "second question" },
       { role: "assistant", content: "second answer" },
-    ]);
+    ], expect.stringMatching(/^voice_/));
   });
 
   it("omits an entry with no real resultSummary (e.g. a denied/blocked command) from history", async () => {
@@ -190,7 +194,7 @@ describe("Phase 63 — conversational history is threaded from voiceStore into t
 
     await speakAndWait(result, "a brand new unrecognized question");
 
-    expect(spy).toHaveBeenCalledWith("a brand new unrecognized question", "voice", []);
+    expect(spy).toHaveBeenCalledWith("a brand new unrecognized question", "voice", [], expect.stringMatching(/^voice_/));
   });
 });
 
@@ -342,14 +346,15 @@ describe("E — RBAC: voice never gains more permission than a text request", ()
     const { result } = renderHook(() => useVoiceCommands(), { wrapper });
     await speakAndWait(result, "tell me what is happening with Demo Customer 41");
 
-    // askBusinessAi's own signature (lib/api/ai-chat.ts) takes only
-    // (message, channel, history) — history is plain conversational text
-    // the user already said/heard in THIS session, never a role or
-    // username; there is structurally no argument here through which the
-    // voice hook could smuggle a different role than the server's own
-    // JWT-derived one.
-    expect(spy).toHaveBeenCalledWith("tell me what is happening with Demo Customer 41", "voice", []);
-    expect(spy.mock.calls[0]).toHaveLength(3);
+    // askBusinessAi's own signature (lib/api/ai-chat.ts) takes
+    // (message, channel, history, conversationId) — history is plain
+    // conversational text the user already said/heard in THIS session,
+    // and conversationId (Phase 66) is an opaque grouping string for the
+    // new opt-in memory store; neither is a role or username, so there is
+    // structurally no argument here through which the voice hook could
+    // smuggle a different role than the server's own JWT-derived one.
+    expect(spy).toHaveBeenCalledWith("tell me what is happening with Demo Customer 41", "voice", [], expect.stringMatching(/^voice_/));
+    expect(spy.mock.calls[0]).toHaveLength(4);
   });
 
   it("a role-restricted deterministic intent is still denied through voice exactly as it would be for a click (unchanged permission path)", async () => {

@@ -205,6 +205,12 @@ export function useVoiceCommands() {
   // useEffect body.
   const [commandPhase, setCommandPhase] = React.useState<VoiceRecognitionState | null>(null);
   const [lastResult, setLastResult] = React.useState<VoiceCommandResult | null>(null);
+  // Phase 66 — one stable id for this hook instance's lifetime, so the
+  // NEW opt-in persistent voice-history store (if the user has turned it
+  // on in Settings) groups this session's turns together. Purely a
+  // grouping key passed to askBusinessAi() below — touches nothing in the
+  // existing recognition/reconnect/mute/barge-in logic in this file.
+  const conversationIdRef = React.useRef(`voice_${crypto.randomUUID()}`);
   // Voice Follow-Up Rule (Phase 12, Part 9) — holds ONLY the already-fetched
   // real fields from the most recent "who should I follow up with" query, so
   // a following "why" question can explain without re-fetching or
@@ -265,7 +271,7 @@ export function useVoiceCommands() {
           // panel now sends, sourced from this session's own voiceStore
           // history so a spoken follow-up ("and for last month?") can
           // resolve naturally too.
-          const result = await askBusinessAi(transcript, "voice", buildVoiceHistory(voiceHistory));
+          const result = await askBusinessAi(transcript, "voice", buildVoiceHistory(voiceHistory), conversationIdRef.current);
           finish("success", {
             transcript,
             recognized: true,

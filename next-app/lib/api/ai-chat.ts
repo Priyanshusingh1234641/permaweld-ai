@@ -17,12 +17,19 @@ import type { AiChatResult } from "@/types/ai-chat";
 // established. No new client-side storage — callers build this from
 // state they already keep (BusinessAiChatPanel's own `turns`,
 // useVoiceStore's own history). Never persisted by this function itself.
+// Phase 66 — `conversationId`: an opaque grouping key for the NEW
+// persistent conversation-memory store ONLY (agent_core/memory/) — has no
+// effect on `history` or this call's own Claude request, and nothing is
+// saved at all unless the user has separately opted in via Settings. If
+// omitted, the backend groups turns by (channel, username, calendar day)
+// instead of a precise session boundary.
 export function askBusinessAi(
   message: string,
   channel: "text" | "voice" = "text",
-  history: { role: "user" | "assistant"; content: string }[] = []
+  history: { role: "user" | "assistant"; content: string }[] = [],
+  conversationId?: string
 ) {
-  return apiPost<AiChatResult>("/api/ai/chat", { message, channel, history });
+  return apiPost<AiChatResult>("/api/ai/chat", { message, channel, history, conversation_id: conversationId });
 }
 
 // Phase 48 Sections 2-4 — minimal operational feedback on one AI chat

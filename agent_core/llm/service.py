@@ -84,6 +84,35 @@ def _unavailable_result(reason: str) -> dict[str, Any]:
     }
 
 
+def _save_turn_to_memory_if_consented(username: str, conversation_id: str | None, channel: str, message: str, answer: str) -> None:
+    """Phase 66 — the ONE integration point for both text and voice memory
+    saving, since both channels already call ask_business_question()
+    (Phase 52/63). Consent is checked here AND again inside
+    ConversationMemoryStore.append_turn() itself (defense in depth); a
+    disabled channel is a silent no-op, never an error, and a failure here
+    must never surface to or interrupt the caller's real answer — this
+    function is a side effect, not part of answering the question."""
+    try:
+        from agent_core.memory.consent_store import get_consent_store
+        from agent_core.memory.conversation_memory_store import ASSISTANT_ROLE, USER_ROLE, get_conversation_memory_store
+
+        consent = get_consent_store().get(username)
+        consented = consent.text_memory_enabled if channel == "text" else consent.voice_history_enabled
+        if not consented:
+            return
+        store = get_conversation_memory_store()
+        if conversation_id:
+            conv_id = conversation_id
+        else:
+            from datetime import date
+
+            conv_id = f"{channel}_{username}_{date.today().isoformat()}"
+        store.append_turn(username, conv_id, channel, USER_ROLE, message)
+        store.append_turn(username, conv_id, channel, ASSISTANT_ROLE, answer)
+    except Exception:  # noqa: BLE001 — memory saving must never crash or degrade a real answer
+        pass
+
+
 def ask_business_question(
     message: str,
     role: str,
@@ -92,6 +121,7 @@ def ask_business_question(
     telemetry: AiChatTelemetry | None = None,
     channel: str = "text",
     history: list[dict[str, Any]] | None = None,
+    conversation_id: str | None = None,
 ) -> dict[str, Any]:
     """Phase 52 — `channel` ("text" or "voice") selects whether
     build_system_prompt() appends the voice-brevity note (system_prompt.py)
@@ -100,13 +130,23 @@ def ask_business_question(
     unexpected caller). Not a second Claude client or reasoning pipeline
     either way: same config, same tools, same RBAC, same grounding.
 
-    Phase 63 — `history` (new) is the caller's own record of this SAME
+    Phase 63 — `history` is the caller's own record of this SAME
     conversation's prior turns (the frontend's already-displayed question/
     answer pairs — no new backend session store). Sanitized and bounded by
     _sanitize_history() before use; never trusted or sent to Claude as-is.
     This is conversational CONTEXT only, never training data and never
     persisted here — distinct from, and not to be confused with, the
-    separate approved-examples/dataset concepts in outcomes.py/dataset.py."""
+    separate approved-examples/dataset concepts in outcomes.py/dataset.py.
+
+    Phase 66 — `conversation_id` (new, optional) is an opaque grouping key
+    the caller may supply (e.g. one id per chat-panel mount or one per
+    voice session) so a user's later "delete this conversation" request
+    can target exactly the right turns; if omitted, turns are grouped by
+    (channel, username, calendar day) instead — a reasonable default, not
+    a precise session boundary. This id is ONLY ever used for the NEW
+    Phase 66 persistent memory store (_save_turn_to_memory_if_consented,
+    below) — it has no effect on `history` or on this same call's own
+    Claude request."""
     telemetry = telemetry or get_ai_chat_telemetry()
     channel = channel if channel == "voice" else "text"
 
@@ -154,4 +194,10 @@ def ask_business_question(
         output_tokens=chat_result.output_tokens,
         channel=channel,
     )
+    # Phase 66 — only a genuinely answered turn (never an error/unavailable/
+    # limited-budget turn) is worth remembering; saving happens AFTER the
+    # real answer is already finalized, so a memory-store problem can never
+    # affect the answer itself.
+    if chat_result.status == "ok":
+        _save_turn_to_memory_if_consented(username, conversation_id, channel, message.strip(), chat_result.answer)
     return chat_result.to_dict()

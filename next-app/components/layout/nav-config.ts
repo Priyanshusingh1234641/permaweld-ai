@@ -196,6 +196,11 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: "Alert Center", href: "/alert-center", icon: BellRing, roles: ALL_DESK_ROLES },
       { label: "Alert History", href: "/alert-history", icon: ScrollText, roles: ALL_DESK_ROLES },
       { label: "Recommendations", href: "/recommendations", icon: Lightbulb, roles: INTELLIGENCE_ROLES },
+      // Phase 66 — AI Memory & Continuous Learning Foundation. Every role
+      // sees this (ALL_DESK_ROLES, not md-only) — consent, conversation
+      // memory, and preferences are per-INDIVIDUAL-USER, not per-role, so
+      // every authenticated user manages their own, never another user's.
+      { label: "AI Memory & Privacy", href: "/ai-memory", icon: Brain, roles: ALL_DESK_ROLES },
       // Phase 23 — Continuous Learning Foundation. md-only, matching the
       // same INTELLIGENCE_ROLES-equivalent gate the page's own
       // RequireRole uses (kept as a literal ["md"] here since the page

@@ -51,6 +51,13 @@ class AiChatRequest(BaseModel):
     # reject a pathological request body outright rather than silently
     # truncating a huge one.
     history: list[AiChatHistoryMessage] = Field(default_factory=list, max_length=40)
+    # Phase 66 — optional opaque grouping key for the NEW persistent
+    # conversation-memory store (agent_core/memory/conversation_memory_store.py).
+    # Has no effect on `history` or on this call's own Claude request —
+    # ask_business_question() falls back to a (channel, username, day)
+    # grouping when omitted. Never trusted for anything beyond grouping
+    # this user's OWN later-saved turns.
+    conversation_id: str | None = None
 
 
 def _tool_get_recommendations(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
@@ -228,6 +235,7 @@ def ai_chat(body: AiChatRequest) -> dict[str, Any]:
             },
             channel=channel,
             history=[m.model_dump() for m in body.history],
+            conversation_id=body.conversation_id,
         )
     except Exception:  # noqa: BLE001 — see module docstring
         return {

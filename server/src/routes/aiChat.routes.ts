@@ -30,6 +30,11 @@ router.use(requireAuth);
 // the real, smaller truncation bound is applied server-side in
 // agent_core/llm/service.py._sanitize_history(), the only place that
 // matters for what actually reaches Claude.
+// Phase 66 — `conversation_id` is optional (defaults to none, byte-
+// identical behavior to every pre-Phase-66 caller), an opaque grouping
+// key for the NEW persistent conversation-memory store only — it has no
+// effect on `history` or the real-time Claude request. Bounded length
+// purely to reject a malformed request outright.
 const chatSchema = z.object({
   message: z.string().trim().min(1).max(2000),
   channel: z.enum(["text", "voice"]).optional().default("text"),
@@ -38,6 +43,7 @@ const chatSchema = z.object({
     .max(40)
     .optional()
     .default([]),
+  conversation_id: z.string().trim().min(1).max(200).optional(),
 });
 
 router.post("/chat", validate(chatSchema), async (req, res, next) => {
@@ -47,6 +53,7 @@ router.post("/chat", validate(chatSchema), async (req, res, next) => {
         message: req.body.message,
         channel: req.body.channel,
         history: req.body.history,
+        conversation_id: req.body.conversation_id,
         role: req.user!.role,
         username: req.user!.username,
       })

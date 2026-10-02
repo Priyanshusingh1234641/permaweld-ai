@@ -405,8 +405,11 @@ describe("RBAC/Kill-Switch parity (requirement 6) — conversation mode gains no
 
     // Phase 63 — a 3rd argument (conversational history, [] for a fresh
     // session) is now always sent too; still never a role/username.
-    expect(spy).toHaveBeenCalledWith("tell me what is happening with Demo Customer 41", "voice", []);
-    expect(spy.mock.calls[0]).toHaveLength(3); // no role/username smuggled through
+    // Phase 66 — a 4th argument (an opaque per-session conversation_id
+    // for the new opt-in memory store) is now always sent too; also
+    // never a role/username.
+    expect(spy).toHaveBeenCalledWith("tell me what is happening with Demo Customer 41", "voice", [], expect.stringMatching(/^voice_/));
+    expect(spy.mock.calls[0]).toHaveLength(4); // no role/username smuggled through
   });
 
   it("a role-restricted deterministic command is still denied through continuous mode exactly as it is for a click", async () => {

@@ -42,6 +42,7 @@ from routers import (
     invoices,
     learning,
     live_sync,
+    memory,
     notifications,
     outstanding_intelligence,
     overview,
@@ -127,6 +128,7 @@ app.include_router(agent_core_test.router, prefix="/agent-core-test")
 app.include_router(agent_core_approvals.router, prefix="/agent-core")
 app.include_router(agent_core_operations.router, prefix="/agent-core")
 app.include_router(daily_snapshot.router, prefix="/daily-snapshot")
+app.include_router(memory.router, prefix="/memory")
 app.include_router(learning.router, prefix="/learning")
 app.include_router(outstanding_intelligence.router, prefix="/outstanding-intelligence")
 app.include_router(stock_intelligence.router, prefix="/stock-intelligence")

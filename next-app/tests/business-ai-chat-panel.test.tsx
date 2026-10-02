@@ -95,7 +95,10 @@ describe("BusinessAiChatPanel", () => {
       await user.click(screen.getByRole("button", { name: /ask/i }));
       await screen.findByText("What is Acme's outstanding?");
 
-      expect(aiChatApi.askBusinessAi).toHaveBeenCalledWith("What is Acme's outstanding?", "text", []);
+      // Phase 66 — a 4th argument (an opaque per-panel-mount
+      // conversation_id for the new opt-in memory store) is now always
+      // sent too.
+      expect(aiChatApi.askBusinessAi).toHaveBeenCalledWith("What is Acme's outstanding?", "text", [], expect.stringMatching(/^text_/));
     });
 
     it("a follow-up question sends the prior answered turn as history", async () => {
@@ -119,7 +122,7 @@ describe("BusinessAiChatPanel", () => {
       expect(aiChatApi.askBusinessAi).toHaveBeenLastCalledWith("And what about last month?", "text", [
         { role: "user", content: "What is Acme's outstanding?" },
         { role: "assistant", content: "Acme's outstanding is Rs 5,00,000." },
-      ]);
+      ], expect.stringMatching(/^text_/));
     });
 
     it("an errored turn is never included in history (no real answer to carry forward)", async () => {
@@ -138,7 +141,7 @@ describe("BusinessAiChatPanel", () => {
       await user.click(screen.getByRole("button", { name: /ask/i }));
       await screen.findByText(makeResult().answer);
 
-      expect(aiChatApi.askBusinessAi).toHaveBeenLastCalledWith("second question", "text", []);
+      expect(aiChatApi.askBusinessAi).toHaveBeenLastCalledWith("second question", "text", [], expect.stringMatching(/^text_/));
     });
   });
 });
