@@ -10,6 +10,7 @@ import sys
 sys.path.insert(0, 'C:\\Users\\rajpu\\Desktop\\permaweld_ai')
 
 import os
+import re
 from datetime import datetime
 from reportlab.lib.pagesizes import A4
 from reportlab.lib import colors
@@ -22,6 +23,21 @@ import pandas as pd
 
 OUTPUT_DIR = r"C:\Users\rajpu\Desktop\permaweld_ai\outputs"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+# Phase 68 production audit (S2) — generate_client_report()/
+# generate_monthly_report() build a filename directly from a caller-
+# supplied string (client_name / month, both reachable from an
+# authenticated HTTP request path — fastapi_service/routers/reports.py's
+# GET /client/{client_name}) with only a space->underscore replace, never
+# a path-separator/traversal check. On Windows, os.path.join() silently
+# DISCARDS its first argument if the second looks like an absolute path
+# (e.g. "C:\\...") — so an unsanitized component could make the generated
+# report write anywhere on disk, not merely escape OUTPUT_DIR. This strips
+# anything other than alphanumerics/space/hyphen/underscore so the result
+# can never contain a path separator, drive letter, or ".." segment.
+def _safe_filename_component(value: str, max_length: int = 30) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9 _-]", "_", value or "")
+    return cleaned.replace(" ", "_")[:max_length] or "unknown"
 
 # ── Colors ────────────────────────────────────────────────────
 DARK_GREEN  = colors.HexColor("#1B5E20")
@@ -534,7 +550,8 @@ class PermaweldPDFGenerator:
     # 2. CLIENT REPORT
     # ════════════════════════════════════════════════════════
     def generate_client_report(self, client_name=""):
-        filename = f"Permaweld_Client_{client_name.replace(' ','_')[:30]}_{datetime.now().strftime('%Y%m%d')}.pdf"
+        safe_client_name = _safe_filename_component(client_name)
+        filename = f"Permaweld_Client_{safe_client_name}_{datetime.now().strftime('%Y%m%d')}.pdf"
         filepath = os.path.join(OUTPUT_DIR, filename)
         doc = SimpleDocTemplate(filepath, pagesize=A4,
             leftMargin=15*mm, rightMargin=15*mm,
@@ -644,7 +661,9 @@ class PermaweldPDFGenerator:
         if not year: year = datetime.now().year
         if not month: month = datetime.now().strftime("%B")
 
-        filename = f"Permaweld_Monthly_{month}_{year}_{datetime.now().strftime('%Y%m%d')}.pdf"
+        safe_month = _safe_filename_component(str(month))
+        safe_year = _safe_filename_component(str(year))
+        filename = f"Permaweld_Monthly_{safe_month}_{safe_year}_{datetime.now().strftime('%Y%m%d')}.pdf"
         filepath = os.path.join(OUTPUT_DIR, filename)
         doc = SimpleDocTemplate(filepath, pagesize=A4,
             leftMargin=15*mm, rightMargin=15*mm,

@@ -61,7 +61,37 @@ router.get("/saved", async (_req, res, next) => {
   }
 });
 
-router.post("/saved", async (req, res, next) => {
+// Phase 68 production audit (S4) — this endpoint previously had zero
+// schema validation at either layer (Express passed req.body straight
+// through; FastAPI's save_tender_entry took a bare `dict`, only checking
+// offer_no/client_name presence before persisting the ENTIRE raw body into
+// tenders.json). Mirrors TenderRecord (next-app/types/tender.ts) — the
+// real shape the one existing caller (saveTender in next-app/lib/api/
+// tender.ts) already sends — so this is additive validation, not a
+// behavior change for any legitimate caller. Only offer_no/client_name
+// are required, matching FastAPI's own existing requirement; everything
+// else stays optional/coerced to avoid rejecting a real, working request
+// shape this schema simply hadn't been written for yet.
+const savedTenderEntry = z.object({
+  offer_no: z.string().trim().min(1),
+  client_name: z.string().trim().min(1),
+  date: z.string().optional(),
+  category: z.string().optional(),
+  address: z.string().optional(),
+  state: z.string().optional(),
+  tender_value: z.coerce.number().optional(),
+  status: z.string().optional(),
+  validity: z.string().optional(),
+  remarks: z.string().optional(),
+  product_type: z.string().optional(),
+  quantity: z.string().optional(),
+  unit: z.string().optional(),
+  service_type: z.string().optional(),
+  audit_type: z.string().optional(),
+  no_audits: z.string().optional(),
+});
+
+router.post("/saved", validate(savedTenderEntry), async (req, res, next) => {
   try {
     const data = await pyClient.post("/tender/saved", req.body);
     invalidate("tender:");
@@ -90,7 +120,28 @@ router.get("/awarded", async (_req, res, next) => {
   }
 });
 
-router.post("/awarded", async (req, res, next) => {
+// Phase 68 production audit (S4) — same gap, mirrors AwardedRecord
+// (next-app/types/tender.ts), the shape saveAwardedTender already sends.
+// Only offer_no is required, matching FastAPI's own existing requirement.
+const awardedTenderEntry = z.object({
+  offer_no: z.string().trim().min(1),
+  category: z.string().optional(),
+  client_name: z.string().optional(),
+  address: z.string().optional(),
+  awarded_value: z.coerce.number().optional(),
+  po_no: z.string().optional(),
+  po_date: z.string().optional(),
+  service_type: z.string().optional(),
+  type_of_audit: z.string().optional(),
+  no_of_audits: z.string().optional(),
+  po_validity: z.string().optional(),
+  frequency: z.string().optional(),
+  scope: z.string().optional(),
+  location: z.string().optional(),
+  remarks: z.string().optional(),
+});
+
+router.post("/awarded", validate(awardedTenderEntry), async (req, res, next) => {
   try {
     const data = await pyClient.post("/tender/awarded", req.body);
     invalidate("tender:");

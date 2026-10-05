@@ -1,12 +1,59 @@
 from datetime import datetime
 
 import pandas as pd
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
 
 from core import config  # noqa: F401 — sets sys.path to C:\Users\rajpu\Desktop\permaweld_ai
 from services.cache import get_or_set, invalidate
 
 router = APIRouter()
+
+
+# Phase 68 production audit (S4) — defense-in-depth: Express already
+# validates this same shape (server/src/routes/tender.routes.ts), but this
+# service's own stated security model is "backend remains the source of
+# truth," and FastAPI is reachable directly by anything holding the
+# internal shared secret, not only via Express. Mirrors TenderRecord/
+# AwardedRecord (next-app/types/tender.ts) exactly — only offer_no (and
+# client_name for a saved tender) required, matching what save_tender_entry/
+# save_awarded_entry already enforced by hand; everything else optional so
+# no existing legitimate caller's request shape is rejected.
+class SavedTenderEntry(BaseModel):
+    offer_no: str
+    client_name: str
+    date: str | None = None
+    category: str | None = None
+    address: str | None = None
+    state: str | None = None
+    tender_value: float | None = None
+    status: str | None = None
+    validity: str | None = None
+    remarks: str | None = None
+    product_type: str | None = None
+    quantity: str | None = None
+    unit: str | None = None
+    service_type: str | None = None
+    audit_type: str | None = None
+    no_audits: str | None = None
+
+
+class AwardedTenderEntry(BaseModel):
+    offer_no: str
+    category: str | None = None
+    client_name: str | None = None
+    address: str | None = None
+    awarded_value: float | None = None
+    po_no: str | None = None
+    po_date: str | None = None
+    service_type: str | None = None
+    type_of_audit: str | None = None
+    no_of_audits: str | None = None
+    po_validity: str | None = None
+    frequency: str | None = None
+    scope: str | None = None
+    location: str | None = None
+    remarks: str | None = None
 
 
 @router.get("/years")
@@ -91,12 +138,10 @@ def saved_tenders():
 
 
 @router.post("/saved")
-def save_tender_entry(body: dict = Body(...)):
+def save_tender_entry(entry: SavedTenderEntry):
     from modules_data import save_tender
 
-    if not body.get("offer_no") or not body.get("client_name"):
-        raise HTTPException(status_code=400, detail="offer_no and client_name are required")
-
+    body = entry.model_dump(exclude_none=True)
     body["created_at"] = datetime.now().strftime("%Y-%m-%d %H:%M")
     if not save_tender(body):
         raise HTTPException(status_code=500, detail="Failed to save tender")
@@ -130,12 +175,10 @@ def awarded_list():
 
 
 @router.post("/awarded")
-def save_awarded_entry(body: dict = Body(...)):
+def save_awarded_entry(entry: AwardedTenderEntry):
     from modules_data import load_tenders, save_awarded, save_tender
 
-    if not body.get("offer_no"):
-        raise HTTPException(status_code=400, detail="offer_no is required")
-
+    body = entry.model_dump(exclude_none=True)
     body["created_at"] = datetime.now().strftime("%Y-%m-%d %H:%M")
     if not save_awarded(body):
         raise HTTPException(status_code=500, detail="Failed to save awarded order")
