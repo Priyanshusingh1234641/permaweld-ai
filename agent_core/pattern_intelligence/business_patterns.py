@@ -187,7 +187,15 @@ def business_quotation_activity() -> dict[str, Any]:
     import json
     from pathlib import Path
 
-    quote_log = Path("data") / "quotations" / "quote_log.json"
+    # Phase 69 — same class of bug Phase 45/65 already fixed elsewhere: a
+    # bare relative Path("data") / ..., resolved against the importing
+    # process's cwd. Read-only and already gracefully degrades to
+    # STATUS_NO_DATA when the file can't be found, so this was a silent
+    # under-reporting bug (this pattern-intelligence read could miss the
+    # real quote_log.json depending on the calling process's cwd), never a
+    # data-loss risk — confirmed the real file exists only at the
+    # repo-root data/quotations/quote_log.json this now anchors to.
+    quote_log = Path(__file__).resolve().parents[2] / "data" / "quotations" / "quote_log.json"
     if not quote_log.exists():
         return build_pattern_record(
             pattern_type="BUSINESS_QUOTATION_ACTIVITY", scope=SCOPE, canonical_customer_id=None,

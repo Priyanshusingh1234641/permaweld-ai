@@ -26,7 +26,17 @@ from typing import Any
 
 from agent_core.learning.training_contract import EvaluationResult, ModelVersion
 
-DEFAULT_STORE_DIR = Path("data") / "model_registry"
+# Phase 69 — same class of bug Phase 45/65 already fixed elsewhere (see
+# agent_core/customer_identity/store.py, agent_core/snapshots/
+# daily_snapshot_store.py): this was a bare relative Path("data") /
+# "model_registry", resolved against the *importing process's* cwd. Safe
+# to anchor with zero data-migration concern — confirmed via a repo-wide
+# search that model_registry.json does not exist anywhere on disk yet (no
+# model has ever been registered), so there is no existing data at any
+# cwd-relative location this fix could orphan. Anchored to this file's own
+# location (agent_core/learning/model_registry.py -> parents[2] == repo
+# root), matching the established fix pattern exactly.
+DEFAULT_STORE_DIR = Path(__file__).resolve().parents[2] / "data" / "model_registry"
 DEFAULT_STORE_FILE = "model_registry.json"
 
 
