@@ -131,6 +131,20 @@ export function ApprovalStateBadge({ state }: { state: keyof typeof APPROVAL_STA
   return <Badge variant={APPROVAL_STATE_TO_VARIANT[state]}>{state.replace("_", " ").toUpperCase()}</Badge>;
 }
 
+// Phase 67 — same three-state shape as ApprovalStateBadge's own
+// pending/approved/rejected mapping (agent_core.learning.example_proposals'
+// PENDING/APPROVED/REJECTED, a simpler state machine than the Approval
+// Center's — no under_review/executed/failed states exist for a proposal).
+const PROPOSAL_STATUS_TO_VARIANT = {
+  PENDING: "neutral",
+  APPROVED: "success",
+  REJECTED: "danger",
+} as const;
+
+export function ProposalStatusBadge({ status }: { status: keyof typeof PROPOSAL_STATUS_TO_VARIANT }) {
+  return <Badge variant={PROPOSAL_STATUS_TO_VARIANT[status]}>{status}</Badge>;
+}
+
 const CIRCUIT_TO_VARIANT = {
   closed: "success",
   open: "danger",

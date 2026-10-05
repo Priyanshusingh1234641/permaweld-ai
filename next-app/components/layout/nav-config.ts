@@ -54,6 +54,7 @@ import {
   ScrollText,
   Lightbulb,
   ListChecks,
+  ClipboardCheck,
 } from "lucide-react";
 
 // Phase 15, Part 10 — every real desk role (used by Alert Center/History,
@@ -208,6 +209,14 @@ export const NAV_GROUPS: NavGroup[] = [
       // constant, to stay independent of any future change to that
       // shared array).
       { label: "Learning Intelligence", href: "/learning-intelligence", icon: Brain, roles: ["md"] },
+      // Phase 67 — the previously-deferred Phase 66 Part 5 frontend
+      // (training-example proposal review, dataset snapshots, model
+      // versions). md-only, matching the page's own RequireRole
+      // allow={["md"]} and every one of its backend endpoints' own gate.
+      // Distinct page from Learning Intelligence above (Phase 23-36A's
+      // evidence/outcome/readiness feature) — different backend, filed
+      // alongside it only because both are learning-domain.
+      { label: "Learning Data Review", href: "/learning-review", icon: ClipboardCheck, roles: ["md"] },
       // Phase 57 — Daily Business Intelligence & Automated PDF Reporting.
       // md-only, matching the page's own RequireRole allow={["md"]}.
       { label: "Daily Business Report", href: "/daily-report", icon: FileText, roles: ["md"] },

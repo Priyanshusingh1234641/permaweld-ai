@@ -186,6 +186,18 @@ router.post("/learning/example-proposals/:proposalId/reject", validate(reviewNot
   }
 });
 
+router.get("/learning/example-proposals/:proposalId/source", async (req, res, next) => {
+  try {
+    res.json(
+      await pyClient.post(`/memory/learning/example-proposals/${encodeURIComponent(req.params.proposalId)}/source`, {
+        role: req.user!.role,
+      })
+    );
+  } catch (err) {
+    forwardFastApiError(err, res, next);
+  }
+});
+
 router.post("/learning/example-proposals/:proposalId/delete", async (req, res, next) => {
   try {
     res.json(

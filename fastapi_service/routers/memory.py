@@ -247,6 +247,63 @@ def reject_example(proposal_id: str, body: ReviewExampleRequest) -> dict[str, An
     return proposal.to_dict()
 
 
+class ProposalSourceRequest(BaseModel):
+    role: str
+
+
+@router.post("/learning/example-proposals/{proposal_id}/source")
+def get_example_proposal_source(proposal_id: str, body: ProposalSourceRequest) -> dict[str, Any]:
+    """Phase 67 — lets an MD reviewer see what a proposal actually refers
+    to before approving/rejecting it ("view the source/context necessary
+    to evaluate a proposal"). Read-only, MD-gated the same as every other
+    review endpoint in this file. Returns {"available": False} rather than
+    404 when the underlying record is gone (e.g. the user since deleted
+    that conversation-memory entry) — an expected, honest state per this
+    module's own documented design, not an error."""
+    _require_md(body.role, "view a learning example proposal's source")
+    from agent_core.learning.example_proposals import SOURCE_AI_FEEDBACK, SOURCE_CONVERSATION_MEMORY, get_example_proposal_store
+
+    proposal = get_example_proposal_store().get(proposal_id)
+    if proposal is None:
+        raise HTTPException(status_code=404, detail=f"Unknown proposal_id: {proposal_id}")
+
+    if proposal.source == SOURCE_CONVERSATION_MEMORY:
+        from agent_core.memory.conversation_memory_store import get_conversation_memory_store
+
+        entry = get_conversation_memory_store().get_entry(proposal.proposed_by, proposal.source_record_id)
+        if entry is None:
+            return {"available": False, "source": proposal.source}
+        return {
+            "available": True,
+            "source": proposal.source,
+            "channel": entry.channel,
+            "turn_role": entry.turn_role,
+            "content": entry.content,
+            "created_at": entry.created_at,
+        }
+
+    if proposal.source == SOURCE_AI_FEEDBACK:
+        from agent_core.llm.feedback import get_ai_feedback_store
+
+        record = next((r for r in get_ai_feedback_store().list_all() if r.feedback_id == proposal.source_record_id), None)
+        if record is None:
+            return {"available": False, "source": proposal.source}
+        return {
+            "available": True,
+            "source": proposal.source,
+            "question": record.question,
+            "tools_used": record.tools_used,
+            "grounded_answer_status": record.grounded_answer_status,
+            "accepted": record.accepted,
+            "issue_category": record.issue_category,
+            "explanation": record.explanation,
+            "question_category": record.question_category,
+            "created_at": record.created_at,
+        }
+
+    return {"available": False, "source": proposal.source}
+
+
 @router.post("/learning/example-proposals/{proposal_id}/delete")
 def delete_example(proposal_id: str, body: RoleOnlyRequest) -> dict[str, Any]:
     from agent_core.learning.example_proposals import UnauthorizedExampleProposalReviewError, get_example_proposal_store
@@ -297,7 +354,15 @@ def list_model_versions(body: RoleOnlyRequest) -> dict[str, Any]:
     from agent_core.learning.model_registry import get_model_registry
 
     registry = get_model_registry()
+    # Phase 67 — each version's own real evaluation results (metric name,
+    # value, baseline comparison), via the registry's existing
+    # get_evaluations(); this was already computed/stored by Phase 31 and
+    # simply never surfaced over HTTP before. No new evaluation logic.
+    versions = [
+        {**dataclasses.asdict(v), "evaluations": [dataclasses.asdict(e) for e in registry.get_evaluations(v.version_id)]}
+        for v in registry.list_all()
+    ]
     return {
-        "versions": [dataclasses.asdict(v) for v in registry.list_all()],
+        "versions": versions,
         "active": dataclasses.asdict(registry.get_active()) if registry.get_active() else None,
     }

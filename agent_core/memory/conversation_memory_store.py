@@ -252,6 +252,22 @@ class ConversationMemoryStore:
             self._load()
             return len(self._by_user.get(username, []))
 
+    def get_entry(self, username: str, entry_id: str) -> MemoryEntry | None:
+        """Phase 67 — single-entry lookup, scoped to one already-known
+        username (never a cross-all-users search). Exists for MD reviewing
+        an agent_core.learning.example_proposals proposal: a proposal's
+        source_record_id is only ever an entry_id the proposer (proposal.
+        proposed_by) saved of their OWN conversation memory, so the review
+        lookup is always (that exact username, that exact entry_id) — never
+        an arbitrary id searched across every user's store. Does not prune
+        expired entries (a pure read of whatever currently exists)."""
+        with self._lock:
+            self._load()
+            for entry in self._by_user.get(username, []):
+                if entry.entry_id == entry_id:
+                    return entry
+            return None
+
     def reset(self) -> None:
         """Test/utility helper — resets the in-memory view only."""
         self._by_user = None

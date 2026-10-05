@@ -22,6 +22,7 @@ import {
   useSetConsentMutation,
   useSetPreferenceMutation,
 } from "@/hooks/use-memory";
+import { useProposeExampleMutation } from "@/hooks/use-learning-review";
 import { PREFERENCE_KEYS } from "@/lib/api/memory";
 import { formatDateTime } from "@/lib/utils/format";
 import { describeError } from "@/lib/utils/error";
@@ -81,6 +82,66 @@ function ConsentSection() {
         {error && <p className="text-sm text-danger">{error}</p>}
       </CardContent>
     </Card>
+  );
+}
+
+// Phase 67 Part 2B — "propose as example" from the existing memory
+// surface, with its own explicit confirmation (never automatic) and copy
+// that keeps the three stages distinct: this is SAVED conversation memory
+// right up until the button below is clicked; clicking it creates a
+// CANDIDATE proposal (pending MD review, changes nothing on its own); only
+// an MD approval, followed by a dataset snapshot, ever makes it part of an
+// APPROVED training dataset. There is no way for this page to show "did I
+// already propose this" (proposal listing is MD-only, by design — see
+// fastapi_service/routers/memory.py's own comment on that), so the
+// per-entry proposed state here is local/ephemeral, not persisted.
+function ProposeExampleButton({ entryId }: { entryId: string }) {
+  const [dialogOpen, setDialogOpen] = React.useState(false);
+  const [proposed, setProposed] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+  const propose = useProposeExampleMutation();
+
+  async function handleConfirm() {
+    setError(null);
+    try {
+      await propose.mutateAsync({ source: "conversation_memory", sourceRecordId: entryId });
+      setProposed(true);
+      setDialogOpen(false);
+    } catch (err) {
+      setError(describeError(err).description);
+    }
+  }
+
+  if (proposed) {
+    return <span className="text-xs text-muted-foreground">Proposed for review</span>;
+  }
+
+  return (
+    <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+      <Button variant="ghost" size="sm" onClick={() => { setError(null); setDialogOpen(true); }}>
+        Propose as training example
+      </Button>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Propose this as a training example?</DialogTitle>
+          <DialogDescription>
+            This submits this one saved conversation entry for MD review as a candidate training example. It stays
+            saved conversation memory exactly as it is now — nothing changes about it today. It only becomes part of
+            an actual training dataset if an MD explicitly approves it <em>and</em> then creates a dataset snapshot;
+            the AI&apos;s behaviour is never changed automatically by this action.
+          </DialogDescription>
+        </DialogHeader>
+        {error && <p className="mt-2 text-sm text-danger">{error}</p>}
+        <DialogFooter>
+          <DialogClose asChild>
+            <Button variant="outline">Cancel</Button>
+          </DialogClose>
+          <Button onClick={handleConfirm} disabled={propose.isPending}>
+            {propose.isPending ? "Submitting…" : "Confirm propose"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -152,6 +213,7 @@ function ConversationMemorySection() {
                     </p>
                     <p className="text-xs text-muted-foreground">{formatDateTime(e.created_at)}</p>
                   </div>
+                  <ProposeExampleButton entryId={e.entry_id} />
                 </li>
               ))}
             </ul>
