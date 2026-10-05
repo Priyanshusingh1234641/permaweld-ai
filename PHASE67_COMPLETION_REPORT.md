@@ -112,8 +112,117 @@ Performed in a real browser against the real, already-running Express/FastAPI/Ne
 ## 9. Deployment / service restart status
 
 - **No deployment occurred.** No hosting, TLS, or production-configuration change was made.
-- **No service restart was performed.** Express and FastAPI were deliberately left running their pre-Phase-67 build throughout, per the task's explicit "do not restart without separate explicit approval" instruction — a restart was never requested or approved this session. Next.js's dev server hot-reloaded every new/changed file automatically (no restart needed or performed). Practical effect: this phase's two small backend additions (the proposal-source endpoint, model-version evaluations) are complete, unit-tested, and confirmed correct via direct router-function calls (§4), but not yet reachable over a live HTTP request — confirmed live via a real 404 on the not-yet-loaded route (§5). All 7 pre-existing Phase 66 endpoints this phase's UI also depends on were already live and were exercised for real, including two real write operations (approve, create-snapshot) and one real delete, end to end in a real browser.
+- **No service restart was performed in this session.** Express and FastAPI were deliberately left running their pre-Phase-67 build throughout, per the task's explicit "do not restart without separate explicit approval" instruction — a restart was never requested or approved this session. Next.js's dev server hot-reloaded every new/changed file automatically (no restart needed or performed). Practical effect: this phase's two small backend additions (the proposal-source endpoint, model-version evaluations) are complete, unit-tested, and confirmed correct via direct router-function calls (§4), but not yet reachable over a live HTTP request — confirmed live via a real 404 on the not-yet-loaded route (§5). All 7 pre-existing Phase 66 endpoints this phase's UI also depends on were already live and were exercised for real, including two real write operations (approve, create-snapshot) and one real delete, end to end in a real browser.
+- **A controlled restart was explicitly approved and performed in a follow-up session** — see §11 for the full account, including both new endpoints going fully live and a second, real bug it uncovered (Express was serving a stale pre-Phase-67 build even after the first restart, requiring a rebuild).
 
 ## 10. Roadmap update
 
 `PHASE11_SMART_FEATURE_ROADMAP.md`'s I11 row updated to note Phase 67's completion of the previously-deferred frontend and the final integration/security audit, pointing to this report.
+
+## 11. Live Activation & Final Verification (follow-up session, 2026-10-05)
+
+A separate, explicitly-approved follow-up task restarted Express and FastAPI solely to activate and verify this phase's two new backend additions. No code was changed in this session — only this report.
+
+### 11.1 Pre-restart safety audit
+
+Confirmed before touching anything: commit `0086458` present; `git status` clean, no unexpected uncommitted changes; current PIDs identified (Express 24304, FastAPI 6832, Next.js 7588 — the last-restarted from Phase 66's own live-activation session, confirmed via `Get-CimInstance Win32_Process` command lines); all three health endpoints 200; ports 3000/4000/8000 each held by exactly the expected process; `PermaweldExpress`/`PermaweldFastAPI` Scheduled Tasks both `Running`, matching the live PIDs.
+
+**One unexpected finding, mitigated before proceeding**: a `PermaweldHealthCheck` Scheduled Task (not mentioned in the task's own plan) polls all three services every 5 minutes and sends a **real email alert via Gmail SMTP** on any detected state transition (healthy→unhealthy, unhealthy→recovered) — confirmed by reading `health_monitor.py` in full. Its next poll was under a minute away. Since the standing "no real email" rule applies regardless of the cause, the task was temporarily disabled (`schtasks /change /tn PermaweldHealthCheck /disable`) for each restart window and re-enabled immediately after each service was confirmed healthy. Confirmed afterward via `logs/health_monitor_log.txt`: zero alerts fired, the poll scheduled during the restart window was correctly skipped, and normal polling resumed cleanly ("No state change since last check" on every subsequent poll).
+
+### 11.2 Controlled restart
+
+**Express — two restarts were required**, not one:
+
+| | PID | Notes |
+|---|---|---|
+| Old (pre-session) | 24304 | `schtasks /end` reported SUCCESS; Task Scheduler showed `Ready`; the OS process was still alive and holding port 4000 (same orphaned-process pattern Phase 66 documented) — terminated directly via `taskkill /PID 24304 /F`, confirmed gone, port confirmed free |
+| First restart | 11356 | `schtasks /run` → healthy (`/health` 200) — but the new `/source` route still returned a **route-level 404** (`Cannot GET ...`) when live-tested in §11.3. Root cause: `server/dist/` (Express runs the *compiled* output, never `src/` directly) was last built **Oct 2**, three days before this phase's `src/routes/memory.routes.ts` changes (Oct 5) — the restart had simply relaunched the same stale compiled code. Fixed by running `npm run build` (clean `tsc -p .`, no errors), confirmed the new route now appears in `dist/routes/memory.routes.js`, then repeated the full stop/verify-gone/start/verify-healthy cycle (same orphaned-process pattern again: PID 11356 needed a direct `taskkill`) |
+| Final | 15288 | Healthy, confirmed `/source` live in §11.3 |
+
+**This is a real, generally-applicable finding, not specific to this one route**: restarting Express via its Scheduled Task only relaunches whatever is already in `dist/`; it does not rebuild. Any future TypeScript-only Express change will need `npm run build` before a restart actually activates it — worth remembering for the next phase that needs a live Express restart.
+
+**FastAPI — one restart, no rebuild needed** (Python runs directly from source, no compile step): old PID 6832 orphaned the same way (`schtasks /end` → `Ready` status, process still alive on port 8000) → `taskkill /PID 6832 /F` → `schtasks /run` → new parent/child pair, PIDs 26940 (parent) and 29556 (child, the actual port holder) → healthy immediately, `/learning/model-versions` live-verified 200 in §11.3 on the first attempt.
+
+**Next.js was not restarted or stopped at any point** (PID 7588 unchanged throughout, confirmed via `netstat`/`Get-CimInstance` before and after). Express→FastAPI communication verified end to end with a real per-user call (`GET /api/memory/consent` as `test_qa`, correct real data returned) before proceeding.
+
+### 11.3 Live API verification
+
+Using real JWTs minted via `signAccessToken()` for the real `test_qa`/md account and two fictitious test identities (`live_test_desk1`/desk1, `live_test_bob`/desk3 — not real accounts), directly against the restarted services:
+
+**A. Proposal-source endpoint**
+- No longer 404 for a real route: confirmed (both the route-404 before the rebuild, and the correct response after, were directly observed).
+- Authorized MD retrieves the real, permitted content: confirmed — proposed a real conversation-memory entry (generated via a genuine, non-mocked `/api/ai/chat` call, real `get_inventory_intelligence`/`get_outstanding_intelligence` tool invocations), then retrieved it via `GET .../source` as `test_qa` — real content returned.
+- Unauthorized/non-MD rejected: confirmed — `live_test_desk1` (desk1) received 403 on the same endpoint.
+- Nonexistent proposal: confirmed application-level 404 (`"Unknown proposal_id"`) distinct from the earlier route-level 404 — proves the route itself now resolves correctly.
+- **Cross-user access, tested two ways**: (1) a second real user, `live_test_bob` (desk3), enabled his own consent and proposed his own real saved entry — `test_qa` (MD) correctly retrieved Bob's content (legitimate cross-user review, by design — MD may review anyone's proposal), while Bob himself was correctly rejected (403) from the MD-only endpoint on his own proposal. (2) **The decisive negative test**: `test_qa` created a proposal under their own identity but referencing Bob's real `entry_id` (an attempt to "fish" for another user's content by mismatching the proposer) — the endpoint correctly returned `{"available": false}`, proving the lookup is genuinely scoped to `(proposal.proposed_by, entry_id)` and cannot be used to retrieve arbitrary conversation history, live, with real data.
+- Consent/isolation rules: confirmed implicitly throughout — content only ever appeared when it was genuinely saved (consent on) under the exact username being looked up.
+
+**B. Model-version evaluations endpoint**
+- No longer 404: confirmed, `GET /api/memory/learning/model-versions` → 200.
+- Read-only / no activation possible: confirmed — no write call exists, no endpoint for activation exists (unchanged from §1's audit finding).
+- Non-MD rejected: confirmed — `live_test_desk1` received 403.
+- Evaluation results returned correctly: the registry is genuinely empty (no model has ever been trained in this application — see §1), so live verification correctly shows `{"versions": [], "active": null}`, an honest empty state. The `evaluations`-field logic itself (present and correct per-version when data exists) is verified by the passing unit test (§4); registering a fake model version directly into the real `model_registry.json` to force a live non-empty case was deliberately not done, since that would be writing synthetic data into real application state for no verification benefit the unit test doesn't already provide.
+
+All test data (proposals, conversation-memory entries for both `test_qa` and `live_test_bob`) was deleted again immediately after testing; confirmed empty via a follow-up `GET` on both.
+
+### 11.4 Live browser verification
+
+Logged in as the real `test_qa`/"QA Test User" account (session cookie from the earlier session was still valid).
+
+- `/learning-review` loads correctly, all three sections render.
+- **A real, reproducible issue was found and fixed, unrelated to the restart**: `/ai-memory` returned a genuine 404 (confirmed via direct `curl` to Next.js, not a browser/extension artifact) while `/learning-review` and `/approvals` both loaded correctly at the same time — ruling out a Next.js-wide outage. Root cause, confirmed by inspection: Next.js's own auto-generated `.next/dev/types/routes.d.ts` had a syntax error, consistent with Turbopack dev-server route-cache state drifting after many hot-reloads across this long-running session (process alive since Oct 1). **Resolved without restarting Next.js** — a plain `touch` of `ai-memory/page.tsx` prompted Turbopack to recompile that one route fresh; confirmed working immediately after (200, then verified rendering correctly in the browser). Next.js's process (PID 7588) was never stopped.
+- Proposal source viewing now works through the live backend: generated a fresh real entry via the actual "Ask Business AI" panel on `/command-center` (which now loaded without issue, the earlier Phase-67-session timeout having been pytest-contention, confirmed absent now that the regression suite isn't running concurrently), proposed it via the real "Propose as training example" button on `/ai-memory`, then clicked "View source" on `/learning-review` — the real content rendered inline, live, through the actual UI (not just the API layer).
+- Dataset snapshots still load: confirmed, including the one pre-existing test snapshot from the earlier Phase 67 session (still correctly un-deletable by design).
+- Model-version evaluation information: confirmed rendering the correct, honest empty state (no versions registered) — consistent with §11.3.
+- Approve/reject/delete confirmation flows: not re-exercised live this session (already thoroughly verified with real data in the earlier Phase 67 session, §5 of that section, and unchanged by this restart); the propose flow above was re-verified live.
+- `/ai-memory` works (after the fix above) and "Propose as training example" works — confirmed.
+- No unexpected browser console errors: confirmed via `read_console_messages(onlyErrors)` on fresh loads of both pages.
+- No misleading "trained"/"learned" claims: unchanged from the already-verified copy (§2, §5 of the original Phase 67 report).
+
+All test data created during browser verification (one proposal, two conversation-memory entries) was deleted again afterward; confirmed empty via a follow-up API call.
+
+### 11.5 Security regression (post-restart)
+
+- RBAC / MD-only controls: confirmed live via real 403s on both new endpoints for a non-MD identity (§11.3).
+- Cross-user memory isolation: confirmed live via the two-sided test in §11.3 (legitimate MD cross-user review works; a fishing attempt via identity mismatch does not leak data).
+- Consent fail-closed: unchanged, not touched by this phase; implicitly exercised throughout (content only ever appeared for entries genuinely saved under active consent).
+- Kill Switch: confirmed unchanged — `GET /api/agent-core/operations/kill-switch` returns `active: false` with the same history entries as before this session (no new entries), confirming neither the restart nor any test action touched it.
+- Confirmation-token protection: unchanged, `agent_core/llm/tools.py` not touched this session.
+- No automatic model activation: confirmed — no activation endpoint exists; the live model-versions endpoint is read-only.
+- No automatic training: confirmed — unchanged, no training code exists anywhere in this codebase.
+- No business-record mutation: confirmed — only memory/proposal/snapshot test data was touched, all cleaned up; `git status` clean before and after (the Express rebuild only touched the gitignored `dist/` directory).
+- No real email/WhatsApp sent: confirmed via `logs/health_monitor_log.txt` — the health-check mitigation in §11.1 worked, zero alerts fired during either restart window.
+
+### 11.6 Regression tests (post-restart)
+
+| Suite | Result |
+|---|---|
+| `tests/test_phase67_learning_dataset_ui.py` + `tests/test_phase66_ai_memory.py` | **90 passed** |
+| Full `pytest tests/` | **1757 passed**, 2 warnings (same two pre-existing, unrelated notices as §4), 187 subtests, **0 failed** |
+| Full Express `vitest run` | **356 passed, 2 failed** — same two pre-existing `tests/app.integration.test.ts` timeouts as §4, reproduced identically in two separate runs post-restart; unchanged, confirmed still unrelated to this phase |
+| Express `tsc -p . --noEmit` | clean |
+| Express `eslint` | **Not applicable** — found, this session, that the Express project has no `eslint.config.*` and no `lint` script at all (confirmed via `package.json` and directory listing); `npx eslint .` only auto-installs a fresh, unconfigured ESLint with nothing to check. Consistent with §4/Phase 66's own report, which never included an Express ESLint line either. Not a Phase 67 gap — TypeScript (`tsc`) is this project's only static check |
+| Full frontend `vitest run` | **682 passed**, 0 failed, on a clean rerun (an interim run showed a handful of transient timeouts in unrelated, untouched files while the full pytest suite ran concurrently — the same contention pattern as §4, confirmed non-reproducing once pytest finished) |
+| Frontend `tsc --noEmit -p .` | clean |
+| Frontend `eslint .` | clean on every Phase 67 file; same 5 pre-existing, unrelated `server.js` errors as §4, zero new |
+| Frontend `next build` | succeeded; `/ai-memory` and `/learning-review` both present in the static output |
+
+No test was weakened, deleted, or had its expectations changed. The two pre-existing Express failures remain exactly as documented in §4 and §7 — confirmed stable, not touched.
+
+### 11.7 Operational check
+
+- Express, FastAPI, Next.js: all three healthy (`/health` 200 for the first two, Next.js 200 on `/`).
+- No duplicate processes: confirmed via `Get-CimInstance` — exactly one Express process, one FastAPI parent+child pair, one Next.js process.
+- Task Scheduler: `PermaweldExpress`/`PermaweldFastAPI`/`PermaweldHealthCheck` all `Running`; `PermaweldNextApp`/`PermaweldDailyBackup` both `Ready` (untouched, not due), exactly as expected.
+- No business data files changed: `git status` clean.
+- No deployment occurred, no hosting change.
+
+## 12. Final status
+
+- **Both services restarted successfully** (Express required a rebuild + a second restart to actually pick up the new code — see §11.2; FastAPI succeeded on the first attempt).
+- **Both previously-404 endpoints are now live**: `GET .../example-proposals/{id}/source` and the `evaluations` field on `GET .../model-versions`, both confirmed via real HTTP requests with real data (§11.3) and through the real browser UI (§11.4).
+- **Browser verification**: passed, including one real, unrelated issue found and fixed without a Next.js restart (a stale Turbopack route cache for `/ai-memory`, resolved via a file touch — §11.4).
+- **Full test counts**: pytest 1757/1757, Express 356/358 (2 pre-existing, confirmed unrelated), frontend 682/682, both `tsc` checks clean, frontend ESLint clean (Express has no ESLint config), `next build` succeeds.
+- **Failures/limitations**: the two pre-existing Express `app.integration.test.ts` timeouts (§7, confirmed via `git stash` against the clean `baf1c60` baseline, unrelated to this phase) remain, unfixed, as documented.
+- **Commit**: no code changed this session — only this report file. See the final response for the commit hash.
+- **Working tree**: clean before and after.
