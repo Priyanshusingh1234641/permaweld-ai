@@ -186,6 +186,15 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     label: "AI & Automation",
     items: [
+      // Phase 71 — the new voice-first JARVIS-style hub (orb, persistent
+      // chat/voice/actions/memory panel, business shortcuts). Distinct
+      // from "AI Command Center" below (the pre-existing agent-registry
+      // health page at /agents) and from "Command Center" in Overview
+      // (the financial daily briefing) — three different pages, none
+      // renamed or removed, per the explicit "preserve existing
+      // functionality" instruction. md-only this phase (see the page's
+      // own RequireRole and PHASE71 report's Known Limitations).
+      { label: "Command Deck", href: "/command-deck", icon: Sparkles, roles: ["md"] },
       { label: "AI Command Center", href: "/agents", icon: BrainCircuit, roles: ["md"] },
       { label: "Forecasting", href: "/forecasting", icon: LineChart, roles: INTELLIGENCE_ROLES },
       { label: "RAG Search", href: "/rag-search", icon: Search, roles: RAG_SEARCH_ROLES },

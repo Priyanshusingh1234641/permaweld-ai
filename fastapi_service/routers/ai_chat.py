@@ -6,12 +6,15 @@ docstring) — the try/except here is a final defensive safety net only, so
 this endpoint can NEVER 500 the app just because Claude (an external
 service) is unavailable or misbehaves (Requirement 23).
 
-get_recommendations is the one tool whose implementation lives here rather
-than in agent_core/llm/tools.py: it needs
+get_recommendations is one of several tools whose implementation lives
+here rather than in agent_core/llm/tools.py: it needs
 services.daily_summary.build_recommendation_feed(), which — like
 business_intelligence.py's own recommendation_feed cross-reference — is a
 fastapi_service-layer-only dependency (agent_core never imports
 fastapi_service). Same 4-agent dispatch pattern already used there.
+Phase 71 adds get_quotation_by_reference/get_invoice_by_reference for the
+same layering reason (routers.quotation and the repo-root modules_data
+module are both outside agent_core).
 """
 from __future__ import annotations
 
@@ -184,6 +187,43 @@ def _tool_get_collection_intelligence(args: dict[str, Any], role: str, username:
     }
 
 
+# Phase 71 — closes a real gap: no tool existed to look up ONE quotation
+# or invoice by its own reference number (get_customer_360's
+# quotation_history is CUSTOMER-scoped, not reference-scoped). Both live
+# here, not agent_core/llm/tools.py, for the same layering reason
+# _tool_get_recommendations above does: routers.quotation and the
+# repo-root modules_data module are both fastapi_service-layer/outside-
+# agent_core dependencies. Both are read-only (never call _save_log or
+# save_sales_invoice) and bounded (never return more than 5 matches) per
+# the same data-minimization convention every other tool here follows.
+def _tool_get_quotation_by_reference(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    reference = str(args.get("reference") or "").strip()
+    if not reference:
+        return {"status": "INVALID_REQUEST", "reason": "No quotation reference was provided."}
+
+    from routers.quotation import _load_log
+
+    needle = reference.casefold()
+    matches = [q for q in _load_log() if needle in str(q.get("quote_no", "")).casefold()]
+    if not matches:
+        return {"status": "NOT_AVAILABLE", "reason": f"No quotation matching {reference!r} was found."}
+    return {"status": "OBSERVED", "match_count": len(matches), "quotations": matches[:5]}
+
+
+def _tool_get_invoice_by_reference(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    reference = str(args.get("reference") or "").strip()
+    if not reference:
+        return {"status": "INVALID_REQUEST", "reason": "No invoice reference was provided."}
+
+    from modules_data import load_sales_invoices
+
+    needle = reference.casefold()
+    matches = [inv for inv in load_sales_invoices() if needle in str(inv.get("invoice_no", "")).casefold()]
+    if not matches:
+        return {"status": "NOT_AVAILABLE", "reason": f"No invoice matching {reference!r} was found."}
+    return {"status": "OBSERVED", "match_count": len(matches), "invoices": matches[:5]}
+
+
 @router.post("")
 @router.post("/")
 def ai_chat(body: AiChatRequest) -> dict[str, Any]:
@@ -232,6 +272,8 @@ def ai_chat(body: AiChatRequest) -> dict[str, Any]:
                 "get_business_intelligence": _tool_get_business_intelligence_cached,
                 "get_sales_intelligence": _tool_get_sales_intelligence_cached,
                 "get_collection_intelligence": _tool_get_collection_intelligence,
+                "get_quotation_by_reference": _tool_get_quotation_by_reference,
+                "get_invoice_by_reference": _tool_get_invoice_by_reference,
             },
             channel=channel,
             history=[m.model_dump() for m in body.history],

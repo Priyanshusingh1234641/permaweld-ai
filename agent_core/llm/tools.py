@@ -53,6 +53,8 @@ TOOL_ROLE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "get_forecast": ("md",),  # Phase 65 — matches forecasting_agent's own allowed_roles=["md"] registration
     "get_conversation_memory": ("md", "desk1", "desk2", "desk3", "desk4"),  # Phase 66 — self-scoped by username, every role may recall its OWN memory
     "get_preferences": ("md", "desk1", "desk2", "desk3", "desk4"),  # Phase 66 — self-scoped by username, every role may recall its OWN preferences
+    "get_quotation_by_reference": ("md", "desk1", "desk2"),  # Phase 71 — matches server/src/routes/quotation.routes.ts's own requireRole("md","desk1","desk2")
+    "get_invoice_by_reference": ("md", "desk1"),  # Phase 71 — matches server/src/routes/invoices.routes.ts's own requireRole("md","desk1")
 }
 
 ALLOWED_TOOL_NAMES = frozenset(TOOL_ROLE_REQUIREMENTS.keys())
@@ -888,6 +890,46 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 },
             },
             "required": ["action", "job_key"],
+        },
+    },
+    # Phase 71 — closes a real gap: get_customer_360's quotation_history and
+    # get_business_intelligence's quotation alerts both already surface
+    # CUSTOMER-scoped quotation data, but there was no tool to look up ONE
+    # quotation/invoice by its own reference number (e.g. "QT-1024 ka status
+    # kya hai?", "invoice 4582 kholo"). Both are read-only, thin wrappers —
+    # implementations live in fastapi_service/routers/ai_chat.py (see that
+    # file's own docstring on why: quotation/invoice data lives at the
+    # fastapi_service/repo-root layer, same reason get_recommendations and
+    # get_collection_intelligence live there instead of here). Role gates
+    # above mirror each one's own existing Express route exactly.
+    {
+        "name": "get_quotation_by_reference",
+        "description": (
+            "Look up ONE real quotation by its reference number (e.g. 'QT-1024', 'Q-169', or just '169') — status, "
+            "client, date, and grand total. Use this when the user names a SPECIFIC quotation number, not for a "
+            "general 'show this customer's quotations' question (use get_customer_360 for that — its "
+            "quotation_history field already covers per-customer quotation listing). If the reference matches more "
+            "than one real quotation, returns all matches so you can ask the user which one they mean rather than "
+            "guessing."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {"reference": {"type": "string", "description": "The quotation number or a distinctive part of it, as the user said it."}},
+            "required": ["reference"],
+        },
+    },
+    {
+        "name": "get_invoice_by_reference",
+        "description": (
+            "Look up ONE real invoice by its invoice number (e.g. 'INV-4582' or just '4582') — client, date, items, "
+            "and total. If the reference matches more than one real invoice, returns all matches so you can ask the "
+            "user which one they mean rather than guessing. Honestly reports NOT_AVAILABLE if no invoice records "
+            "exist in this system yet or none match — never fabricates an invoice."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {"reference": {"type": "string", "description": "The invoice number or a distinctive part of it, as the user said it."}},
+            "required": ["reference"],
         },
     },
 ]

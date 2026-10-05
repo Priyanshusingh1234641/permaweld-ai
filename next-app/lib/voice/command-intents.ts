@@ -130,6 +130,18 @@ export const VOICE_INTENTS: VoiceIntent[] = [
     roles: ["md"],
     triggers: ["open ai command center", "show ai command center", "show agents", "show agent status", "ai command center", "agent status"],
   },
+  // Phase 71 — deliberately disjoint trigger phrases from "ai command
+  // center" above (that intent is unchanged and still targets /agents):
+  // "command deck" is this phase's own new page name, never confused with
+  // the pre-existing agent-registry page.
+  {
+    id: "command_deck",
+    kind: "navigation",
+    label: "Command Deck",
+    route: "/command-deck",
+    roles: ["md"],
+    triggers: ["open command deck", "show command deck", "command deck"],
+  },
   {
     id: "admin_users",
     kind: "navigation",
