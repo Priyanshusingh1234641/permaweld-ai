@@ -262,7 +262,7 @@ Evidence captured read-only, 2026-10-06, against the live system (`PermaweldFast
 
 **6. Content differences**: N/A — single copy. Current state: `"active": false`.
 
-**7. Which records are production data — IMPORTANT, do not treat uniformly**: Of the 12 history entries, **4 are attributed to `changed_by: "Demo Person 02"`** (role `md`, no `reason` text) — this name does **not** carry an obvious test/dev label (unlike the other 8 entries, explicitly named `test_md`, `p9_md`, `remediation_test_md`, each WITH an explanatory `reason` referencing a specific test). The 4 Demo Person 02 entries are two rapid on/off pairs (2026-09-29 11:35:24→11:35, and 15:27:44→15:27:58 — each pair roughly 11-14 seconds apart). **This document deliberately does not characterize these 4 as "test noise" or as "confirmed real production use" — the evidence is genuinely ambiguous (a real operator briefly toggling it, or a real operator testing the toggle themselves) and this is exactly the kind of judgment call this phase's own rules say must not be made without your input.**
+**7. Which records are production data — IMPORTANT, do not treat uniformly**: Of the 12 history entries, **4 are attributed to `changed_by: "Demo Person 02"`** (role `md`, no `reason` text) — this name does **not** carry an obvious test/dev label (unlike the other 8 entries, explicitly named `test_md`, `p9_md`, `remediation_test_md`, each WITH an explanatory `reason` referencing a specific test). A full, dedicated follow-up investigation of these 4 events (cross-referencing `users.json`, `login_history.json`, both copies of `agent_activity_log.json`, and the actual source code of the endpoint whose activity surrounds them) was performed — see **§7A below** for the complete evidence and classification. **Classification: CONFIRMED PRODUCTION** (a real, authenticated action by the real business MD through the live production system) — **the specific business reason for the toggle remains unrecorded and unknowable from logs alone**, and per this phase's own rule, these 4 records must be preserved exactly as-is regardless of classification.
 
 **8. Which records are test/manual noise**: The other 8 history entries — all explicitly self-labeled test activity with explanatory reasons (e.g. *"Phase 7 critical safety test"*, *"Production Readiness Remediation — live Kill Switch verification test complete, restoring to original inactive state"*).
 
@@ -298,6 +298,55 @@ Evidence captured read-only, 2026-10-06, against the live system (`PermaweldFast
 
 ---
 
+## 7A. Dedicated investigation — the 4 "Demo Person 02" Kill Switch events
+
+Performed as a focused, read-only follow-up, before any reconciliation or restart. No data was modified; the Kill Switch itself was never touched; no test records were created. Every claim below is sourced from a specific, named file — nothing is inferred from the username alone.
+
+### 1. Exact timestamps
+
+| # | Timestamp (UTC) |
+|---|---|
+| 1 | 2026-09-29T11:35:24.648824+00:00 |
+| 2 | 2026-09-29T11:35:35.595264+00:00 |
+| 3 | 2026-09-29T15:27:44.166351+00:00 |
+| 4 | 2026-09-29T15:27:58.777324+00:00 |
+
+### 2. Enabled/disabled state transitions
+
+| # | previous_value | new_value | Meaning |
+|---|---|---|---|
+| 1 | `false` | `true` | Kill Switch turned ON |
+| 2 | `true` | `false` | Kill Switch turned OFF (11 seconds later) |
+| 3 | `false` | `true` | Kill Switch turned ON again |
+| 4 | `true` | `false` | Kill Switch turned OFF again (14 seconds later) |
+
+Both pairs independently went ON then OFF within seconds — at no point did the Kill Switch remain active for any meaningful duration under these 4 events.
+
+### 3. Available reason/source/correlation/request metadata
+
+The raw history record itself carries exactly these fields: `changed_by: "Demo Person 02"`, `role: "md"`, `previous_value`, `new_value`, `reason: null`, `timestamp`. **No `reason` text, no request ID, no IP address, and no correlation ID exist in the stored record for any of the 4 events** — this is the complete set of fields the Kill Switch store schema captures; nothing was omitted from this report.
+
+Cross-referenced, independent sources (all read-only):
+
+- **`users.json`**: `Demo Person 02` is a real, registered account — `role: "md"`, `name: "Demo Person 02"` — distinct in kind from the system's one explicitly-test-labeled account (`test_qa`, `name: "QA Test User"`). This is the real business's actual MD account.
+- **`login_history.json`** (341 total records): 3 successful `Demo Person 02` logins exist for 2026-09-29, **all clustered at 11:25:59, 11:26:17, and 11:33:35 UTC — the last one just 1 minute 49 seconds before the first Kill Switch toggle**. No further login event exists that day (including nothing near the 15:27 pair) — but see the session-continuity finding below for why that is not exculpatory evidence either way.
+- **Session continuity** (`server/src/auth/jwt.ts`): access tokens expire in 15 minutes, but a 7-day httpOnly refresh-token cookie silently re-mints a new access token on demand (confirmed in code) **without creating a new `login_history` entry** — a `login_history` entry is only ever written at actual credentialed login, not at silent refresh. This fully explains the absence of a fresh login near the 15:27 pair: a session begun at 11:33 could legitimately still be active, via normal silent refresh, nearly 4 hours later.
+- **`agent_activity_log.json` (fastapi_service copy) — the decisive piece of evidence**: both toggle pairs are immediately preceded and followed by a tight cluster of exactly 4 agent-execution log entries, in this exact order: `sales_intelligence_agent.execute()` → `outstanding_agent.execute()` → `inventory_agent.execute()` → `business_monitoring_agent.execute()` (11:33:51–11:34:40 for the first pair; 15:27:31–15:27:49 for the second). **This exact 4-agent sequence, in this exact order, is precisely what `fastapi_service/routers/agent_core_test.py`'s real `POST /daily-summary` endpoint dispatches** (confirmed by reading that endpoint's own source: `sales_intelligence_agent` → `outstanding_agent` → `inventory_agent` → `business_monitoring_agent`, lines 180-214) — **this is the exact endpoint the real, live Command Center page calls (`getDailySummary()`, confirmed in Phase 71's own audit) to load its daily business briefing, and it is restricted to `role == "md"` only.**
+- **Why the `"manual_test_api"` trigger label on these surrounding entries does NOT mean "developer test"**: that string is hardcoded once, in the shared `_dispatch()` helper every endpoint in `agent_core_test.py` uses (confirmed in code, line 80) — including the real production `/daily-summary` endpoint. It is applied uniformly to every call through this router, genuine Command Center page loads included. The label's name is a historical artifact of this router's original Phase 2-4 purpose; it does not reliably distinguish a developer's manual single-agent test from a real user's production page view.
+- **Calibration check against a KNOWN, explicitly-labeled test event**: the `remediation_test_md` Kill Switch entry (2026-09-30T18:43:37, explicitly reasoned *"Production Readiness Remediation — live Kill Switch verification test"*) has **no surrounding agent-execution cluster at all** in the activity log — just the bare activate/deactivate pair, nothing else nearby. This is a materially different, sparser pattern than the Demo Person 02 events, which are each embedded in a rich, realistic page-load-shaped cluster. This comparison is evidence the Demo Person 02 pattern looks more like real page-view traffic than a scripted single-feature test.
+
+### 4. Classification
+
+**CONFIRMED PRODUCTION.**
+
+This classification means: a real, successfully-authenticated action by the system's actual registered MD account, through the system's real, live `/daily-summary`-serving Command Center page and the real `automation_kill_switch.activate()`/`deactivate()` code path — not a developer or QA test account, and not a bare, isolated toggle with no other corroborating real-session activity around it.
+
+**What this classification explicitly does NOT establish**: the underlying business reason Demo Person 02 toggled the Kill Switch twice, each time for only 10-15 seconds, is genuinely unknown and unrecoverable from any read-only log evidence available — no `reason` text was recorded for these 4 events (unlike every one of the other 8). This could represent the MD briefly, deliberately testing the Kill Switch's own effect while reviewing the dashboard, a momentary accidental click immediately self-corrected, or a genuine (if very brief) real operational need — logs alone cannot distinguish between these, and this report does not guess further.
+
+**Preservation requirement**: regardless of this classification, per this phase's own absolute rule, these 4 records — along with the other 8 — must be preserved byte-for-byte, exactly as they exist today, in any future reconciliation. "Confirmed production" does not change §9-11's proposed operation for this store in any way: the file is still migrated as a whole, unedited, with nothing added, removed, or reclassified within it.
+
+---
+
 ## Summary table
 
 | STORE | AUTHORITATIVE COPY | NON-AUTHORITATIVE COPY | ACTION | DATA LOSS RISK | RESTART REQUIRED |
@@ -309,7 +358,7 @@ Evidence captured read-only, 2026-10-06, against the live system (`PermaweldFast
 | `safe_action_records.json` | `fastapi_service/data/agent_reports/` | none (single copy) | Copy to repo-root canonical location, then path-fix | **None** — original never touched | **Yes** |
 | `action_center_records.json` | `fastapi_service/data/agent_reports/` | none (single copy) | Copy to repo-root canonical location, then path-fix | **None** — original never touched | **Yes** |
 | `approval_records.json` | `fastapi_service/data/agent_reports/` | none (single copy) | Copy to repo-root canonical location, then path-fix | **None** — original never touched | **Yes** |
-| `automation_kill_switch.json` | `fastapi_service/data/agent_reports/` | none (single copy) | Copy to repo-root canonical location, then path-fix, **with an extra pre/post live-state verification step** | **None** at the file level — but flagged **safety-critical**: requires the extra live Kill-Switch-state check in §8.13 step 6, given 4 of its 12 history entries (`Demo Person 02`) are not confidently classifiable as test-only | **Yes** |
+| `automation_kill_switch.json` | `fastapi_service/data/agent_reports/` | none (single copy) | Copy to repo-root canonical location, then path-fix, **with an extra pre/post live-state verification step** | **None** at the file level — flagged **safety-critical**: requires the extra live Kill-Switch-state check in §8.13 step 6. 4 of its 12 history entries (`Demo Person 02`) are now classified **CONFIRMED PRODUCTION** per the dedicated §7A investigation (real MD account, real login, real Command-Center-page-shaped surrounding activity) — business reason unrecorded; must be preserved byte-for-byte regardless | **Yes** |
 
 ---
 
