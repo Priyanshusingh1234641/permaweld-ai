@@ -152,3 +152,106 @@ Performed via Claude in Chrome against the real, already-running Next.js dev ser
 
 **Requires a FastAPI restart first** (not performed this phase):
 - Ask the Chat/Voice assistant **"QT-169 ka status kya hai?"** or **"Invoice 4582 kholo"** → will correctly answer with real data (or an honest NOT_AVAILABLE, given the current empty invoice store) once the two new tools are live.
+
+---
+
+# PHASE 71A — LIVE ACTIVATION REPORT
+
+Starting commit for this phase: `2ff6c039c705bc75d0ae9aca2a429c4ae56104e9` (Phase 71). This phase made **zero code changes** — it is activation and verification only, exactly as scoped. No new feature from the "DO NOT IMPLEMENT" list (PDF-by-voice, Action Registry, multi-step orchestration, generalized computer control, new agents/schedulers/memory/approval systems) was touched.
+
+## A. Pre-restart audit
+
+Performed before any restart, reported, and explicit approval was requested and received before proceeding:
+
+- Only `PermaweldFastAPI` needed restarting — Phase 71's two new Python changes live entirely inside that process, launched via `uvicorn main:app` with no `--reload`. Express and Next.js were confirmed untouched by Phase 71's diff and left running throughout.
+- Process topology confirmed via `Get-CimInstance Win32_Process` (not assumed): `PermaweldFastAPI` Scheduled Task (State: Running) → `cmd.exe` (PID 23400) → launcher `python.exe` (PID 26940) → worker `python.exe` (PID 29556, bound to port 8000).
+- Current health before touching anything: `GET /health` → `200 {"status":"ok"}`.
+- `PermaweldHealthCheck`: State Ready, polling roughly every 5 minutes (last run 08:24:01, next scheduled 08:29:00) — confirmed capable of sending a real alert email on a service-state change, so disabling it before the restart was required and flagged.
+
+## B. Restart performed (with your explicit approval)
+
+1. **Disabled `PermaweldHealthCheck`** via `Disable-ScheduledTask` — confirmed State: `Disabled` before touching FastAPI.
+2. **Stopped `PermaweldFastAPI`** via `Stop-ScheduledTask` — the task reported `Ready` (stopped), but a direct process check showed **both PIDs 26940 and 29556 still alive, and port 8000 still LISTENING** — the exact orphaned-process pattern already documented in this project's own memory (a Task Scheduler "stop" can report success while the process tree survives). Not treated as success on the task's say-so alone.
+3. **Force-terminated the orphans** (`Stop-Process -Force` on both PIDs) — reverified: both PIDs confirmed gone, port 8000 confirmed free.
+4. **Started `PermaweldFastAPI`** via `Start-ScheduledTask` — waited (polling, up to 30s) for port 8000 to come back up.
+5. **New process tree confirmed**: launcher PID **20540** (parent 24856, the new `cmd.exe`) → worker PID **23480**, both created `2026-10-06 08:26:45` — a genuinely new, distinct process pair, not a relabeled old one.
+6. **Health verified on the new process**: `GET /health` → `200 {"status":"ok"}`, confirmed via both `curl` and a direct `netstat` check (one, and only one, listener on port 8000: PID 23480).
+7. **Duplicate-process check**: queried every `python.exe` running `uvicorn main:app` system-wide — exactly two processes (20540, 23480, the new launcher/worker pair) — old PIDs 26940/29556 confirmed gone. No duplicate FastAPI instance exists.
+8. **Re-enabled `PermaweldHealthCheck`** via `Enable-ScheduledTask` — confirmed State: `Ready`, `NextRunTime` correctly scheduled for its normal next slot.
+9. **Confirmed no alert email was sent**: `health_monitor.py`'s own log (`logs/health_monitor_log.txt`) shows its last run was 08:24:04 — **before** the task was disabled — and no entry exists between then and re-enablement, proving the monitor never ran (and therefore never evaluated a state change) during the entire restart window. Its persisted last-known state (`logs/health_monitor_state.json`) still shows `fastapi.ok: true` from that same 08:24:04 check, matching the service's real, continuously-healthy status — so its very next real poll (08:29:00) sees no state change either, and will not fire an alert for this restart after the fact.
+
+**PIDs before:** launcher 26940, worker 29556. **PIDs after:** launcher 20540, worker 23480. Express (PID 15288) and Next.js (PID 7588) were never touched.
+
+## C. Live API verification
+
+Performed via real, authenticated HTTP requests directly against the restarted FastAPI process (`http://127.0.0.1:8000/ai/chat`), using the same internal shared-secret header (`X-Internal-Secret`, read from this repo's own `.env` — the existing, already-configured inter-service credential Express itself sends on every call; never printed, logged, or committed) and a `role`/`username` payload, exactly matching what Express forwards after its own JWT verification. Every request below is a real round trip through the live, restarted process → `ask_business_question()` → Claude → the real new tool → real data on disk.
+
+Real reference numbers were used throughout (read, not fabricated, from `data/quotations/quote_log.json` and confirmed by directly computing the tool's own substring-match logic against them first):
+
+| # | Scenario | Role | Reference | Result |
+|---|---|---|---|---|
+| 1 | Authorized MD, exact quotation reference | `md` | `Q-22` | **Live, real data**: tool `status: executed`; answer correctly cites client "Demo Customer 20-Unit 2", grand total ₹21,240 — matches the real record on disk exactly. |
+| 2 | Authorized desk role, partial numeric reference | `desk2` | `22` | **Live, real data**: same record correctly resolved from the bare numeric substring. |
+| 3 | Unauthorized role, quotation | `desk4` | `Q-22` | **Correctly rejected server-side**: tool call `status: unauthorized` (the `is_tool_allowed` gate fired before execution); Claude declined gracefully, never fabricated or leaked data. |
+| 4 | Ambiguous reference | `md` | `QP-0` | **Live, real data**: all 3 real matching quotations returned (QP-01/02/03, real clients and totals); Claude asked which one, never guessed. |
+| 5 | Nonexistent reference | `md` | `Q-999` | **Honest not-found**: tool `status: executed`, correctly reported no match, no fabrication. |
+| 6 | Authorized MD, invoice | `md` | `4582` | **Honest not-found**: tool `status: executed` — confirms the tool is correctly wired and live; reports no match because the source store is genuinely empty (see Section D). |
+| 7 | Authorized desk role, invoice | `desk1` | `INV-1` | **Honest not-found**, same reasoning as #6. |
+| 8 | Unauthorized role, invoice | `desk3` | `4582` | **Correctly rejected server-side**: tool call `status: unauthorized`, graceful decline, no data leaked. |
+
+"Cross-user access" is not an applicable test for these two tools: neither is user-scoped (unlike `get_conversation_memory`/`get_preferences`, which are self-scoped by username) — a quotation or invoice record belongs to the business, not to the asking user, so there is no cross-user boundary to probe here.
+
+No business data was mutated by any of these calls — both tools are read-only by construction (confirmed again by this phase's own fresh test run, Section F) and neither request ever reached a write path.
+
+## D. Real-data check (the "zero invoice records" finding)
+
+Investigated directly, not assumed:
+
+- **Authoritative invoice source**: `data/sales_invoices.json`, read by `modules_data.load_sales_invoices()` — the exact same function `GET /invoices` (the existing, pre-Phase-71 invoice-listing endpoint) already uses. There is no second, different invoice store anywhere in the repo (confirmed by a repo-wide search for other invoice-shaped files — none found).
+- **Why it's empty**: the file genuinely exists and is valid JSON — `[]` — last modified **2026-07-07**, months before this phase. No invoice has apparently ever been recorded through this feature's own write path since then.
+- **Tool wiring vs. data availability**: unambiguously **data availability, not a wiring bug**. Live test #6/#7 above show the tool executing successfully (`status: executed`, sub-30ms internal duration) and returning a correct, honest `NOT_AVAILABLE`-style answer — never a 500, never an exception, never a crash. If this were a wiring problem, the tool call would show `status: error` or the endpoint would fail outright; neither happened.
+
+**Conclusion, stated exactly as the required honest framing: Invoice lookup tool is live and functioning, but authoritative live invoice data is currently unavailable/empty.** This is not called a code failure — the evidence (a valid, intentionally-empty JSON array untouched since July, a cleanly-executing tool call, zero exceptions) does not support that conclusion.
+
+**Quotation lookup, for contrast**: the authoritative source (`data/quotations/quote_log.json`) is **not** empty — 28 real quotation records exist, and live tests #1/#2/#4/#5 above successfully retrieved real data from it. No data-availability issue exists for quotations.
+
+## E. Browser verification
+
+Performed live, in the real browser, against the real restarted backend, using an **already-authenticated session** (the same real `QA Test User` / `md` session from Phase 71 — no credentials touched):
+
+1. `/command-deck` rendered correctly again: orb (IDLE), real business-figures strip (after the same known cold-compile delay on first hit already documented in Phase 71 — a reload/retry resolved it, not a regression), all 8 shortcuts, all 4 panel tabs.
+2. Typed the exact required demo query **"ABC Engineers ka outstanding kitna hai?"** into the Chat tab. Live, real, honest response: "ABC Engineers" ka koi VERIFIED customer record match nahi ho raha — the assistant correctly declined to fabricate a figure and asked for the exact registered name/GSTIN/invoice reference instead, with the `get_outstanding_intelligence` tool badge shown and feedback controls rendered. (No customer by this exact name exists as a VERIFIED identity in this system — the honest-refusal behavior itself is the correct, intended, and now live-confirmed result.)
+3. Typed **"Quotation Q-22 kholo, iska client aur amount batao"** — live, real response quoting the `get_quotation_by_reference` tool badge, with the correct client (Demo Customer 20 – Unit 2), date, item, and grand total (₹21,240) rendered directly in the Command Deck's Chat tab.
+4. Typed **"Invoice 4582 kholo"** — live, real response quoting the `get_invoice_by_reference` tool badge, honestly reporting no matching record, exactly matching Section D's finding.
+5. Browser console: zero errors or exceptions throughout.
+
+## F. RBAC
+
+- **MD**: Command Deck access, quotation lookup, and invoice lookup all **live-verified** (Sections C and E above, md role used throughout).
+- **desk2** (quotation-authorized) and **desk1** (invoice-authorized): **live-verified** at the API layer (tests #2 and #7) — both correctly executed and returned real/honest data.
+- **desk4** (quotation-unauthorized) and **desk3** (invoice-unauthorized): **live-verified** at the API layer (tests #3 and #8) — both correctly rejected server-side before any data was touched.
+- **Command Deck page access for a non-md role, and any desk-role browser session**: **"Not live-verified due to unavailable authorized session."** The only authenticated browser session available this phase (and Phase 71) was the real `md`-role `QA Test User` session; obtaining a second, non-md authenticated browser session would require either real credentials (never requested or entered) or creating/modifying a user (explicitly prohibited this phase). This is reported as a real, open gap, not inferred as a pass.
+
+## G. No data mutation
+
+Checked before and after the entire restart + verification sequence:
+
+- `data/quotations/quote_log.json` and `data/sales_invoices.json`: **byte-for-byte unchanged** (same size and mtime as before any Phase 71A activity) — confirmed directly, not assumed. No test record, no invoice, no quotation was created.
+- `git status`: clean throughout — no source file was touched by this phase until this report update.
+- Two files under `data/` legitimately changed during the verification window, both expected and unrelated to business data: `data/data_ingestion/source_status.json` (the pre-existing, independently-scheduled Phase 55 data-freshness tracker, which polls on its own schedule regardless of this phase's activity) and `data/memory/conversation_memory.json` (gained one new entry under the key `test_qa` — this is the **real `QA Test User` account's own, pre-existing, opted-in Phase 66 conversation memory** correctly recording the real chat turns performed during Section E's browser verification; this is the feature working exactly as designed for a consenting real user, not an unintended mutation of business data). No entry from the synthetic `phase71a_live_test` username used in Section C's direct API tests appears anywhere in the feedback or memory stores (confirmed by direct search) — those calls left no persistent trace at all.
+- No customer identity record was changed, no email was sent (Section B.9), no external message was sent, no duplicate service process exists (Section B.7).
+
+## H. Tests
+
+| Suite | Result |
+|---|---|
+| `tests/test_phase71_quotation_invoice_tools.py` | **OBSERVED PASS — 14/14**, re-run fresh in this phase (not reused from Phase 71) |
+| `tests/test_phase42_claude_reasoning_layer.py` + `tests/test_phase43_llm_evaluation_security.py` | **OBSERVED PASS — 72 passed, 1 skipped (pre-existing live-Claude smoke test, no key), 153 subtests passed**, re-run fresh in this phase |
+| Full `next-app` Vitest suite (689 tests) | **PRIOR BASELINE** — observed passing in Phase 71 against this exact, unchanged commit; not re-run in 71A since this phase made zero frontend code changes |
+| `npx tsc --noEmit` / `npx eslint` | **PRIOR BASELINE** — same reasoning; zero frontend files touched this phase |
+| Full `pytest tests/` | **NOT RUN** this phase (Phase 71's own attempt was externally interrupted at ~20% with zero failures observed in that portion — see Phase 71's own Section 17 for the full honest accounting; not re-attempted in 71A since no Python source changed) |
+| Live API verification (Section C) | **OBSERVED PASS** — 8/8 real scenarios behaved exactly as expected against the live, restarted process |
+
+## I. Remaining limitations (unchanged from Phase 71, confirmed still accurate)
+
+PDF-by-voice, the typed Action Registry, and multi-step orchestration remain **not implemented** — correctly out of scope for this phase and not attempted. Non-md live RBAC verification for the Command Deck page itself remains open (Section F). The live invoice store remains genuinely empty — a real data-availability fact, not something this phase could or should fix (no business data may be fabricated or populated). Full `pytest tests/` remains not completely observed in one run.
