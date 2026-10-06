@@ -43,7 +43,22 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-DEFAULT_STORE_DIR = Path("data") / "agent_reports"
+# Phase 73A — same class of bug already fixed elsewhere (see
+# agent_core/customer_identity/store.py, agent_core/snapshots/
+# daily_snapshot_store.py, agent_core/learning/model_registry.py): this
+# was a bare relative Path("data") / "agent_reports", resolved against
+# the *importing process's* cwd. Confirmed safe to anchor with zero
+# data-migration risk — a repo-wide search found alert_acknowledgements.json
+# does not exist anywhere on disk (neither at the repo-root nor the
+# fastapi_service-cwd-resolved location) — no alert has ever been
+# acknowledged through this store yet, so there is no existing data at
+# any cwd-relative location this fix could orphan. Anchored to this
+# file's own location (agent_core/alerts/alert_acknowledgement_store.py
+# -> parents[2] == repo root), matching the established fix pattern
+# exactly. See PHASE73A_DATA_INTEGRITY_REPORT.md for the full forensic
+# confirmation and why the other agent_reports stores sharing this same
+# bug class were NOT touched this phase.
+DEFAULT_STORE_DIR = Path(__file__).resolve().parents[2] / "data" / "agent_reports"
 DEFAULT_STORE_FILE = "alert_acknowledgements.json"
 MAX_HISTORY_KEPT = 50
 
