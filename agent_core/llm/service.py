@@ -81,6 +81,9 @@ def _unavailable_result(reason: str) -> dict[str, Any]:
         "duration_ms": None,
         "request_id": None,
         "reason": reason,
+        # Phase 72 — present on every response shape so the frontend type
+        # never needs an optional/undefined check for this field.
+        "ui_actions": [],
     }
 
 

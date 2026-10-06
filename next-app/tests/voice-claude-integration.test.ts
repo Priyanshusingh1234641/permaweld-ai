@@ -30,6 +30,7 @@ function makeResult(overrides: Partial<AiChatResult> = {}): AiChatResult {
     output_tokens: 40,
     duration_ms: 900,
     request_id: "req-voice-1",
+    ui_actions: [],
     ...overrides,
   };
 }

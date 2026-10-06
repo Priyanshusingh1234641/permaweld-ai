@@ -207,7 +207,17 @@ def _tool_get_quotation_by_reference(args: dict[str, Any], role: str, username: 
     matches = [q for q in _load_log() if needle in str(q.get("quote_no", "")).casefold()]
     if not matches:
         return {"status": "NOT_AVAILABLE", "reason": f"No quotation matching {reference!r} was found."}
-    return {"status": "OBSERVED", "match_count": len(matches), "quotations": matches[:5]}
+
+    # Phase 72 — only attach a ui_action when the reference resolved to
+    # EXACTLY one real quotation; an ambiguous (2+ match) result must never
+    # suggest opening "the" quotation — Claude is expected to ask the user
+    # which one they mean first (see this tool's own schema description).
+    ui_action = None
+    if len(matches) == 1:
+        from agent_core.llm.actions import build_ui_action
+
+        ui_action = build_ui_action("OPEN_QUOTATION", {"quote_no": matches[0]["quote_no"]})
+    return {"status": "OBSERVED", "match_count": len(matches), "quotations": matches[:5], "ui_action": ui_action}
 
 
 def _tool_get_invoice_by_reference(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
@@ -221,7 +231,48 @@ def _tool_get_invoice_by_reference(args: dict[str, Any], role: str, username: st
     matches = [inv for inv in load_sales_invoices() if needle in str(inv.get("invoice_no", "")).casefold()]
     if not matches:
         return {"status": "NOT_AVAILABLE", "reason": f"No invoice matching {reference!r} was found."}
-    return {"status": "OBSERVED", "match_count": len(matches), "invoices": matches[:5]}
+
+    # Phase 72 — same single-match-only rule as the quotation tool above.
+    ui_action = None
+    if len(matches) == 1:
+        from agent_core.llm.actions import build_ui_action
+
+        ui_action = build_ui_action("OPEN_INVOICE", {"invoice_no": matches[0]["invoice_no"]})
+    return {"status": "OBSERVED", "match_count": len(matches), "invoices": matches[:5], "ui_action": ui_action}
+
+
+# Phase 72 — "Is quotation ka PDF bana do" / voice-triggered PDF generation
+# for ONE real quotation. Deliberately does NOT call generate_quotation_pdf()
+# itself (that would generate the PDF bytes twice — once here "to check",
+# once again when the frontend actually downloads it) — it only resolves
+# and authorizes the SAME quote_no the lookup tool already resolves, then
+# returns the EXISTING, unchanged GET /api/quotation/download/{quote_no}
+# endpoint's own URL for the frontend to fetch directly (with its own
+# existing cookie-based auth) when the user actually clicks to open/
+# download it. No second PDF generator, no new file storage.
+def _tool_generate_quotation_pdf(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    reference = str(args.get("reference") or "").strip()
+    if not reference:
+        return {"status": "INVALID_REQUEST", "reason": "No quotation reference was provided."}
+
+    from urllib.parse import quote as urlquote
+
+    from routers.quotation import _load_log
+
+    needle = reference.casefold()
+    matches = [q for q in _load_log() if needle in str(q.get("quote_no", "")).casefold()]
+    if not matches:
+        return {"status": "NOT_AVAILABLE", "reason": f"No quotation matching {reference!r} was found — cannot generate a PDF for it."}
+    if len(matches) > 1:
+        return {"status": "AMBIGUOUS", "match_count": len(matches), "quotations": matches[:5], "reason": "More than one quotation matches — ask which one before generating a PDF."}
+
+    quote_no = matches[0]["quote_no"]
+    download_url = f"/api/quotation/download/{urlquote(quote_no, safe='')}"
+
+    from agent_core.llm.actions import build_ui_action
+
+    ui_action = build_ui_action("GENERATE_QUOTATION_PDF", {"quote_no": quote_no, "download_url": download_url})
+    return {"status": "PDF_READY", "quote_no": quote_no, "client": matches[0].get("client"), "download_url": download_url, "ui_action": ui_action}
 
 
 @router.post("")
@@ -274,6 +325,7 @@ def ai_chat(body: AiChatRequest) -> dict[str, Any]:
                 "get_collection_intelligence": _tool_get_collection_intelligence,
                 "get_quotation_by_reference": _tool_get_quotation_by_reference,
                 "get_invoice_by_reference": _tool_get_invoice_by_reference,
+                "generate_quotation_pdf": _tool_generate_quotation_pdf,
             },
             channel=channel,
             history=[m.model_dump() for m in body.history],
@@ -289,6 +341,7 @@ def ai_chat(body: AiChatRequest) -> dict[str, Any]:
             "output_tokens": None,
             "duration_ms": None,
             "request_id": None,
+            "ui_actions": [],
         }
 
 

@@ -55,6 +55,9 @@ TOOL_ROLE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "get_preferences": ("md", "desk1", "desk2", "desk3", "desk4"),  # Phase 66 — self-scoped by username, every role may recall its OWN preferences
     "get_quotation_by_reference": ("md", "desk1", "desk2"),  # Phase 71 — matches server/src/routes/quotation.routes.ts's own requireRole("md","desk1","desk2")
     "get_invoice_by_reference": ("md", "desk1"),  # Phase 71 — matches server/src/routes/invoices.routes.ts's own requireRole("md","desk1")
+    "generate_quotation_pdf": ("md", "desk1", "desk2"),  # Phase 72 — same quotation-data gate as get_quotation_by_reference
+    "generate_customer_history_pdf": ("md",),  # Phase 72 — matches server/src/routes/reports.routes.ts's own requireRole("md")
+    "generate_sales_report_pdf": ("md",),  # Phase 72 — matches server/src/routes/reports.routes.ts's own requireRole("md")
 }
 
 ALLOWED_TOOL_NAMES = frozenset(TOOL_ROLE_REQUIREMENTS.keys())
@@ -201,6 +204,14 @@ def tool_get_customer_360(args: dict[str, Any], role: str, username: str = "") -
                 "get_outstanding_intelligence with this customer's name."
             )
 
+    # Phase 72 — identity["resolved"] already guarantees a real VERIFIED
+    # customer (checked above); the ui_action's parameters come straight
+    # from that same already-verified identity dict, never from the raw
+    # customer_name argument Claude passed in.
+    from agent_core.llm.actions import build_ui_action
+
+    ui_action = build_ui_action("OPEN_CUSTOMER", {"canonical_customer_id": identity["canonical_customer_id"], "display_name": identity["display_name"]})
+
     # Bounded, summarized slice — never the full historical_activity_timeline.
     return {
         "status": result.get("status", "OBSERVED"),
@@ -217,6 +228,7 @@ def tool_get_customer_360(args: dict[str, Any], role: str, username: str = "") -
         "recent_activity": (result.get("recent_activity") or [])[:10],
         "data_completeness_note": result.get("data_completeness_note"),
         "unresolved_reviews": result.get("unresolved_reviews"),
+        "ui_action": ui_action,
     }
 
 
@@ -662,6 +674,61 @@ def tool_control_automation(args: dict[str, Any], role: str, username: str = "")
     return {"status": "DONE", "action": "run_now", "job_key": job_key, "result": result}
 
 
+# Phase 72 — "ABC Engineers ka customer history PDF bana do". Resolves the
+# customer through the SAME _resolve_customer_identity() every other
+# customer-scoped tool here already uses (never a raw, unverified name),
+# then returns the EXISTING GET /api/reports/client/{name} endpoint's own
+# URL (utils/pdf_generator.py::PermaweldPDFGenerator.generate_client_report,
+# already md-only, already live, already used by the real Reports page) —
+# never generates the PDF itself, never a second generator.
+def tool_generate_customer_history_pdf(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    identity = _resolve_customer_identity(args.get("customer_name"), args.get("canonical_customer_id"))
+    if not identity["resolved"]:
+        return {"status": identity["status"], "reason": identity["reason"]}
+
+    from urllib.parse import quote as urlquote
+
+    from agent_core.llm.actions import build_ui_action
+
+    download_url = f"/api/reports/client/{urlquote(identity['display_name'], safe='')}"
+    ui_action = build_ui_action(
+        "GENERATE_CUSTOMER_HISTORY_PDF",
+        {"canonical_customer_id": identity["canonical_customer_id"], "display_name": identity["display_name"], "download_url": download_url},
+    )
+    return {
+        "status": "PDF_READY",
+        "canonical_customer_id": identity["canonical_customer_id"],
+        "display_name": identity["display_name"],
+        "download_url": download_url,
+        "ui_action": ui_action,
+    }
+
+
+# Phase 72 — "September sales ka PDF bana do". Not customer-scoped, so no
+# identity resolution is needed. Returns the EXISTING GET /api/reports/
+# monthly endpoint's own URL (same PermaweldPDFGenerator.generate_
+# monthly_report, already md-only, already live) — never a new generator.
+# month/year are both optional; the existing endpoint's own defaults
+# (current month/year) apply when omitted, exactly matching what visiting
+# the real Reports page with no filter already does.
+def tool_generate_sales_report_pdf(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    month = args.get("month")
+    year = args.get("year")
+    if month is not None and not isinstance(month, str):
+        return {"status": "INVALID_REQUEST", "reason": "month must be a string (e.g. 'September' or '09')."}
+    if year is not None and not isinstance(year, int):
+        return {"status": "INVALID_REQUEST", "reason": "year must be an integer (e.g. 2026)."}
+
+    from urllib.parse import urlencode
+
+    from agent_core.llm.actions import build_ui_action
+
+    query = urlencode({k: v for k, v in (("month", month), ("year", year)) if v is not None})
+    download_url = f"/api/reports/monthly?{query}" if query else "/api/reports/monthly"
+    ui_action = build_ui_action("GENERATE_SALES_REPORT_PDF", {"month": month or "", "year": year or 0, "download_url": download_url})
+    return {"status": "PDF_READY", "month": month, "year": year, "download_url": download_url, "ui_action": ui_action}
+
+
 # ---------------------------------------------------------------------------
 # The dispatch table run_chat() uses. get_recommendations and (Phase 63)
 # get_collection_intelligence are deliberately ABSENT here — their
@@ -688,6 +755,8 @@ AGENT_CORE_TOOL_EXECUTORS: dict[str, Callable[[dict[str, Any], str, str], dict[s
     "get_forecast": tool_get_forecast,
     "get_conversation_memory": tool_get_conversation_memory,
     "get_preferences": tool_get_preferences,
+    "generate_customer_history_pdf": tool_generate_customer_history_pdf,
+    "generate_sales_report_pdf": tool_generate_sales_report_pdf,
 }
 
 
@@ -930,6 +999,58 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {"reference": {"type": "string", "description": "The invoice number or a distinctive part of it, as the user said it."}},
             "required": ["reference"],
+        },
+    },
+    # Phase 72 — PDF-by-voice. All three are READ_ONLY (see agent_core/llm/
+    # actions.py): none creates a business record; each only resolves and
+    # authorizes a real existing document/report, then returns the EXISTING,
+    # unchanged PDF endpoint's own URL for the frontend to fetch — no PDF is
+    # generated twice, no second generator exists anywhere in this phase.
+    {
+        "name": "generate_quotation_pdf",
+        "description": (
+            "Prepare a real quotation's PDF for the user to open/download — use when the user asks to generate, "
+            "open, or download a specific quotation's PDF (e.g. 'Is quotation ka PDF bana do' after a quotation "
+            "was just discussed, or 'QT-1024 ka PDF bana do'). Provide the quotation reference. If it matches more "
+            "than one real quotation, this returns AMBIGUOUS with every match instead of guessing — ask the user "
+            "which one first, then call again with the exact reference."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {"reference": {"type": "string", "description": "The quotation number or a distinctive part of it."}},
+            "required": ["reference"],
+        },
+    },
+    {
+        "name": "generate_customer_history_pdf",
+        "description": (
+            "Prepare a VERIFIED customer's full history report PDF (sales, billing/outstanding, tenders) for the "
+            "user to open/download — use for 'ABC Engineers ka customer history PDF bana do' or similar. Provide "
+            "customer_name (free text as the user said it) or canonical_customer_id if already known from an "
+            "earlier tool result. If the customer's identity is not yet VERIFIED, this returns an explanation "
+            "instead, exactly like get_customer_360."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "customer_name": {"type": "string", "description": "The customer's name as mentioned by the user."},
+                "canonical_customer_id": {"type": "string", "description": "A canonical customer id, if already known."},
+            },
+        },
+    },
+    {
+        "name": "generate_sales_report_pdf",
+        "description": (
+            "Prepare the business-wide monthly sales report PDF for the user to open/download — use for "
+            "'September sales ka report PDF bana do' or similar. month/year are both optional; when omitted the "
+            "report covers the current month, exactly like visiting the Reports page with no filter."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "month": {"type": "string", "description": "Optional — the month name or number (e.g. 'September' or '09')."},
+                "year": {"type": "integer", "description": "Optional — the 4-digit year (e.g. 2026)."},
+            },
         },
     },
 ]

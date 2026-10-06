@@ -12,10 +12,16 @@ import type { Role } from "@/types/auth";
 // Port of web/src/pages/Quotation.tsx's PastQuotationsTab — same
 // "each desk sees only what it saved, md sees all" filter, same
 // Edit/Download/Delete actions.
-export function PastQuotationsTab({ onEdit, role }: { onEdit: (q: EditQuote) => void; role?: Role }) {
+//
+// Phase 72 — `initialSearch` (optional) seeds the search box on mount for
+// the OPEN_QUOTATION ui_action ("Quotation Q-22 kholo" → lands here with
+// that quote already filtered to the top). Read once; the user's own
+// typing after that remains the only source of truth, same as
+// customer-lookup/page.tsx's identical pattern for OPEN_CUSTOMER.
+export function PastQuotationsTab({ onEdit, role, initialSearch }: { onEdit: (q: EditQuote) => void; role?: Role; initialSearch?: string }) {
   const { data, isLoading, isError, refetch } = useQuotationHistory();
   const { remove, download } = useQuotationMutations();
-  const [search, setSearch] = React.useState("");
+  const [search, setSearch] = React.useState(initialSearch ?? "");
 
   if (isLoading) return <SectionSkeleton rows={5} />;
   if (isError) return <ErrorState description="Could not load past quotations." onRetry={() => refetch()} />;

@@ -7,6 +7,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { askBusinessAi, submitAiFeedback, type AiFeedbackCategory } from "@/lib/api/ai-chat";
+import { isValidUiAction } from "@/lib/actions/action-registry";
+import { UiActionCard } from "@/components/chat/ui-action-card";
 import type { AiChatResult } from "@/types/ai-chat";
 
 // Phase 42 — Claude reasoning + controlled tool-calling layer, integrated
@@ -26,6 +28,14 @@ import type { AiChatResult } from "@/types/ai-chat";
 // against what was actually just discussed. This is ephemeral UI state
 // only — the SAME `turns` array already kept here for display, never a
 // new store, never persisted beyond this component's lifetime.
+//
+// Phase 72 — a turn's result may carry ui_actions (agent_core/llm/
+// actions.py): a typed, server-validated hint such as "open this
+// customer" or "this PDF is ready". Re-validated AGAIN here via
+// isValidUiAction() (the frontend's own independent allowlist gate)
+// before ever reaching UiActionCard, which is the only place a UiAction
+// becomes a real <Link> or PDF-download click — never free-form AI text,
+// never an eval, never a raw href built from unvalidated input.
 interface Turn {
   question: string;
   result?: AiChatResult;
@@ -114,6 +124,13 @@ function TurnView({ turn, onFeedback }: { turn: Turn; onFeedback: (turn: Turn, c
               </Badge>
             ))}
           </div>
+          {turn.result.ui_actions.filter(isValidUiAction).length > 0 && (
+            <div className="flex flex-wrap gap-2 pt-1">
+              {turn.result.ui_actions.filter(isValidUiAction).map((action, i) => (
+                <UiActionCard key={i} action={action} />
+              ))}
+            </div>
+          )}
           {turn.result.status === "ok" && (
             <FeedbackControls turn={turn} onSubmit={(category, explanation) => onFeedback(turn, category, explanation)} />
           )}

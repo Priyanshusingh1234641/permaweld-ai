@@ -1,5 +1,6 @@
 "use client";
 import * as React from "react";
+import { useSearchParams } from "next/navigation";
 import { usePageHeader } from "@/hooks/use-page-header";
 import { useAuthStore } from "@/stores/auth-store";
 import { RequireRole } from "@/components/shared/auth-guard";
@@ -16,7 +17,13 @@ import type { EditQuote } from "@/types/quotation";
 function QuotationContent() {
   usePageHeader("Quotation Generator", "Permaweld format — professional PDF");
   const role = useAuthStore((s) => s.user?.role);
-  const [tab, setTab] = React.useState("new");
+  // Phase 72 — OPEN_QUOTATION ui_action support: a "?quote=<quote_no>"
+  // query param (lib/actions/action-registry.ts) lands directly on the
+  // Past Quotations tab with that reference pre-filled in its own search
+  // box, instead of the default New Quotation tab.
+  const searchParams = useSearchParams();
+  const initialQuote = searchParams.get("quote") ?? undefined;
+  const [tab, setTab] = React.useState(() => (initialQuote ? "past" : "new"));
   const [editQuote, setEditQuote] = React.useState<EditQuote | null>(null);
 
   // Category is a free dropdown for every desk — just pick a sensible
@@ -40,7 +47,7 @@ function QuotationContent() {
         <NewQuotationTab key={editQuote?.quote_no ?? "new"} defaultCategory={defaultCategory} editQuote={editQuote} />
       </TabsContent>
       <TabsContent value="past">
-        <PastQuotationsTab onEdit={handleEdit} role={role} />
+        <PastQuotationsTab onEdit={handleEdit} role={role} initialSearch={initialQuote} />
       </TabsContent>
       <TabsContent value="intelligence">
         <QuotationIntelligenceTab />

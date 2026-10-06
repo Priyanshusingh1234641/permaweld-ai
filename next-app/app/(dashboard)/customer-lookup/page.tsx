@@ -1,5 +1,6 @@
 "use client";
 import * as React from "react";
+import { useSearchParams } from "next/navigation";
 import { usePageHeader } from "@/hooks/use-page-header";
 import { RequireRole } from "@/components/shared/auth-guard";
 import { nativeSelectClass } from "@/components/shared/form-field";
@@ -20,7 +21,15 @@ import { Customer360Section } from "@/components/customer/customer-360-section";
 function CustomerLookupContent() {
   usePageHeader("Customer Lookup", "Complete sales, billing, and tender history for a client");
   const clients = useClientList();
-  const [selected, setSelected] = React.useState("");
+  // Phase 72 — OPEN_CUSTOMER ui_action support: a "?customer=<display_name>"
+  // query param (built by lib/actions/action-registry.ts from a VERIFIED
+  // identity's own display_name) pre-selects that client on arrival, so
+  // "ABC Engineers ka outstanding batao" → clicking "Open customer" lands
+  // directly on that customer's profile instead of a blank picker. Read
+  // once on mount only (the dropdown's own onChange remains the one source
+  // of truth after that) — this never fights a later manual selection.
+  const searchParams = useSearchParams();
+  const [selected, setSelected] = React.useState(() => searchParams.get("customer") ?? "");
   const profile = useClientProfile(selected || undefined);
 
   return (
@@ -103,3 +112,5 @@ export default function CustomerLookupPage() {
     </RequireRole>
   );
 }
+
+export { CustomerLookupContent };

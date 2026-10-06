@@ -19,6 +19,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from agent_core.llm.actions import is_valid_ui_action
 from agent_core.llm.config import LlmConfig, get_llm_config
 
 # Exceptions worth one bounded retry — transient/server-side. Anything else
@@ -55,6 +56,12 @@ class ChatResult:
     output_tokens: int | None = None
     duration_ms: float = 0.0
     request_id: str = ""
+    # Phase 72 — typed, allowlisted UI action hints (see agent_core/llm/
+    # actions.py's own docstring for the full chain of trust). Always
+    # already-validated by the time it reaches here — populated only by
+    # the loop below, via is_valid_ui_action(), never set directly from a
+    # tool's raw payload.
+    ui_actions: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -66,6 +73,7 @@ class ChatResult:
             "output_tokens": self.output_tokens,
             "duration_ms": round(self.duration_ms, 1),
             "request_id": self.request_id,
+            "ui_actions": self.ui_actions,
         }
 
 
@@ -149,6 +157,7 @@ def run_chat(
 
     messages: list[dict[str, Any]] = [*(history or []), {"role": "user", "content": message}]
     tool_calls: list[ToolCallRecord] = []
+    ui_actions: list[dict[str, Any]] = []
     total_input_tokens = 0
     total_output_tokens = 0
     tool_call_budget = config.max_tool_calls
@@ -186,6 +195,7 @@ def run_chat(
                 output_tokens=total_output_tokens or None,
                 duration_ms=(time.monotonic() - started) * 1000,
                 request_id=request_id,
+                ui_actions=ui_actions,
             )
 
         # Append the assistant turn (with its tool_use blocks) before we can
@@ -218,6 +228,16 @@ def run_chat(
             try:
                 payload = tool_executors[tool_name](tool_args, role, username)
                 tool_calls.append(ToolCallRecord(tool_name=tool_name, status="executed", duration_ms=(time.monotonic() - call_started) * 1000))
+                # Phase 72 — a tool MAY attach one "ui_action" hint to its own
+                # payload (agent_core/llm/actions.py). Popped out here (never
+                # sent to Claude — it's a structural UI signal, not business
+                # content for the model to read or repeat) and independently
+                # re-validated before being surfaced; an invalid/malformed
+                # value is silently dropped, never passed through.
+                if isinstance(payload, dict):
+                    candidate = payload.pop("ui_action", None)
+                    if candidate is not None and is_valid_ui_action(candidate):
+                        ui_actions.append(candidate)
                 result_blocks.append(_tool_result_block(tool_use_id, payload))
             except Exception as exc:  # noqa: BLE001 — a tool bug must never crash the conversation
                 tool_calls.append(ToolCallRecord(tool_name=tool_name, status="error", duration_ms=(time.monotonic() - call_started) * 1000))
@@ -234,6 +254,7 @@ def run_chat(
                 output_tokens=total_output_tokens or None,
                 duration_ms=(time.monotonic() - started) * 1000,
                 request_id=request_id,
+                ui_actions=ui_actions,
             )
 
         messages.append({"role": "user", "content": result_blocks})

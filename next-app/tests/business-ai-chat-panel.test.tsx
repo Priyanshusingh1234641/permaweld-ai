@@ -19,6 +19,7 @@ function makeResult(overrides: Partial<AiChatResult> = {}): AiChatResult {
     output_tokens: 40,
     duration_ms: 900,
     request_id: "req-1",
+    ui_actions: [],
     ...overrides,
   };
 }
@@ -78,6 +79,77 @@ describe("BusinessAiChatPanel", () => {
     const button = screen.getByRole("button", { name: /ask/i });
     expect(button).toBeDisabled();
     expect(aiChatApi.askBusinessAi).not.toHaveBeenCalled();
+  });
+
+  // ---------------------------------------------------------------------
+  // Phase 72 — typed ui_action rendering. The panel must render a real
+  // affordance for a server-validated action and must NEVER render
+  // anything for a malformed one (isValidUiAction is the frontend's own
+  // independent gate, re-checked here, not trusted from the mock alone).
+  // ---------------------------------------------------------------------
+  it("renders a navigation action as a real link to the existing target page", async () => {
+    const { default: userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(
+      makeResult({
+        ui_actions: [{ type: "OPEN_CUSTOMER", parameters: { canonical_customer_id: "cust_1", display_name: "ABC Engineers" }, risk_level: "READ_ONLY" }],
+      })
+    );
+
+    renderWithQueryClient(<BusinessAiChatPanel />);
+    await user.type(screen.getByPlaceholderText(/Steer Engineering/), "ABC Engineers outstanding?");
+    await user.click(screen.getByRole("button", { name: /ask/i }));
+
+    const link = await screen.findByRole("link", { name: /Open customer: ABC Engineers/ });
+    expect(link).toHaveAttribute("href", "/customer-lookup?customer=ABC%20Engineers");
+  });
+
+  it("renders a PDF action as a button, never auto-downloads without a click", async () => {
+    vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(
+      makeResult({
+        ui_actions: [{ type: "GENERATE_QUOTATION_PDF", parameters: { quote_no: "Q-22", download_url: "/api/quotation/download/Q-22" }, risk_level: "READ_ONLY" }],
+      })
+    );
+    const { default: userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+
+    renderWithQueryClient(<BusinessAiChatPanel />);
+    await user.type(screen.getByPlaceholderText(/Steer Engineering/), "Quotation Q-22 PDF?");
+    await user.click(screen.getByRole("button", { name: /ask/i }));
+
+    expect(await screen.findByRole("button", { name: /Generate PDF: Quotation Q-22/ })).toBeInTheDocument();
+  });
+
+  it("renders nothing for a malformed ui_action (missing required parameter) — the frontend's own independent gate", async () => {
+    vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(
+      makeResult({
+        // @ts-expect-error — deliberately malformed to prove the frontend
+        // never trusts an action shape without re-validating it itself.
+        ui_actions: [{ type: "OPEN_CUSTOMER", parameters: { canonical_customer_id: "cust_1" }, risk_level: "READ_ONLY" }],
+      })
+    );
+    const { default: userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+
+    renderWithQueryClient(<BusinessAiChatPanel />);
+    await user.type(screen.getByPlaceholderText(/Steer Engineering/), "hi");
+    await user.click(screen.getByRole("button", { name: /ask/i }));
+    await screen.findByText(makeResult().answer);
+
+    expect(screen.queryByText(/Open customer/)).not.toBeInTheDocument();
+  });
+
+  it("renders nothing when there are no ui_actions — no empty action row", async () => {
+    vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(makeResult());
+    const { default: userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+
+    renderWithQueryClient(<BusinessAiChatPanel />);
+    await user.type(screen.getByPlaceholderText(/Steer Engineering/), "hi");
+    await user.click(screen.getByRole("button", { name: /ask/i }));
+    await screen.findByText(makeResult().answer);
+
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
   });
 
   // Phase 63 — conversational context: a follow-up question sends the

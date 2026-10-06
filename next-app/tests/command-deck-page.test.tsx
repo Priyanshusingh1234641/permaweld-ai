@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { screen } from "@testing-library/react";
 import { renderWithQueryClient } from "./test-utils";
 import { useAuthStore } from "@/stores/auth-store";
+import { useVoiceStore } from "@/stores/voice-store";
 import { CommandDeckContent } from "@/app/(dashboard)/command-deck/page";
 import * as dailyIntelligenceApi from "@/lib/api/daily-intelligence";
+import * as aiChatApi from "@/lib/api/ai-chat";
 import type { DailySummary } from "@/types/daily-summary";
 
 // Matches tests/voice-conversation-mode.test.ts's own mock — the voice
@@ -19,9 +21,14 @@ vi.mock("next/navigation", () => ({
 // (renders, shows real data, honest loading/error states, shortcuts are
 // real links to real existing pages), not the internals of the reused
 // components, which already have their own test coverage elsewhere
-// (business-ai-chat-panel has no dedicated test file; voice-* components
-// are covered by voice-conversation-mode.test.ts /
-// voice-feedback-component.test.tsx / etc.).
+// (tests/business-ai-chat-panel.test.tsx; voice-* components are covered
+// by voice-conversation-mode.test.ts / voice-feedback-component.test.tsx
+// / etc.).
+//
+// Phase 72 — one integration test below confirms a chat-triggered
+// ui_action, once clicked, shows up in THIS page's own Actions tab
+// (reused useVoiceStore history, Phase 6) — proving the cross-component
+// wiring end-to-end, not just each piece in isolation.
 //
 // In jsdom (no window.SpeechRecognition / window.speechSynthesis), the
 // underlying voice hooks correctly and honestly report isSupported=false
@@ -102,5 +109,38 @@ describe("CommandDeckContent", () => {
   it("the orb honestly shows offline when the browser has no voice recognition support (jsdom has none)", () => {
     renderWithQueryClient(<CommandDeckContent />);
     expect(screen.getByRole("status", { name: "Permaweld AI: Offline" })).toBeInTheDocument();
+  });
+
+  // -------------------------------------------------------------------
+  // Phase 72 — a chat-triggered ui_action, once clicked, shows up in this
+  // SAME page's own Actions tab (reused useVoiceStore — Phase 6, never a
+  // second history store).
+  // -------------------------------------------------------------------
+  it("a clicked chat ui_action is recorded into the Actions tab history", async () => {
+    useVoiceStore.getState().clearHistory();
+    vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue({
+      answer: "Sir, ABC Engineers ka profile yeh hai.",
+      status: "ok",
+      tool_calls: [{ tool_name: "get_customer_360", status: "executed", duration_ms: 100 }],
+      model: "claude-sonnet-5",
+      input_tokens: 100,
+      output_tokens: 20,
+      duration_ms: 500,
+      request_id: "req-cd-1",
+      ui_actions: [{ type: "OPEN_CUSTOMER", parameters: { canonical_customer_id: "cust_1", display_name: "ABC Engineers" }, risk_level: "READ_ONLY" }],
+    });
+    const { default: userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+
+    renderWithQueryClient(<CommandDeckContent />);
+    await user.type(screen.getByPlaceholderText(/Show me outstanding/), "ABC Engineers profile?");
+    await user.click(screen.getByRole("button", { name: /^ask$/i }));
+
+    const link = await screen.findByRole("link", { name: /Open customer: ABC Engineers/ });
+    await user.click(link);
+
+    await user.click(screen.getByRole("tab", { name: "Actions" }));
+    expect(await screen.findByText(/Open customer: ABC Engineers/)).toBeInTheDocument();
+    expect(screen.getByText(/Completed/)).toBeInTheDocument();
   });
 });
