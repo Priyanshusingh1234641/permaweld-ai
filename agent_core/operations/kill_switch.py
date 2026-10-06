@@ -48,7 +48,17 @@ from typing import Any
 
 from agent_core.approval.approval_rules import APPROVER_ROLES
 
-DEFAULT_STATE_DIR = Path("data") / "agent_reports"
+# Phase 73A — same class of bug already fixed elsewhere (see
+# agent_core/alerts/alert_acknowledgement_store.py), flagged as safety-
+# critical given this module's role. The real automation_kill_switch.json
+# (all 12 history entries, including 4 confirmed-production Demo Person 02
+# toggles — see PHASE73A_RECONCILIATION_PROPOSAL.md §7A) was found at the
+# fastapi_service-cwd-resolved location only; it was copied — never moved
+# — to the repo-root canonical location, verified byte-identical, and the
+# live Kill Switch state was independently re-checked via the real
+# get_automation_status tool both before and after this fix went live.
+# See PHASE73A_DATA_INTEGRITY_REPORT.md for the full migration record.
+DEFAULT_STATE_DIR = Path(__file__).resolve().parents[2] / "data" / "agent_reports"
 DEFAULT_STATE_FILE = "automation_kill_switch.json"
 MAX_HISTORY_KEPT = 200
 

@@ -47,7 +47,17 @@ from agent_core.approval.approval_engine import ApprovalEngine, ApprovalNotFound
 from agent_core.approval.approval_models import ApprovalRecord, ApprovalState
 from agent_core.approval.approval_rules import APPROVER_ROLES
 
-DEFAULT_RECORD_DIR = Path("data") / "agent_reports"
+# Phase 73A — same class of bug already fixed elsewhere (see
+# agent_core/alerts/alert_acknowledgement_store.py, agent_core/learning/
+# model_registry.py): bare relative Path("data") / "agent_reports",
+# resolved against the importing process's cwd. The real safe_action_
+# records.json was found split between the repo-root and fastapi_service-
+# cwd-resolved locations; the single real copy (at the fastapi_service
+# location) was copied — never moved — to the repo-root canonical
+# location and verified byte-identical before this fix was applied. See
+# PHASE73A_DATA_INTEGRITY_REPORT.md / PHASE73A_RECONCILIATION_PROPOSAL.md
+# for the full forensic evidence and migration record.
+DEFAULT_RECORD_DIR = Path(__file__).resolve().parents[2] / "data" / "agent_reports"
 DEFAULT_RECORD_FILE = "safe_action_records.json"
 MAX_RECORDS_KEPT = 500  # mirrors agent_activity_log.json's own truncation convention
 

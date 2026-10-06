@@ -31,7 +31,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-DEFAULT_STORE_DIR = Path("data") / "agent_reports"
+# Phase 73A — same class of bug already fixed elsewhere (see
+# agent_core/alerts/alert_acknowledgement_store.py). The real action_
+# center_records.json was found at the fastapi_service-cwd-resolved
+# location only; it was copied — never moved — to the repo-root
+# canonical location and verified byte-identical before this fix was
+# applied. See PHASE73A_DATA_INTEGRITY_REPORT.md /
+# PHASE73A_RECONCILIATION_PROPOSAL.md for the full migration record.
+DEFAULT_STORE_DIR = Path(__file__).resolve().parents[2] / "data" / "agent_reports"
 DEFAULT_STORE_FILE = "action_center_records.json"
 MAX_RECORDS_KEPT = 2000
 

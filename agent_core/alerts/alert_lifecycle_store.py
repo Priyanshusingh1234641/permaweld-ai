@@ -45,7 +45,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-DEFAULT_STORE_DIR = Path("data") / "agent_reports"
+# Phase 73A — same class of bug already fixed elsewhere (see
+# agent_core/alerts/alert_acknowledgement_store.py). alert_lifecycle.json
+# was split between the repo-root and fastapi_service-cwd-resolved
+# locations — same 8 alert identities in both, but the fastapi_service
+# copy had a 126-entry continuous run_log vs. the repo-root copy's single
+# stale entry. The fastapi_service copy's content (which strictly
+# dominates on every one of the 8 shared records) was adopted as the
+# repo-root canonical file's content before this fix was applied — the
+# pre-adoption repo-root content was archived, never deleted. See
+# PHASE73A_DATA_INTEGRITY_REPORT.md / PHASE73A_RECONCILIATION_PROPOSAL.md
+# for the full migration record.
+DEFAULT_STORE_DIR = Path(__file__).resolve().parents[2] / "data" / "agent_reports"
 DEFAULT_STORE_FILE = "alert_lifecycle.json"
 MAX_HISTORY_KEPT = 100
 MAX_RUN_LOG_KEPT = 500

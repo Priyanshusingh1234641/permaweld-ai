@@ -25,9 +25,32 @@ from typing import Any
 from agent_core.base.agent_result import AgentResult
 from agent_core.logging.agent_activity_models import AgentActivityLog
 
-DEFAULT_LOG_DIR = Path("data") / "agent_reports"
+# Phase 73A — same class of bug already fixed elsewhere (see
+# agent_core/alerts/alert_acknowledgement_store.py). agent_activity_
+# log.json was genuinely split between the repo-root and fastapi_service-
+# cwd-resolved locations with zero activity_id overlap (860 real,
+# distinct records across both). Both copies were union-merged by
+# activity_id into one file at the repo-root canonical location — every
+# record from both sides preserved, nothing discarded — and verified
+# (merged count == sum of both originals, every original id present
+# exactly once) before this fix was applied. See
+# PHASE73A_DATA_INTEGRITY_REPORT.md / PHASE73A_RECONCILIATION_PROPOSAL.md
+# for the full migration record.
+DEFAULT_LOG_DIR = Path(__file__).resolve().parents[2] / "data" / "agent_reports"
 DEFAULT_LOG_FILE = "agent_activity_log.json"
-MAX_ENTRIES_KEPT = 500  # mirrors login_history.json's own truncation convention
+# Phase 73A — raised from 500 to 1000 after the real, approved agent_
+# activity_log.json reconciliation (PHASE73A_RECONCILIATION_PROPOSAL.md)
+# produced a genuine 860-record union-merge of two previously-split real
+# stores; the original 500 cap (which mirrored login_history.json's own
+# convention) silently truncated that merge back down to 500 on the very
+# next write, discarding 26 of 30 real production automation-event
+# records in the process. 1000 gives ~14% headroom over the 860 records
+# that must fit — confirmed via direct code/test audit to be the ONLY
+# place this constant is used (one list-slice, one function), with no
+# effect on Kill Switch, automation behavior, memory, learning, RBAC, or
+# any other store's own independent retention cap. See
+# PHASE73A_DATA_INTEGRITY_REPORT.md for the full before/after evidence.
+MAX_ENTRIES_KEPT = 1000
 
 
 def build_activity_log(

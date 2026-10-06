@@ -35,7 +35,17 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = 1
-DEFAULT_STORE_DIR = Path("data") / "learning_observations"
+# Phase 73A — same class of bug already fixed elsewhere (see
+# agent_core/alerts/alert_acknowledgement_store.py). observations.json
+# was genuinely split between the repo-root and fastapi_service-cwd-
+# resolved locations with zero key overlap (33 real, distinct records
+# across both). Both copies were union-merged by key into one file at
+# the repo-root canonical location — every record from both sides
+# preserved, nothing discarded — and verified (merged count == sum of
+# both originals, every original key present exactly once) before this
+# fix was applied. See PHASE73A_DATA_INTEGRITY_REPORT.md /
+# PHASE73A_RECONCILIATION_PROPOSAL.md for the full migration record.
+DEFAULT_STORE_DIR = Path(__file__).resolve().parents[2] / "data" / "learning_observations"
 DEFAULT_STORE_FILE = "observations.json"
 
 # Real, currently-known sources only (agent/source labels already used by

@@ -36,7 +36,14 @@ from typing import Protocol
 
 from agent_core.approval.approval_models import ApprovalRecord
 
-DEFAULT_STORE_DIR = Path("data") / "agent_reports"
+# Phase 73A — same class of bug already fixed elsewhere (see
+# agent_core/alerts/alert_acknowledgement_store.py). The real approval_
+# records.json was found at the fastapi_service-cwd-resolved location
+# only; it was copied — never moved — to the repo-root canonical
+# location and verified byte-identical before this fix was applied. See
+# PHASE73A_DATA_INTEGRITY_REPORT.md / PHASE73A_RECONCILIATION_PROPOSAL.md
+# for the full migration record.
+DEFAULT_STORE_DIR = Path(__file__).resolve().parents[2] / "data" / "agent_reports"
 DEFAULT_STORE_FILE = "approval_records.json"
 MAX_RECORDS_KEPT = 2000  # generous — an approval record is small and this is the durable audit surface
 
