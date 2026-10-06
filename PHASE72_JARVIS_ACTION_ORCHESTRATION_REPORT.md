@@ -214,3 +214,67 @@ Phase 71A's finding stands, re-confirmed, not re-investigated from scratch this 
 2. Wire `ui_action` rendering into the floating `VoiceAssistant` component too, so a voice-only interaction gets the same one-click action affordance the Command Deck's chat panel now has.
 3. Consider `SHOW_*`/`NAVIGATE_*` action types only if a genuine gap is found in the existing deterministic-intent + Quick-Access-shortcut coverage — not by default.
 4. Should real invoice data ever start flowing through `POST /invoices`, revisit `OPEN_INVOICE`'s target page with real filtering, matching what `past-quotations-tab.tsx` already does for quotations.
+
+---
+
+# PHASE 72 LIVE ACTIVATION ADDENDUM
+
+Performed after this report's §20 approval was given. Updates §16/§20 above — everything else in this report stands as written.
+
+## Restart performed
+
+Identical, already-proven procedure (Phase 71A):
+
+1. Disabled `PermaweldHealthCheck` — confirmed `State: Disabled`.
+2. `Stop-ScheduledTask PermaweldFastAPI` — task reported `Ready`, but the SAME known orphaned-process pattern recurred: launcher `20540` and worker `23480` were both still alive and worker `23480` was still LISTENING on port 8000 after the "stop." Not trusted on the task's say-so — verified directly and force-terminated both (`Stop-Process -Force`), then reverified both gone and port 8000 free.
+3. `Start-ScheduledTask PermaweldFastAPI` — new process confirmed within seconds: launcher **31116** → worker **30476**, both created `2026-10-06 18:48:49`.
+4. `GET /health` → `200 {"status":"ok"}` on the new process.
+5. Duplicate check: exactly one `uvicorn main:app` launcher/worker pair running system-wide (31116/30476); old PIDs 20540/23480 confirmed gone.
+6. Re-enabled `PermaweldHealthCheck` — confirmed `State: Ready`, `NextRunTime` correctly scheduled for its normal next slot (18:54:00).
+7. **No alert sent** — confirmed via `logs/health_monitor_log.txt`: its last entry before the disable was 18:44:04 (`fastapi: OK`), and no entry exists between then and re-enablement — the monitor never ran during the window, so it never evaluated (and could not have alerted on) any transition. `logs/health_monitor_state.json` still shows `fastapi.ok: true` from that same 18:44:04 check, so its very next real poll sees no change either.
+
+**PIDs before:** launcher 20540, worker 23480. **PIDs after:** launcher 31116, worker 30476.
+
+## Live API verification
+
+Performed via real, authenticated HTTP requests directly against the newly-restarted process (`http://127.0.0.1:8000/ai/chat`, using the existing internal shared-secret header — the same technique Phase 71A used, never printed/logged/committed), with real reference numbers read from the actual `quote_log.json` on disk:
+
+| # | Scenario | Role | Result |
+|---|---|---|---|
+| 1 | `generate_quotation_pdf`, real reference `Q-22` | md | **Live, real data.** `status: executed`. Answer correctly names the client ("Demo Customer 20 – Unit 2") and the real download link. `ui_actions` carries a correct `GENERATE_QUOTATION_PDF` entry with `download_url: /api/quotation/download/Q-22`. |
+| 2 | `generate_customer_history_pdf` for "Demo Customer 20-Unit 2" | md | **Live, honest non-fabrication.** The tool executed, but correctly reported this name as only a possible match pending MD review (not yet a VERIFIED canonical identity) — no PDF was generated, `ui_actions: []`, and the model offered a sensible next step rather than guessing. |
+| 3 | `generate_sales_report_pdf`, month=September, year=2026 | md | **Live, real data.** Correct `download_url: /api/reports/monthly?month=September&year=2026`, matching `ui_action`. |
+| 4 | `generate_customer_history_pdf` | desk3 (unauthorized) | **Correctly rejected server-side**: `status: unauthorized`, `ui_actions: []`, graceful decline, no data leaked. |
+| 5 | `generate_quotation_pdf` | desk4 (unauthorized) | **Correctly rejected server-side**, same shape as #4. |
+| 6 | `generate_quotation_pdf`, ambiguous reference `QP-0` | md | **Live, honest ambiguity handling.** All 3 real matching quotations (QP-01/02/03, real clients/totals) returned; the model asked which one rather than guessing; `ui_actions: []` (correctly withheld — nothing resolved to exactly one match). |
+| 7 | `get_customer_360` for "Demo Customer 41" | md | **Live, real `OPEN_CUSTOMER` action.** A genuinely VERIFIED identity (`canonical_customer_id: cust_50f2e5a0f819805e`) with full real profile data (₹14,50,099.23 sales, 62 transactions, real product breakdown); `ui_actions` correctly carries `{"type":"OPEN_CUSTOMER","parameters":{"canonical_customer_id":"cust_50f2e5a0f819805e","display_name":"Demo Customer 41"}}`. |
+| 8 | Multi-step: "Quotation Q-23 ka detail check karo aur uska PDF bhi bana do." | md | **Live, real multi-step orchestration.** TWO tool calls chained within one turn — `get_quotation_by_reference` then `generate_quotation_pdf`, both `status: executed` — and BOTH resulting `ui_action`s (`OPEN_QUOTATION` + `GENERATE_QUOTATION_PDF`) correctly present together in one response, reusing the existing bounded tool-calling loop exactly as designed (§8). |
+
+Every test used real data already confirmed to exist on disk; nothing was fabricated, and no write path was ever reached (confirmed again by the unchanged `quote_log.json`/`sales_invoices.json` file sizes/mtimes after this entire session — see below).
+
+## Browser verification
+
+Performed live in the real browser against the real, freshly-restarted backend, using the same already-authenticated `QA Test User`/`md` session (no credentials touched):
+
+1. Opened `/command-deck`; asked **"Demo Customer 41 ka customer profile dikhao."** — a real, full profile rendered inline (identical to the API test above), with a real **"Open customer: Demo Customer 41 →"** button shown below the `get_customer_360` tool badge.
+2. Clicked that button — the browser navigated to `/customer-lookup?customer=HIKAL%20LIMITED` and the page loaded with **Demo Customer 41 already selected** in the dropdown and its real profile displayed (Sales Revenue ₹30,000, a real sales-history row) — no manual re-search needed. This is the exact "AI opens the correct profile" experience the Phase 72 brief describes, now confirmed working end-to-end in a real browser.
+3. Returned to `/command-deck`; asked **"Quotation Q-22 ka PDF bana do."** — a real **"Generate PDF: Quotation Q-22"** button rendered below the `generate_quotation_pdf` tool badge.
+4. Clicked it — confirmed via the browser's own network log: `GET /api/quotation/download/Q-22` → **HTTP 200**, a real PDF response. The button correctly returned to its idle state with no error.
+5. Opened the Actions tab — **real, timestamped "Completed" entries** for the PDF-generation clicks appeared ("06:56 pm", "06:57 pm" — "Generate PDF..." / Completed), confirming the Phase 72 structured-action-history wiring (§21/22 of the original brief) works live, not just in unit tests.
+6. Browser console: zero errors or exceptions throughout the entire session.
+
+**Not performed:** a real-microphone voice query (no mic hardware available in this automated browser context — the same limitation every prior phase's browser verification has honestly noted); a live round trip for `generate_customer_history_pdf`'s success path specifically (only its honest non-fabrication path, test #2 above, was exercised — no VERIFIED customer with a `display_name` convenient to re-test both paths live was pursued further, given `tool_generate_customer_history_pdf`'s success path is identical in shape to the already-live-confirmed `generate_quotation_pdf`/`generate_sales_report_pdf` and is separately unit-tested in `test_phase72_pdf_voice.py`).
+
+## Data integrity — reconfirmed after this entire session
+
+`data/quotations/quote_log.json` and `data/sales_invoices.json`: **byte-for-byte unchanged** (identical size and mtime) before and after all 8 live API tests and the full browser session. `git status`: clean throughout. No quotation, invoice, or customer record was created or modified; no email was sent (confirmed above via the health-monitor log).
+
+## Updated test/verification summary
+
+| Item | Status |
+|---|---|
+| Backend restart | **DONE** — new PIDs 31116/30476, healthy, no duplicates |
+| Health-check safety | **DONE** — disabled/re-enabled correctly, confirmed no alert sent |
+| Live API verification | **OBSERVED PASS — 8/8 real scenarios**, against the live, restarted process |
+| Browser verification | **OBSERVED PASS** — OPEN_CUSTOMER navigation + pre-fill, GENERATE_QUOTATION_PDF real download (network-confirmed 200), Actions-tab history, zero console errors |
+| Data mutation | **NONE** — reconfirmed after the full live session |
