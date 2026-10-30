@@ -12,12 +12,19 @@ function RagSearchContent() {
   usePageHeader("RAG Search", "Ask anything — instant answers from your real business data");
 
   return (
-    <AgentChat
-      endpoint="/api/search"
-      bodyKey="query"
-      placeholder="Ask about sales, stock, billing, tenders…"
-      emptyHint='Try: "total revenue this year" or "stock status of OMEGA"'
-    />
+    // UI-match pass (app-wide sweep, batch 14) — same `.ai-workspace`
+    // token scope as the other pages. AgentChat is also reused inside
+    // Tally's own page (components/tally/ai-chat-tab.tsx), so the scope
+    // is applied here at the page level only, not inside the shared
+    // component itself. Purely a token-cascade change.
+    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+      <AgentChat
+        endpoint="/api/search"
+        bodyKey="query"
+        placeholder="Ask about sales, stock, billing, tenders…"
+        emptyHint='Try: "total revenue this year" or "stock status of OMEGA"'
+      />
+    </div>
   );
 }
 

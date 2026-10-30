@@ -6,7 +6,6 @@ import { MetricCard } from "@/components/dashboard/metric-card";
 import { SourceBadge } from "@/components/ui/badge";
 import { useRevenueForecast } from "@/hooks/use-forecasting";
 import { formatCompactInr } from "@/lib/utils/format";
-import { CHART_PRIMARY } from "@/lib/utils/chart-colors";
 
 // Port of web/src/pages/Forecasting.tsx's RevenueTab —
 // GET /api/forecasting/revenue. STALE + ESTIMATED: confirmed live this
@@ -56,7 +55,7 @@ export function RevenueTab() {
                 <XAxis dataKey="month" tick={{ fontSize: 11 }} />
                 <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatCompactInr(Number(v))} />
                 <Tooltip formatter={(v) => formatCompactInr(Number(v ?? 0))} />
-                <Bar dataKey="revenue" fill={CHART_PRIMARY} radius={[4, 4, 0, 0]} />
+                <Bar dataKey="revenue" fill="var(--accent)" radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </CardContent>

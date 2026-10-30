@@ -97,7 +97,10 @@ export function AlertHistoryContent() {
   }
 
   return (
-    <div className="space-y-6">
+    // UI-match pass (app-wide sweep, batch 14) — same `.ai-workspace`
+    // token scope as the other pages. Purely a token-cascade change;
+    // the filter/lifecycle-grouping logic above is untouched.
+    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
       <Card>
         <CardHeader>
           <CardTitle>History Started On {formatDateTime(meta.activation_date)}</CardTitle>

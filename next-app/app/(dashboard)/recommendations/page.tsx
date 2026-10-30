@@ -61,6 +61,10 @@ export function RecommendationsContent() {
   );
 
   return (
+    // UI-match pass (app-wide sweep, batch 14) — same `.ai-workspace`
+    // token scope as the other pages. Purely a token-cascade change;
+    // the severity-sorting and feed logic above is untouched.
+    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
     <Card>
       <CardHeader>
         <CardTitle>Recommendation Feed</CardTitle>
@@ -81,6 +85,7 @@ export function RecommendationsContent() {
         )}
       </CardContent>
     </Card>
+    </div>
   );
 }
 
