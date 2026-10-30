@@ -11,7 +11,12 @@ import { IdentityReviewList } from "@/components/customer/identity-review-list";
 export default function CustomerIdentityReviewPage() {
   return (
     <RequireRole allow={INTELLIGENCE_ROLES}>
-      <IdentityReviewList />
+      {/* UI-match pass (app-wide sweep, batch 11) — same `.ai-workspace`
+          token scope as the other pages. Purely a token-cascade change;
+          the resolve/review logic inside IdentityReviewList is untouched. */}
+      <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+        <IdentityReviewList />
+      </div>
     </RequireRole>
   );
 }

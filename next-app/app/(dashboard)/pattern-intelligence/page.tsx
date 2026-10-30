@@ -11,7 +11,12 @@ import { PatternIntelligenceView } from "@/components/pattern-intelligence/patte
 export default function PatternIntelligencePage() {
   return (
     <RequireRole allow={INTELLIGENCE_ROLES}>
-      <PatternIntelligenceView />
+      {/* UI-match pass (app-wide sweep, batch 11) — same `.ai-workspace`
+          token scope as the other pages. Purely a token-cascade change;
+          the detection logic inside PatternIntelligenceView is untouched. */}
+      <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+        <PatternIntelligenceView />
+      </div>
     </RequireRole>
   );
 }
