@@ -6,7 +6,6 @@ import { MetricCard } from "@/components/dashboard/metric-card";
 import { NoDataWarning } from "./no-data-warning";
 import { useTallySales } from "@/hooks/use-tally";
 import { formatCompactInr, formatNumber } from "@/lib/utils/format";
-import { CHART_PRIMARY, CHART_SECONDARY } from "@/lib/utils/chart-colors";
 
 // Port of web/src/pages/Tally.tsx's SalesTab.
 export function TallySalesTab() {
@@ -35,7 +34,7 @@ export function TallySalesTab() {
                 <XAxis type="number" tick={{ fontSize: 11 }} tickFormatter={(v) => formatCompactInr(Number(v))} />
                 <YAxis type="category" dataKey="client" tick={{ fontSize: 9 }} width={120} />
                 <Tooltip formatter={(v) => formatCompactInr(Number(v ?? 0))} />
-                <Bar dataKey="revenue" fill={CHART_SECONDARY} radius={[0, 6, 6, 0]} />
+                <Bar dataKey="revenue" fill="var(--primary)" radius={[0, 6, 6, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </CardContent>
@@ -51,7 +50,7 @@ export function TallySalesTab() {
                 <XAxis dataKey="month" tick={{ fontSize: 10 }} />
                 <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatCompactInr(Number(v))} />
                 <Tooltip formatter={(v) => formatCompactInr(Number(v ?? 0))} />
-                <Line type="monotone" dataKey="revenue" stroke={CHART_PRIMARY} strokeWidth={2} dot={{ r: 3 }} />
+                <Line type="monotone" dataKey="revenue" stroke="var(--accent)" strokeWidth={2} dot={{ r: 3 }} />
               </LineChart>
             </ResponsiveContainer>
           </CardContent>

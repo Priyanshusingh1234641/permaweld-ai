@@ -18,38 +18,46 @@ function TallyContent() {
   usePageHeader("Live Tally", "Live business analytics from Tally exports");
 
   return (
-    <Tabs defaultValue="overview">
-      <TabsList>
-        <TabsTrigger value="overview">Overview</TabsTrigger>
-        <TabsTrigger value="sales">Sales</TabsTrigger>
-        <TabsTrigger value="stock">Stock</TabsTrigger>
-        <TabsTrigger value="outstanding">Outstanding</TabsTrigger>
-        <TabsTrigger value="purchases">Purchases</TabsTrigger>
-        <TabsTrigger value="analytics">Analytics</TabsTrigger>
-        <TabsTrigger value="ai">AI Chat</TabsTrigger>
-      </TabsList>
-      <TabsContent value="overview">
-        <TallyOverviewTab />
-      </TabsContent>
-      <TabsContent value="sales">
-        <TallySalesTab />
-      </TabsContent>
-      <TabsContent value="stock">
-        <TallyStockTab />
-      </TabsContent>
-      <TabsContent value="outstanding">
-        <TallyOutstandingTab />
-      </TabsContent>
-      <TabsContent value="purchases">
-        <TallyPurchasesTab />
-      </TabsContent>
-      <TabsContent value="analytics">
-        <TallyAnalyticsTab />
-      </TabsContent>
-      <TabsContent value="ai">
-        <TallyAiChatTab />
-      </TabsContent>
-    </Tabs>
+    // UI-match pass (app-wide sweep, batch 12) — same `.ai-workspace`
+    // token scope as the other pages. The Sales tab's two chart fills
+    // were switched from the hardcoded CHART_PRIMARY/CHART_SECONDARY hex
+    // constants to var(--accent)/var(--primary), same fix as earlier
+    // batches. Every other tab's data and the AI Chat tab's own pipeline
+    // are untouched.
+    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+      <Tabs defaultValue="overview">
+        <TabsList>
+          <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="sales">Sales</TabsTrigger>
+          <TabsTrigger value="stock">Stock</TabsTrigger>
+          <TabsTrigger value="outstanding">Outstanding</TabsTrigger>
+          <TabsTrigger value="purchases">Purchases</TabsTrigger>
+          <TabsTrigger value="analytics">Analytics</TabsTrigger>
+          <TabsTrigger value="ai">AI Chat</TabsTrigger>
+        </TabsList>
+        <TabsContent value="overview">
+          <TallyOverviewTab />
+        </TabsContent>
+        <TabsContent value="sales">
+          <TallySalesTab />
+        </TabsContent>
+        <TabsContent value="stock">
+          <TallyStockTab />
+        </TabsContent>
+        <TabsContent value="outstanding">
+          <TallyOutstandingTab />
+        </TabsContent>
+        <TabsContent value="purchases">
+          <TallyPurchasesTab />
+        </TabsContent>
+        <TabsContent value="analytics">
+          <TallyAnalyticsTab />
+        </TabsContent>
+        <TabsContent value="ai">
+          <TallyAiChatTab />
+        </TabsContent>
+      </Tabs>
+    </div>
   );
 }
 

@@ -258,7 +258,11 @@ function TallyConnectContent() {
   }
 
   return (
-    <div>
+    // UI-match pass (app-wide sweep, batch 12) — same `.ai-workspace`
+    // token scope as the other pages. Purely a token-cascade change;
+    // the connection config, fetch mutations, and Tally AI Agent
+    // section below are untouched.
+    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <MetricCard label="Connection" value={status?.connected ? "Connected" : "Not Connected"} tone={status?.connected ? "success" : "danger"} />
         <MetricCard label="Company" value={status?.company_name ?? "—"} />

@@ -19,7 +19,10 @@ function TallySyncContent() {
   const sync = useRunLiveSyncMutation();
 
   return (
-    <div>
+    // UI-match pass (app-wide sweep, batch 12) — same `.ai-workspace`
+    // token scope as the other pages. Purely a token-cascade change;
+    // the sync mutation and alert/freshness logic below are untouched.
+    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
       <Button onClick={() => sync.mutate()} disabled={sync.isPending} className="mb-4">
         {sync.isPending ? "Syncing…" : "Run Sync Now"}
       </Button>
