@@ -29,7 +29,11 @@ function WorkingCapitalContent() {
   if (isError || !data) return <ErrorState description="Could not load working capital data." onRetry={() => refetch()} />;
 
   return (
-    <div className="space-y-4">
+    // UI-match pass (app-wide sweep, batch 10) — same `.ai-workspace`
+    // token scope as the other pages. Purely a token-cascade change;
+    // the warning-tone data-authority banner keeps its own semantic
+    // colors (not meant to follow the AI-identity/data-accent swap).
+    <div className="ai-workspace space-y-4 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
       <div className="flex items-start gap-2 rounded-[var(--radius-control)] border border-warning/40 bg-warning-soft p-3">
         <SourceBadge kind="REAL" />
         <p className="text-xs text-foreground/80">

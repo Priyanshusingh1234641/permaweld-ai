@@ -8,7 +8,7 @@ import { MetricCard } from "@/components/dashboard/metric-card";
 import { ACCOUNTS_ROLES } from "@/lib/domain/roles";
 import { useCashflow } from "@/hooks/use-accounts";
 import { formatCompactInr } from "@/lib/utils/format";
-import { CHART_PRIMARY, categoricalColor } from "@/lib/utils/chart-colors";
+import { categoricalColor } from "@/lib/utils/chart-colors";
 
 // Port of web/src/pages/Accounts.tsx's CashFlowTab — same 2 KPI cards,
 // same Payment Status pie + Monthly Billing bar. `total_outstanding` here
@@ -32,7 +32,10 @@ function CashFlowContent() {
   if (isError || !data) return <ErrorState description="Could not load cash flow data." onRetry={() => refetch()} />;
 
   return (
-    <div className="space-y-6">
+    // UI-match pass (app-wide sweep, batch 10) — same `.ai-workspace`
+    // token scope as the other pages. Monthly Billing bar fill switched
+    // from CHART_PRIMARY to var(--accent), same fix as earlier batches.
+    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <MetricCard label="Total Revenue" value={formatCompactInr(data.total_revenue)} tone="success" />
         <MetricCard label="Outstanding" value={formatCompactInr(data.total_outstanding)} tone="warning" />
@@ -75,7 +78,7 @@ function CashFlowContent() {
                   <XAxis dataKey="month" tick={{ fontSize: 10 }} />
                   <YAxis tick={{ fontSize: 10 }} tickFormatter={(v) => formatCompactInr(Number(v))} />
                   <Tooltip formatter={(v) => formatCompactInr(Number(v ?? 0))} />
-                  <Bar dataKey="amount" fill={CHART_PRIMARY} radius={[6, 6, 0, 0]} />
+                  <Bar dataKey="amount" fill="var(--accent)" radius={[6, 6, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             )}

@@ -10,7 +10,6 @@ import { ACCOUNTS_ROLES } from "@/lib/domain/roles";
 import { useGst } from "@/hooks/use-accounts";
 import { sortedMonthEntries } from "@/lib/domain/accounts";
 import { formatCompactInr } from "@/lib/utils/format";
-import { CHART_PRIMARY } from "@/lib/utils/chart-colors";
 
 // Port of web/src/pages/Accounts.tsx's GSTTab — same 6 KPI cards
 // (Karnataka/Other-State revenue, Total GST, CGST/SGST/IGST), plus the
@@ -37,7 +36,10 @@ function GstContent() {
   const monthly = sortedMonthEntries(data.monthly_gst);
 
   return (
-    <div className="space-y-6">
+    // UI-match pass (app-wide sweep, batch 10) — same `.ai-workspace`
+    // token scope. Monthly GST bar fill switched from CHART_PRIMARY to
+    // var(--accent), same fix as earlier batches.
+    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
       <HeadlineMetric
         label="Total GST Liability"
         value={formatCompactInr(data.total_gst)}
@@ -66,7 +68,7 @@ function GstContent() {
                 <XAxis dataKey="month" tick={{ fontSize: 11 }} />
                 <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatCompactInr(Number(v))} />
                 <Tooltip formatter={(v) => formatCompactInr(Number(v ?? 0))} />
-                <Bar dataKey="value" fill={CHART_PRIMARY} radius={[6, 6, 0, 0]} />
+                <Bar dataKey="value" fill="var(--accent)" radius={[6, 6, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </CardContent>
