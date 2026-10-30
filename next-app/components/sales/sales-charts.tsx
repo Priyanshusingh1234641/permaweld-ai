@@ -3,11 +3,21 @@ import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, Res
 import { MetricCard } from "@/components/dashboard/metric-card";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { formatCompactInr, formatNumber } from "@/lib/utils/format";
-import { CHART_PRIMARY, CHART_SECONDARY, categoricalColor } from "@/lib/utils/chart-colors";
+import { categoricalColor } from "@/lib/utils/chart-colors";
 import type { SalesOverview } from "@/types/sales";
 
 // Port of web/src/pages/Sales.tsx's chart grid — same 4 charts (Monthly
 // trend, Top Clients, Product Mix, Quarterly), same data shape.
+//
+// Visual acceptance audit — the Area/Bar fills here were still the
+// hardcoded CHART_PRIMARY/CHART_SECONDARY hex constants, missed by the
+// Sales page's own UI-match batch (batch 2): that batch's hardcoded-
+// color check predated the CHART_PRIMARY pattern being discovered
+// (first found on P&L, batch 4) and didn't grep for it. Found via live
+// screenshot comparison against the reference's indigo accent — fixed
+// to var(--accent)/var(--primary), same pattern as every other chart
+// in the app. categoricalColor's Product Mix pie palette is untouched,
+// same out-of-scope rationale as every other multi-category chart.
 export function SalesCharts({ data }: { data: SalesOverview }) {
   return (
     <>
@@ -29,7 +39,7 @@ export function SalesCharts({ data }: { data: SalesOverview }) {
                 <XAxis dataKey="month" tick={{ fontSize: 11 }} />
                 <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatCompactInr(Number(v))} />
                 <Tooltip formatter={(v) => formatCompactInr(Number(v ?? 0))} />
-                <Area type="monotone" dataKey="revenue" stroke={CHART_SECONDARY} fill={CHART_PRIMARY} fillOpacity={0.4} />
+                <Area type="monotone" dataKey="revenue" stroke="var(--primary)" fill="var(--accent)" fillOpacity={0.4} />
               </AreaChart>
             </ResponsiveContainer>
           </CardContent>
@@ -46,7 +56,7 @@ export function SalesCharts({ data }: { data: SalesOverview }) {
                 <XAxis type="number" tick={{ fontSize: 11 }} tickFormatter={(v) => formatCompactInr(Number(v))} />
                 <YAxis type="category" dataKey="client" tick={{ fontSize: 10 }} width={100} />
                 <Tooltip formatter={(v) => formatCompactInr(Number(v ?? 0))} />
-                <Bar dataKey="revenue" fill={CHART_PRIMARY} radius={[0, 6, 6, 0]} />
+                <Bar dataKey="revenue" fill="var(--accent)" radius={[0, 6, 6, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </CardContent>
@@ -81,7 +91,7 @@ export function SalesCharts({ data }: { data: SalesOverview }) {
                 <XAxis dataKey="quarter" tick={{ fontSize: 11 }} />
                 <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatCompactInr(Number(v))} />
                 <Tooltip formatter={(v) => formatCompactInr(Number(v ?? 0))} />
-                <Bar dataKey="revenue" fill={CHART_PRIMARY} radius={[6, 6, 0, 0]} />
+                <Bar dataKey="revenue" fill="var(--accent)" radius={[6, 6, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </CardContent>

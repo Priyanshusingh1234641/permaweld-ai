@@ -4,10 +4,19 @@ import { MetricCard } from "@/components/dashboard/metric-card";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { CardSkeleton, ErrorState } from "@/components/shared/state-views";
 import { formatCompactInr } from "@/lib/utils/format";
-import { CHART_PRIMARY, categoricalColor } from "@/lib/utils/chart-colors";
+import { categoricalColor } from "@/lib/utils/chart-colors";
 import { useTenderOverview } from "@/hooks/use-tender";
 
 // Port of web/src/pages/Tender.tsx's Overview tab.
+//
+// Visual acceptance audit — the Top Clients bar fill here was still the
+// hardcoded CHART_PRIMARY hex constant, missed by the Tender page's own
+// UI-match batch (batch 2, which predated the CHART_PRIMARY pattern
+// being discovered on P&L in batch 4). Found via live screenshot
+// comparison — fixed to var(--accent), same pattern as every other
+// chart in the app. categoricalColor's PO Status pie palette is
+// untouched, same out-of-scope rationale as every other
+// multi-category chart.
 export function TenderOverviewTab() {
   const { data, isLoading, isError, refetch } = useTenderOverview();
 
@@ -61,7 +70,7 @@ export function TenderOverviewTab() {
                 <XAxis type="number" tick={{ fontSize: 11 }} tickFormatter={(v) => formatCompactInr(Number(v))} />
                 <YAxis type="category" dataKey="client" tick={{ fontSize: 10 }} width={100} />
                 <Tooltip formatter={(v) => formatCompactInr(Number(v ?? 0))} />
-                <Bar dataKey="value" fill={CHART_PRIMARY} radius={[0, 6, 6, 0]} />
+                <Bar dataKey="value" fill="var(--accent)" radius={[0, 6, 6, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </CardContent>
