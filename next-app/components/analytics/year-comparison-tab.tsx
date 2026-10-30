@@ -7,7 +7,6 @@ import { MetricCard } from "@/components/dashboard/metric-card";
 import { SectionSkeleton, ErrorState } from "@/components/shared/state-views";
 import { useYearComparison } from "@/hooks/use-analytics";
 import { formatCompactInr, formatNumber } from "@/lib/utils/format";
-import { CHART_GRID, CHART_PRIMARY } from "@/lib/utils/chart-colors";
 
 // Port of web/src/pages/Analytics.tsx's YearComparisonTab.
 export function YearComparisonTab({ years }: { years: string[] }) {
@@ -66,13 +65,13 @@ export function YearComparisonTab({ years }: { years: string[] }) {
             <CardContent>
               <ResponsiveContainer width="100%" height={280}>
                 <BarChart data={data.monthly_comparison}>
-                  <CartesianGrid strokeDasharray="3 3" stroke={CHART_GRID} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
                   <XAxis dataKey="month" tick={{ fontSize: 11 }} />
                   <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatCompactInr(Number(v))} />
                   <Tooltip formatter={(v) => formatCompactInr(Number(v ?? 0))} />
                   <Legend />
                   <Bar dataKey="year1" name={year1} fill="var(--muted-foreground)" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="year2" name={year2} fill={CHART_PRIMARY} radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="year2" name={year2} fill="var(--accent)" radius={[4, 4, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </CardContent>

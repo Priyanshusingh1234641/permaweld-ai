@@ -10,7 +10,6 @@ import { ACCOUNTS_ROLES } from "@/lib/domain/roles";
 import { usePl } from "@/hooks/use-accounts";
 import { sortedMonthEntries } from "@/lib/domain/accounts";
 import { formatCompactInr, formatInr, formatNumber } from "@/lib/utils/format";
-import { CHART_PRIMARY } from "@/lib/utils/chart-colors";
 
 // Port of web/src/pages/Accounts.tsx's PLTab — same 4 headline metrics
 // (Revenue, Gross Profit, EBITDA, Net Profit + margins), plus the real
@@ -36,7 +35,14 @@ function PnlContent() {
   const monthly = sortedMonthEntries(data.monthly_revenue);
 
   return (
-    <div className="space-y-6">
+    // UI-match pass (app-wide rollout, batch 4) — same `.ai-workspace`
+    // token scope as the other named pages. The monthly revenue bar's
+    // fill is switched from the hardcoded CHART_PRIMARY hex to
+    // var(--accent) — the same fix already verified working on
+    // components/charts/revenue-trend-chart.tsx (Dashboard, batch 1) —
+    // so the chart re-themes under this scope instead of staying the
+    // old brown accent. No other logic changes.
+    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
       <HeadlineMetric
         label="Net Profit"
         value={formatCompactInr(data.net_profit)}
@@ -97,7 +103,7 @@ function PnlContent() {
                 <XAxis dataKey="month" tick={{ fontSize: 11 }} />
                 <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatCompactInr(Number(v))} />
                 <Tooltip formatter={(v) => formatCompactInr(Number(v ?? 0))} />
-                <Bar dataKey="value" fill={CHART_PRIMARY} radius={[6, 6, 0, 0]} />
+                <Bar dataKey="value" fill="var(--accent)" radius={[6, 6, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </CardContent>

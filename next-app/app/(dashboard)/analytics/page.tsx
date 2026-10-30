@@ -21,22 +21,31 @@ function AnalyticsContent() {
   if (years.isError || !years.data) return <ErrorState description="Could not load fiscal years." onRetry={() => years.refetch()} />;
 
   return (
-    <Tabs defaultValue="year">
-      <TabsList>
-        <TabsTrigger value="year">Year Comparison</TabsTrigger>
-        <TabsTrigger value="growth">Growth Dashboard</TabsTrigger>
-        <TabsTrigger value="seasonal">Seasonal Trends</TabsTrigger>
-      </TabsList>
-      <TabsContent value="year">
-        <YearComparisonTab years={years.data.years} />
-      </TabsContent>
-      <TabsContent value="growth">
-        <GrowthTab years={years.data.years} />
-      </TabsContent>
-      <TabsContent value="seasonal">
-        <SeasonalTab years={years.data.years} />
-      </TabsContent>
-    </Tabs>
+    // UI-match pass (app-wide rollout, batch 4) — same `.ai-workspace`
+    // token scope as the other named pages. All three tabs' charts were
+    // switched from the hardcoded CHART_PRIMARY/CHART_GRID hex constants
+    // to var(--accent)/var(--border) (same fix already verified on
+    // components/charts/revenue-trend-chart.tsx) so they re-theme under
+    // this scope too. categoricalColor's 10-color palette is left
+    // untouched — out of scope, not a single accent/border swap.
+    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+      <Tabs defaultValue="year">
+        <TabsList>
+          <TabsTrigger value="year">Year Comparison</TabsTrigger>
+          <TabsTrigger value="growth">Growth Dashboard</TabsTrigger>
+          <TabsTrigger value="seasonal">Seasonal Trends</TabsTrigger>
+        </TabsList>
+        <TabsContent value="year">
+          <YearComparisonTab years={years.data.years} />
+        </TabsContent>
+        <TabsContent value="growth">
+          <GrowthTab years={years.data.years} />
+        </TabsContent>
+        <TabsContent value="seasonal">
+          <SeasonalTab years={years.data.years} />
+        </TabsContent>
+      </Tabs>
+    </div>
   );
 }
 

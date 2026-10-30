@@ -7,7 +7,6 @@ import { MetricCard } from "@/components/dashboard/metric-card";
 import { SectionSkeleton, ErrorState } from "@/components/shared/state-views";
 import { useGrowth } from "@/hooks/use-analytics";
 import { formatCompactInr } from "@/lib/utils/format";
-import { CHART_GRID, CHART_PRIMARY } from "@/lib/utils/chart-colors";
 
 // Port of web/src/pages/Analytics.tsx's GrowthTab.
 export function GrowthTab({ years }: { years: string[] }) {
@@ -41,11 +40,11 @@ export function GrowthTab({ years }: { years: string[] }) {
             <CardContent>
               <ResponsiveContainer width="100%" height={280}>
                 <LineChart data={data.monthly}>
-                  <CartesianGrid strokeDasharray="3 3" stroke={CHART_GRID} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
                   <XAxis dataKey="month" tick={{ fontSize: 10 }} />
                   <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatCompactInr(Number(v))} />
                   <Tooltip formatter={(v) => formatCompactInr(Number(v ?? 0))} />
-                  <Line type="monotone" dataKey="cumulative" stroke={CHART_PRIMARY} strokeWidth={2} dot={false} />
+                  <Line type="monotone" dataKey="cumulative" stroke="var(--accent)" strokeWidth={2} dot={false} />
                 </LineChart>
               </ResponsiveContainer>
             </CardContent>

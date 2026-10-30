@@ -7,7 +7,7 @@ import { MetricCard } from "@/components/dashboard/metric-card";
 import { SectionSkeleton, ErrorState } from "@/components/shared/state-views";
 import { useSeasonal } from "@/hooks/use-analytics";
 import { formatCompactInr } from "@/lib/utils/format";
-import { CHART_GRID, CHART_PRIMARY, categoricalColor } from "@/lib/utils/chart-colors";
+import { categoricalColor } from "@/lib/utils/chart-colors";
 
 // Port of web/src/pages/Analytics.tsx's SeasonalTab.
 export function SeasonalTab({ years }: { years: string[] }) {
@@ -41,11 +41,11 @@ export function SeasonalTab({ years }: { years: string[] }) {
               <CardContent>
                 <ResponsiveContainer width="100%" height={280}>
                   <BarChart data={data.months}>
-                    <CartesianGrid strokeDasharray="3 3" stroke={CHART_GRID} />
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
                     <XAxis dataKey="month" tick={{ fontSize: 9 }} angle={-35} textAnchor="end" height={60} />
                     <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatCompactInr(Number(v))} />
                     <Tooltip formatter={(v) => formatCompactInr(Number(v ?? 0))} />
-                    <Bar dataKey="total_revenue" fill={CHART_PRIMARY} radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="total_revenue" fill="var(--accent)" radius={[4, 4, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </CardContent>
