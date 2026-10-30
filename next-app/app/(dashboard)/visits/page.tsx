@@ -16,22 +16,27 @@ function VisitTrackerContent() {
   usePageHeader("Visit Tracker", "Log client visits and track follow-ups");
 
   return (
-    <Tabs defaultValue="log">
-      <TabsList>
-        <TabsTrigger value="log">Log Visit</TabsTrigger>
-        <TabsTrigger value="all">All Visits</TabsTrigger>
-        <TabsTrigger value="followups">Follow-ups Due</TabsTrigger>
-      </TabsList>
-      <TabsContent value="log">
-        <LogVisitTab />
-      </TabsContent>
-      <TabsContent value="all">
-        <AllVisitsTab />
-      </TabsContent>
-      <TabsContent value="followups">
-        <FollowupsDueTab />
-      </TabsContent>
-    </Tabs>
+    // UI-match pass (app-wide rollout, batch 9) — same `.ai-workspace`
+    // token scope as the other named pages. Purely a token-cascade
+    // change; all three tabs' logic is untouched.
+    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+      <Tabs defaultValue="log">
+        <TabsList>
+          <TabsTrigger value="log">Log Visit</TabsTrigger>
+          <TabsTrigger value="all">All Visits</TabsTrigger>
+          <TabsTrigger value="followups">Follow-ups Due</TabsTrigger>
+        </TabsList>
+        <TabsContent value="log">
+          <LogVisitTab />
+        </TabsContent>
+        <TabsContent value="all">
+          <AllVisitsTab />
+        </TabsContent>
+        <TabsContent value="followups">
+          <FollowupsDueTab />
+        </TabsContent>
+      </Tabs>
+    </div>
   );
 }
 

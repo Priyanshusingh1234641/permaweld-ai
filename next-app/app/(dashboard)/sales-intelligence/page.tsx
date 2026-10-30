@@ -355,7 +355,11 @@ export function SalesIntelligenceContent() {
   }
 
   return (
-    <div className="space-y-6">
+    // UI-match pass (app-wide rollout, batch 9) — same `.ai-workspace`
+    // token scope as the other named pages. Purely a token-cascade
+    // change; the md-only Executive Overview gate and every driver/task
+    // mutation below are untouched.
+    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
       {isMd && <ExecutiveOverviewSection />}
 
       <Card>

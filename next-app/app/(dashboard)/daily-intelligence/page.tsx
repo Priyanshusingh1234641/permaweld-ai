@@ -27,18 +27,23 @@ function DailyIntelligenceContent() {
   usePageHeader("Daily Intelligence", "AI-generated daily briefing and dollar-rate intelligence, powered by multi-agent analysis");
 
   return (
-    <Tabs defaultValue="briefing">
-      <TabsList>
-        <TabsTrigger value="briefing">AI Briefing</TabsTrigger>
-        <TabsTrigger value="dollar">Dollar Intelligence</TabsTrigger>
-      </TabsList>
-      <TabsContent value="briefing">
-        <DailyBriefingTab />
-      </TabsContent>
-      <TabsContent value="dollar">
-        <DollarIntelligenceTab />
-      </TabsContent>
-    </Tabs>
+    // UI-match pass (app-wide rollout, batch 9) — same `.ai-workspace`
+    // token scope as the other named pages. Purely a token-cascade
+    // change; both tabs' logic is untouched.
+    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+      <Tabs defaultValue="briefing">
+        <TabsList>
+          <TabsTrigger value="briefing">AI Briefing</TabsTrigger>
+          <TabsTrigger value="dollar">Dollar Intelligence</TabsTrigger>
+        </TabsList>
+        <TabsContent value="briefing">
+          <DailyBriefingTab />
+        </TabsContent>
+        <TabsContent value="dollar">
+          <DollarIntelligenceTab />
+        </TabsContent>
+      </Tabs>
+    </div>
   );
 }
 

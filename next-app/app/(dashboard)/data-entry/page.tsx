@@ -57,20 +57,26 @@ function DataEntryContent() {
   }
 
   return (
-    <Tabs defaultValue={tabs[0].value}>
-      <TabsList>
+    // UI-match pass (app-wide rollout, batch 9) — same `.ai-workspace`
+    // token scope as the other named pages. Purely a token-cascade
+    // change; every entry form's fields, validation, and submission
+    // logic below is untouched.
+    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+      <Tabs defaultValue={tabs[0].value}>
+        <TabsList>
+          {tabs.map((t) => (
+            <TabsTrigger key={t.value} value={t.value}>
+              {t.label}
+            </TabsTrigger>
+          ))}
+        </TabsList>
         {tabs.map((t) => (
-          <TabsTrigger key={t.value} value={t.value}>
-            {t.label}
-          </TabsTrigger>
+          <TabsContent key={t.value} value={t.value}>
+            {renderTab(t.value)}
+          </TabsContent>
         ))}
-      </TabsList>
-      {tabs.map((t) => (
-        <TabsContent key={t.value} value={t.value}>
-          {renderTab(t.value)}
-        </TabsContent>
-      ))}
-    </Tabs>
+      </Tabs>
+    </div>
   );
 }
 
