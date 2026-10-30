@@ -34,6 +34,11 @@ export function StockIntelligenceContent() {
   const data = intelligence.data;
 
   return (
+    // UI-match pass (app-wide rollout, batch 6) — same `.ai-workspace`
+    // token scope as the other named pages. Purely a token-cascade
+    // change; every tab's real/heuristic/stale data labeling and logic
+    // below is untouched.
+    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
     <Tabs defaultValue="overview">
       <TabsList>
         <TabsTrigger value="overview">Overview</TabsTrigger>
@@ -202,6 +207,7 @@ export function StockIntelligenceContent() {
         </Card>
       </TabsContent>
     </Tabs>
+    </div>
   );
 }
 
