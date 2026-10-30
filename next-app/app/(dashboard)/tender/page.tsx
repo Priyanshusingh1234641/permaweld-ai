@@ -17,30 +17,35 @@ function TenderContent() {
   usePageHeader("Tender", "Tender pipeline, PO status, and value breakdown");
 
   return (
-    <Tabs defaultValue="overview">
-      <TabsList>
-        <TabsTrigger value="overview">Overview</TabsTrigger>
-        <TabsTrigger value="data">Data</TabsTrigger>
-        <TabsTrigger value="new">New Tender</TabsTrigger>
-        <TabsTrigger value="saved">Saved Tenders</TabsTrigger>
-        <TabsTrigger value="awarded">Awarded</TabsTrigger>
-      </TabsList>
-      <TabsContent value="overview">
-        <TenderOverviewTab />
-      </TabsContent>
-      <TabsContent value="data">
-        <TenderDataTab />
-      </TabsContent>
-      <TabsContent value="new">
-        <NewTenderTab />
-      </TabsContent>
-      <TabsContent value="saved">
-        <SavedTendersTab />
-      </TabsContent>
-      <TabsContent value="awarded">
-        <AwardedTab />
-      </TabsContent>
-    </Tabs>
+    // UI-match pass (app-wide rollout, batch 2) — same `.ai-workspace`
+    // token scope as the other named pages. Purely a token-cascade
+    // change; tab wiring and data/logic below are untouched.
+    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+      <Tabs defaultValue="overview">
+        <TabsList>
+          <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="data">Data</TabsTrigger>
+          <TabsTrigger value="new">New Tender</TabsTrigger>
+          <TabsTrigger value="saved">Saved Tenders</TabsTrigger>
+          <TabsTrigger value="awarded">Awarded</TabsTrigger>
+        </TabsList>
+        <TabsContent value="overview">
+          <TenderOverviewTab />
+        </TabsContent>
+        <TabsContent value="data">
+          <TenderDataTab />
+        </TabsContent>
+        <TabsContent value="new">
+          <NewTenderTab />
+        </TabsContent>
+        <TabsContent value="saved">
+          <SavedTendersTab />
+        </TabsContent>
+        <TabsContent value="awarded">
+          <AwardedTab />
+        </TabsContent>
+      </Tabs>
+    </div>
   );
 }
 

@@ -21,7 +21,12 @@ function SalesContent() {
   const overview = useSalesOverview(year);
 
   return (
-    <div>
+    // UI-match pass (app-wide rollout, batch 2) — the SAME `.ai-workspace`
+    // color-token scope Command Deck/Dashboard already use (app/globals.css).
+    // Every element below already reads shared tokens (CardSkeleton,
+    // ErrorState, nativeSelectClass, SalesCharts), so this is purely a
+    // token-cascade change — zero layout changes, zero logic changes.
+    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
       <div className="mb-4 flex justify-end">
         {years.data && years.data.years.length > 0 && (
           <select className={`${nativeSelectClass} w-fit`} value={year} onChange={(e) => setYearOverride(e.target.value)}>

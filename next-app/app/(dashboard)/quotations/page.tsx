@@ -37,22 +37,29 @@ function QuotationContent() {
   }
 
   return (
-    <Tabs value={tab} onValueChange={setTab}>
-      <TabsList>
-        <TabsTrigger value="new">New Quotation</TabsTrigger>
-        <TabsTrigger value="past">Past Quotations</TabsTrigger>
-        <TabsTrigger value="intelligence">Intelligence Summary</TabsTrigger>
-      </TabsList>
-      <TabsContent value="new">
-        <NewQuotationTab key={editQuote?.quote_no ?? "new"} defaultCategory={defaultCategory} editQuote={editQuote} />
-      </TabsContent>
-      <TabsContent value="past">
-        <PastQuotationsTab onEdit={handleEdit} role={role} initialSearch={initialQuote} />
-      </TabsContent>
-      <TabsContent value="intelligence">
-        <QuotationIntelligenceTab />
-      </TabsContent>
-    </Tabs>
+    // UI-match pass (app-wide rollout, batch 2) — same `.ai-workspace`
+    // token scope as Command Deck/Dashboard/Sales. Every element below
+    // already reads shared Tabs/Card/form tokens, so this is purely a
+    // token-cascade change — zero layout or logic changes, and the
+    // Phase 72 OPEN_QUOTATION tab/search wiring above is untouched.
+    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+      <Tabs value={tab} onValueChange={setTab}>
+        <TabsList>
+          <TabsTrigger value="new">New Quotation</TabsTrigger>
+          <TabsTrigger value="past">Past Quotations</TabsTrigger>
+          <TabsTrigger value="intelligence">Intelligence Summary</TabsTrigger>
+        </TabsList>
+        <TabsContent value="new">
+          <NewQuotationTab key={editQuote?.quote_no ?? "new"} defaultCategory={defaultCategory} editQuote={editQuote} />
+        </TabsContent>
+        <TabsContent value="past">
+          <PastQuotationsTab onEdit={handleEdit} role={role} initialSearch={initialQuote} />
+        </TabsContent>
+        <TabsContent value="intelligence">
+          <QuotationIntelligenceTab />
+        </TabsContent>
+      </Tabs>
+    </div>
   );
 }
 
