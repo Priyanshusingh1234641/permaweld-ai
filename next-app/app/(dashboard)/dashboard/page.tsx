@@ -46,12 +46,21 @@ function DashboardContent() {
   );
 
   return (
-    <div className="space-y-8">
-      <div>
-        <p className="text-sm text-muted-foreground">
-          Fiscal year <span className="font-medium text-foreground">{kpi.year}</span> — welcome back.
-        </p>
-      </div>
+    // UI-match pass (app-wide rollout, batch 1) — the SAME `.ai-workspace`
+    // color-token scope Command Deck already uses (app/globals.css).
+    // Card/Badge/Button are shared components already using the same
+    // --radius-card/--shadow-card tokens app-wide — only the color
+    // palette differs by scope, so this is purely a token-cascade change,
+    // zero new component styling, zero layout changes. Nothing below this
+    // line was restructured — every existing card, metric, and section
+    // stays exactly where and what it was.
+    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+      <div className="space-y-8">
+        <div>
+          <p className="text-sm text-muted-foreground">
+            Fiscal year <span className="font-medium text-foreground">{kpi.year}</span> — welcome back.
+          </p>
+        </div>
 
       {/* Financial KPI Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -203,6 +212,7 @@ function DashboardContent() {
           )}
         </CardContent>
       </Card>
+      </div>
     </div>
   );
 }
