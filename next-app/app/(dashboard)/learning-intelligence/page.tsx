@@ -359,7 +359,13 @@ function LearningIntelligenceContent() {
   const collectionHealth = useCollectionHealth();
 
   return (
-    <div className="space-y-6">
+    // UI-match pass (app-wide sweep, batch 15) — same `.ai-workspace`
+    // token scope as the other pages. Purely a token-cascade change —
+    // this is the largest file in the app (943 lines) but every
+    // mutation (capture, observation sweep, mark-viewed, accept/reject,
+    // outcome-recording dialogs, full-validation) and every readiness/
+    // quality status card below is completely untouched.
+    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
       {/* 1. Learning Status */}
       <Card>
         <CardHeader>
