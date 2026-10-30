@@ -224,7 +224,11 @@ function ModelVersionsSection() {
 function LearningReviewContent() {
   usePageHeader("Learning Data Review", "Review proposed training examples, inspect dataset snapshots, and view model versions");
   return (
-    <div className="space-y-6">
+    // UI-match pass (app-wide rollout, batch 8) — same `.ai-workspace`
+    // token scope as the other named pages. Purely a token-cascade
+    // change; every proposal-review action, snapshot-creation dialog,
+    // and the MD-only RBAC gate below are untouched.
+    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
       <ProposalsSection />
       <DatasetSnapshotsSection />
       <ModelVersionsSection />

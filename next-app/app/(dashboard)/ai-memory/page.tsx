@@ -339,7 +339,11 @@ function PreferencesSection() {
 function AiMemoryContent() {
   usePageHeader("AI Memory & Privacy", "Control what the AI assistant remembers about your conversations and preferences");
   return (
-    <div className="space-y-6">
+    // UI-match pass (app-wide rollout, batch 8) — same `.ai-workspace`
+    // token scope as the other named pages. Purely a token-cascade
+    // change; every consent toggle, delete-all confirmation dialog, and
+    // preference mutation below is untouched.
+    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
       <ConsentSection />
       <ConversationMemorySection />
       <PreferencesSection />
