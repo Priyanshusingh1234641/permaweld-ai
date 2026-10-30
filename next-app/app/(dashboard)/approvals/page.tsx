@@ -26,7 +26,10 @@ function ApprovalCenterContent() {
   const { data, isLoading, isError, refetch } = useApprovals(tab === "all" ? undefined : tab);
 
   return (
-    <div className="space-y-4">
+    // UI-match pass (app-wide rollout, batch 3) — same `.ai-workspace`
+    // token scope as the other named pages. Purely a token-cascade
+    // change; approval fetching/review logic below is untouched.
+    <div className="ai-workspace space-y-4 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
       <Tabs value={tab} onValueChange={(v) => setTab(v as ApprovalState | "all")}>
         <TabsList>
           {TABS.map((t) => (
