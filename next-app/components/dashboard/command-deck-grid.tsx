@@ -33,6 +33,21 @@ import type { DailyComparison, DailySnapshot } from "@/types/daily-snapshot";
 // feature the reference showed but this business doesn't have (e.g. the
 // reference's literal "Credit Card in Wallet" became a real outstanding
 // aging-bucket breakdown, not a fabricated card product).
+//
+// Visual acceptance audit — added the translateY hover-lift
+// (hover:-translate-y-1) alongside the shadow elevation these cards
+// already had, matching the reference's own revealed source
+// (`motion.div whileHover={{ y: -5 }}`) as pure CSS rather than adding
+// framer-motion, same component-scoped approach as MetricCard. Also
+// fixed a pre-existing, silent no-op bug in the shadow half of this
+// same hover (predates this audit, present in the original Command
+// Deck pass): `hover:shadow-popover` never applied anything, for two
+// stacked reasons — `.shadow-popover` is a plain CSS class, not a
+// registered Tailwind utility, AND (confirmed live, not assumed) it
+// and `.shadow-card` are unlayered CSS in globals.css, which always
+// beats Tailwind's `@layer utilities` regardless of specificity. Fixed
+// with the arbitrary-value form plus Tailwind's trailing `!important`
+// modifier — see MetricCard's own comment for the full diagnosis.
 
 const ROLE_LABEL: Record<string, string> = {
   md: "Managing Director",
@@ -52,7 +67,7 @@ const AGING_BUCKETS: { key: string; label: string }[] = [
 function TodaysSalesCard({ s }: { s: DailySummary }) {
   const day = s.sales.most_recent_day;
   return (
-    <Card className="transition-shadow hover:shadow-popover">
+    <Card className="transition-[translate,box-shadow] duration-200 ease-out hover:-translate-y-1 hover:shadow-[var(--shadow-popover)]!">
       <CardContent className="flex items-center justify-between gap-3 p-4">
         <div>
           <p className="text-xs uppercase tracking-wide text-muted-foreground">
@@ -104,7 +119,7 @@ function OutstandingHealthCard({ s, comparison }: { s: DailySummary; comparison?
   const change = comparison?.status === "AVAILABLE" ? comparison.comparisons.outstanding : undefined;
 
   return (
-    <Card className="transition-shadow hover:shadow-popover">
+    <Card className="transition-[translate,box-shadow] duration-200 ease-out hover:-translate-y-1 hover:shadow-[var(--shadow-popover)]!">
       <CardContent className="flex items-center justify-between gap-4 p-4">
         <div>
           <p className="text-xs uppercase tracking-wide text-muted-foreground">Outstanding</p>
@@ -136,7 +151,7 @@ function ProfileCard({ s }: { s: DailySummary }) {
   if (!user) return null;
 
   return (
-    <Card className="transition-shadow hover:shadow-popover">
+    <Card className="transition-[translate,box-shadow] duration-200 ease-out hover:-translate-y-1 hover:shadow-[var(--shadow-popover)]!">
       <CardContent className="flex flex-col items-center gap-3 p-4 text-center">
         <span className="flex size-14 items-center justify-center rounded-full bg-accent-soft text-lg font-semibold text-accent">
           {user.name.slice(0, 1).toUpperCase()}
@@ -169,7 +184,7 @@ function AgingStackCard({ s }: { s: DailySummary }) {
   const entries = AGING_BUCKETS.map((b) => ({ ...b, value: buckets[b.key] })).filter((b) => typeof b.value === "number");
 
   return (
-    <Card className="transition-shadow hover:shadow-popover">
+    <Card className="transition-[translate,box-shadow] duration-200 ease-out hover:-translate-y-1 hover:shadow-[var(--shadow-popover)]!">
       <CardContent className="p-4">
         <p className="mb-2 text-xs uppercase tracking-wide text-muted-foreground">Outstanding by Age</p>
         {entries.length === 0 ? (
@@ -198,7 +213,7 @@ function AgingStackCard({ s }: { s: DailySummary }) {
 
 function CollectionPriorityCard({ priority }: { priority: CollectionPriorityClient[] }) {
   return (
-    <Card className="transition-shadow hover:shadow-popover">
+    <Card className="transition-[translate,box-shadow] duration-200 ease-out hover:-translate-y-1 hover:shadow-[var(--shadow-popover)]!">
       <CardContent className="p-4">
         <div className="mb-2 flex items-center justify-between">
           <p className="text-xs uppercase tracking-wide text-muted-foreground">Collection Priority</p>
@@ -231,7 +246,7 @@ function AutomationSafetyCard({ s }: { s: DailySummary }) {
   const killActive = automation?.kill_switch?.active;
 
   return (
-    <Card className="transition-shadow hover:shadow-popover">
+    <Card className="transition-[translate,box-shadow] duration-200 ease-out hover:-translate-y-1 hover:shadow-[var(--shadow-popover)]!">
       <CardContent className="flex flex-col items-center gap-2 p-4 text-center">
         {killActive ? <ShieldAlert className="size-7 text-danger" /> : <ShieldCheck className="size-7 text-data-accent" />}
         <p className="text-sm font-semibold text-foreground">{killActive ? "Kill Switch Active" : "Automation Safety"}</p>
@@ -255,7 +270,7 @@ function AutomationSafetyCard({ s }: { s: DailySummary }) {
 
 function TopInsightCard({ top }: { top?: RecommendationFeedItem }) {
   return (
-    <Card className="transition-shadow hover:shadow-popover">
+    <Card className="transition-[translate,box-shadow] duration-200 ease-out hover:-translate-y-1 hover:shadow-[var(--shadow-popover)]!">
       <CardContent className="p-4">
         <div className="mb-1.5 flex items-center justify-between">
           <p className="flex items-center gap-1.5 text-xs uppercase tracking-wide text-muted-foreground">
@@ -279,7 +294,7 @@ function TopInsightCard({ top }: { top?: RecommendationFeedItem }) {
 function RecommendationsListCard({ recs }: { recs: RecommendationFeedItem[] }) {
   if (recs.length === 0) return null;
   return (
-    <Card className="transition-shadow hover:shadow-popover">
+    <Card className="transition-[translate,box-shadow] duration-200 ease-out hover:-translate-y-1 hover:shadow-[var(--shadow-popover)]!">
       <CardContent className="p-4">
         <p className="mb-2 flex items-center gap-1.5 text-xs uppercase tracking-wide text-muted-foreground">
           <Receipt className="size-3.5" /> All Recommendations

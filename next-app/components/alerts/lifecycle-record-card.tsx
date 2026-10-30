@@ -34,7 +34,14 @@ function humanizeType(type: string): string {
 export function LifecycleRecordCard({ record }: { record: AlertLifecycleRecord }) {
   const reactivations = countReactivations(record);
   return (
-    <Card className="h-full transition-shadow hover:shadow-popover">
+    // Visual acceptance audit — hover:shadow-popover was a pre-existing,
+    // silent no-op: .shadow-popover is a plain, UNLAYERED CSS class
+    // (not a Tailwind utility), and unlayered CSS always beats
+    // Tailwind's @layer utilities regardless of specificity (confirmed
+    // live via computed style — see metric-card.tsx's full diagnosis).
+    // Fixed with the arbitrary-value form plus Tailwind's trailing
+    // `!important` modifier.
+    <Card className="h-full transition-shadow hover:shadow-[var(--shadow-popover)]!">
       <CardContent className="flex h-full flex-col gap-2 p-5">
         <div className="flex flex-wrap items-center gap-1.5">
           <RiskBadge level={record.severity.toLowerCase() as "low" | "medium" | "high" | "critical"} />

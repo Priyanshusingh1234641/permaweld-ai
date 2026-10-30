@@ -126,7 +126,15 @@ function ShortcutGrid() {
         <Link
           key={s.href}
           href={s.href}
-          className="group flex flex-col items-start gap-2 rounded-[var(--radius-control)] border border-border bg-surface p-3 shadow-card transition-all hover:border-accent hover:bg-accent-soft/40 hover:shadow-popover"
+          // Visual acceptance audit — hover:shadow-popover was a
+          // pre-existing, silent no-op: .shadow-popover is a plain,
+          // UNLAYERED CSS class (not a Tailwind utility), and unlayered
+          // CSS always beats Tailwind's @layer utilities regardless of
+          // specificity (confirmed live via computed style — see
+          // metric-card.tsx's full diagnosis). Fixed with the
+          // arbitrary-value form plus Tailwind's trailing `!important`
+          // modifier.
+          className="group flex flex-col items-start gap-2 rounded-[var(--radius-control)] border border-border bg-surface p-3 shadow-card transition-all hover:border-accent hover:bg-accent-soft/40 hover:shadow-[var(--shadow-popover)]!"
         >
           <span className="flex size-9 items-center justify-center rounded-full bg-accent-soft">
             <s.icon className="size-4 text-accent" />

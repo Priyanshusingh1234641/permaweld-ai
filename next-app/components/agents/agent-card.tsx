@@ -8,7 +8,14 @@ import type { CircuitBreakerState } from "@/types/automation";
 export function AgentCard({ agent, breaker }: { agent: AgentDetail; breaker?: CircuitBreakerState }) {
   return (
     <Link href={`/agents/${agent.agent_id}`}>
-      <Card className="h-full transition-shadow hover:shadow-popover">
+      {/* Visual acceptance audit — hover:shadow-popover was a pre-existing,
+          silent no-op: .shadow-popover is a plain, UNLAYERED CSS class
+          (not a Tailwind utility), and unlayered CSS always beats
+          Tailwind's @layer utilities regardless of specificity
+          (confirmed live via computed style — see metric-card.tsx's full
+          diagnosis). Fixed with the arbitrary-value form plus Tailwind's
+          trailing `!important` modifier. */}
+      <Card className="h-full transition-shadow hover:shadow-[var(--shadow-popover)]!">
         <CardContent className="flex h-full flex-col gap-3 p-5">
           <div className="flex items-start justify-between">
             <div>

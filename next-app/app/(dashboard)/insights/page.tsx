@@ -59,7 +59,15 @@ function InsightsContent() {
               const flagged = hasDataSourceDiscrepancy(a.context.reason);
               return (
                 <Link key={a.approval_id} href={`/approvals/${a.approval_id}`}>
-                  <Card className="h-full transition-shadow hover:shadow-popover">
+                  {/* Visual acceptance audit — hover:shadow-popover was a
+                      pre-existing, silent no-op: .shadow-popover is a plain,
+                      UNLAYERED CSS class (not a Tailwind utility), and
+                      unlayered CSS always beats Tailwind's @layer utilities
+                      regardless of specificity (confirmed live via computed
+                      style, not assumed — see metric-card.tsx's full
+                      diagnosis). Fixed with the arbitrary-value form plus
+                      Tailwind's trailing `!important` modifier. */}
+                  <Card className="h-full transition-shadow hover:shadow-[var(--shadow-popover)]!">
                     <CardContent className="flex h-full flex-col gap-2 p-5">
                       <p className="text-sm font-medium text-foreground">{a.context.recommended_action}</p>
                       <p className="line-clamp-3 flex-1 text-xs text-muted-foreground">{a.context.reason}</p>
