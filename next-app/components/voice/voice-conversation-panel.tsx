@@ -3,6 +3,8 @@ import { Loader2, Mic, MicOff, RotateCw, Square, Volume2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useVoiceConversation } from "@/hooks/use-voice-conversation";
 import type { ConversationState } from "@/types/voice";
+import { isValidUiAction } from "@/lib/actions/action-registry";
+import { UiActionCard } from "@/components/chat/ui-action-card";
 
 // Phase 62 — Continuous Voice Conversation Mode. Pure display + controls
 // over useVoiceConversation()'s state machine; no recognition, matching,
@@ -27,14 +29,14 @@ export function VoiceConversationPanel() {
 
   if (!conversation.isSupported) {
     return (
-      <div className="rounded-[var(--radius-control)] border border-border bg-surface-muted/40 p-3 text-xs text-muted-foreground">
+      <div className="rounded-[var(--radius-control)] border border-accent/20 bg-surface-muted/40 p-3 text-xs text-muted-foreground">
         Continuous conversation mode needs voice recognition, which this browser does not support.
       </div>
     );
   }
 
   return (
-    <div className="space-y-3 rounded-[var(--radius-control)] border border-border bg-surface-muted/40 p-4">
+    <div className="space-y-3 rounded-[var(--radius-control)] border border-accent/20 bg-surface-muted/40 p-4">
       <div className="flex items-center justify-between">
         <p className="text-sm font-medium text-foreground">Continuous Conversation Mode</p>
         <div className={`flex items-center gap-1.5 text-xs font-medium ${copy.tone}`}>
@@ -51,6 +53,19 @@ export function VoiceConversationPanel() {
 
       {conversation.lastResult?.responseText && (
         <p className="text-xs text-foreground">{conversation.lastResult.responseText}</p>
+      )}
+
+      {/* Phase 75 — same ui_actions, same two-gate validation, same
+          UiActionCard as voice-transcript.tsx — conversation.lastResult
+          is the identical VoiceCommandResult useVoiceCommands() already
+          produces (useVoiceConversation re-exposes it unchanged), so no
+          new data plumbing was needed here either. */}
+      {conversation.lastResult?.aiChatResult?.ui_actions && conversation.lastResult.aiChatResult.ui_actions.filter(isValidUiAction).length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {conversation.lastResult.aiChatResult.ui_actions.filter(isValidUiAction).map((action, i) => (
+            <UiActionCard key={i} action={action} />
+          ))}
+        </div>
       )}
 
       {conversation.errorMessage && <p className="text-xs text-danger">{conversation.errorMessage}</p>}

@@ -14,7 +14,7 @@ export function VoiceHelp() {
   const intents = getAvailableVoiceIntents(role);
 
   return (
-    <div className="border-t border-border pt-3">
+    <div className="border-t border-accent/20 pt-3">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
