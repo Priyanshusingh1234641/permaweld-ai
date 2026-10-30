@@ -50,7 +50,12 @@ function GmailContent() {
   }
 
   return (
-    <div>
+    // UI-match pass (app-wide sweep, batch 17) — same `.ai-workspace`
+    // token scope as the other pages. Purely a token-cascade change;
+    // the role selector and AI-draft-reply mutation below are
+    // untouched. The pre-existing, unrelated missing-google-auth
+    // environment limitation (documented above) is also untouched.
+    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
       <div className="mb-4 flex items-center gap-3">
         <select
           className={`${nativeSelectClass} w-fit`}

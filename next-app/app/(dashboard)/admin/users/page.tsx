@@ -16,22 +16,30 @@ function AdminUsersContent() {
   usePageHeader("Users", "User accounts, login history, and backups");
 
   return (
-    <Tabs defaultValue="users">
-      <TabsList>
-        <TabsTrigger value="users">Users</TabsTrigger>
-        <TabsTrigger value="history">Login History</TabsTrigger>
-        <TabsTrigger value="backup">Backup</TabsTrigger>
-      </TabsList>
-      <TabsContent value="users">
-        <UsersTab />
-      </TabsContent>
-      <TabsContent value="history">
-        <LoginHistoryTab />
-      </TabsContent>
-      <TabsContent value="backup">
-        <BackupTab />
-      </TabsContent>
-    </Tabs>
+    // UI-match pass (app-wide sweep, batch 17 — final) — same
+    // `.ai-workspace` token scope as every other page. Purely a
+    // token-cascade change; every write (add/edit/delete user,
+    // password reset, clear history, run backup) is untouched and
+    // none was exercised during this pass's own verification, same
+    // as the original migration's own stated practice above.
+    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+      <Tabs defaultValue="users">
+        <TabsList>
+          <TabsTrigger value="users">Users</TabsTrigger>
+          <TabsTrigger value="history">Login History</TabsTrigger>
+          <TabsTrigger value="backup">Backup</TabsTrigger>
+        </TabsList>
+        <TabsContent value="users">
+          <UsersTab />
+        </TabsContent>
+        <TabsContent value="history">
+          <LoginHistoryTab />
+        </TabsContent>
+        <TabsContent value="backup">
+          <BackupTab />
+        </TabsContent>
+      </Tabs>
+    </div>
   );
 }
 
