@@ -29,7 +29,6 @@ import {
 import type { CollectionTask, CollectionTaskStatus } from "@/types/collection-intelligence";
 import { sortedAgingEntries } from "@/lib/domain/accounts";
 import { formatCompactInr, formatInr, formatLongDate } from "@/lib/utils/format";
-import { CHART_PRIMARY } from "@/lib/utils/chart-colors";
 import { ClipboardList, RefreshCw } from "lucide-react";
 
 // Phase 59 — Payment Collection Intelligence & Cash Flow Monitoring.
@@ -141,7 +140,13 @@ export function OutstandingContent() {
   const topOutstanding = data.top_outstanding.map((r) => ({ Client: r.client, Amount: formatInr(r.amount) }));
 
   return (
-    <div className="space-y-6">
+    // UI-match pass (app-wide rollout, batch 7) — same `.ai-workspace`
+    // token scope as the other named pages. The aging-breakdown bar's
+    // fill is switched from the hardcoded CHART_PRIMARY hex to
+    // var(--accent), same fix as batch 4. Every other section —
+    // collection intelligence, sweep, config, RBAC gates (role === "md"
+    // / isMd) — is untouched.
+    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
       <HeadlineMetric
         label="Total Outstanding"
         value={formatCompactInr(data.total_outstanding)}
@@ -255,7 +260,7 @@ export function OutstandingContent() {
                 <XAxis dataKey="label" tick={{ fontSize: 11 }} />
                 <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatCompactInr(Number(v))} />
                 <Tooltip formatter={(v) => formatCompactInr(Number(v ?? 0))} />
-                <Bar dataKey="value" fill={CHART_PRIMARY} radius={[6, 6, 0, 0]} />
+                <Bar dataKey="value" fill="var(--accent)" radius={[6, 6, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           )}
