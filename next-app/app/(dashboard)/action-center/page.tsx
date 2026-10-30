@@ -127,7 +127,11 @@ export function ActionCenterContent() {
   const data = query.data;
 
   return (
-    <div className="space-y-6">
+    // UI-match pass (app-wide sweep, batch 16) — same `.ai-workspace`
+    // token scope as the other pages. Purely a token-cascade change;
+    // the Kill-Switch banner (semantic danger colors kept as-is) and
+    // every approve/reject/execute mutation below are untouched.
+    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
       {data.kill_switch_active && (
         <div className="flex items-center gap-2 rounded-[var(--radius-control)] border border-danger bg-danger-soft p-3 text-sm text-danger">
           <ShieldAlert className="size-4" />

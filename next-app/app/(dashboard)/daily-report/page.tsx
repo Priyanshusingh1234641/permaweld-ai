@@ -445,7 +445,11 @@ function DailyReportContent() {
   const openingRecord = opening.data && "effective_date" in opening.data ? (opening.data as OpeningBalanceRecord) : null;
 
   return (
-    <div className="space-y-6">
+    // UI-match pass (app-wide sweep, batch 16) — same `.ai-workspace`
+    // token scope as the other pages. Purely a token-cascade change;
+    // the Kill-Switch-gated delivery config, opening-balance dialog's
+    // 409-conflict handling, and every mutation below are untouched.
+    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">

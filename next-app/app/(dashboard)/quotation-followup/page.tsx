@@ -319,7 +319,11 @@ function QuotationFollowUpContent() {
   const [openQuote, setOpenQuote] = React.useState<string | null>(null);
 
   return (
-    <div className="space-y-6">
+    // UI-match pass (app-wide sweep, batch 16) — same `.ai-workspace`
+    // token scope as the other pages. Purely a token-cascade change;
+    // the md-only sweep/config gates and every mutation below are
+    // untouched.
+    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
       {isMd && (
         <Card>
           <CardHeader>
