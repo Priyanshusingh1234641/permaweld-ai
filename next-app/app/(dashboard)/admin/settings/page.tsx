@@ -13,22 +13,27 @@ function SettingsContent() {
   usePageHeader("Settings", "WhatsApp, email, and scheduled job configuration");
 
   return (
-    <Tabs defaultValue="whatsapp">
-      <TabsList>
-        <TabsTrigger value="whatsapp">WhatsApp</TabsTrigger>
-        <TabsTrigger value="email">Email</TabsTrigger>
-        <TabsTrigger value="schedule">Scheduled Jobs</TabsTrigger>
-      </TabsList>
-      <TabsContent value="whatsapp">
-        <WhatsAppTab />
-      </TabsContent>
-      <TabsContent value="email">
-        <EmailTab />
-      </TabsContent>
-      <TabsContent value="schedule">
-        <ScheduleTab />
-      </TabsContent>
-    </Tabs>
+    // UI-match pass (app-wide rollout, batch 5) — same `.ai-workspace`
+    // token scope as the other named pages. Purely a token-cascade
+    // change; every tab's config logic below is untouched.
+    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+      <Tabs defaultValue="whatsapp">
+        <TabsList>
+          <TabsTrigger value="whatsapp">WhatsApp</TabsTrigger>
+          <TabsTrigger value="email">Email</TabsTrigger>
+          <TabsTrigger value="schedule">Scheduled Jobs</TabsTrigger>
+        </TabsList>
+        <TabsContent value="whatsapp">
+          <WhatsAppTab />
+        </TabsContent>
+        <TabsContent value="email">
+          <EmailTab />
+        </TabsContent>
+        <TabsContent value="schedule">
+          <ScheduleTab />
+        </TabsContent>
+      </Tabs>
+    </div>
   );
 }
 
