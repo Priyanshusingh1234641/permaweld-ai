@@ -41,7 +41,10 @@ function DocReaderContent() {
   }
 
   return (
-    <div>
+    // UI-match pass (app-wide sweep, batch 13) — same `.ai-workspace`
+    // token scope as the other pages. Purely a token-cascade change;
+    // the extract/save mutations below are untouched.
+    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
       <div className="flex max-w-xl items-center gap-3">
         <input
           type="file"

@@ -13,22 +13,27 @@ function PredictionsContent() {
   usePageHeader("Predictions", "AI-powered tender win, cash flow, and pricing predictions");
 
   return (
-    <Tabs defaultValue="tender">
-      <TabsList>
-        <TabsTrigger value="tender">Tender Win</TabsTrigger>
-        <TabsTrigger value="cashflow">Cash Flow</TabsTrigger>
-        <TabsTrigger value="pricing">Best Pricing</TabsTrigger>
-      </TabsList>
-      <TabsContent value="tender">
-        <TenderWinTab />
-      </TabsContent>
-      <TabsContent value="cashflow">
-        <CashFlowTab />
-      </TabsContent>
-      <TabsContent value="pricing">
-        <PricingTab />
-      </TabsContent>
-    </Tabs>
+    // UI-match pass (app-wide sweep, batch 13) — same `.ai-workspace`
+    // token scope as the other pages. Purely a token-cascade change;
+    // all three tabs' prediction logic is untouched.
+    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+      <Tabs defaultValue="tender">
+        <TabsList>
+          <TabsTrigger value="tender">Tender Win</TabsTrigger>
+          <TabsTrigger value="cashflow">Cash Flow</TabsTrigger>
+          <TabsTrigger value="pricing">Best Pricing</TabsTrigger>
+        </TabsList>
+        <TabsContent value="tender">
+          <TenderWinTab />
+        </TabsContent>
+        <TabsContent value="cashflow">
+          <CashFlowTab />
+        </TabsContent>
+        <TabsContent value="pricing">
+          <PricingTab />
+        </TabsContent>
+      </Tabs>
+    </div>
   );
 }
 
