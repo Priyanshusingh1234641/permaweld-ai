@@ -106,35 +106,85 @@ function FeedbackControls({ turn, onSubmit }: { turn: Turn; onSubmit: (category:
   );
 }
 
+// UI-match pass — chat-bubble treatment matching the reference's "Sage AI"
+// panel (user question as a right-aligned dark bubble, assistant answer as
+// a left-aligned bubble with a small avatar). Purely a layout/visual
+// change — every piece of real content (question, answer, status badge,
+// tool-call badges, ui_actions, feedback controls) this component already
+// rendered is still rendered, unchanged, just restyled as bubbles instead
+// of a bordered list item. Shared with /command-center (Phase 42's
+// original host), so nothing here assumes Command Deck's ai-workspace
+// scope is active — it reads theme-reactive tokens either way.
+function AssistantAvatar() {
+  return (
+    <span className="relative mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-[radial-gradient(circle_at_35%_30%,var(--primary-foreground)_0%,var(--primary)_60%)]">
+      <Sparkles className="size-3 text-primary-foreground" />
+    </span>
+  );
+}
+
+// Verified bug fix — the backend's grounded answer text legitimately
+// contains `**bold**` markdown (Claude's own formatting), which was
+// rendered completely literally (asterisks and all) since this was a
+// plain `{turn.result.answer}` text node. Intentionally NOT a markdown
+// library (no new dependency, no change to the AI response itself or how
+// it's fetched) — just a minimal, dependency-free `**bold**` splitter for
+// the one real pattern actually observed in live answers. Any other
+// markdown syntax (lists, headers, links) is left as literal text, same
+// as before this fix.
+function FormattedAnswerText({ text }: { text: string }) {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return (
+    <>
+      {parts.map((part, i) => {
+        const match = /^\*\*([^*]+)\*\*$/.exec(part);
+        return match ? <strong key={i}>{match[1]}</strong> : <span key={i}>{part}</span>;
+      })}
+    </>
+  );
+}
+
 function TurnView({ turn, onFeedback }: { turn: Turn; onFeedback: (turn: Turn, category: AiFeedbackCategory, explanation?: string) => void }) {
   return (
-    <li className="space-y-1.5 rounded-[var(--radius-control)] border border-border p-3">
-      <p className="text-sm font-medium text-foreground">{turn.question}</p>
-      {turn.error && <p className="text-sm text-danger">{turn.error}</p>}
+    <li className="space-y-2">
+      <div className="flex justify-end">
+        <p className="max-w-[85%] rounded-2xl rounded-tr-sm bg-primary px-3 py-2 text-sm font-medium text-primary-foreground">{turn.question}</p>
+      </div>
+      {turn.error && (
+        <div className="flex items-start gap-2">
+          <AssistantAvatar />
+          <p className="max-w-[85%] rounded-2xl rounded-tl-sm border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger">{turn.error}</p>
+        </div>
+      )}
       {turn.result && (
-        <>
-          <p className="text-sm text-muted-foreground">{turn.result.answer}</p>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <Badge variant={turn.result.status === "ok" ? "success" : turn.result.status === "unavailable" ? "danger" : "warning"}>
-              {STATUS_LABEL[turn.result.status]}
-            </Badge>
-            {turn.result.tool_calls.map((t, i) => (
-              <Badge key={i} variant="neutral">
-                {t.tool_name}
+        <div className="flex items-start gap-2">
+          <AssistantAvatar />
+          <div className="max-w-[85%] space-y-1.5 rounded-2xl rounded-tl-sm border border-border bg-surface-muted/60 px-3 py-2">
+            <p className="text-sm text-foreground">
+              <FormattedAnswerText text={turn.result.answer} />
+            </p>
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+              <Badge variant={turn.result.status === "ok" ? "success" : turn.result.status === "unavailable" ? "danger" : "warning"}>
+                {STATUS_LABEL[turn.result.status]}
               </Badge>
-            ))}
-          </div>
-          {turn.result.ui_actions.filter(isValidUiAction).length > 0 && (
-            <div className="flex flex-wrap gap-2 pt-1">
-              {turn.result.ui_actions.filter(isValidUiAction).map((action, i) => (
-                <UiActionCard key={i} action={action} />
+              {turn.result.tool_calls.map((t, i) => (
+                <Badge key={i} variant="neutral">
+                  {t.tool_name}
+                </Badge>
               ))}
             </div>
-          )}
-          {turn.result.status === "ok" && (
-            <FeedbackControls turn={turn} onSubmit={(category, explanation) => onFeedback(turn, category, explanation)} />
-          )}
-        </>
+            {turn.result.ui_actions.filter(isValidUiAction).length > 0 && (
+              <div className="flex flex-wrap gap-2 pt-1">
+                {turn.result.ui_actions.filter(isValidUiAction).map((action, i) => (
+                  <UiActionCard key={i} action={action} />
+                ))}
+              </div>
+            )}
+            {turn.result.status === "ok" && (
+              <FeedbackControls turn={turn} onSubmit={(category, explanation) => onFeedback(turn, category, explanation)} />
+            )}
+          </div>
+        </div>
       )}
     </li>
   );
@@ -215,7 +265,8 @@ export function BusinessAiChatPanel() {
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
-          <Sparkles className="size-4" /> Ask Business AI
+          <AssistantAvatar />
+          Ask Business AI
         </CardTitle>
         <CardDescription>
           Answers come only from real Permaweld tools (Customer 360, Sales, Outstanding, Stock, Collection &amp; Cash

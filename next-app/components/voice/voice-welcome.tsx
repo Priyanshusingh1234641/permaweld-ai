@@ -2,7 +2,9 @@
 import * as React from "react";
 import { Sparkles, X } from "lucide-react";
 import { useAuthStore } from "@/stores/auth-store";
+import { useUiStore } from "@/stores/ui-store";
 import { useVoiceWelcome } from "@/hooks/use-voice-welcome";
+import { cn } from "@/lib/utils/cn";
 
 const SESSION_KEY = "permaweld.voice.welcomedThisSession";
 const AUTO_DISMISS_MS = 6000;
@@ -35,6 +37,14 @@ function markWelcomedThisSession(): void {
 // which is the correct definition of "once per session" here.
 export function VoiceWelcome() {
   const user = useAuthStore((s) => s.user);
+  // Sidebar-overlap fix — real, verified defect: this banner's fixed
+  // `left-6` sat directly on top of the sidebar's own bottom-left corner
+  // (where the collapsed icon rail's profile avatar lives), hiding it for
+  // this banner's ~6s display window. Offset past whichever width the
+  // sidebar actually has right now (68px collapsed / 256px expanded —
+  // see sidebar.tsx) rather than a fixed guess, so the two never overlap
+  // in either state.
+  const sidebarCollapsed = useUiStore((s) => s.sidebarCollapsed);
   const { message, speakWelcome, autoGreetingEnabled } = useVoiceWelcome();
   // Lazy initializer: a synchronous, one-time read of sessionStorage at
   // mount decides the initial (and, via the effect below, only) value —
@@ -62,7 +72,29 @@ export function VoiceWelcome() {
   if (!visible) return null;
 
   return (
-    <div className="fixed bottom-6 left-6 z-50 flex max-w-sm items-start gap-3 rounded-[var(--radius-card)] border border-accent/30 bg-surface p-4 shadow-card animate-page-in">
+    // Responsive QA fix — real, verified defect: at narrow (~390px)
+    // viewports, a bare `max-w-sm` (384px) positioned `left-6` spans
+    // almost the full viewport width and overlaps/blocks the floating
+    // mic button at `bottom-6 right-6` (confirmed via Playwright: the
+    // button's click was intercepted by this banner's own subtree).
+    // The mic button occupies the rightmost ~80px (24px offset + 56px
+    // width, size-14) of the viewport — `max-w-[calc(100vw-7rem)]`
+    // keeps this banner's right edge (left-6 + its own width) clear of
+    // that footprint with a small margin, at any width; `sm:max-w-sm`
+    // restores the original fixed width once there is room for both
+    // elements comfortably side by side.
+    <div
+      className={cn(
+        "fixed bottom-6 left-6 z-50 flex max-w-[calc(100vw-7rem)] items-start gap-3 rounded-[var(--radius-card)] border border-accent/30 bg-surface p-4 shadow-card animate-page-in sm:max-w-sm",
+        // Only shift past the sidebar at sm:+ — below that the existing
+        // mobile-safe `left-6`/max-width math (see comment above) already
+        // governs, and the sidebar itself has no mobile-collapsed layout
+        // of its own yet to coordinate with (a separate, larger gap — see
+        // this task's responsive-audit notes, not something this banner
+        // fix should try to paper over).
+        sidebarCollapsed ? "sm:left-[88px]" : "sm:left-[272px]"
+      )}
+    >
       <Sparkles className="mt-0.5 size-5 shrink-0 text-accent" />
       <div className="flex-1">
         <p className="text-sm font-medium text-foreground">{message}</p>

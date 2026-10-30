@@ -9,6 +9,16 @@ import { useLogout } from "@/hooks/use-logout";
 import { cn } from "@/lib/utils/cn";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+
+function sidebarInitials(name: string) {
+  return name
+    .split(" ")
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase())
+    .join("");
+}
 
 export function Sidebar() {
   const pathname = usePathname();
@@ -110,6 +120,25 @@ export function Sidebar() {
       </nav>
 
       <div className="border-t border-border px-3 py-3">
+        {/* UI-match pass — the reference's icon rail ends in a circular
+            profile avatar. Shown only when collapsed (the expanded view
+            already has the name/role text block below); real initials
+            from the real authenticated user, same AvatarFallback pattern
+            TopBar already uses — no new identity concept. */}
+        {collapsed && user && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <div className="mb-2 flex justify-center">
+                <Avatar>
+                  <AvatarFallback>{sidebarInitials(user.name)}</AvatarFallback>
+                </Avatar>
+              </div>
+            </TooltipTrigger>
+            <TooltipContent side="right">
+              {user.name} — {user.role}
+            </TooltipContent>
+          </Tooltip>
+        )}
         {!collapsed && user && (
           <div className="mb-2 px-2">
             <p className="truncate text-xs font-medium text-foreground">{user.name}</p>

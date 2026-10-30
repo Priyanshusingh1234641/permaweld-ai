@@ -17,6 +17,15 @@
   --accent-foreground: #2a1d15;
   --accent-soft: #f1e4d3;
 
+  /* Permaweld AI brand accent — the floating VoiceCommandButton lives
+   * OUTSIDE the .ai-workspace scope (it's mounted on every page, not just
+   * Command Deck/the voice dialog), so it can't pick up .ai-workspace's
+   * scoped --accent via cascade. One constant, deliberately identical to
+   * .ai-workspace's --accent value, so the trigger button and the
+   * orb/panel it opens read as the same identity regardless of which
+   * page's light/dark mode is active underneath it. */
+  --ai-accent: #6d5ef5;
+
   --foreground: #211712;
   --muted-foreground: #7a6f63;
 
@@ -48,6 +57,48 @@
   --radius: 0.625rem;
   --shadow-card: 0 1px 2px rgba(33, 23, 18, 0.04), 0 1px 1px rgba(33, 23, 18, 0.03);
   --shadow-popover: 0 8px 24px rgba(33, 23, 18, 0.12), 0 2px 8px rgba(33, 23, 18, 0.06);
+
+}
+
+/* AI Workspace scope (app/(dashboard)/command-deck/page.tsx, the global
+ * floating VoiceAssistant dialog, and the AiOrb they both embed) — a
+ * deliberately fixed palette that does NOT follow the light/dark theme
+ * toggle (same "fixed scope" mechanism light/dark.theme always used, just
+ * a plain class instead of the toggle-driven `.dark`), matching the
+ * white-glass-card / indigo accent reference the UI-match directive
+ * specified. Every component nested inside (Card, Badge, Tabs, AiOrb,
+ * Button, Dialog chrome) re-themes purely via the existing CSS
+ * custom-property cascade — zero changes to those shared components
+ * themselves. success/warning/danger/info/radius/shadow are deliberately
+ * left undefined here so they keep inheriting :root's own light-theme
+ * values (this scope is light, not dark, so :root's already-correct
+ * values are exactly right — no reason to duplicate them).
+ */
+.ai-workspace {
+  --background: #f3f4fb;
+  --surface: #ffffff;
+  --surface-muted: #edeefb;
+  --border: #e2e4f5;
+  --border-strong: #c7cbec;
+
+  --primary: #6d5ef5;
+  --primary-foreground: #ffffff;
+  --accent: #6d5ef5;
+  --accent-foreground: #ffffff;
+  --accent-soft: #ebe9ff;
+
+  --foreground: #161a2e;
+  --muted-foreground: #6b6f94;
+
+  /* Reference's bento-grid business cards (gauge, activity sparkline card,
+   * security CTA button) use a sage/forest green distinct from the
+   * indigo --accent above, which this scope reserves for the AI
+   * assistant's own identity (orb, Sage-panel avatar, chat accents) —
+   * the reference itself keeps these two visually separate, so this
+   * scope does too rather than collapsing them into one color. */
+  --data-accent: #3f5a44;
+  --data-accent-foreground: #f3f8f4;
+  --data-accent-soft: #e4ece6;
 }
 
 .dark {
@@ -107,6 +158,10 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-accent-soft: var(--accent-soft);
+
+  --color-data-accent: var(--data-accent);
+  --color-data-accent-foreground: var(--data-accent-foreground);
+  --color-data-accent-soft: var(--data-accent-soft);
 
   --color-foreground: var(--foreground);
   --color-muted-foreground: var(--muted-foreground);
@@ -196,6 +251,76 @@ body {
 }
 .animate-page-in {
   animation: page-in 0.28s ease-out;
+}
+
+/*
+ * JARVIS Workspace upgrade, Global JARVIS-style Voice Assistant phase —
+ * the holographic AI orb (components/voice/ai-orb.tsx), now a shared
+ * global primitive reused by both Command Deck's embedded orb and the
+ * global hologram overlay. Pure CSS (no 3D library, no canvas, no
+ * particle engine) — GPU-friendly transform/opacity only, same constraint
+ * the pre-existing .animate-page-in above already follows. Each animation
+ * gets its own reduced-motion override below, same pattern as
+ * .animate-page-in.
+ */
+@keyframes orb-rotate-slow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes orb-rotate-reverse {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+@keyframes orb-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 0.85;
+  }
+}
+@keyframes orb-particle-drift {
+  0%,
+  100% {
+    transform: translate(0, 0) scale(1);
+    opacity: 0.35;
+  }
+  50% {
+    transform: translate(var(--orb-particle-x, 4px), var(--orb-particle-y, -6px)) scale(1.3);
+    opacity: 0.9;
+  }
+}
+.animate-orb-rotate-slow {
+  animation: orb-rotate-slow 14s linear infinite;
+}
+.animate-orb-rotate-reverse {
+  animation: orb-rotate-reverse 10s linear infinite;
+}
+.animate-orb-breathe {
+  animation: orb-breathe 3.2s ease-in-out infinite;
+}
+.animate-orb-particle-drift {
+  animation: orb-particle-drift 2.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-orb-rotate-slow,
+  .animate-orb-rotate-reverse,
+  .animate-orb-breathe,
+  .animate-orb-particle-drift {
+    animation: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -5,6 +5,7 @@ import { useAuthStore } from "@/stores/auth-store";
 import { useVoiceStore } from "@/stores/voice-store";
 import { CommandDeckContent } from "@/app/(dashboard)/command-deck/page";
 import * as dailyIntelligenceApi from "@/lib/api/daily-intelligence";
+import * as dailySnapshotApi from "@/lib/api/daily-snapshot";
 import * as aiChatApi from "@/lib/api/ai-chat";
 import type { DailySummary } from "@/types/daily-summary";
 
@@ -13,6 +14,9 @@ import type { DailySummary } from "@/types/daily-summary";
 // (use-voice-commands.ts, for its deterministic navigation intents).
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn() }),
+  // Phase 90 — both BusinessAiChatPanel and use-voice-commands.ts now also
+  // read usePathname() to send screen context.
+  usePathname: () => "/command-deck",
 }));
 
 // Phase 71 — Command Deck page tests. This page is pure composition of
@@ -59,6 +63,25 @@ describe("CommandDeckContent", () => {
   beforeEach(() => {
     useAuthStore.getState().setSession("t", { username: "u", role: "md", name: "MD" });
     vi.spyOn(dailyIntelligenceApi, "getDailySummary").mockResolvedValue(makeDailySummary());
+    // UI-match pass — the new bento-grid Command Deck cards also read the
+    // existing Daily Snapshot history/comparison endpoints (already
+    // md-only, already used elsewhere) for the real sales sparkline and
+    // the "vs last snapshot" figure. Mocked here the same way
+    // getDailySummary already is, so these tests exercise real component
+    // behavior rather than an unmocked network call.
+    vi.spyOn(dailySnapshotApi, "listSnapshots").mockResolvedValue({ count: 0, snapshots: [] });
+    vi.spyOn(dailySnapshotApi, "getDailyComparison").mockResolvedValue({
+      status: "DATA_NOT_AVAILABLE",
+      reason: "test",
+      latest_snapshot_date: null,
+      previous_snapshot_date: null,
+      comparisons: {
+        outstanding: { status: "DATA_NOT_AVAILABLE" },
+        sales: { status: "DATA_NOT_AVAILABLE" },
+        low_stock: { status: "DATA_NOT_AVAILABLE" },
+        out_of_stock: { status: "DATA_NOT_AVAILABLE" },
+      },
+    });
   });
 
   it("renders the Permaweld AI orb and panel immediately, independent of the business-figures fetch", () => {
@@ -67,7 +90,11 @@ describe("CommandDeckContent", () => {
     // "Permaweld AI" legitimately appears twice — the hero card title and
     // the persistent right panel's own CardTitle — both real, intentional.
     expect(screen.getAllByText("Permaweld AI").length).toBeGreaterThan(0);
-    expect(screen.getByRole("status", { name: /Permaweld AI:/ })).toBeInTheDocument();
+    // Mic-activation fix — this page always passes onActivate, so the orb
+    // is a real, keyboard-accessible button here (role="status" is only
+    // the non-interactive fallback for a caller that omits onActivate —
+    // see tests/ai-orb.test.tsx for that contract directly).
+    expect(screen.getByRole("button", { name: /Permaweld AI:/ })).toBeInTheDocument();
   });
 
   it("shows an honest error state with retry when the business-figures fetch fails, never fabricated numbers", async () => {
@@ -106,9 +133,21 @@ describe("CommandDeckContent", () => {
     expect(screen.getByRole("link", { name: /Open AI Memory & Privacy/ })).toHaveAttribute("href", "/ai-memory");
   });
 
-  it("the orb honestly shows offline when the browser has no voice recognition support (jsdom has none)", () => {
+  it("the orb honestly shows offline when the browser has no voice recognition support (jsdom has none), and the button is disabled rather than silently unclickable", () => {
     renderWithQueryClient(<CommandDeckContent />);
-    expect(screen.getByRole("status", { name: "Permaweld AI: Offline" })).toBeInTheDocument();
+    const orbButton = screen.getByRole("button", { name: "Permaweld AI: Offline" });
+    expect(orbButton).toBeInTheDocument();
+    expect(orbButton).toBeDisabled();
+  });
+
+  // JARVIS Workspace upgrade — mandatory PERMAWELD branding, exact
+  // spelling, always rendered above the orb regardless of its state
+  // (this test renders with no pending business-figures fetch, i.e. the
+  // orb's default "offline" state in jsdom — see the test above).
+  it("shows the mandatory PERMAWELD branding above the orb", () => {
+    renderWithQueryClient(<CommandDeckContent />);
+    expect(screen.getByText("PERMAWELD")).toBeInTheDocument();
+    expect(screen.getByText("AI Business Intelligence")).toBeInTheDocument();
   });
 
   // -------------------------------------------------------------------
@@ -128,6 +167,7 @@ describe("CommandDeckContent", () => {
       duration_ms: 500,
       request_id: "req-cd-1",
       ui_actions: [{ type: "OPEN_CUSTOMER", parameters: { canonical_customer_id: "cust_1", display_name: "ABC Engineers" }, risk_level: "READ_ONLY" }],
+      active_context: null,
     });
     const { default: userEvent } = await import("@testing-library/user-event");
     const user = userEvent.setup();
@@ -142,5 +182,53 @@ describe("CommandDeckContent", () => {
     await user.click(screen.getByRole("tab", { name: "Actions" }));
     expect(await screen.findByText(/Open customer: ABC Engineers/)).toBeInTheDocument();
     expect(screen.getByText(/Completed/)).toBeInTheDocument();
+  });
+
+  // -------------------------------------------------------------------
+  // Audit Findings 1/2 fix — the automation-health indicator must be
+  // honest and must never be conflated with the browser's voice-support
+  // badge. jsdom has no window.SpeechRecognition, so conversation.isSupported
+  // is always false here (asserted elsewhere, e.g. the "Offline" orb test
+  // above) — these tests confirm the automation indicator reflects REAL
+  // automation_status data regardless, proving the two are independent.
+  // -------------------------------------------------------------------
+  it("shows a prominent, distinctly-styled paused state when the Kill Switch is active", async () => {
+    vi.spyOn(dailyIntelligenceApi, "getDailySummary").mockResolvedValue(
+      makeDailySummary({ automation_status: { system_status: "healthy", kill_switch: { active: true }, active_workflows: 3 } })
+    );
+    renderWithQueryClient(<CommandDeckContent />);
+    expect(await screen.findByText("⏸ PAUSED — KILL SWITCH ACTIVE")).toBeInTheDocument();
+  });
+
+  it("shows RUNNING with the real system health badge when the Kill Switch is inactive", async () => {
+    vi.spyOn(dailyIntelligenceApi, "getDailySummary").mockResolvedValue(
+      makeDailySummary({ automation_status: { system_status: "healthy", kill_switch: { active: false }, active_workflows: 2 } })
+    );
+    renderWithQueryClient(<CommandDeckContent />);
+    expect(await screen.findByText("RUNNING")).toBeInTheDocument();
+    expect(await screen.findByText("HEALTHY")).toBeInTheDocument();
+    expect(await screen.findByText("2 workflows")).toBeInTheDocument();
+  });
+
+  it("shows an honest unavailable state when automation_status data is missing — never infers healthy", async () => {
+    vi.spyOn(dailyIntelligenceApi, "getDailySummary").mockResolvedValue(
+      makeDailySummary({ automation_status: { status: "DATA_NOT_AVAILABLE" } })
+    );
+    renderWithQueryClient(<CommandDeckContent />);
+    expect(await screen.findByText("STATUS UNAVAILABLE")).toBeInTheDocument();
+    expect(screen.queryByText("HEALTHY")).not.toBeInTheDocument();
+    expect(screen.queryByText("RUNNING")).not.toBeInTheDocument();
+  });
+
+  it("the voice-readiness line and the automation-health indicator are independent — real automation data renders even though jsdom reports voice as unsupported", async () => {
+    vi.spyOn(dailyIntelligenceApi, "getDailySummary").mockResolvedValue(
+      makeDailySummary({ automation_status: { system_status: "degraded", kill_switch: { active: false }, active_workflows: 1 } })
+    );
+    renderWithQueryClient(<CommandDeckContent />);
+    // Voice is honestly reported unsupported in jsdom (no window.SpeechRecognition) ...
+    expect(screen.getByText("Voice unavailable in this browser — text chat still works")).toBeInTheDocument();
+    // ... yet the automation indicator still shows the real, unrelated automation data.
+    expect(await screen.findByText("DEGRADED")).toBeInTheDocument();
+    expect(await screen.findByText("RUNNING")).toBeInTheDocument();
   });
 });

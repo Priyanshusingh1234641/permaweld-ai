@@ -1,9 +1,11 @@
 "use client";
 import * as React from "react";
+import Link from "next/link";
 import { useTheme } from "next-themes";
-import { Search, Sun, Moon, Monitor, ChevronDown } from "lucide-react";
+import { Search, Sun, Moon, Monitor, ChevronDown, Bell } from "lucide-react";
 import { useUiStore } from "@/stores/ui-store";
 import { useAuthStore } from "@/stores/auth-store";
+import { useAlertHistory } from "@/hooks/use-alert-history";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import {
   DropdownMenu,
@@ -25,6 +27,35 @@ function initials(name?: string) {
     .join("");
 }
 
+// UI-match pass — the reference's top-bar notification bell (circular
+// icon button, unread-count badge). Real count, not decorative: records
+// from the existing Alert Lifecycle endpoint (already used by
+// /alert-history and /command-center — one lightweight GET, already
+// role-gated server-side) that are still ACTIVE and not yet acknowledged.
+// Degrades silently (no badge) while loading, on error, or when there's
+// nothing to flag — never a fabricated or stale count.
+function NotificationBell() {
+  const history = useAlertHistory();
+  const unacknowledgedActive = (history.data?.records ?? []).filter(
+    (r) => r.status === "ACTIVE" && r.acknowledgement_status === "ACTIVE"
+  ).length;
+
+  return (
+    <Link
+      href="/alert-center"
+      aria-label={unacknowledgedActive > 0 ? `${unacknowledgedActive} active alert(s) need attention` : "Alert Center"}
+      className="relative flex h-8 w-8 items-center justify-center rounded-full bg-surface-muted text-muted-foreground transition-colors hover:bg-border/40"
+    >
+      <Bell className="size-4" />
+      {unacknowledgedActive > 0 && (
+        <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-[0.625rem] font-semibold leading-none text-white">
+          {unacknowledgedActive > 99 ? "99+" : unacknowledgedActive}
+        </span>
+      )}
+    </Link>
+  );
+}
+
 export function TopBar() {
   const setCommandOpen = useUiStore((s) => s.setCommandOpen);
   const title = useUiStore((s) => s.pageTitle);
@@ -34,27 +65,36 @@ export function TopBar() {
   const { theme, setTheme } = useTheme();
 
   return (
-    <header className="flex items-center justify-between gap-4 border-b border-border bg-surface px-6 py-4">
-      <div>
-        <h1 className="font-display text-lg font-semibold tracking-tight text-foreground">{title}</h1>
-        {subtitle && <p className="mt-0.5 text-xs text-muted-foreground">{subtitle}</p>}
+    <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-surface px-4 py-4 sm:gap-4 sm:px-6">
+      <div className="min-w-0">
+        <h1 className="font-display truncate text-lg font-semibold tracking-tight text-foreground">{title}</h1>
+        {subtitle && <p className="mt-0.5 truncate text-xs text-muted-foreground">{subtitle}</p>}
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-1.5 sm:gap-2">
+        {/* Responsive QA fix — real, verified defect: at a 390px viewport
+            this button's label+kbd pushed the row (search + bell + theme
+            + avatar) past the available width, causing horizontal page
+            scroll. Below sm: it collapses to icon-only (same onClick,
+            same command palette, same keyboard shortcut — nothing
+            removed, just not spelled out in pixels that don't exist). */}
         <button
           onClick={() => setCommandOpen(true)}
-          className="flex items-center gap-2 rounded-[var(--radius-control)] border border-border bg-surface-muted px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-border/40"
+          aria-label="Search (⌘K)"
+          className="flex items-center gap-2 rounded-full border border-border bg-surface-muted px-2.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-border/40 sm:px-3.5"
         >
           <Search className="size-3.5" />
-          Search
-          <kbd className="rounded border border-border bg-surface px-1 py-0.5 text-[0.6rem]">⌘K</kbd>
+          <span className="hidden sm:inline">Search</span>
+          <kbd className="hidden rounded border border-border bg-surface px-1 py-0.5 text-[0.6rem] sm:inline">⌘K</kbd>
         </button>
+
+        <NotificationBell />
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
               aria-label="Toggle theme"
-              className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] text-muted-foreground transition-colors hover:bg-surface-muted"
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-surface-muted text-muted-foreground transition-colors hover:bg-border/40"
             >
               {theme === "dark" ? <Moon className="size-4" /> : theme === "light" ? <Sun className="size-4" /> : <Monitor className="size-4" />}
             </button>

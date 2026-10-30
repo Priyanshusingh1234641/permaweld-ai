@@ -55,13 +55,22 @@ export interface RiskCounts {
   CRITICAL?: number;
 }
 
+// Mirrors agent_core/agents/_shared_outstanding_risk.py::classify_client_risk —
+// one row per client with pending outstanding, used for both the
+// collection-priority list and the risk-count gauge.
+export interface CollectionPriorityClient {
+  client: string;
+  total_pending: number;
+  risk: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+}
+
 export interface OutstandingResult extends DispatchedAgentResult {
   data: DispatchedAgentResult["data"] & {
     total_outstanding?: TotalOutstanding;
     aging_analysis?: { status?: string; buckets?: Record<string, number>; reconciles_with_total?: boolean };
     overdue_analysis?: { status?: string; overdue_90_plus_days?: number; overdue_90_plus_pct_of_total?: number };
     risk_analysis?: { status?: string; counts_by_risk?: RiskCounts };
-    collection_priority?: { status?: string; top_priority?: unknown[] };
+    collection_priority?: { status?: string; top_priority?: CollectionPriorityClient[] };
     trend_analysis?: { status: "DATA_NOT_AVAILABLE"; reason: string };
   };
 }
