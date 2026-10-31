@@ -8,22 +8,51 @@ export const Dialog = DialogPrimitive.Root;
 export const DialogTrigger = DialogPrimitive.Trigger;
 export const DialogClose = DialogPrimitive.Close;
 
-export function DialogContent({ className, children, ...props }: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>) {
+// Step 4 (AI surfaces) — "panel" is a docked-chat variant for
+// VoiceAssistant: same Radix Dialog primitive underneath (focus trap /
+// Escape / aria unchanged), just different positioning + a near-invisible
+// desktop backdrop so it reads as a docked side panel (reference: .chat)
+// rather than a centered modal. "center" (default) is byte-identical to
+// every existing caller (Voice Assistant's previous look, plus every other
+// Dialog in the app) — nothing about the default variant changed.
+export type DialogContentVariant = "center" | "panel";
+
+export function DialogContent({
+  className,
+  children,
+  variant = "center",
+  ...props
+}: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & { variant?: DialogContentVariant }) {
   return (
     <DialogPrimitive.Portal>
-      <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/40 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0" />
+      <DialogPrimitive.Overlay
+        className={cn(
+          "dialog-overlay fixed inset-0 z-50",
+          variant === "panel" ? "bg-black/30 lg:bg-black/0" : "bg-black/40"
+        )}
+      />
       <DialogPrimitive.Content
         className={cn(
-          "fixed left-1/2 top-1/2 z-50 w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-[var(--radius-card)] border border-border bg-surface p-6 shadow-popover focus:outline-none",
+          "fixed z-50 border border-border bg-surface shadow-popover focus:outline-none",
+          variant === "center" &&
+            "dialog-content left-1/2 top-1/2 w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-[var(--radius-card)] p-6",
+          variant === "panel" &&
+            // Mobile (<1024px): bottom sheet, safe-area aware, max 80vh,
+            // the caller supplies its own scrollable message area inside.
+            // Desktop (>=1024px, Tailwind's `lg`): right-docked full-height
+            // panel, matching the reference's own 380px chat column.
+            "dialog-content-panel inset-x-0 bottom-0 flex max-h-[80vh] w-full flex-col rounded-t-[var(--radius-card)] p-0 pb-[env(safe-area-inset-bottom)] pl-[max(0px,env(safe-area-inset-left))] pr-[max(0px,env(safe-area-inset-right))] lg:inset-y-0 lg:right-0 lg:left-auto lg:bottom-auto lg:h-full lg:max-h-none lg:w-[380px] lg:rounded-none lg:rounded-l-[var(--radius-card)] lg:border-l lg:pb-0 lg:pl-0 lg:pr-0",
           className
         )}
         {...props}
       >
         {children}
-        <DialogPrimitive.Close className="absolute right-4 top-4 rounded-sm text-muted-foreground opacity-70 transition-opacity hover:opacity-100 focus-visible:outline-none">
-          <X className="size-4" />
-          <span className="sr-only">Close</span>
-        </DialogPrimitive.Close>
+        {variant === "center" && (
+          <DialogPrimitive.Close className="absolute right-4 top-4 rounded-sm text-muted-foreground opacity-70 transition-opacity hover:opacity-100 focus-visible:outline-none">
+            <X className="size-4" />
+            <span className="sr-only">Close</span>
+          </DialogPrimitive.Close>
+        )}
       </DialogPrimitive.Content>
     </DialogPrimitive.Portal>
   );

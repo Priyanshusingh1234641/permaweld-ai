@@ -1,7 +1,7 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Sparkles, ThumbsUp, ThumbsDown, HelpCircle } from "lucide-react";
+import { ThumbsUp, ThumbsDown, HelpCircle } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -9,6 +9,8 @@ import { Input } from "@/components/ui/input";
 import { askBusinessAi, submitAiFeedback, type AiFeedbackCategory } from "@/lib/api/ai-chat";
 import { isValidUiAction } from "@/lib/actions/action-registry";
 import { UiActionCard } from "@/components/chat/ui-action-card";
+import { AssistantAvatar, TypingDotsBubble } from "@/components/chat/assistant-avatar";
+import { Reveal } from "@/components/motion/stagger";
 import type { AiChatResult } from "@/types/ai-chat";
 
 // Phase 42 — Claude reasoning + controlled tool-calling layer, integrated
@@ -115,13 +117,9 @@ function FeedbackControls({ turn, onSubmit }: { turn: Turn; onSubmit: (category:
 // of a bordered list item. Shared with /command-center (Phase 42's
 // original host), so nothing here assumes Command Deck's ai-workspace
 // scope is active — it reads theme-reactive tokens either way.
-function AssistantAvatar() {
-  return (
-    <span className="relative mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-[radial-gradient(circle_at_35%_30%,var(--primary-foreground)_0%,var(--primary)_60%)]">
-      <Sparkles className="size-3 text-primary-foreground" />
-    </span>
-  );
-}
+// Step 4 — AssistantAvatar itself moved to components/chat/assistant-
+// avatar.tsx (shared with the restyled VoiceAssistant panel); byte-
+// identical markup, just relocated.
 
 // Verified bug fix — the backend's grounded answer text legitimately
 // contains `**bold**` markdown (Claude's own formatting), which was
@@ -144,9 +142,22 @@ function FormattedAnswerText({ text }: { text: string }) {
   );
 }
 
-function TurnView({ turn, onFeedback }: { turn: Turn; onFeedback: (turn: Turn, category: AiFeedbackCategory, explanation?: string) => void }) {
+function TurnView({
+  turn,
+  index,
+  onFeedback,
+}: {
+  turn: Turn;
+  index: number;
+  onFeedback: (turn: Turn, category: AiFeedbackCategory, explanation?: string) => void;
+}) {
   return (
+    // Step 4 — stagger entrance wraps the INNER content, not the <li>
+    // itself: Reveal's own wrapper is a plain div, and a div can't sit
+    // between a <ul> and its <li> without breaking list semantics (see
+    // Reveal's own header comment on this exact pitfall).
     <li className="space-y-2">
+      <Reveal index={index} className="space-y-2">
       <div className="flex justify-end">
         <p className="max-w-[85%] rounded-2xl rounded-tr-sm bg-primary px-3 py-2 text-sm font-medium text-primary-foreground">{turn.question}</p>
       </div>
@@ -186,6 +197,7 @@ function TurnView({ turn, onFeedback }: { turn: Turn; onFeedback: (turn: Turn, c
           </div>
         </div>
       )}
+      </Reveal>
     </li>
   );
 }
@@ -209,7 +221,13 @@ function buildHistory(turns: Turn[]): { role: "user" | "assistant"; content: str
     ]);
 }
 
-export function BusinessAiChatPanel() {
+// Dashboard 3D/motion redesign — initialQuestion is additive and optional:
+// every existing caller (Command Deck's own embedded panel) omits it and
+// is byte-identical to before. Lets the new dashboard header search bar
+// (app/(dashboard)/dashboard/page.tsx) navigate to Command Deck with a
+// typed question and have it ask automatically, reusing this panel's own
+// existing submit() path — not a second way of calling the AI.
+export function BusinessAiChatPanel({ initialQuestion }: { initialQuestion?: string } = {}) {
   const [question, setQuestion] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
   // Phase 66 — one stable id for the life of this panel, so the NEW
@@ -220,7 +238,8 @@ export function BusinessAiChatPanel() {
   const [conversationId] = useState(() => `text_${crypto.randomUUID()}`);
 
   const mutation = useMutation({
-    mutationFn: ({ message, history }: { message: string; history: ReturnType<typeof buildHistory> }) => askBusinessAi(message, "text", history, conversationId),
+    mutationFn: ({ message, history }: { message: string; history: ReturnType<typeof buildHistory> }) =>
+      askBusinessAi(message, "text", history, conversationId),
     onSuccess: (result, { message }) => {
       setTurns((prev) => [...prev, { question: message, result }]);
     },
@@ -235,6 +254,21 @@ export function BusinessAiChatPanel() {
     mutation.mutate({ message: trimmed, history: buildHistory(turns) });
     setQuestion("");
   };
+
+  // Fires at most once per mount (hasAutoSubmitted ref), through the
+  // exact same mutation.mutate() call submit() itself uses — never a
+  // second AI-calling path. mutation/submit/turns are deliberately
+  // excluded from deps: this effect's only job is "run once on mount if
+  // initialQuestion was provided," not "re-run submit whenever any of its
+  // closed-over values change."
+  const hasAutoSubmitted = useRef(false);
+  useEffect(() => {
+    const trimmed = initialQuestion?.trim();
+    if (!trimmed || hasAutoSubmitted.current) return;
+    hasAutoSubmitted.current = true;
+    mutation.mutate({ message: trimmed, history: [] });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialQuestion]);
 
   const handleFeedback = (turn: Turn, category: AiFeedbackCategory, explanation?: string) => {
     if (!turn.result) return;
@@ -275,11 +309,22 @@ export function BusinessAiChatPanel() {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
-        {turns.length > 0 && (
+        {(turns.length > 0 || mutation.isPending) && (
           <ul className="space-y-2">
             {turns.map((turn, i) => (
-              <TurnView key={i} turn={turn} onFeedback={handleFeedback} />
+              <TurnView key={i} turn={turn} index={i} onFeedback={handleFeedback} />
             ))}
+            {/* Step 4 — reference: .dots typing indicator. Only ever shown
+                while a real request is actually in flight; replaced by the
+                real answer the instant it resolves, same as every other
+                honest loading state in this codebase. */}
+            {mutation.isPending && (
+              <li>
+                <Reveal index={turns.length} className="block">
+                  <TypingDotsBubble />
+                </Reveal>
+              </li>
+            )}
           </ul>
         )}
         <div className="flex gap-2">

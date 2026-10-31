@@ -1,51 +1,63 @@
 "use client";
 import * as React from "react";
-import { Mic, MicOff, RotateCw, Sparkles, Square, Volume2, VolumeX } from "lucide-react";
+import { Mic, MicOff, RotateCw, Square, Volume2, VolumeX, X } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { useVoiceStore } from "@/stores/voice-store";
 import { useAuthStore } from "@/stores/auth-store";
 import { useVoiceConversation } from "@/hooks/use-voice-conversation";
-import { useVoicePreferences } from "@/hooks/use-voice-preferences";
+import { useVoicePreferences, type RecognitionLanguage } from "@/hooks/use-voice-preferences";
 import { useVoiceWelcome } from "@/hooks/use-voice-welcome";
 import { useWakeWord } from "@/hooks/use-wake-word";
+import { getAvailableVoiceIntents } from "@/lib/voice/command-intents";
+import { isValidUiAction } from "@/lib/actions/action-registry";
+import { UiActionCard } from "@/components/chat/ui-action-card";
+import { AssistantAvatar, TypingDotsBubble } from "@/components/chat/assistant-avatar";
 import { AiOrb, deriveOrbState } from "./ai-orb";
 import { VoiceCommandButton } from "./voice-command-button";
-import { VoiceTranscript } from "./voice-transcript";
 import { VoiceFeedback } from "./voice-feedback";
-import { VoiceHistory } from "./voice-history";
 import { VoiceHelp } from "./voice-help";
+import { cn } from "@/lib/utils/cn";
 
 // Smart Features Phase 6 (original dialog), Phase 89 (wake word), Global
-// JARVIS-style Voice Assistant phase (this rewrite) — mounted once in
-// app/(dashboard)/layout.tsx (the same place CommandBar already lives),
-// so it is present on every authenticated page without needing to
-// navigate to Command Deck.
+// JARVIS-style Voice Assistant phase (lifted single useVoiceConversation()
+// instance) — see those phases' own history for why this is ONE pipeline,
+// not several. Step 4 (Dashboard 3D/motion redesign, AI surfaces) restyles
+// this into a docked chat panel matching reference/tally-ai-dashboard.html's
+// .chat: header (small orb + status), the session's real voice-command
+// history (useVoiceStore, Phase 6) rendered as user/AI bubbles instead of a
+// single-turn transcript box, a typing-dots bubble while a turn is
+// in-flight, and suggestion chips that run REAL existing trigger phrases
+// through the EXACT SAME handleTranscript() pipeline a spoken command uses
+// (useVoiceCommands.ts's own additive passthrough — see that file's
+// comment). Every voice hook, store, permission check, and tool call below
+// is unchanged from before this phase — only the JSX/layout changed.
 //
-// This phase replaces what used to be TWO independent pipelines living
-// inside this one component — this dialog's own useVoiceCommands()
-// single-shot instance, PLUS a separately-mounted <VoiceConversationPanel />
-// that stood up its OWN, third, independent useVoiceConversation() (and
-// therefore its own useVoiceCommands()/useVoiceRecognition()) instance —
-// with exactly ONE lifted useVoiceConversation() instance for the whole
-// global assistant. That double-pipeline-in-one-dialog was a real,
-// evidenced root cause of unreliable behavior: the wake-word handoff
-// (below) called this dialog's single-shot startListening() while a
-// completely separate instance (the embedded panel's) might still be
-// holding the shared recognitionOwnerId lock, or vice-versa, with no
-// guarantee either had actually released it yet. One instance here means
-// one real recognition session driving the whole global experience, with
-// the SAME existing recognition/matching/permission/synthesis pipeline
-// (useVoiceConversation -> useVoiceCommands -> useVoiceRecognition /
-// useSpeechSynthesis) reused completely unchanged underneath it.
+// Previously this dialog rendered ONE live transcript box (VoiceTranscript)
+// showing only the current/most recent turn. That component stays in the
+// tree (it has its own tests, and VoiceConversationPanel/elsewhere may
+// still reference the same underlying data shape), but this file no
+// longer composes it — the bubble log below renders the same real fields
+// (transcript, resultSummary, ui_actions, feedback) directly instead.
 export function VoiceAssistant() {
   const open = useVoiceStore((s) => s.assistantOpen);
   const setOpen = useVoiceStore((s) => s.setAssistantOpen);
   const history = useVoiceStore((s) => s.history);
+  const clearHistory = useVoiceStore((s) => s.clearHistory);
 
   const conversation = useVoiceConversation();
-  const { voiceResponseEnabled, setVoiceResponseEnabled, wakeWordEnabled, setWakeWordEnabled, voiceVolume, setVoiceVolume } = useVoicePreferences();
+  const {
+    voiceResponseEnabled,
+    setVoiceResponseEnabled,
+    wakeWordEnabled,
+    setWakeWordEnabled,
+    voiceVolume,
+    setVoiceVolume,
+    recognitionLanguage,
+    setRecognitionLanguage,
+  } = useVoicePreferences();
   const welcome = useVoiceWelcome();
   const role = useAuthStore((s) => s.user?.role);
 
@@ -58,6 +70,14 @@ export function VoiceAssistant() {
   // header comment for why this can't be derived from
   // useVoiceConversation()'s state alone.
   const [waking, setWaking] = React.useState(false);
+
+  // Step 4 — set for the duration of a tapped suggestion chip's own
+  // handleTranscript() call (real text, never speech), so the chat log can
+  // show it as the live user bubble before the real microphone's own
+  // recognition.transcript would have anything to show. Cleared the
+  // instant that same call resolves — never left stale by an unrelated
+  // later turn.
+  const [pendingTranscript, setPendingTranscript] = React.useState<string | null>(null);
 
   // Synchronizes with an external system's real status (the browser's
   // actual recognition state) — a genuine effect, not state derivable
@@ -82,8 +102,8 @@ export function VoiceAssistant() {
   function handleOpenChange(next: boolean) {
     setOpen(next);
     if (!next) {
-      // Closing the hologram stops the conversation (mic/speech), but
-      // never touches the wakeWordEnabled preference itself — that is a
+      // Closing the panel stops the conversation (mic/speech), but never
+      // touches the wakeWordEnabled preference itself — that is a
       // separate, explicit, persisted choice (use-voice-preferences.ts)
       // and closing this overlay must not silently disable it.
       conversation.endConversation();
@@ -92,7 +112,7 @@ export function VoiceAssistant() {
   }
 
   // Mic-activation fix (carried forward) — auto-focus the orb's own
-  // button the instant the hologram opens, so the primary activation
+  // button the instant the panel opens, so the primary activation
   // control is immediately visible (a focus ring on first paint) and
   // reachable with a single Enter/Space press. The orb IS the "Start"
   // affordance now — there is no separate button to focus instead.
@@ -107,12 +127,11 @@ export function VoiceAssistant() {
   }
 
   // Phase 89 (wake word), reliability-fixed this phase — suspended
-  // whenever the hologram is already open or the single lifted
-  // conversation instance is doing anything but sit idle ("stopped").
-  // Never a second concurrent SpeechRecognition session: see
-  // use-wake-word.ts's own handoff fix for why onWake() is now only ever
-  // called once this hook's own recognition has genuinely released the
-  // shared lock.
+  // whenever the panel is already open or the single lifted conversation
+  // instance is doing anything but sit idle ("stopped"). Never a second
+  // concurrent SpeechRecognition session: see use-wake-word.ts's own
+  // handoff fix for why onWake() is only ever called once this hook's own
+  // recognition has genuinely released the shared lock.
   const wakeWord = useWakeWord({
     enabled: wakeWordEnabled,
     suspended: open || conversation.conversationState !== "stopped",
@@ -130,35 +149,102 @@ export function VoiceAssistant() {
     waking,
   });
 
+  // Step 4 — a turn is "in flight" the instant either a real recognition
+  // result or a tapped chip starts processing, through to the moment
+  // finish() (use-voice-commands.ts) records it into history. Covers both
+  // the mic path (recognitionState) and the chip path (pendingTranscript).
+  const isTurnInFlight = pendingTranscript !== null || conversation.recognitionState === "listening" || conversation.recognitionState === "processing";
+  const liveUserText = pendingTranscript ?? conversation.transcript;
+  // history is newest-first (useVoiceStore); a chat log reads oldest-first.
+  const reversedHistory = React.useMemo(() => [...history].reverse(), [history]);
+
+  const availableChipIds = React.useMemo(() => new Set(getAvailableVoiceIntents(role).map((intent) => intent.id)), [role]);
+  const chips = CHIP_CANDIDATES.filter((c) => availableChipIds.has(c.id));
+
+  // Step 4 (adjustment 1) — a chip tap must run the SAME pipeline a
+  // spoken transcript goes through, never a separate/fake text path.
+  // conversation.handleTranscript is the additive passthrough added to
+  // hooks/use-voice-commands.ts and hooks/use-voice-conversation.ts for
+  // exactly this — zero new matching/permission/fetch logic here.
+  async function sendChip(phrase: string) {
+    if (pendingTranscript) return; // one chip turn at a time
+    setPendingTranscript(phrase);
+    try {
+      await conversation.handleTranscript(phrase);
+    } finally {
+      setPendingTranscript(null);
+    }
+  }
+
   return (
     <>
-      <VoiceCommandButton state={conversation.recognitionState} onClick={() => setOpen(true)} wakeWordListening={wakeWord.isListening} />
+      {/* Reference: .fab is display:none while .chat is open — the
+          floating trigger is redundant once the panel itself is visible. */}
+      {!open && <VoiceCommandButton state={conversation.recognitionState} onClick={() => setOpen(true)} wakeWordListening={wakeWord.isListening} />}
 
       <Dialog open={open} onOpenChange={handleOpenChange}>
-        <DialogContent className="ai-workspace max-w-lg border-accent/30 bg-surface" onOpenAutoFocus={handleOpenAutoFocus}>
-          <DialogTitle className="flex items-center gap-1.5 text-foreground">
-            <Sparkles className="size-4 text-accent" /> Ask Permaweld
-          </DialogTitle>
-          <DialogDescription className="text-muted-foreground">
-            Real navigation and business data only — nothing here is fabricated.
-          </DialogDescription>
+        <DialogContent variant="panel" className="ai-workspace bg-surface" onOpenAutoFocus={handleOpenAutoFocus}>
+          {/* Visually replaced by the header below, but Radix requires a
+              real title/description for the dialog's own accessible
+              contract — kept, not removed. */}
+          <DialogTitle className="sr-only">Ask Permaweld</DialogTitle>
+          <DialogDescription className="sr-only">Real navigation and business data only — nothing here is fabricated.</DialogDescription>
 
-          <div className="space-y-4">
-            <div className="flex flex-col items-center gap-3 py-2">
-              <AiOrb ref={orbRef} state={orbState} onActivate={conversation.startConversation} />
-              {orbState === "waking" && <p className="text-center text-xs text-muted-foreground">Waking up Permaweld…</p>}
-              {orbState === "error" && conversation.errorMessage && (
-                <p className="text-center text-xs text-danger">{conversation.errorMessage} Click the orb to try again.</p>
-              )}
+          {/* Header — reference: .ch (orb + "Connected" status + icon
+              controls). */}
+          <div className="flex shrink-0 items-center gap-3 border-b border-border px-4 py-3">
+            <AiOrb ref={orbRef} size="sm" state={orbState} onActivate={conversation.startConversation} />
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-semibold text-foreground">Permaweld AI</p>
+              <p className="truncate text-xs text-muted-foreground">
+                {conversation.isSupported ? "Voice input ready — text chat also available" : "Voice unavailable in this browser — text chat still works"}
+              </p>
             </div>
+            <button
+              type="button"
+              aria-label={voiceResponseEnabled ? "Voice response is on — click to turn off" : "Voice response is off — click to turn on"}
+              title="Read answers aloud"
+              onClick={() => setVoiceResponseEnabled(!voiceResponseEnabled)}
+              disabled={!welcome.speechSupported}
+              className={cn(
+                "flex size-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-40",
+                voiceResponseEnabled ? "text-accent" : "text-muted-foreground"
+              )}
+            >
+              {voiceResponseEnabled ? <Volume2 className="size-4" /> : <VolumeX className="size-4" />}
+            </button>
+            <button
+              type="button"
+              aria-label="New chat"
+              title="New chat"
+              onClick={clearHistory}
+              className="flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-surface-muted hover:text-foreground"
+            >
+              <RotateCw className="size-4" />
+            </button>
+            <button
+              type="button"
+              aria-label="Close"
+              onClick={() => handleOpenChange(false)}
+              className="flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-surface-muted hover:text-foreground"
+            >
+              <X className="size-4" />
+            </button>
+          </div>
 
-            {!conversation.isSupported ? (
-              <VoiceTranscript state="unsupported" transcript="" lastResult={null} role={role} />
-            ) : (
-              <>
-                <VoiceTranscript state={conversation.recognitionState} transcript={conversation.transcript} lastResult={conversation.lastResult} role={role} />
-                {conversation.lastResult && <VoiceFeedback result={conversation.lastResult} />}
-
+          <ScrollArea className="min-h-0 flex-1">
+            <div className="flex flex-col gap-3 p-4">
+              {/* Step 4 (adjustment 2) — always visible, never behind the
+                  Settings disclosure below: mic/"voice unavailable"
+                  errors, mute state, and stop/replay while speaking. */}
+              <div className="flex flex-col gap-2">
+                {!conversation.isSupported && (
+                  <p className="text-xs text-warning">Voice recognition isn&apos;t available in this browser — you can still tap a suggestion below.</p>
+                )}
+                {orbState === "waking" && <p className="text-xs text-muted-foreground">Waking up Permaweld…</p>}
+                {orbState === "error" && conversation.errorMessage && (
+                  <p className="text-xs text-danger">{conversation.errorMessage} Tap the orb above to try again.</p>
+                )}
                 {conversation.isActive && (
                   <div className="flex gap-2">
                     <Button variant="outline" size="sm" className="flex-1" onClick={conversation.toggleMute}>
@@ -177,11 +263,6 @@ export function VoiceAssistant() {
                     </Button>
                   </div>
                 )}
-
-                {/* Phase 52 Section 15/17 (carried forward) — reliable stop
-                    + replay, always available whenever there is something
-                    to stop/replay, independent of whether the mic is
-                    currently listening. */}
                 {(conversation.isSpeaking || conversation.lastResult) && (
                   <div className="flex gap-2">
                     <Button variant="outline" size="sm" className="flex-1" onClick={conversation.stopSpeaking} disabled={!conversation.isSpeaking}>
@@ -198,93 +279,245 @@ export function VoiceAssistant() {
                     </Button>
                   </div>
                 )}
-
                 {conversation.conversationState === "reconnecting" && (
                   <p className="flex items-center gap-1.5 text-xs text-warning">
                     <RotateCw className="size-3.5 animate-spin" /> Reconnecting to the microphone…
                   </p>
                 )}
-              </>
-            )}
-
-            <div className="space-y-2 border-t border-accent/20 pt-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm font-medium text-foreground">{welcome.message}</p>
-                  <p className="text-xs text-muted-foreground">
-                    {welcome.speechSupported ? welcome.voicePreferenceLabel : "Text-to-speech is not available in this browser."}
-                  </p>
-                </div>
-                <Button size="sm" variant="outline" onClick={welcome.speakWelcome} disabled={!welcome.speechSupported}>
-                  Play Welcome
-                </Button>
               </div>
 
-              <label className="flex items-center justify-between text-xs text-muted-foreground">
-                <span>Auto-play greeting on login</span>
-                <Switch checked={welcome.autoGreetingEnabled} onCheckedChange={welcome.setAutoGreetingEnabled} disabled={!welcome.speechSupported} />
-              </label>
-              <label className="flex items-center justify-between text-xs text-muted-foreground">
-                <span className="flex items-center gap-1.5">
-                  {voiceResponseEnabled ? <Volume2 className="size-3.5" /> : <VolumeX className="size-3.5" />}
-                  Voice Response (speak answers aloud)
-                </span>
-                <Switch checked={voiceResponseEnabled} onCheckedChange={setVoiceResponseEnabled} disabled={!welcome.speechSupported} />
-              </label>
-              {/* JARVIS Workspace upgrade (carried forward) — real control:
-                  SpeechSynthesisUtterance.volume is a genuine native
-                  property (hooks/use-speech-synthesis.ts applies it on
-                  every utterance), so this is not decorative. */}
-              <label className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
-                <span>Volume</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.1}
-                  value={voiceVolume}
-                  onChange={(e) => setVoiceVolume(Number(e.target.value))}
-                  disabled={!welcome.speechSupported || !voiceResponseEnabled}
-                  aria-label="Voice response volume"
-                  className="h-1.5 w-28 cursor-pointer accent-accent disabled:cursor-not-allowed disabled:opacity-50"
-                />
-              </label>
-              {/* Phase 89 — explicit opt-in wake-word listening, defaults
-                  OFF (use-voice-preferences.ts). Status text below is
-                  always honest about what is actually happening right
-                  now — never claims "listening" while the hologram being
-                  open (or anything else) has it suspended. Two phrases
-                  supported this phase: "Hey Permaweld" and "Wake up
-                  Permaweld" (use-wake-word.ts). */}
-              <label className="flex items-center justify-between text-xs text-muted-foreground">
-                <span className="flex items-center gap-1.5">
-                  {wakeWord.isListening ? <Mic className="size-3.5 animate-pulse text-success" /> : <MicOff className="size-3.5" />}
-                  Wake word (&ldquo;Hey Permaweld&rdquo; / &ldquo;Wake up Permaweld&rdquo;)
-                </span>
-                <Switch checked={wakeWordEnabled} onCheckedChange={setWakeWordEnabled} disabled={!conversation.isSupported} />
-              </label>
-              {wakeWordEnabled && (
-                <p className="text-xs text-muted-foreground">
-                  {wakeWord.status === "listening"
-                    ? '🎙️ Listening for "Hey Permaweld" or "Wake up Permaweld" — say either any time to start a command, even with this window closed. This only works while this browser tab is open and visible — it cannot wake the assistant with the browser closed or the device locked.'
-                    : wakeWord.status === "mic-permission-denied"
-                      ? "Microphone permission was denied — wake word is paused. Allow microphone access, then re-enable this toggle."
-                      : wakeWord.status === "unsupported"
-                        ? "Wake word needs microphone support this browser does not have."
-                        : "Wake word is paused while this window is open."}
-                </p>
+              {/* Message log — reference: .msgs. Real session history
+                  (useVoiceStore, Phase 6) as user/AI bubble pairs, plus
+                  the live in-flight turn appended at the end. */}
+              <div className="flex flex-col gap-3">
+                {reversedHistory.length === 0 && !isTurnInFlight && (
+                  <p className="py-6 text-center text-xs text-muted-foreground">
+                    Ask about outstanding, stock, tenders or sales — by voice, or tap a suggestion below.
+                  </p>
+                )}
+                {reversedHistory.map((entry, i) => {
+                  const isLast = i === reversedHistory.length - 1;
+                  const lastResult = isLast && !isTurnInFlight ? conversation.lastResult : null;
+                  const lastResultActions = lastResult ? (lastResult.aiChatResult?.ui_actions ?? []).filter(isValidUiAction) : [];
+                  return (
+                    <React.Fragment key={entry.id}>
+                      <UserBubble text={entry.transcript} />
+                      <AssistantBubble text={entry.resultSummary}>
+                        {lastResult && (
+                          <>
+                            {lastResultActions.length > 0 && (
+                              <div className="flex flex-wrap gap-2 pt-1">
+                                {lastResultActions.map((action, j) => (
+                                  <UiActionCard key={j} action={action} />
+                                ))}
+                              </div>
+                            )}
+                            <VoiceFeedback result={lastResult} />
+                          </>
+                        )}
+                      </AssistantBubble>
+                    </React.Fragment>
+                  );
+                })}
+                {isTurnInFlight && (
+                  <>
+                    {liveUserText && <UserBubble text={liveUserText} />}
+                    {conversation.recognitionState === "processing" && <TypingDotsBubble />}
+                  </>
+                )}
+              </div>
+
+              {/* Suggestion chips — reference: .sug. Step 4 (adjustment 1):
+                  tapping one runs the EXACT SAME handleTranscript()
+                  pipeline a spoken command uses, via conversation's
+                  additive passthrough — never a fake text input. */}
+              {chips.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {chips.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      disabled={isTurnInFlight}
+                      onClick={() => sendChip(c.phrase)}
+                      className="rounded-full border border-border px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:border-accent hover:bg-accent-soft hover:text-accent disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {titleCase(c.phrase)}
+                    </button>
+                  ))}
+                </div>
               )}
-            </div>
 
-            <VoiceHelp />
+              {/* Mic status strip — reference: .inp's wave bars, adapted:
+                  the orb above is the real activation control (unchanged
+                  from the mic-activation fix), this strip only reflects
+                  live status/transcript, never a second way to start. */}
+              <div className="flex min-h-8 items-center gap-3 rounded-[var(--radius-control)] bg-surface-muted/50 px-3 py-2">
+                {conversation.recognitionState === "listening" ? (
+                  <>
+                    <div className="flex items-center gap-0.5" aria-hidden="true">
+                      {[0, 1, 2, 3, 4].map((i) => (
+                        <span
+                          key={i}
+                          className="h-3.5 w-[3px] rounded-sm bg-[var(--ai-accent)] motion-safe:animate-mic-wave"
+                          style={{ animationDelay: `${i * -0.18}s` }}
+                        />
+                      ))}
+                    </div>
+                    <p className="truncate text-xs text-foreground">{conversation.transcript || "Listening…"}</p>
+                  </>
+                ) : (
+                  <p className="truncate text-xs text-muted-foreground">Tap the orb above to talk, or try a suggestion.</p>
+                )}
+              </div>
 
-            <div className="border-t border-accent/20 pt-3">
-              <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Command History (this session)</p>
-              <VoiceHistory history={history} />
+              {/* Settings — kept, unchanged logic, moved behind a
+                  disclosure so the panel reads as a chat panel first.
+                  Defaults OPEN (not a clutter-reducing collapse like
+                  VoiceHelp's own — every control below must stay reachable
+                  without an extra click), collapsible if the user wants
+                  it out of the way. */}
+              <details className="space-y-2 rounded-[var(--radius-control)] border border-border bg-surface-muted/30 p-3" open>
+                <summary className="cursor-pointer text-xs font-semibold uppercase tracking-wide text-muted-foreground">Settings</summary>
+                <div className="mt-2 space-y-2 border-t border-border pt-2">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <p className="text-sm font-medium text-foreground">{welcome.message}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {welcome.speechSupported ? welcome.voicePreferenceLabel : "Text-to-speech is not available in this browser."}
+                      </p>
+                    </div>
+                    <Button size="sm" variant="outline" onClick={welcome.speakWelcome} disabled={!welcome.speechSupported}>
+                      Play Welcome
+                    </Button>
+                  </div>
+
+                  <label className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span>Auto-play greeting on login</span>
+                    <Switch checked={welcome.autoGreetingEnabled} onCheckedChange={welcome.setAutoGreetingEnabled} disabled={!welcome.speechSupported} />
+                  </label>
+                  <label className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span className="flex items-center gap-1.5">
+                      {voiceResponseEnabled ? <Volume2 className="size-3.5" /> : <VolumeX className="size-3.5" />}
+                      Voice Response (speak answers aloud)
+                    </span>
+                    <Switch checked={voiceResponseEnabled} onCheckedChange={setVoiceResponseEnabled} disabled={!welcome.speechSupported} />
+                  </label>
+                  {/* JARVIS Workspace upgrade (carried forward) — real control:
+                      SpeechSynthesisUtterance.volume is a genuine native
+                      property (hooks/use-speech-synthesis.ts applies it on
+                      every utterance), so this is not decorative. */}
+                  <label className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
+                    <span>Volume</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.1}
+                      value={voiceVolume}
+                      onChange={(e) => setVoiceVolume(Number(e.target.value))}
+                      disabled={!welcome.speechSupported || !voiceResponseEnabled}
+                      aria-label="Voice response volume"
+                      className="h-1.5 w-28 cursor-pointer accent-accent disabled:cursor-not-allowed disabled:opacity-50"
+                    />
+                  </label>
+                  {/* JARVIS Phase A (Multilingual Speech Recognition) — the
+                      Web Speech API only listens in ONE language per
+                      session, never a true mixed mode, so this is a real,
+                      honest two-way choice, not a fake "Hinglish" option.
+                      Applies only to the command/conversation microphone
+                      above — the wake-word listener deliberately stays
+                      English-only, unchanged, since its phrases ("Hey
+                      Permaweld") are English. */}
+                  <label className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
+                    <span>Recognition language</span>
+                    <select
+                      value={recognitionLanguage}
+                      onChange={(e) => setRecognitionLanguage(e.target.value as RecognitionLanguage)}
+                      disabled={!conversation.isSupported}
+                      aria-label="Speech recognition language"
+                      className="h-7 rounded-[var(--radius-control)] border border-border bg-surface px-2 text-xs text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <option value="en-IN">English (India)</option>
+                      <option value="hi-IN">Hindi</option>
+                    </select>
+                  </label>
+                  <p className="text-xs text-muted-foreground">
+                    Hinglish is understood either way once a question reaches Permaweld — this only changes which language the microphone itself
+                    listens for.
+                  </p>
+
+                  {/* Phase 89 — explicit opt-in wake-word listening,
+                      defaults OFF (use-voice-preferences.ts). Status text
+                      below is always honest about what is actually
+                      happening right now — never claims "listening" while
+                      the panel being open (or anything else) has it
+                      suspended. Two phrases supported: "Hey Permaweld" and
+                      "Wake up Permaweld" (use-wake-word.ts). */}
+                  <label className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span className="flex items-center gap-1.5">
+                      {wakeWord.isListening ? <Mic className="size-3.5 animate-pulse text-success" /> : <MicOff className="size-3.5" />}
+                      Wake word (&ldquo;Hey Permaweld&rdquo; / &ldquo;Wake up Permaweld&rdquo;)
+                    </span>
+                    <Switch checked={wakeWordEnabled} onCheckedChange={setWakeWordEnabled} disabled={!conversation.isSupported} />
+                  </label>
+                  {wakeWordEnabled && (
+                    <p className="text-xs text-muted-foreground">
+                      {wakeWord.status === "listening"
+                        ? '🎙️ Listening for "Hey Permaweld" or "Wake up Permaweld" — say either any time to start a command, even with this window closed. This only works while this browser tab is open and visible — it cannot wake the assistant with the browser closed or the device locked.'
+                        : wakeWord.status === "mic-permission-denied"
+                          ? "Microphone permission was denied — wake word is paused. Allow microphone access, then re-enable this toggle."
+                          : wakeWord.status === "unsupported"
+                            ? "Wake word needs microphone support this browser does not have."
+                            : "Wake word is paused while this window is open."}
+                    </p>
+                  )}
+
+                  <VoiceHelp />
+                </div>
+              </details>
             </div>
-          </div>
+          </ScrollArea>
         </DialogContent>
       </Dialog>
     </>
   );
+}
+
+function UserBubble({ text }: { text: string }) {
+  if (!text) return null;
+  return (
+    <div className="flex justify-end">
+      <p className="max-w-[85%] rounded-2xl rounded-tr-sm bg-primary px-3 py-2 text-sm font-medium text-primary-foreground">{text}</p>
+    </div>
+  );
+}
+
+function AssistantBubble({ text, children }: { text: string; children?: React.ReactNode }) {
+  return (
+    <div className="flex items-start gap-2">
+      <AssistantAvatar />
+      <div className="max-w-[85%] space-y-1.5 rounded-2xl rounded-tl-sm border border-border bg-surface-muted/60 px-3 py-2">
+        <p className="text-sm text-foreground">{text}</p>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+// Step 4 (adjustment 1) — curated real trigger phrases (each is a literal,
+// exact substring already present in a real VOICE_INTENTS entry's own
+// `triggers` array — lib/voice/command-intents.ts), so the matcher is
+// guaranteed to resolve a tap the same way it would resolve someone
+// actually saying it. Role-filtered below via getAvailableVoiceIntents —
+// a chip never shows for a role whose real permissions wouldn't allow it.
+const CHIP_CANDIDATES: { id: string; phrase: string }[] = [
+  { id: "outstanding", phrase: "outstanding kitna hai" },
+  { id: "stock", phrase: "stock kitna hai" },
+  { id: "tender", phrase: "show tender" },
+  { id: "sales_summary", phrase: "sales summary" },
+  { id: "quotation_intelligence", phrase: "quotation ka status kya hai" },
+];
+
+function titleCase(phrase: string): string {
+  return phrase.replace(/\b\w/g, (c) => c.toUpperCase());
 }

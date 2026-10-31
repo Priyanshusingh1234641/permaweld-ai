@@ -15,6 +15,8 @@ import { Badge, RiskBadge, SourceBadge } from "@/components/ui/badge";
 import { CardSkeleton, ErrorState, EmptyState } from "@/components/shared/state-views";
 import { GaugeChart } from "@/components/dashboard/gauge-chart";
 import { MiniSparkline } from "@/components/dashboard/mini-sparkline";
+import { Reveal } from "@/components/motion/stagger";
+import { CountUp } from "@/components/motion/count-up";
 import { useDailySummary } from "@/hooks/use-daily-intelligence";
 import { useSnapshotHistory, useDailyComparison } from "@/hooks/use-daily-snapshot";
 import { useAuthStore } from "@/stores/auth-store";
@@ -34,20 +36,18 @@ import type { DailyComparison, DailySnapshot } from "@/types/daily-snapshot";
 // reference's literal "Credit Card in Wallet" became a real outstanding
 // aging-bucket breakdown, not a fabricated card product).
 //
-// Visual acceptance audit — added the translateY hover-lift
-// (hover:-translate-y-1) alongside the shadow elevation these cards
-// already had, matching the reference's own revealed source
-// (`motion.div whileHover={{ y: -5 }}`) as pure CSS rather than adding
-// framer-motion, same component-scoped approach as MetricCard. Also
-// fixed a pre-existing, silent no-op bug in the shadow half of this
-// same hover (predates this audit, present in the original Command
-// Deck pass): `hover:shadow-popover` never applied anything, for two
-// stacked reasons — `.shadow-popover` is a plain CSS class, not a
-// registered Tailwind utility, AND (confirmed live, not assumed) it
-// and `.shadow-card` are unlayered CSS in globals.css, which always
-// beats Tailwind's `@layer utilities` regardless of specificity. Fixed
-// with the arbitrary-value form plus Tailwind's trailing `!important`
-// modifier — see MetricCard's own comment for the full diagnosis.
+// Visual acceptance audit — originally added a hand-rolled translateY
+// hover-lift here (hover:-translate-y-1 + an arbitrary-value shadow swap),
+// since Card had no shared hover treatment yet at the time. Step 4
+// (Dashboard 3D/motion redesign) removed that duplicate: Card's own
+// `hoverLift="lift"` default (app/globals.css's .card-hover-lift,
+// reference-matched tokens) now does the exact same translateY+shadow
+// swap for every bare <Card> in .ai-workspace, so these cards just take
+// that default instead of re-implementing it a second time with slightly
+// different values. Step 4 also wraps each card in <Reveal index={i}>
+// (components/motion/stagger.tsx) for the same 70ms-staggered rise-in the
+// dashboard's own bento grid uses, and animates every real headline
+// number through <CountUp> instead of static text.
 
 const ROLE_LABEL: Record<string, string> = {
   md: "Managing Director",
@@ -67,13 +67,15 @@ const AGING_BUCKETS: { key: string; label: string }[] = [
 function TodaysSalesCard({ s }: { s: DailySummary }) {
   const day = s.sales.most_recent_day;
   return (
-    <Card className="transition-[translate,box-shadow] duration-200 ease-out hover:-translate-y-1 hover:shadow-[var(--shadow-popover)]!">
+    <Card>
       <CardContent className="flex items-center justify-between gap-3 p-4">
         <div>
           <p className="text-xs uppercase tracking-wide text-muted-foreground">
             {day.is_today ? "Today's Sales" : "Most Recent Sales"}
           </p>
-          <p className="mt-1 text-xl font-semibold text-foreground">{formatCompactInr(day.revenue)}</p>
+          <p className="mt-1 text-xl font-semibold text-foreground">
+            <CountUp value={day.revenue} format={formatCompactInr} />
+          </p>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {typeof day.transaction_count === "number" ? `${formatNumber(day.transaction_count)} transactions` : "—"}
           </p>
@@ -101,7 +103,9 @@ function LiveActivityCard({ snapshots, s }: { snapshots: DailySnapshot[]; s: Dai
             <Badge className="border-transparent bg-data-accent-foreground/15 text-data-accent-foreground">● Live</Badge>
           )}
         </div>
-        <p className="text-xl font-semibold">{formatCompactInr(s.sales.most_recent_day.revenue)}</p>
+        <p className="text-xl font-semibold">
+          <CountUp value={s.sales.most_recent_day.revenue} format={formatCompactInr} />
+        </p>
         {trend.length >= 2 ? (
           <MiniSparkline data={trend} />
         ) : (
@@ -119,11 +123,13 @@ function OutstandingHealthCard({ s, comparison }: { s: DailySummary; comparison?
   const change = comparison?.status === "AVAILABLE" ? comparison.comparisons.outstanding : undefined;
 
   return (
-    <Card className="transition-[translate,box-shadow] duration-200 ease-out hover:-translate-y-1 hover:shadow-[var(--shadow-popover)]!">
+    <Card>
       <CardContent className="flex items-center justify-between gap-4 p-4">
         <div>
           <p className="text-xs uppercase tracking-wide text-muted-foreground">Outstanding</p>
-          <p className="mt-1 text-xl font-semibold text-foreground">{formatCompactInr(total)}</p>
+          <p className="mt-1 text-xl font-semibold text-foreground">
+            <CountUp value={total} format={formatCompactInr} />
+          </p>
           {change && typeof change.percentage_change === "number" ? (
             <p className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
               <ArrowUpRight className={`size-3.5 ${change.percentage_change <= 0 ? "rotate-90 text-success" : "text-danger"}`} />
@@ -151,7 +157,7 @@ function ProfileCard({ s }: { s: DailySummary }) {
   if (!user) return null;
 
   return (
-    <Card className="transition-[translate,box-shadow] duration-200 ease-out hover:-translate-y-1 hover:shadow-[var(--shadow-popover)]!">
+    <Card>
       <CardContent className="flex flex-col items-center gap-3 p-4 text-center">
         <span className="flex size-14 items-center justify-center rounded-full bg-accent-soft text-lg font-semibold text-accent">
           {user.name.slice(0, 1).toUpperCase()}
@@ -162,15 +168,21 @@ function ProfileCard({ s }: { s: DailySummary }) {
         </div>
         <div className="grid w-full grid-cols-3 gap-1 border-t border-border pt-2 text-center">
           <div>
-            <p className="text-sm font-semibold text-foreground">{formatNumber(s.outstanding.data.total_outstanding?.overdue_count)}</p>
+            <p className="text-sm font-semibold text-foreground">
+              <CountUp value={s.outstanding.data.total_outstanding?.overdue_count} />
+            </p>
             <p className="text-[10px] uppercase text-muted-foreground">Overdue</p>
           </div>
           <div>
-            <p className="text-sm font-semibold text-foreground">{formatNumber(s.sales.most_recent_day.transaction_count)}</p>
+            <p className="text-sm font-semibold text-foreground">
+              <CountUp value={s.sales.most_recent_day.transaction_count} />
+            </p>
             <p className="text-[10px] uppercase text-muted-foreground">Txns Today</p>
           </div>
           <div>
-            <p className="text-sm font-semibold text-foreground">{formatNumber(s.stock.data.summary?.low_stock)}</p>
+            <p className="text-sm font-semibold text-foreground">
+              <CountUp value={s.stock.data.summary?.low_stock} />
+            </p>
             <p className="text-[10px] uppercase text-muted-foreground">Low Stock</p>
           </div>
         </div>
@@ -184,7 +196,7 @@ function AgingStackCard({ s }: { s: DailySummary }) {
   const entries = AGING_BUCKETS.map((b) => ({ ...b, value: buckets[b.key] })).filter((b) => typeof b.value === "number");
 
   return (
-    <Card className="transition-[translate,box-shadow] duration-200 ease-out hover:-translate-y-1 hover:shadow-[var(--shadow-popover)]!">
+    <Card>
       <CardContent className="p-4">
         <p className="mb-2 text-xs uppercase tracking-wide text-muted-foreground">Outstanding by Age</p>
         {entries.length === 0 ? (
@@ -198,7 +210,9 @@ function AgingStackCard({ s }: { s: DailySummary }) {
                 style={{ top: i * 10, zIndex: entries.length - i, opacity: 1 - i * 0.12 }}
               >
                 <span className="text-xs text-muted-foreground">{b.label}</span>
-                <span className="text-sm font-semibold text-foreground">{formatCompactInr(b.value)}</span>
+                <span className="text-sm font-semibold text-foreground">
+                  <CountUp value={b.value} format={formatCompactInr} />
+                </span>
               </div>
             ))}
           </div>
@@ -213,7 +227,7 @@ function AgingStackCard({ s }: { s: DailySummary }) {
 
 function CollectionPriorityCard({ priority }: { priority: CollectionPriorityClient[] }) {
   return (
-    <Card className="transition-[translate,box-shadow] duration-200 ease-out hover:-translate-y-1 hover:shadow-[var(--shadow-popover)]!">
+    <Card>
       <CardContent className="p-4">
         <div className="mb-2 flex items-center justify-between">
           <p className="text-xs uppercase tracking-wide text-muted-foreground">Collection Priority</p>
@@ -230,7 +244,9 @@ function CollectionPriorityCard({ priority }: { priority: CollectionPriorityClie
                 <span className="truncate text-foreground">{c.client}</span>
                 <span className="flex items-center gap-1.5 shrink-0">
                   <RiskBadge level={c.risk.toLowerCase() as "low" | "medium" | "high" | "critical"} />
-                  <span className="font-medium text-foreground">{formatCompactInr(c.total_pending)}</span>
+                  <span className="font-medium text-foreground">
+                    <CountUp value={c.total_pending} format={formatCompactInr} />
+                  </span>
                 </span>
               </li>
             ))}
@@ -246,7 +262,7 @@ function AutomationSafetyCard({ s }: { s: DailySummary }) {
   const killActive = automation?.kill_switch?.active;
 
   return (
-    <Card className="transition-[translate,box-shadow] duration-200 ease-out hover:-translate-y-1 hover:shadow-[var(--shadow-popover)]!">
+    <Card>
       <CardContent className="flex flex-col items-center gap-2 p-4 text-center">
         {killActive ? <ShieldAlert className="size-7 text-danger" /> : <ShieldCheck className="size-7 text-data-accent" />}
         <p className="text-sm font-semibold text-foreground">{killActive ? "Kill Switch Active" : "Automation Safety"}</p>
@@ -270,7 +286,7 @@ function AutomationSafetyCard({ s }: { s: DailySummary }) {
 
 function TopInsightCard({ top }: { top?: RecommendationFeedItem }) {
   return (
-    <Card className="transition-[translate,box-shadow] duration-200 ease-out hover:-translate-y-1 hover:shadow-[var(--shadow-popover)]!">
+    <Card>
       <CardContent className="p-4">
         <div className="mb-1.5 flex items-center justify-between">
           <p className="flex items-center gap-1.5 text-xs uppercase tracking-wide text-muted-foreground">
@@ -294,7 +310,7 @@ function TopInsightCard({ top }: { top?: RecommendationFeedItem }) {
 function RecommendationsListCard({ recs }: { recs: RecommendationFeedItem[] }) {
   if (recs.length === 0) return null;
   return (
-    <Card className="transition-[translate,box-shadow] duration-200 ease-out hover:-translate-y-1 hover:shadow-[var(--shadow-popover)]!">
+    <Card>
       <CardContent className="p-4">
         <p className="mb-2 flex items-center gap-1.5 text-xs uppercase tracking-wide text-muted-foreground">
           <Receipt className="size-3.5" /> All Recommendations
@@ -346,22 +362,40 @@ export function CommandDeckGrid() {
   return (
     <div className="space-y-3">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <TodaysSalesCard s={s} />
-        <LiveActivityCard snapshots={snapshots.data?.snapshots ?? []} s={s} />
+        <Reveal index={0}>
+          <TodaysSalesCard s={s} />
+        </Reveal>
+        <Reveal index={1}>
+          <LiveActivityCard snapshots={snapshots.data?.snapshots ?? []} s={s} />
+        </Reveal>
       </div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <OutstandingHealthCard s={s} comparison={comparison.data} />
-        <ProfileCard s={s} />
+        <Reveal index={2}>
+          <OutstandingHealthCard s={s} comparison={comparison.data} />
+        </Reveal>
+        <Reveal index={3}>
+          <ProfileCard s={s} />
+        </Reveal>
       </div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <AgingStackCard s={s} />
-        <CollectionPriorityCard priority={priority} />
+        <Reveal index={4}>
+          <AgingStackCard s={s} />
+        </Reveal>
+        <Reveal index={5}>
+          <CollectionPriorityCard priority={priority} />
+        </Reveal>
       </div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <AutomationSafetyCard s={s} />
-        <TopInsightCard top={recs[0]} />
+        <Reveal index={6}>
+          <AutomationSafetyCard s={s} />
+        </Reveal>
+        <Reveal index={7}>
+          <TopInsightCard top={recs[0]} />
+        </Reveal>
       </div>
-      <RecommendationsListCard recs={recs} />
+      <Reveal index={8}>
+        <RecommendationsListCard recs={recs} />
+      </Reveal>
       <p className="flex items-center gap-2 text-xs text-muted-foreground">
         <SourceBadge kind="REAL" /> Live figures, generated {formatRelativeTime(s.generated_at)}.
       </p>

@@ -119,8 +119,28 @@ export const AiOrb = React.forwardRef<HTMLButtonElement, AiOrbProps>(function Ai
   // of closing and reopening the whole overlay.
   const canActivate = interactive && (state === "stopped" || state === "error");
 
+  // Step 4 (AI surfaces) — reference-matched face: two blinking eyes (every
+  // state except offline/error, same "stay calm" convention the ring below
+  // already uses), a gentle idle float while truly idle ("stopped"), and
+  // the reference's own literal thinking pulse while "processing"
+  // ("Thinking") — see the matching app/globals.css comment for why the
+  // other active states keep their own distinct colored pulses instead of
+  // being folded into this one.
+  const showFace = state !== "offline" && state !== "error";
+  const isIdle = state === "stopped";
+  const isThinking = state === "processing";
+
   const orbVisual = (
-    <div className={cn("relative flex items-center justify-center rounded-full", dimension, meta.glow, "transition-shadow duration-700")}>
+    <div
+      className={cn(
+        "relative flex items-center justify-center rounded-full",
+        dimension,
+        meta.glow,
+        "transition-shadow duration-700",
+        isIdle && "motion-safe:animate-orb-idle-float",
+        isThinking && "motion-safe:animate-orb-think-pulse"
+      )}
+    >
       {/* Outer counter-rotating holographic ring — only for "live" states;
           idle/offline/muted/error stay calm, matching the directive's
           "avoid excessive glowing/clutter" constraint. */}
@@ -195,6 +215,24 @@ export const AiOrb = React.forwardRef<HTMLButtonElement, AiOrbProps>(function Ai
           !isActive && state !== "offline" && state !== "error" && "motion-safe:animate-orb-breathe"
         )}
       />
+      {/* Step 4 — reference's blinking-eyes face (reference: .orb i /
+          @keyframes eyes). Positioned by % so it scales at both sm/lg;
+          stacks above the core (DOM order) but below the Icon badge,
+          which stays rendered on top for its own state-specific meaning
+          (mic/muted/error/etc.) — the eyes add identity/liveliness, they
+          don't replace the existing semantic icon. */}
+      {showFace && (
+        <>
+          <span
+            className="absolute left-[33%] top-[36%] z-[5] h-[28%] w-[13%] rounded-md bg-primary-foreground shadow-[0_0_6px_var(--primary-foreground)] motion-safe:animate-orb-blink"
+            aria-hidden="true"
+          />
+          <span
+            className="absolute right-[33%] top-[36%] z-[5] h-[28%] w-[13%] rounded-md bg-primary-foreground shadow-[0_0_6px_var(--primary-foreground)] motion-safe:animate-orb-blink"
+            aria-hidden="true"
+          />
+        </>
+      )}
       <Icon className={cn("relative z-10 text-primary-foreground", iconSize, meta.spin && "motion-safe:animate-spin")} />
     </div>
   );

@@ -55,6 +55,12 @@ export interface VoiceConversationApi {
   startConversation: () => void;
   endConversation: () => void;
   toggleMute: () => void;
+  // Dashboard 3D/motion redesign — additive passthrough of
+  // useVoiceCommands()'s own handleTranscript, same reasoning as the
+  // other passthroughs above: lets a caller (the restyled VoiceAssistant
+  // chat panel's tap-to-run suggestion chips) run a real, already-known
+  // trigger phrase through the identical pipeline a spoken command uses.
+  handleTranscript: (transcript: string) => Promise<void> | void;
 }
 
 export function useVoiceConversation(): VoiceConversationApi {
@@ -247,5 +253,6 @@ export function useVoiceConversation(): VoiceConversationApi {
     startConversation,
     endConversation,
     toggleMute,
+    handleTranscript: voice.handleTranscript,
   };
 }

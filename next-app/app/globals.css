@@ -99,6 +99,318 @@
   --data-accent: #3f5a44;
   --data-accent-foreground: #f3f8f4;
   --data-accent-soft: #e4ece6;
+
+  /* Dashboard 3D/motion redesign — tokens sourced from
+   * reference/tally-ai-dashboard.html (the approved source of truth for
+   * look+motion; supersedes the older reference-video audit docs where
+   * they conflict). Every value below is read directly from that file's
+   * own :root/.card/.gauge/#garc/.draw/.bars rules, not estimated.
+   *
+   * Colour note (explicitly flagged per instruction): the reference's own
+   * card shadow is tinted a dark green, rgba(28,44,30,...) — close to but
+   * not identical to Permaweld's existing --data-accent (#3f5a44 ==
+   * rgb(63,90,68)). Kept Permaweld's own existing --data-accent for the
+   * tint here rather than importing the reference's slightly different
+   * green, per "keep existing indigo/sage colours unless the reference
+   * clearly differs" — only the shadow's STRUCTURE (blur/spread/opacity
+   * layering) is taken from the reference exactly. No other colour in
+   * this file changed: --accent (#6d5ef5) is already close enough to the
+   * reference's own orb/accent colour (#5a55f2) that it reads as the same
+   * identity, so it is deliberately left unchanged.
+   *
+   * Radius: --radius-card bumped from ~15px (calc(0.625rem * 1.5)) to the
+   * reference's uniform 22px, scoped to .ai-workspace only (every real
+   * route already sits inside this scope, so this is an app-wide but
+   * purely cosmetic, more-rounded corners change — flagging it here since
+   * it is a visible, non-dashboard-only side effect of a ".ai-workspace
+   * scope" instruction).
+   */
+  --radius-card: 22px;
+
+  --ease-spring: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --shadow-card-rest: 0 1px 0 rgba(255, 255, 255, 0.9) inset, 0 14px 30px -14px rgba(63, 90, 68, 0.18), 0 2px 6px rgba(0, 0, 0, 0.03);
+  --shadow-card-hover: 0 30px 50px -18px rgba(63, 90, 68, 0.32), 0 4px 10px rgba(0, 0, 0, 0.05);
+
+  --dur-card-rise: 700ms;
+  --dur-card-hover: 350ms;
+  --stagger-step: 70ms;
+  --dur-count-up: 1400ms;
+  --delay-count-up: 250ms;
+  --dur-draw: 1600ms;
+  --delay-draw: 400ms;
+  --dur-chat-in: 600ms;
+  --dur-dialog: 200ms;
+
+  /* The reference's own page canvas (--bg:#ebeae5, a warm grey) is
+   * deliberately NOT applied to .ai-workspace's shared --background
+   * (#f3f4fb) here — that would silently re-tint all 53 existing routes'
+   * page background, not just the dashboard being redesigned this task.
+   * Exposed as its own token instead; only the dashboard page itself
+   * opts in via a wrapper class (see app/(dashboard)/dashboard/page.tsx).
+   * This IS a real colour difference from the current app — flagged, not
+   * silently applied app-wide. */
+  --dashboard-canvas: #ebeae5;
+
+  /* Typography — reference: reference/tally-ai-dashboard.html's sole
+   * typeface, Plus Jakarta Sans (used for both body copy and headings
+   * there — no separate display face), loaded self-hosted via next/font/
+   * google in app/layout.tsx (jakartaFont, weights 400/500/600/700/800,
+   * --font-jakarta). Both --font-sans and --font-display are overridden
+   * to the SAME stack here, matching the reference's own single-typeface
+   * choice, with the system-ui fallback chain the reference's own CSS
+   * `--f` variable used. Scoped to .ai-workspace only — every route
+   * outside this scope keeps Inter/Manrope unchanged; see the module-
+   * level @theme inline block below, which maps the Tailwind font-sans/
+   * font-display utilities straight through to these two custom
+   * properties, so redefining them here is sufficient without touching
+   * any component. The explicit `font-family` redeclaration immediately
+   * below is required, not redundant: body{font-family:var(--font-sans)}
+   * already resolved and INHERITED Inter/Manrope by the time a
+   * descendant .ai-workspace element is reached, so without this line
+   * .ai-workspace's own --font-sans override would exist but nothing
+   * would actually re-read it. */
+  --font-sans: var(--font-jakarta), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: var(--font-jakarta), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family: var(--font-sans);
+}
+
+/* Opt-in warm canvas for the redesigned dashboard page only — see the
+ * --dashboard-canvas token comment above for why this isn't just a
+ * change to .ai-workspace's shared --background. */
+.dashboard-canvas {
+  background: var(--dashboard-canvas);
+}
+
+/*
+ * Card hover-lift (reference: .card / .card:hover, exact values) — a new,
+ * opt-OUT prop on components/ui/card.tsx (default "lift"), scoped so it
+ * only ever visually fires inside .ai-workspace (every real route already
+ * sits in that scope, so in practice this is the app's new default card
+ * hover everywhere real pages render — intentional per this task's own
+ * explicit instruction, not an oversight). "shadow" is the opt-out for
+ * large table/form/chart cards (shadow swap only, no translateY, so
+ * table rows/charts never visually jump); "none" disables both.
+ */
+.ai-workspace .card-hover-lift {
+  transition: translate var(--dur-card-hover) var(--ease-spring), box-shadow var(--dur-card-hover) var(--ease-spring);
+}
+.ai-workspace .card-hover-lift:hover {
+  translate: 0 -6px;
+  box-shadow: var(--shadow-card-hover)!important;
+}
+.ai-workspace .card-hover-shadow {
+  transition: box-shadow var(--dur-card-hover) var(--ease-spring);
+}
+.ai-workspace .card-hover-shadow:hover {
+  box-shadow: var(--shadow-card-hover)!important;
+}
+
+/*
+ * Card entrance (reference: .card, @keyframes rise) — paired with
+ * components/motion/stagger.tsx's <Reveal index=.../> (motion/react),
+ * which supplies the equivalent of the reference's --d * 70ms stagger via
+ * a transition delay instead of a CSS custom property, since the reveal
+ * is JS-driven (motion/react) rather than a pure CSS animation — this
+ * plain-CSS version is kept too for any spot that renders a card without
+ * the React wrapper (e.g. a server component) and still wants the same
+ * rise-in on first paint.
+ */
+@keyframes card-rise {
+  from {
+    opacity: 0;
+    transform: translateY(22px) scale(0.98);
+  }
+}
+.animate-card-rise {
+  animation: card-rise var(--dur-card-rise) var(--ease-spring) backwards;
+}
+
+/* Bar grow-in (reference: .bars i / @keyframes grow) — transform-only,
+ * reused by any stagger-revealed bar/sparkline, including the recharts
+ * custom bar `shape` in revenue-trend-chart.tsx. */
+@keyframes bar-grow {
+  from {
+    transform: scaleY(0.1);
+  }
+}
+.animate-bar-grow {
+  transform-origin: bottom;
+  animation: bar-grow 0.9s var(--ease-spring) backwards;
+}
+
+/* SVG path draw-in (reference: .draw / @keyframes draw) — used by
+ * components/motion/draw-path.tsx and the gauge arc. */
+@keyframes path-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+/*
+ * 3D tilt (reference: .scene/.stack/.cc/.shine, exact transform math) —
+ * the CSS half of components/motion/tilt-3d.tsx. Deliberately NOT
+ * hardcoding width/height/position (the reference's own .cc does, sized
+ * for one 210x132 bank card) — a consumer defines its own layer sizing
+ * and stacks .tilt-layer on top, so this is reusable for any 3D card
+ * stack, not just the one shape the reference happened to show.
+ */
+.tilt-scene {
+  position: relative;
+  perspective: 1000px;
+  cursor: grab;
+  touch-action: pan-y;
+}
+.tilt-stack {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  transform-style: preserve-3d;
+  animation: tilt-float 5s ease-in-out infinite;
+}
+@keyframes tilt-float {
+  50% {
+    transform: translateY(-8px);
+  }
+}
+.tilt-layer {
+  position: absolute;
+  transform-style: preserve-3d;
+  transform: rotateX(var(--rx, 52deg)) rotateZ(var(--rz, -32deg)) translateZ(calc(var(--z) * var(--spread, 13px)))
+    translateX(calc(var(--z) * -0.5 * var(--spread, 13px)));
+  transition: transform 0.5s var(--ease-spring);
+}
+.tilt-scene[data-tracking="true"] .tilt-layer {
+  transition: transform 0.12s linear;
+}
+.tilt-shine {
+  position: absolute;
+  inset: -40%;
+  background: linear-gradient(115deg, transparent 40%, rgba(255, 255, 255, 0.85) 50%, transparent 60%);
+  transform: translateX(var(--sx, -30%));
+  transition: transform 0.2s;
+  pointer-events: none;
+}
+
+/*
+ * Dialog entrance/exit (reference-inspired: scale+fade, ~200ms — the
+ * reference's own .chat uses a translateY+fade slide-in instead, but
+ * that's for its non-modal DOCKED panel; a centered Dialog reads better
+ * with scale+fade, matching the reference's OWN phase-4 CTA-overlay
+ * pattern, which is exactly this: blur backdrop + scale/fade-in content).
+ *
+ * IMPORTANT finding made while touching this file: the PRE-EXISTING
+ * classes on DialogPrimitive.Overlay (`data-[state=open]:animate-in
+ * data-[state=open]:fade-in-0` etc.) reference Tailwind utility names
+ * that do not exist anywhere in this project — no `tailwindcss-animate`
+ * or `tw-animate-css` plugin is installed (confirmed: absent from
+ * package.json, package-lock.json, and node_modules), and Tailwind v4
+ * core does not define `animate-in`/`fade-in-0` itself. Those classes
+ * were therefore dead/inert — the overlay was never actually fading in.
+ * Fixed here with real, plugin-free `@keyframes` keyed off Radix's own
+ * `data-state` attribute, which is also what Radix's Presence mechanism
+ * needs to correctly delay unmounting until the exit animation finishes
+ * (it checks getComputedStyle(node).animationName, so a plain CSS
+ * animation — not a JS/motion-library-driven one — is the structurally
+ * correct fit for a Radix-controlled open/close transition).
+ */
+@keyframes dialog-overlay-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes dialog-overlay-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes dialog-content-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.96);
+  }
+}
+@keyframes dialog-content-out {
+  to {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.96);
+  }
+}
+.dialog-overlay[data-state="open"] {
+  animation: dialog-overlay-in var(--dur-dialog) var(--ease-spring);
+}
+.dialog-overlay[data-state="closed"] {
+  animation: dialog-overlay-out var(--dur-dialog) var(--ease-spring);
+}
+.dialog-content[data-state="open"] {
+  animation: dialog-content-in var(--dur-dialog) var(--ease-spring);
+}
+.dialog-content[data-state="closed"] {
+  animation: dialog-content-out var(--dur-dialog) var(--ease-spring);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-card-rise,
+  .animate-bar-grow {
+    animation: none;
+  }
+  .dialog-overlay[data-state="open"],
+  .dialog-overlay[data-state="closed"],
+  .dialog-content[data-state="open"],
+  .dialog-content[data-state="closed"] {
+    animation: none;
+  }
+  .ai-workspace .card-hover-lift,
+  .ai-workspace .card-hover-shadow {
+    transition: none;
+  }
+  .ai-workspace .card-hover-lift:hover {
+    translate: 0;
+  }
+  .tilt-stack {
+    animation: none;
+  }
+  .tilt-layer {
+    transition: none;
+  }
+  .skeleton-shimmer::after {
+    animation: none;
+    transform: translateX(0);
+    opacity: 0;
+  }
+}
+
+/*
+ * Skeleton shimmer — the reference has no literal loading state to copy
+ * (it opens straight into a blurred hero reveal), so this is an adapted
+ * pattern (per PERMAWELD_3D_ANIMATION_SPEC.md's own §6, which recommended
+ * a cross-fade over a shimmer for performance reasons across many cards
+ * at once — reconsidered here only because the user explicitly asked for
+ * shimmer specifically, in the new card style). Transform-only (a
+ * translateX sweep of a gradient overlay, not an animated
+ * background-position, which would not be a transform/opacity property):
+ * see components/ui/skeleton.tsx's "shimmer" variant.
+ */
+@keyframes skeleton-shimmer-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+.skeleton-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+.skeleton-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.55), transparent);
+  transform: translateX(-100%);
+  animation: skeleton-shimmer-sweep 1.6s ease-in-out infinite;
 }
 
 .dark {
@@ -314,11 +626,153 @@ body {
   animation: orb-particle-drift 2.6s ease-in-out infinite;
 }
 
+/*
+ * Step 4 (AI surfaces) — reference: reference/tally-ai-dashboard.html's
+ * .orb i / @keyframes eyes (blink), .fab / @keyframes float (idle bob),
+ * .orb.think / @keyframes pulse (thinking box-shadow grow). Ported onto
+ * the existing AiOrb exactly: blink runs in every state except
+ * offline/error (same "stay calm" convention that file's own comments
+ * already establish for the ring); float only while idle ("stopped");
+ * the literal reference pulse is reserved for "processing" ("Thinking")
+ * specifically — listening/speaking/waking/reconnecting keep their own
+ * existing, deliberately distinct colored pulses (danger/success/warning)
+ * unchanged, since collapsing those into one indigo pulse would erase a
+ * real, already-meaningful color distinction, not just restyle it.
+ */
+@keyframes orb-blink {
+  0%,
+  46%,
+  54%,
+  100% {
+    transform: scaleY(1);
+  }
+  50% {
+    transform: scaleY(0.1);
+  }
+}
+.animate-orb-blink {
+  animation: orb-blink 4.5s infinite;
+}
+@keyframes orb-idle-float {
+  50% {
+    transform: translateY(-8px);
+  }
+}
+.animate-orb-idle-float {
+  animation: orb-idle-float 3.5s ease-in-out infinite;
+}
+@keyframes orb-think-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 5px rgba(106, 99, 255, 0.12), 0 0 28px rgba(90, 85, 242, 0.5);
+  }
+  50% {
+    box-shadow: 0 0 0 9px rgba(106, 99, 255, 0.18), 0 0 46px rgba(90, 85, 242, 0.75);
+  }
+}
+.animate-orb-think-pulse {
+  animation: orb-think-pulse 1s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-orb-rotate-slow,
   .animate-orb-rotate-reverse,
   .animate-orb-breathe,
-  .animate-orb-particle-drift {
+  .animate-orb-particle-drift,
+  .animate-orb-blink,
+  .animate-orb-idle-float,
+  .animate-orb-think-pulse {
+    animation: none;
+  }
+}
+
+/*
+ * Step 4 — VoiceAssistant docked chat panel. Keeps the same Radix Dialog
+ * primitive (focus trap / Escape / aria unchanged) but positions/animates
+ * it as a right-docked slide-in on desktop (>=1024px, Tailwind's own `lg`)
+ * and a bottom sheet below that — reference: .chat's own translateY+fade
+ * slide-in, adapted to two directions instead of one since our panel is a
+ * true modal at every width (the reference's own docked desktop layout is
+ * non-modal, permanently visible, which this app's Dialog-based approach
+ * deliberately is not — see dialog.tsx's own "panel" variant comment).
+ * Separate class from .dialog-content (not an additional selector on it)
+ * so this never depends on CSS source-order beating the centered variant.
+ */
+@keyframes dialog-panel-in-bottom {
+  from {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+}
+@keyframes dialog-panel-out-bottom {
+  to {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+}
+@keyframes dialog-panel-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(100%);
+  }
+}
+@keyframes dialog-panel-out-right {
+  to {
+    opacity: 0;
+    transform: translateX(100%);
+  }
+}
+.dialog-content-panel[data-state="open"] {
+  animation: dialog-panel-in-bottom var(--dur-chat-in) var(--ease-spring);
+}
+.dialog-content-panel[data-state="closed"] {
+  animation: dialog-panel-out-bottom var(--dur-chat-in) var(--ease-spring);
+}
+@media (min-width: 1024px) {
+  .dialog-content-panel[data-state="open"] {
+    animation: dialog-panel-in-right var(--dur-chat-in) var(--ease-spring);
+  }
+  .dialog-content-panel[data-state="closed"] {
+    animation: dialog-panel-out-right var(--dur-chat-in) var(--ease-spring);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dialog-content-panel[data-state="open"],
+  .dialog-content-panel[data-state="closed"] {
+    animation: none;
+  }
+}
+
+/*
+ * Step 4 — chat typing indicator (reference: .dots span / @keyframes
+ * bounce). Transform+color only, same GPU-friendly constraint as every
+ * other animation in this file.
+ */
+@keyframes typing-dot-bounce {
+  50% {
+    transform: translateY(-4px);
+  }
+}
+.animate-typing-dot {
+  animation: typing-dot-bounce 1s infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-typing-dot {
+    animation: none;
+  }
+}
+
+/* Step 4 — mic activity bars (reference: .wave i / @keyframes wv). */
+@keyframes mic-wave {
+  50% {
+    transform: scaleY(0.35);
+  }
+}
+.animate-mic-wave {
+  animation: mic-wave 1s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-mic-wave {
     animation: none;
   }
 }

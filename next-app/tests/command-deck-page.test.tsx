@@ -17,6 +17,12 @@ vi.mock("next/navigation", () => ({
   // Phase 90 — both BusinessAiChatPanel and use-voice-commands.ts now also
   // read usePathname() to send screen context.
   usePathname: () => "/command-deck",
+  // Dashboard 3D/motion redesign — CommandDeckContent now reads
+  // useSearchParams() for the new header search bar's ?ask= handoff (see
+  // app/(dashboard)/dashboard/page.tsx). Empty by default, same
+  // established pattern tests/invoices-page-default-tab.test.tsx already
+  // uses for a page that reads a search param but isn't testing it here.
+  useSearchParams: () => new URLSearchParams(""),
 }));
 
 // Phase 71 — Command Deck page tests. This page is pure composition of
@@ -105,7 +111,11 @@ describe("CommandDeckContent", () => {
 
   it("shows the real outstanding figure once the business-figures fetch resolves", async () => {
     renderWithQueryClient(<CommandDeckContent />);
-    expect(await screen.findByText("₹84.20L")).toBeInTheDocument();
+    // Step 4 — this figure now animates in via CountUp (1.4s duration +
+    // 250ms start delay, app/globals.css's --dur-count-up/--delay-count-up)
+    // instead of rendering as static text, so the default 1000ms
+    // findByText wait is extended to cover the real animation time.
+    expect(await screen.findByText("₹84.20L", {}, { timeout: 3000 })).toBeInTheDocument();
   });
 
   it("renders every business shortcut as a real link to an already-existing page", () => {

@@ -446,5 +446,15 @@ export function useVoiceCommands() {
     stopSpeaking,
     replay,
     reset,
+    // Dashboard 3D/motion redesign — additive passthrough of the same
+    // internal function the real microphone's onresult callback already
+    // calls (use-voice-recognition.ts -> here). Lets a caller feed in a
+    // transcript it got some other honest way (e.g. a tapped suggestion
+    // chip showing REAL, already-existing trigger text) through the
+    // EXACT SAME matcher -> permission -> fetch/navigate -> finish()
+    // pipeline a spoken command uses — never a second, parallel decision
+    // path. Zero new logic: handleTranscript itself is completely
+    // unchanged.
+    handleTranscript,
   };
 }
