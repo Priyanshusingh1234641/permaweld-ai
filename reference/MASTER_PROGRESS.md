@@ -6,7 +6,7 @@ Branch: `feat/dashboard-3d-redesign`. **Read this file first if context was comp
 
 - [x] **Part 1** — Voice Phase 1 fixes (deterministic language rules, partial-period comparisons, ack TTS, engine-neutral TTS layer, sensitive-data redaction) — commit `d7ca333`
 - [x] **Part 2** — Desk home pages (/sales, /tender, /outstanding, /stock) — commits `c3bae66`, `4a437fc`, `c9747b2`, `9c26390`
-- [ ] **Part 3** — Mobile sidebar (drawer <1024px, icon rail tablet)
+- [x] **Part 3** — Mobile sidebar (drawer <1024px, icon rail tablet) — commit `505f4ca`
 - [ ] **Part 4** — Motion rollout to all remaining routes
 - [ ] **Part 5** — Voice Phase 2 (streaming + barge-in)
 - [ ] **Part 6** — Voice Phase 3 (Sarvam TTS)
@@ -31,7 +31,7 @@ Branch: `feat/dashboard-3d-redesign`. **Read this file first if context was comp
 - `next-app/tests/voice-transcript-suggestions.test.tsx` — pre-existing `getByText` multi-match (unrelated component)
 
 ## Next step
-Part 2 committed (4 commits, one per desk page). Moving to Part 3 (mobile sidebar).
+Part 3 committed (`505f4ca`). Moving to Part 4 (motion rollout to remaining routes).
 
 ### Commit-hygiene note (read before starting Part 2)
 Several core files this session needs (`agent_core/llm/{client,service,system_prompt,tools}.py`, `next-app/hooks/use-voice-commands.ts`, `next-app/components/voice/voice-assistant.tsx`, etc.) carry substantial PRE-EXISTING uncommitted work from other phases (Phase 83B conversation context, Phase 90 screen-aware JARVIS, Phase 91/92 action planning + task memory, Phase 72/75/83A UI actions, "JARVIS Phase A/B" multilingual STT + universal voice nav, "JARVIS Workspace upgrade" wake-word/volume, "ChatGPT-voice-like responsiveness" barge-in/interim-speech, ongoing dashboard-3D-redesign UI). None of that was touched, committed, or lost — it is all still sitting uncommitted in the working tree exactly as before, untouched.
@@ -97,3 +97,20 @@ Open issues:
 - **Mobile screenshots (390px) not captured** — `resize_window` did not actually change the viewport in this browser-automation environment (confirmed: requested 390×844 and separately 800×600, `window.innerWidth`/`outerWidth` stayed 1280 both times, on two different tabs). The responsive Tailwind classes used (`grid-cols-1 sm:grid-cols-2 lg:grid-cols-3`, etc.) match the exact breakpoint pattern already used and visually verified elsewhere in the app (e.g. `/dashboard`), so this is a reasonable-confidence gap, not a known failure — worth a real mobile check in Part 8 if the tooling allows it then, or manually by the user.
 - `/stock`'s Dispatch Review tab shows 3 "Something went wrong" errors (opening stock snapshot / dispatch ledger / quarantine list) — confirmed via `git stash` to be pre-existing on the unmodified page, nothing to do with this change. Flagging since it's a real, currently-broken piece of the (uncommitted) Dispatch Ledger feature the user may want to know about.
 - Alerts bell on `DeskPageHeader` links to `/alert-center` but shows no live unread count (unlike `/dashboard`'s own bell) — computing an honest, correctly-role-scoped count would need a per-desk alerts fetch not currently used by any of these 4 pages; scoped out rather than guessed at.
+
+---
+
+## Part 3 — Responsive sidebar
+Status: **done, committed** — `505f4ca`
+
+Mobile (<768px): fixed, backdropped drawer, closed by default, opened via a new hamburger button in TopBar (`md:hidden`). Tablet (768-1023px): always the icon rail (existing "collapsed" rendering, just forced on regardless of the user's own desktop preference). Desktop (≥1024px): unchanged, manual Collapse toggle still works exactly as before. One `effectiveCollapsed` value, computed from two new `useMediaQuery("(max-width: 767px)")`/`useMediaQuery("(min-width: 768px) and (max-width: 1023px)")` calls plus the existing `sidebarCollapsed` store value, feeds every pre-existing `collapsed`-gated render branch in `sidebar.tsx` — no new render paths, no duplicated markup.
+
+Accessibility: the drawer is `role="dialog"` `aria-modal` with `aria-hidden` synced to open state; Escape key and a backdrop click both close it; clicking a real nav link inside it closes it (desktop/tablet click behavior is untouched by this handler — it's a no-op there); focus moves to the first nav item on open and back to the hamburger button on close; the hamburger itself carries `aria-expanded`/`aria-controls`.
+
+Files: new `hooks/use-media-query.ts` (SSR-safe lazy-initializer, mirrors `components/motion/tilt-3d.tsx`'s own existing pattern for its `(hover: hover)` check — not a new technique); `stores/ui-store.ts` gets a new, independent `mobileSidebarOpen` (deliberately separate from the existing desktop `sidebarCollapsed`, since a user's desktop preference must never leak into whether the mobile drawer happens to be open); `components/layout/sidebar.tsx` (full rewrite of the render logic, same visual building blocks); `components/layout/topbar.tsx` (new hamburger button only).
+
+Testing: 6 new tests added to `tests/sidebar.test.tsx` covering all 3 breakpoints (tablet forces the icon rail even with a desktop collapse preference set; mobile starts closed/`aria-hidden`; Escape closes; backdrop click closes; nav-link click closes; desktop keeps the manual toggle) — `window.matchMedia` mocked per-query-string so each test can simulate a specific breakpoint in jsdom. Full suite: 1018 passed, same 1 pre-existing failure. `tsc`/`eslint` clean.
+
+Open issues:
+- **No live mobile/tablet screenshot** — same `resize_window` tooling limitation as Part 2 (confirmed again this part: the viewport genuinely did not change). Live-verified instead via direct DOM/attribute inspection in the browser at the actual (desktop) viewport, confirming the hamburger button, its `aria-*` wiring, and the sidebar's `id`/role are all present and correct — plus the 6 new unit tests, which exercise the real breakpoint-dependent render logic directly (not a visual proxy, but a stronger behavioral check than a screenshot would have been for things like focus movement and Escape-to-close). A real device/viewport check is still worth doing in Part 8 or manually by the user if this matters before shipping.
+- Full focus TRAP (Tab cycling confined inside the open drawer) was not implemented — only initial focus-on-open and restore-focus-on-close. A keyboard user can still Tab out of the open drawer into the page behind the backdrop. Noting as a known gap rather than a silent omission; closing it would mean either a small manual Tab-cycling handler or pulling in a focus-trap library, neither of which felt justified for this one drawer without being asked.
