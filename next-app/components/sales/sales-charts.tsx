@@ -1,8 +1,7 @@
 "use client";
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { MetricCard } from "@/components/dashboard/metric-card";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { formatCompactInr, formatNumber } from "@/lib/utils/format";
+import { formatCompactInr } from "@/lib/utils/format";
 import { categoricalColor } from "@/lib/utils/chart-colors";
 import type { SalesOverview } from "@/types/sales";
 
@@ -18,16 +17,16 @@ import type { SalesOverview } from "@/types/sales";
 // to var(--accent)/var(--primary), same pattern as every other chart
 // in the app. categoricalColor's Product Mix pie palette is untouched,
 // same out-of-scope rationale as every other multi-category chart.
+//
+// Master task Part 2 — the 3 MetricCard tiles this component used to
+// render up top are gone: the page now has its own CountUp/hoverLift KPI
+// row showing the exact same 3 real numbers (app/(dashboard)/sales/
+// page.tsx), so keeping a second, plainer copy here was pure visual
+// duplication, not a second real figure.
 export function SalesCharts({ data }: { data: SalesOverview }) {
   return (
     <>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <MetricCard label="Total Revenue" value={formatCompactInr(data.total_revenue)} tone="success" />
-        <MetricCard label="Total Clients" value={formatNumber(data.total_clients)} />
-        <MetricCard label="Transactions" value={formatNumber(data.total_transactions)} tone="warning" />
-      </div>
-
-      <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card>
           <CardHeader>
             <CardTitle>Monthly Revenue Trend</CardTitle>
