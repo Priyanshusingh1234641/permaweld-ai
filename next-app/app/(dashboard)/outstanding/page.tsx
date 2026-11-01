@@ -30,6 +30,11 @@ import type { CollectionTask, CollectionTaskStatus } from "@/types/collection-in
 import { sortedAgingEntries } from "@/lib/domain/accounts";
 import { formatCompactInr, formatInr, formatLongDate } from "@/lib/utils/format";
 import { ClipboardList, RefreshCw } from "lucide-react";
+import { DeskPageHeader } from "@/components/dashboard/desk-page-header";
+import { HeroStackCard } from "@/components/dashboard/hero-stack-card";
+import { Reveal } from "@/components/motion/stagger";
+import { AnimatedGauge } from "@/components/motion/animated-gauge";
+import { AiOrb } from "@/components/voice/ai-orb";
 
 // Phase 59 — Payment Collection Intelligence & Cash Flow Monitoring.
 function CollectionTaskRow({ task }: { task: CollectionTask }) {
@@ -147,12 +152,91 @@ export function OutstandingContent() {
     // collection intelligence, sweep, config, RBAC gates (role === "md"
     // / isMd) — is untouched.
     <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+      <DeskPageHeader title="Outstanding" subtitle="Accounts receivable pending collection, by age and by client" />
+
       <HeadlineMetric
         label="Total Outstanding"
         value={formatCompactInr(data.total_outstanding)}
         tone={data.od_pct > 80 ? "danger" : data.od_pct > 60 ? "warning" : "neutral"}
         caption="Source: OutstandingAgent (smart_accounts.py, Phase 2.5-corrected) — the sole authoritative outstanding figure system-wide."
       />
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <Reveal index={0}>
+          <MetricCard label="OD Free" value={data.od_free} numericValue={data.od_free} formatValue={formatCompactInr} tone="success" highlight />
+        </Reveal>
+        <Reveal index={1}>
+          <MetricCard label="OD Limit" value={data.od_limit} numericValue={data.od_limit} formatValue={formatCompactInr} />
+        </Reveal>
+        <Reveal index={2}>
+          <MetricCard
+            label="Overdue Bills"
+            value={data.overdue_count}
+            numericValue={data.overdue_count}
+            formatValue={(n) => n.toLocaleString("en-IN")}
+            tone={data.overdue_count > 0 ? "warning" : "success"}
+          />
+        </Reveal>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <Reveal index={3}>
+          <Card className="h-full">
+            <CardContent className="p-5">
+              <HeroStackCard
+                eyebrow="Top overdue customer"
+                title={data.top_outstanding[0]?.client ?? null}
+                value={data.top_outstanding[0] ? formatInr(data.top_outstanding[0].amount) : undefined}
+                moreLabel={data.top_outstanding.length > 1 ? `+${data.top_outstanding.length - 1} more in Top Outstanding` : null}
+                href="#top-outstanding-clients"
+                hrefLabel="See all top outstanding clients"
+                emptyTitle="No outstanding balances"
+                emptyDescription="No real outstanding balances are currently on record."
+              />
+            </CardContent>
+          </Card>
+        </Reveal>
+
+        <Reveal index={4}>
+          <Card className="h-full">
+            <CardHeader>
+              <CardTitle>Credit Limit Used</CardTitle>
+              <CardDescription>
+                Real OD utilization — outstanding against the sanctioned OD limit. No desk-level collected/billed figure exists yet to show a
+                true collection-rate gauge here; this is the real ratio this page already computes.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <AnimatedGauge
+                value={Math.min(100, data.od_pct)}
+                label={<span className="font-display text-xl font-semibold text-foreground">{data.od_pct.toFixed(0)}%</span>}
+              />
+              <div className="mt-2 flex items-center justify-between text-xs text-muted-foreground">
+                <span>Limit {formatCompactInr(data.od_limit)}</span>
+                <span>Free {formatCompactInr(data.od_free)}</span>
+              </div>
+            </CardContent>
+          </Card>
+        </Reveal>
+      </div>
+
+      <Reveal index={5}>
+        <Card>
+          <CardContent className="flex flex-wrap items-center gap-4 p-5">
+            <AiOrb state="stopped" size="sm" />
+            <div className="min-w-[220px] flex-1">
+              <p className="text-sm font-semibold text-foreground">AI insight</p>
+              <p className="mt-0.5 text-sm text-muted-foreground">
+                {data.critical_amount > 0
+                  ? `${formatCompactInr(data.critical_amount)} across ${data.critical_count} bill(s) is overdue more than 360 days — the highest-risk collection priority.`
+                  : data.overdue_count > 0
+                    ? `${data.overdue_count} bill(s) are currently overdue, but none in the critical (>360 day) bracket.`
+                    : "No bills are currently overdue."}
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+      </Reveal>
 
       {/* Smart Features Phase 3 — Daily Status + Alerts, immediately visible */}
       <Card>
@@ -229,13 +313,6 @@ export function OutstandingContent() {
         </Card>
       )}
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <MetricCard label="OD Limit" value={formatCompactInr(data.od_limit)} />
-        <MetricCard label="OD Used" value={`${data.od_pct.toFixed(1)}%`} tone={data.od_pct > 80 ? "danger" : data.od_pct > 60 ? "warning" : "success"} />
-        <MetricCard label="OD Free" value={formatCompactInr(data.od_free)} tone="success" />
-        <MetricCard label="Overdue Bills" value={data.overdue_count} />
-      </div>
-
       {data.critical_amount > 0 && (
         <MetricCard
           label="Critical (>360 days)"
@@ -267,7 +344,7 @@ export function OutstandingContent() {
         </CardContent>
       </Card>
 
-      <Card>
+      <Card id="top-outstanding-clients">
         <CardHeader>
           <CardTitle>Top Outstanding Clients</CardTitle>
           <CardDescription>The 10 clients with the largest pending balance.</CardDescription>

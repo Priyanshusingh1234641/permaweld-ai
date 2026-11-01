@@ -11,6 +11,14 @@ import * as outstandingIntelligenceApi from "@/lib/api/outstanding-intelligence"
 import type { OutstandingAlert, OutstandingCustomerRow, OutstandingIntelligenceCurrent, OutstandingComparisonResponse } from "@/types/outstanding-intelligence";
 import type { OutstandingData } from "@/types/accounts";
 
+// Master task Part 2 — OutstandingContent now renders DeskPageHeader
+// (components/dashboard/desk-page-header.tsx), which calls useRouter()
+// for its AI search bar — same mock pattern other page-level tests in
+// this suite already use for a page that reads the Next.js router.
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn() }),
+}));
+
 afterEach(() => {
   vi.restoreAllMocks();
 });

@@ -11,6 +11,14 @@ import type { OutstandingData } from "@/types/accounts";
 import type { OutstandingComparisonResponse, OutstandingCustomerRow, OutstandingIntelligenceCurrent } from "@/types/outstanding-intelligence";
 import type { CollectionDashboard, RecordedReceipts } from "@/types/collection-intelligence";
 
+// Master task Part 2 — OutstandingContent now renders DeskPageHeader
+// (components/dashboard/desk-page-header.tsx), which calls useRouter()
+// for its AI search bar — same mock pattern other page-level tests in
+// this suite already use for a page that reads the Next.js router.
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn() }),
+}));
+
 // Phase 59 — Payment Collection Intelligence & Cash Flow Monitoring,
 // extending the existing Outstanding page. Confirms: md/desk3 access
 // (never broader — reuses the page's own RequireRole), the sweep/config
