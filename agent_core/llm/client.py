@@ -258,3 +258,49 @@ def run_chat(
             )
 
         messages.append({"role": "user", "content": result_blocks})
+
+
+def regenerate_speech_text(
+    display_text: str,
+    voice_language: str,
+    config: LlmConfig | None = None,
+    anthropic_client: Any = None,
+) -> str | None:
+    """Master task Part 1 item 1 — the one-shot "regenerate once" retry
+    when agent_core/llm/system_prompt.py's
+    speech_text_matches_language_rule() finds Claude's SPEECH field broke
+    the deterministic script rule for the requested voice_language (e.g.
+    Romanized Hindi instead of genuine Devanagari). Deliberately NOT a
+    second pass through run_chat(): no tools, no system prompt, no
+    conversation history — just "rewrite this exact text for a Hindi/
+    Hinglish text-to-speech engine," the cheapest possible call that can
+    fix a script problem. Returns None on any failure (missing key, API
+    error) — callers must already treat None as "fall back to
+    display_text", the same safe degradation parse_voice_response() uses
+    for a missing SPEECH block in the first place; this must never raise.
+    """
+    config = config or get_llm_config()
+    if not config.api_key:
+        return None
+    try:
+        client = anthropic_client or _get_anthropic_client(config)
+        instruction = (
+            "Rewrite the following text so it can be read aloud correctly by a Hindi text-to-speech engine. "
+            "Write every Hindi word in genuine Devanagari script (never Romanized/Hinglish spelling), keep any "
+            "English words or business terms (like 'outstanding', 'invoice', 'quotation') in Latin script exactly "
+            "as they are, and change nothing else about the meaning or the numbers. Reply with ONLY the rewritten "
+            f"text, nothing else.\n\nText:\n{display_text}"
+        )
+        response = _call_with_retry(
+            lambda: client.messages.create(
+                model=config.model,
+                max_tokens=config.max_tokens,
+                messages=[{"role": "user", "content": instruction}],
+            ),
+            max_retries=0,
+        )
+        content_blocks = list(getattr(response, "content", None) or [])
+        text = "".join(getattr(b, "text", "") for b in content_blocks if getattr(b, "type", None) == "text").strip()
+        return text or None
+    except Exception:  # noqa: BLE001 — this is a best-effort retry, never allowed to crash the turn
+        return None

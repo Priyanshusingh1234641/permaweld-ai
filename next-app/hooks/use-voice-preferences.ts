@@ -1,5 +1,11 @@
 "use client";
 import * as React from "react";
+import { useVoiceStore, type RecognitionLanguage, type VoiceLanguageMode } from "@/stores/voice-store";
+
+// Re-exported for existing callers that import the type from this file
+// (e.g. components/voice/voice-assistant.tsx) — the type itself lives in
+// stores/voice-store.ts.
+export type { RecognitionLanguage, VoiceLanguageMode };
 
 // Smart Features Phase 6 — per-browser, persistent voice preferences.
 // localStorage (not a backend setting): this is a personal UI preference,
@@ -40,6 +46,24 @@ function writeBoolean(key: string, value: boolean): void {
 export function useVoicePreferences() {
   const [autoGreetingEnabled, setAutoGreetingEnabledState] = React.useState(() => readBoolean(AUTO_GREETING_KEY, false));
   const [voiceResponseEnabled, setVoiceResponseEnabledState] = React.useState(() => readBoolean(VOICE_RESPONSE_KEY, true));
+  // Backed by the shared Zustand store (stores/voice-store.ts), NOT a
+  // local useState like the two toggles above. This hook is called at
+  // more than one point in the same render tree (directly in
+  // voice-assistant.tsx, and again, nested, inside useVoiceConversation ->
+  // useVoiceCommands) — a local useState's lazy initializer only ever
+  // runs once per call site, so a change through one instance would be
+  // invisible to the other for the rest of the session. Zustand state is
+  // one true shared value across every consumer by construction, which
+  // is exactly what this preference needs the moment the user starts
+  // talking right after changing it. See that store's own comment for
+  // the full account.
+  const recognitionLanguage = useVoiceStore((s) => s.recognitionLanguage);
+  const setRecognitionLanguage = useVoiceStore((s) => s.setRecognitionLanguage);
+  // Generative JARVIS Voice — same shared-store reasoning as
+  // recognitionLanguage above (this hook has multiple simultaneous
+  // instances in one render tree).
+  const voiceLanguageMode = useVoiceStore((s) => s.voiceLanguageMode);
+  const setVoiceLanguageMode = useVoiceStore((s) => s.setVoiceLanguageMode);
 
   const setAutoGreetingEnabled = React.useCallback((value: boolean) => {
     setAutoGreetingEnabledState(value);
@@ -51,5 +75,14 @@ export function useVoicePreferences() {
     writeBoolean(VOICE_RESPONSE_KEY, value);
   }, []);
 
-  return { autoGreetingEnabled, setAutoGreetingEnabled, voiceResponseEnabled, setVoiceResponseEnabled };
+  return {
+    autoGreetingEnabled,
+    setAutoGreetingEnabled,
+    voiceResponseEnabled,
+    setVoiceResponseEnabled,
+    recognitionLanguage,
+    setRecognitionLanguage,
+    voiceLanguageMode,
+    setVoiceLanguageMode,
+  };
 }

@@ -10,7 +10,17 @@ export type RecognitionStatus = "idle" | "listening" | "result" | "empty" | "mic
 // false and callers must show an honest "unsupported" state — never a
 // fake transcript. See VOICE_COMMAND_ARCHITECTURE.md: reliable in
 // Chrome/Edge, unsupported in Firefox, inconsistent in Safari.
-export function useVoiceRecognition(onResult?: (transcript: string) => void) {
+export function useVoiceRecognition(
+  onResult?: (transcript: string) => void,
+  // Generative JARVIS Voice — the Web Speech API only supports ONE
+  // recognition language per session; this optional parameter lets a
+  // caller (use-voice-commands.ts, via the user's own recognitionLanguage
+  // preference in stores/voice-store.ts) pass a real BCP-47 locale
+  // ("en-IN" or "hi-IN") instead of this hook being permanently locked to
+  // "en-IN". Defaults to the exact same "en-IN" literal so every caller
+  // that omits it is byte-identical to before.
+  language: string = "en-IN"
+) {
   const [status, setStatus] = React.useState<RecognitionStatus>("idle");
   const [transcript, setTranscript] = React.useState("");
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
@@ -34,7 +44,7 @@ export function useVoiceRecognition(onResult?: (transcript: string) => void) {
     setErrorMessage(null);
 
     const recognition = new RecognitionCtor();
-    recognition.lang = "en-IN";
+    recognition.lang = language;
     recognition.interimResults = false;
     recognition.maxAlternatives = 1;
     recognitionRef.current = recognition;
@@ -76,7 +86,7 @@ export function useVoiceRecognition(onResult?: (transcript: string) => void) {
       setStatus("error");
       setErrorMessage("start-failed");
     }
-  }, []);
+  }, [language]);
 
   const stop = React.useCallback(() => {
     recognitionRef.current?.stop();

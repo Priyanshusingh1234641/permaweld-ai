@@ -3,7 +3,7 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuthStore } from "@/stores/auth-store";
-import { useVoiceStore } from "@/stores/voice-store";
+import { useVoiceStore, type VoiceLanguageMode } from "@/stores/voice-store";
 import { useVoiceRecognition, type RecognitionStatus } from "./use-voice-recognition";
 import { useSpeechSynthesis } from "./use-speech-synthesis";
 import { useVoicePreferences } from "./use-voice-preferences";
@@ -33,7 +33,7 @@ import { getAutomationStatus } from "@/lib/api/automation";
 import { listApprovals } from "@/lib/api/approvals";
 import { getAlertHistory } from "@/lib/api/alert-history";
 import { askBusinessAi } from "@/lib/api/ai-chat";
-import { toSpokenText } from "@/lib/voice/speech-utils";
+import { toSpokenText, sanitizeSpeechText, detectSpokenLanguage } from "@/lib/voice/speech-utils";
 import type { Role } from "@/types/auth";
 import type { VoiceCommandResult, VoiceHistoryEntry, VoiceRecognitionState } from "@/types/voice";
 
@@ -187,13 +187,32 @@ function buildVoiceHistory(history: VoiceHistoryEntry[]): { role: "user" | "assi
     ]);
 }
 
+// Generative JARVIS Voice — plan §3. Resolves the user's chosen
+// VoiceLanguageMode to the literal value agent_core/llm/system_prompt.py
+// expects ("english"/"hindi"/"hinglish") — "auto" is never sent as-is,
+// since there is no such instruction server-side; it's resolved HERE,
+// per-turn, from the just-recognized transcript, reusing the ALREADY-
+// EXISTING detectSpokenLanguage() (lib/voice/speech-utils.ts) exactly as
+// pickVoiceForText() already does for TTS voice selection — no new
+// detection logic. A transcript captured via en-IN STT (the recommended
+// locale for Auto/Hinglish, see stores/voice-store.ts) is normally plain
+// Latin script even for Hinglish speech, so detectSpokenLanguage() can
+// only ever distinguish "clearly Devanagari" (treated as Hindi) from
+// "everything else" here — "everything else" resolves to "hinglish"
+// (the more permissive mode: Claude naturally mirrors a purely-English
+// question in English anyway) rather than guessing a narrower "english".
+function resolveVoiceLanguage(mode: VoiceLanguageMode, transcript: string): string {
+  if (mode !== "auto") return mode;
+  return detectSpokenLanguage(transcript) === "hi" ? "hindi" : "hinglish";
+}
+
 export function useVoiceCommands() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const role = useAuthStore((s) => s.user?.role);
   const addHistoryEntry = useVoiceStore((s) => s.addHistoryEntry);
   const voiceHistory = useVoiceStore((s) => s.history);
-  const { voiceResponseEnabled } = useVoicePreferences();
+  const { voiceResponseEnabled, recognitionLanguage, voiceLanguageMode } = useVoicePreferences();
   const synthesis = useSpeechSynthesis();
 
   // null = "let the raw recognition status drive the displayed state"
@@ -233,7 +252,23 @@ export function useVoiceCommands() {
       // SPOKEN (₹/%/& become words a TTS engine reads naturally); the
       // displayed responseText (VoiceTranscript, history, feedback) stays
       // exactly what was produced above, unaltered.
-      if (voiceResponseEnabled) synthesis.speak(toSpokenText(result.responseText));
+      //
+      // Generative JARVIS Voice (plan decision 2) — when this turn's
+      // aiChatResult carries a real speech_text (Claude's own DISPLAY/
+      // SPEECH structured response — Devanagari for Hindi, Indian
+      // comma-grouped numerals, already correctly formatted), speak THAT
+      // instead of re-deriving speech from responseText: speech_text is
+      // only ever lightly sanitized (markdown/symbol safety net, no
+      // number re-conversion — see sanitizeSpeechText()'s own comment for
+      // why re-running the ₹ crore/lakh conversion over it would
+      // conflict). Every other execution kind (navigated/spoke-and-
+      // navigated/denied/etc.) has no aiChatResult at all and keeps using
+      // toSpokenText(responseText) exactly as before — unaffected.
+      if (voiceResponseEnabled) {
+        const speechText = result.aiChatResult?.speech_text;
+        const spokenText = speechText ? sanitizeSpeechText(speechText) : toSpokenText(result.responseText);
+        synthesis.speak(spokenText);
+      }
     },
     [addHistoryEntry, synthesis, voiceResponseEnabled]
   );
@@ -271,7 +306,23 @@ export function useVoiceCommands() {
           // panel now sends, sourced from this session's own voiceStore
           // history so a spoken follow-up ("and for last month?") can
           // resolve naturally too.
-          const result = await askBusinessAi(transcript, "voice", buildVoiceHistory(voiceHistory), conversationIdRef.current);
+          const resolvedVoiceLanguage = resolveVoiceLanguage(voiceLanguageMode, transcript);
+
+          // Master task Part 1 item 3 — speak a short, immediate
+          // acknowledgement the instant this transcript is routed to
+          // Claude, so the user hears SOMETHING well under a second in,
+          // rather than silence for however long the real answer takes.
+          // Browser TTS only (no backend round-trip for this). The real
+          // answer's later synthesis.speak() call (in finish()) already
+          // cancels any in-progress utterance first (see use-speech-
+          // synthesis.ts's speak()), so this can never overlap with or
+          // delay the real answer — it simply fills the gap.
+          if (voiceResponseEnabled) {
+            const ackText = resolvedVoiceLanguage === "hindi" || resolvedVoiceLanguage === "hinglish" ? "Ek second, check kar raha hoon." : "One moment, checking.";
+            synthesis.speak(ackText);
+          }
+
+          const result = await askBusinessAi(transcript, "voice", buildVoiceHistory(voiceHistory), conversationIdRef.current, resolvedVoiceLanguage);
           finish("success", {
             transcript,
             recognized: true,
@@ -384,10 +435,14 @@ export function useVoiceCommands() {
         });
       }
     },
-    [finish, queryClient, router, role, synthesis, voiceHistory]
+    [finish, queryClient, router, role, synthesis, voiceHistory, voiceLanguageMode, voiceResponseEnabled]
   );
 
-  const recognition = useVoiceRecognition(handleTranscript);
+  // Generative JARVIS Voice — the command/conversation recognition
+  // session now listens in whichever language the user has chosen
+  // (use-voice-preferences.ts), defaulting to the same "en-IN" every
+  // existing user already has.
+  const recognition = useVoiceRecognition(handleTranscript, recognitionLanguage);
 
   // Derived, not synced via an effect: as soon as a transcript exists,
   // commandPhase (set by finish()/handleTranscript above) takes over from

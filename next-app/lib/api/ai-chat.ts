@@ -23,13 +23,27 @@ import type { AiChatResult } from "@/types/ai-chat";
 // saved at all unless the user has separately opted in via Settings. If
 // omitted, the backend groups turns by (channel, username, calendar day)
 // instead of a precise session boundary.
+//
+// Generative JARVIS Voice — `voiceLanguage` ("english" | "hindi" |
+// "hinglish"), optional, only ever meaningful when channel is "voice"
+// (agent_core/llm/system_prompt.py ignores it otherwise). Already resolved
+// to one concrete value by the caller (hooks/use-voice-commands.ts) before
+// this function is called — "auto" is never sent, it's resolved to a real
+// language client-side first.
 export function askBusinessAi(
   message: string,
   channel: "text" | "voice" = "text",
   history: { role: "user" | "assistant"; content: string }[] = [],
-  conversationId?: string
+  conversationId?: string,
+  voiceLanguage?: string
 ) {
-  return apiPost<AiChatResult>("/api/ai/chat", { message, channel, history, conversation_id: conversationId });
+  return apiPost<AiChatResult>("/api/ai/chat", {
+    message,
+    channel,
+    history,
+    conversation_id: conversationId,
+    voice_language: voiceLanguage,
+  });
 }
 
 // Phase 48 Sections 2-4 — minimal operational feedback on one AI chat

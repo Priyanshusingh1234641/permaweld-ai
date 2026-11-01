@@ -20,11 +20,17 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from agent_core.llm.client import ChatResult, ClaudeUnavailableError, run_chat
+from agent_core.llm.client import ChatResult, ClaudeUnavailableError, regenerate_speech_text, run_chat
 from agent_core.llm.config import get_llm_config
-from agent_core.llm.system_prompt import build_system_prompt
+from agent_core.llm.system_prompt import (
+    apply_indian_number_grouping,
+    build_system_prompt,
+    parse_voice_response,
+    redact_sensitive_numbers_for_speech,
+    speech_text_matches_language_rule,
+)
 from agent_core.llm.telemetry import AiChatTelemetry, get_ai_chat_telemetry
-from agent_core.llm.tools import AGENT_CORE_TOOL_EXECUTORS, TOOL_SCHEMAS, is_tool_allowed
+from agent_core.llm.tools import AGENT_CORE_TOOL_EXECUTORS, is_tool_allowed, tool_schemas_for_channel
 
 UNAVAILABLE_MESSAGE = "AI assistant is temporarily unavailable. Existing business intelligence remains available."
 
@@ -84,6 +90,9 @@ def _unavailable_result(reason: str) -> dict[str, Any]:
         # Phase 72 — present on every response shape so the frontend type
         # never needs an optional/undefined check for this field.
         "ui_actions": [],
+        # Generative JARVIS Voice — present (possibly null) on every
+        # response shape, same reasoning as ui_actions above.
+        "speech_text": None,
     }
 
 
@@ -125,6 +134,7 @@ def ask_business_question(
     channel: str = "text",
     history: list[dict[str, Any]] | None = None,
     conversation_id: str | None = None,
+    voice_language: str | None = None,
 ) -> dict[str, Any]:
     """Phase 52 — `channel` ("text" or "voice") selects whether
     build_system_prompt() appends the voice-brevity note (system_prompt.py)
@@ -149,7 +159,21 @@ def ask_business_question(
     a precise session boundary. This id is ONLY ever used for the NEW
     Phase 66 persistent memory store (_save_turn_to_memory_if_consented,
     below) — it has no effect on `history` or on this same call's own
-    Claude request."""
+    Claude request.
+
+    Generative JARVIS Voice — `voice_language` ("english"|"hindi"|
+    "hinglish", already resolved from "auto" by the frontend) is only
+    ever read when channel == "voice" (build_system_prompt() ignores it
+    otherwise). When channel == "voice" and the turn completes "ok",
+    Claude's answer is parsed for the DISPLAY/SPEECH block
+    (system_prompt.py's parse_voice_response()): `answer` becomes the
+    clean display_text, and a separate `speech_text` is derived via a
+    deterministic, code-level pipeline — never left to Claude's own
+    formatting alone (Master task Part 1 item 1: a speech_text that
+    breaks the script rule for voice_language is regenerated once, else
+    display_text is used; Indian-style number grouping and sensitive-
+    data redaction, item 5, are then applied in code to whichever text
+    will actually be spoken)."""
     telemetry = telemetry or get_ai_chat_telemetry()
     channel = channel if channel == "voice" else "text"
 
@@ -171,9 +195,9 @@ def ask_business_question(
     try:
         chat_result: ChatResult = run_chat(
             message=message.strip(),
-            system_prompt=build_system_prompt(role, channel=channel),
+            system_prompt=build_system_prompt(role, channel=channel, voice_language=voice_language),
             role=role,
-            tool_schemas=TOOL_SCHEMAS,
+            tool_schemas=tool_schemas_for_channel(channel),
             tool_executors=executors,
             is_tool_allowed=is_tool_allowed,
             config=config,
@@ -189,6 +213,45 @@ def ask_business_question(
         telemetry.record(status=result["status"], duration_ms=None, channel=channel)
         return result
 
+    # Generative JARVIS Voice — plan decision 2. Parsed BEFORE telemetry/
+    # memory/to_dict() below so every downstream consumer (the persistent
+    # memory store, the frontend) only ever sees the clean display_text —
+    # the raw "DISPLAY:"/"SPEECH:" markers never leak past this point.
+    # speech_text stays None on a text-channel turn, on a non-"ok" status,
+    # or whenever Claude didn't follow the format (parse_voice_response()'s
+    # own tolerant fallback) — every one of those is already the
+    # frontend's "speak display_text instead" case.
+    speech_text: str | None = None
+    if channel == "voice" and chat_result.status == "ok":
+        display_text, speech_text = parse_voice_response(chat_result.answer)
+        chat_result.answer = display_text
+
+        # Master task Part 1 item 1 — deterministic language-rule
+        # enforcement. English needs no script transformation at all, so
+        # skip Claude's SPEECH field entirely and work from display_text
+        # (zero risk of Claude drifting into Devanagari on an "english"
+        # turn). For Hindi/Hinglish, a speech_text that fails the
+        # deterministic script check gets exactly one regeneration
+        # attempt (agent_core/llm/client.py's regenerate_speech_text());
+        # if that still fails, fall back to display_text, per the master
+        # task's own "if speech_text breaks the rule, regenerate once,
+        # else speak display_text" instruction.
+        if voice_language == "english":
+            speech_text = None
+        elif speech_text and not speech_text_matches_language_rule(speech_text, voice_language):
+            regenerated = regenerate_speech_text(display_text, voice_language, config=config)
+            speech_text = regenerated if regenerated and speech_text_matches_language_rule(regenerated, voice_language) else None
+
+        # Master task Part 1 items 1 & 5 — Indian-style number grouping
+        # and sensitive-data redaction are applied in CODE, never left to
+        # Claude's own formatting, on whichever text will actually be
+        # spoken (speech_text when it survived the checks above, else
+        # display_text).
+        speech_text = redact_sensitive_numbers_for_speech(
+            apply_indian_number_grouping(speech_text if speech_text is not None else display_text),
+            voice_language,
+        )
+
     telemetry.record(
         status=chat_result.status,
         duration_ms=chat_result.duration_ms,
@@ -203,4 +266,8 @@ def ask_business_question(
     # affect the answer itself.
     if chat_result.status == "ok":
         _save_turn_to_memory_if_consented(username, conversation_id, channel, message.strip(), chat_result.answer)
-    return chat_result.to_dict()
+    result = chat_result.to_dict()
+    # Generative JARVIS Voice — see the parse_voice_response() call above;
+    # already None for every text-channel/non-"ok" path.
+    result["speech_text"] = speech_text
+    return result

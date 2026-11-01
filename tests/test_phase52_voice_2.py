@@ -19,9 +19,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from agent_core.llm.system_prompt import BASE_SYSTEM_PROMPT, VOICE_CHANNEL_NOTE, build_system_prompt
+from agent_core.llm.system_prompt import BASE_SYSTEM_PROMPT, VOICE_CHANNEL_NOTE, build_system_prompt, parse_voice_response
 from agent_core.llm.telemetry import AiChatTelemetry
-from agent_core.llm.tools import TOOL_SCHEMAS
+from agent_core.llm.tools import TOOL_SCHEMAS, WRITE_CAPABLE_TOOL_NAMES, tool_schemas_for_channel
 
 
 class TestSystemPromptChannel(unittest.TestCase):
@@ -94,10 +94,15 @@ class TestServiceChannelThreading(unittest.TestCase):
                 ask_business_question("Show me the outstanding for Demo Customer 41", "md", "priya", telemetry=self.telemetry, channel="voice")
 
         self.assertIn(VOICE_CHANNEL_NOTE, captured["system_prompt"])
-        # Same tools, same role, same executors regardless of channel —
-        # the ONLY thing that differs is the prompt suffix.
         self.assertEqual(captured["role"], "md")
-        self.assertEqual(captured["tool_schemas"], TOOL_SCHEMAS)
+        # Generative JARVIS Voice (plan decision 1) — voice is read-only:
+        # the tool list Claude is actually offered on a voice turn no
+        # longer equals the full TOOL_SCHEMAS (this assertion used to
+        # require byte-identical tool lists for both channels; that is no
+        # longer the intended behavior — see
+        # TestVoiceIsReadOnly below for the dedicated coverage).
+        self.assertEqual(captured["tool_schemas"], tool_schemas_for_channel("voice"))
+        self.assertNotEqual(captured["tool_schemas"], TOOL_SCHEMAS)
 
     def test_invalid_message_records_telemetry_with_the_correct_channel_before_ever_reaching_claude(self):
         from agent_core.llm.service import ask_business_question
@@ -215,6 +220,296 @@ class TestActionBoundaryRegressionGuard(unittest.TestCase):
     def test_control_automation_is_the_only_non_get_tool(self):
         non_get_tools = {schema["name"] for schema in TOOL_SCHEMAS if not schema["name"].startswith("get_")}
         self.assertEqual(non_get_tools, {"control_automation"})
+
+
+class TestVoiceIsReadOnly(unittest.TestCase):
+    """Generative JARVIS Voice — plan decision 1. The two write-capable
+    tools (control_automation, record_payment_received) must never even be
+    offered to Claude on a voice turn — not merely discouraged by the
+    prompt, physically absent from the tool list, so Claude cannot call
+    them regardless of what it decides."""
+
+    def test_write_capable_tool_names_is_exactly_the_two_documented_tools(self):
+        self.assertEqual(WRITE_CAPABLE_TOOL_NAMES, {"control_automation", "record_payment_received"})
+
+    def test_text_channel_tool_schemas_are_unchanged(self):
+        # Byte-identical to every pre-existing caller of TOOL_SCHEMAS —
+        # this phase must never affect the text channel's own tool list.
+        self.assertEqual(tool_schemas_for_channel("text"), TOOL_SCHEMAS)
+        self.assertEqual(tool_schemas_for_channel("anything-not-voice"), TOOL_SCHEMAS)
+
+    def test_voice_channel_tool_schemas_exclude_exactly_the_write_tools(self):
+        voice_schemas = tool_schemas_for_channel("voice")
+        voice_names = {s["name"] for s in voice_schemas}
+        text_names = {s["name"] for s in TOOL_SCHEMAS}
+        self.assertEqual(text_names - voice_names, WRITE_CAPABLE_TOOL_NAMES)
+        # Nothing else was removed — same tool count minus exactly 2.
+        self.assertEqual(len(voice_schemas), len(TOOL_SCHEMAS) - 2)
+
+    def test_ask_business_question_never_offers_write_tools_to_claude_on_a_voice_turn(self):
+        from agent_core.llm.service import ask_business_question
+
+        captured = {}
+
+        def fake_run_chat(**kwargs):
+            captured.update(kwargs)
+            raise RuntimeError("stop — only inspecting the call")
+
+        with patch("agent_core.llm.service.get_llm_config") as mock_config:
+            mock_config.return_value.api_key = "fake-key"
+            with patch("agent_core.llm.service.run_chat", side_effect=fake_run_chat):
+                ask_business_question("pause the daily sync automation", "md", "priya", telemetry=_FakeTelemetry(), channel="voice")
+
+        offered_names = {s["name"] for s in captured["tool_schemas"]}
+        self.assertNotIn("control_automation", offered_names)
+        self.assertNotIn("record_payment_received", offered_names)
+
+    def test_ask_business_question_still_offers_write_tools_on_a_text_turn(self):
+        # Regression guard the other direction — this phase must not
+        # accidentally restrict the text channel too.
+        from agent_core.llm.service import ask_business_question
+
+        captured = {}
+
+        def fake_run_chat(**kwargs):
+            captured.update(kwargs)
+            raise RuntimeError("stop — only inspecting the call")
+
+        with patch("agent_core.llm.service.get_llm_config") as mock_config:
+            mock_config.return_value.api_key = "fake-key"
+            with patch("agent_core.llm.service.run_chat", side_effect=fake_run_chat):
+                ask_business_question("pause the daily sync automation", "md", "priya", telemetry=_FakeTelemetry(), channel="text")
+
+        offered_names = {s["name"] for s in captured["tool_schemas"]}
+        self.assertIn("control_automation", offered_names)
+        self.assertIn("record_payment_received", offered_names)
+
+
+class TestVoiceDualFieldResponse(unittest.TestCase):
+    """Generative JARVIS Voice — plan decision 2. parse_voice_response()
+    unit coverage plus one end-to-end service.py test confirming the raw
+    DISPLAY/SPEECH markers never leak into result["answer"]."""
+
+    def test_well_formed_block_splits_cleanly(self):
+        raw = "DISPLAY: Outstanding 1,75,000 rupees hai, Sir.\nSPEECH: आउटस्टैंडिंग 1,75,000 रुपये है, Sir."
+        display_text, speech_text = parse_voice_response(raw)
+        self.assertEqual(display_text, "Outstanding 1,75,000 rupees hai, Sir.")
+        self.assertEqual(speech_text, "आउटस्टैंडिंग 1,75,000 रुपये है, Sir.")
+
+    def test_multiline_display_and_speech_are_both_captured(self):
+        raw = "DISPLAY: Line one.\nLine two.\nSPEECH: Speech line one.\nSpeech line two."
+        display_text, speech_text = parse_voice_response(raw)
+        self.assertEqual(display_text, "Line one.\nLine two.")
+        self.assertEqual(speech_text, "Speech line one.\nSpeech line two.")
+
+    def test_missing_block_falls_back_to_raw_text_as_display_only(self):
+        display_text, speech_text = parse_voice_response("Just a plain answer, no markers at all.")
+        self.assertEqual(display_text, "Just a plain answer, no markers at all.")
+        self.assertIsNone(speech_text)
+
+    def test_empty_string_does_not_crash(self):
+        display_text, speech_text = parse_voice_response("")
+        self.assertEqual(display_text, "")
+        self.assertIsNone(speech_text)
+
+    def test_display_only_no_speech_line_falls_back_speech_to_none(self):
+        display_text, speech_text = parse_voice_response("DISPLAY: Only a display line, no speech marker after it.")
+        self.assertEqual(display_text, "DISPLAY: Only a display line, no speech marker after it.")
+        self.assertIsNone(speech_text)
+
+    def test_service_strips_markers_from_the_final_answer_and_exposes_speech_text(self):
+        from agent_core.llm.client import ChatResult
+        from agent_core.llm.service import ask_business_question
+
+        fake_result = ChatResult(
+            answer="DISPLAY: Outstanding 1,75,000 rupees hai.\nSPEECH: आउटस्टैंडिंग 1,75,000 रुपये है।",
+            status="ok",
+            model="claude-sonnet-5",
+            request_id="req-voice-test-1",
+        )
+
+        with patch("agent_core.llm.service.get_llm_config") as mock_config:
+            mock_config.return_value.api_key = "fake-key"
+            with patch("agent_core.llm.service.run_chat", return_value=fake_result):
+                result = ask_business_question(
+                    "What is the outstanding for Demo Customer 41?", "md", "priya", telemetry=_FakeTelemetry(), channel="voice"
+                )
+
+        self.assertEqual(result["answer"], "Outstanding 1,75,000 rupees hai.")
+        self.assertEqual(result["speech_text"], "आउटस्टैंडिंग 1,75,000 रुपये है।")
+        self.assertNotIn("DISPLAY:", result["answer"])
+        self.assertNotIn("SPEECH:", result["answer"])
+
+    def test_text_channel_never_populates_speech_text_even_if_answer_looks_like_the_block(self):
+        # A text-channel answer is never parsed this way — speech_text
+        # must stay None, and the raw answer (even if it happened to
+        # contain these words) must pass through completely unchanged.
+        from agent_core.llm.client import ChatResult
+        from agent_core.llm.service import ask_business_question
+
+        fake_result = ChatResult(answer="DISPLAY: not a real marker here\nSPEECH: text channel ignores this", status="ok")
+
+        with patch("agent_core.llm.service.get_llm_config") as mock_config:
+            mock_config.return_value.api_key = "fake-key"
+            with patch("agent_core.llm.service.run_chat", return_value=fake_result):
+                result = ask_business_question("hello", "md", "priya", telemetry=_FakeTelemetry(), channel="text")
+
+        self.assertEqual(result["answer"], "DISPLAY: not a real marker here\nSPEECH: text channel ignores this")
+        self.assertIsNone(result["speech_text"])
+
+
+class TestDeterministicLanguageRule(unittest.TestCase):
+    """Master task Part 1 item 1 — speech_text_matches_language_rule()
+    must be a purely mechanical script check, never an LLM judgment."""
+
+    def test_english_fails_on_any_devanagari(self):
+        from agent_core.llm.system_prompt import speech_text_matches_language_rule
+
+        self.assertFalse(speech_text_matches_language_rule("Outstanding है 50000", "english"))
+        self.assertTrue(speech_text_matches_language_rule("Outstanding is 50000 rupees.", "english"))
+
+    def test_hindi_and_hinglish_require_at_least_some_devanagari(self):
+        from agent_core.llm.system_prompt import speech_text_matches_language_rule
+
+        self.assertFalse(speech_text_matches_language_rule("Outstanding paanch lakh hai.", "hindi"))
+        self.assertTrue(speech_text_matches_language_rule("आउटस्टैंडिंग पांच लाख है।", "hindi"))
+        self.assertFalse(speech_text_matches_language_rule("Outstanding paanch lakh hai.", "hinglish"))
+        self.assertTrue(speech_text_matches_language_rule("Outstanding पांच लाख है।", "hinglish"))
+
+    def test_empty_or_unrecognized_mode_never_fails(self):
+        from agent_core.llm.system_prompt import speech_text_matches_language_rule
+
+        self.assertTrue(speech_text_matches_language_rule(None, "english"))
+        self.assertTrue(speech_text_matches_language_rule("", "hindi"))
+        self.assertTrue(speech_text_matches_language_rule("anything at all", "auto"))
+        self.assertTrue(speech_text_matches_language_rule("anything at all", None))
+
+
+class TestIndianNumberGrouping(unittest.TestCase):
+    """Master task Part 1 item 1 — Indian lakh/crore digit grouping must be
+    done deterministically in code, not left to Claude."""
+
+    def test_regroups_five_plus_digit_runs(self):
+        from agent_core.llm.system_prompt import apply_indian_number_grouping
+
+        self.assertEqual(apply_indian_number_grouping("Outstanding is 175000 rupees."), "Outstanding is 1,75,000 rupees.")
+        self.assertEqual(apply_indian_number_grouping("Revenue was 12345678."), "Revenue was 1,23,45,678.")
+
+    def test_leaves_short_numbers_and_already_grouped_numbers_alone(self):
+        from agent_core.llm.system_prompt import apply_indian_number_grouping
+
+        self.assertEqual(apply_indian_number_grouping("Invoice 4521 is due."), "Invoice 4521 is due.")
+        self.assertEqual(apply_indian_number_grouping("Outstanding is 1,75,000 rupees."), "Outstanding is 1,75,000 rupees.")
+
+    def test_preserves_decimal_part(self):
+        from agent_core.llm.system_prompt import apply_indian_number_grouping
+
+        self.assertEqual(apply_indian_number_grouping("Total 175000.50 rupees."), "Total 1,75,000.50 rupees.")
+
+
+class TestSensitiveNumberRedaction(unittest.TestCase):
+    """Master task Part 1 item 5 — bank account numbers, GSTIN, PAN, phone
+    numbers and emails must never reach the TTS engine."""
+
+    def test_redacts_email_and_phone(self):
+        from agent_core.llm.system_prompt import redact_sensitive_numbers_for_speech
+
+        text = redact_sensitive_numbers_for_speech("Contact priya@example.com or 9876543210 for details.")
+        self.assertNotIn("@", text)
+        self.assertNotIn("9876543210", text)
+        self.assertIn("see the screen", text)
+
+    def test_redacts_gstin_and_pan(self):
+        from agent_core.llm.system_prompt import redact_sensitive_numbers_for_speech
+
+        text = redact_sensitive_numbers_for_speech("GSTIN is 22AAAAA0000A1Z5 and PAN is ABCDE1234F.")
+        self.assertNotIn("22AAAAA0000A1Z5", text)
+        self.assertNotIn("ABCDE1234F", text)
+
+    def test_redacts_bare_long_account_number(self):
+        from agent_core.llm.system_prompt import redact_sensitive_numbers_for_speech
+
+        text = redact_sensitive_numbers_for_speech("Account number 123456789012 is on file.")
+        self.assertNotIn("123456789012", text)
+
+    def test_uses_hindi_phrase_for_hindi_and_hinglish(self):
+        from agent_core.llm.system_prompt import redact_sensitive_numbers_for_speech
+
+        self.assertIn("screen par dekhiye", redact_sensitive_numbers_for_speech("Email priya@example.com", "hindi"))
+        self.assertIn("screen par dekhiye", redact_sensitive_numbers_for_speech("Email priya@example.com", "hinglish"))
+        self.assertIn("see the screen", redact_sensitive_numbers_for_speech("Email priya@example.com", "english"))
+
+    def test_leaves_ordinary_short_numbers_alone(self):
+        from agent_core.llm.system_prompt import redact_sensitive_numbers_for_speech
+
+        self.assertEqual(redact_sensitive_numbers_for_speech("Invoice 4521 is due."), "Invoice 4521 is due.")
+
+
+class TestServiceEnforcesDeterministicSpeechRules(unittest.TestCase):
+    """Master task Part 1 item 1 — ask_business_question() must apply the
+    deterministic script rule, the one-shot regenerate, the code-level
+    number grouping, and the sensitive-data redaction, never relying on
+    Claude alone for any of these."""
+
+    def _fake_result(self, answer: str):
+        from agent_core.llm.client import ChatResult
+
+        return ChatResult(answer=answer, status="ok", model="claude-sonnet-5", request_id="req-voice-rule-test")
+
+    def test_english_mode_ignores_claudes_speech_field_and_uses_display_text(self):
+        from agent_core.llm.service import ask_business_question
+
+        fake_result = self._fake_result("DISPLAY: Outstanding is 175000 rupees.\nSPEECH: आउटस्टैंडिंग है 175000")
+        with patch("agent_core.llm.service.get_llm_config") as mock_config:
+            mock_config.return_value.api_key = "fake-key"
+            with patch("agent_core.llm.service.run_chat", return_value=fake_result):
+                result = ask_business_question(
+                    "What is outstanding?", "md", "priya", telemetry=_FakeTelemetry(), channel="voice", voice_language="english"
+                )
+
+        self.assertEqual(result["speech_text"], "Outstanding is 1,75,000 rupees.")
+
+    def test_hindi_mode_regenerates_once_when_speech_field_is_romanized(self):
+        from agent_core.llm.service import ask_business_question
+
+        fake_result = self._fake_result("DISPLAY: Outstanding paanch lakh hai.\nSPEECH: Outstanding paanch lakh hai.")
+        with patch("agent_core.llm.service.get_llm_config") as mock_config:
+            mock_config.return_value.api_key = "fake-key"
+            with patch("agent_core.llm.service.run_chat", return_value=fake_result):
+                with patch("agent_core.llm.service.regenerate_speech_text", return_value="आउटस्टैंडिंग पांच लाख है।") as mock_regen:
+                    result = ask_business_question(
+                        "What is outstanding?", "md", "priya", telemetry=_FakeTelemetry(), channel="voice", voice_language="hindi"
+                    )
+
+        mock_regen.assert_called_once()
+        self.assertEqual(result["speech_text"], "आउटस्टैंडिंग पांच लाख है।")
+
+    def test_hindi_mode_falls_back_to_display_text_when_regeneration_also_fails(self):
+        from agent_core.llm.service import ask_business_question
+
+        fake_result = self._fake_result("DISPLAY: Outstanding paanch lakh hai.\nSPEECH: Outstanding paanch lakh hai.")
+        with patch("agent_core.llm.service.get_llm_config") as mock_config:
+            mock_config.return_value.api_key = "fake-key"
+            with patch("agent_core.llm.service.run_chat", return_value=fake_result):
+                with patch("agent_core.llm.service.regenerate_speech_text", return_value=None):
+                    result = ask_business_question(
+                        "What is outstanding?", "md", "priya", telemetry=_FakeTelemetry(), channel="voice", voice_language="hindi"
+                    )
+
+        self.assertEqual(result["speech_text"], "Outstanding paanch lakh hai.")
+
+    def test_sensitive_numbers_are_redacted_from_final_speech_text(self):
+        from agent_core.llm.service import ask_business_question
+
+        fake_result = self._fake_result("DISPLAY: Contact priya@example.com.\nSPEECH: Contact priya@example.com.")
+        with patch("agent_core.llm.service.get_llm_config") as mock_config:
+            mock_config.return_value.api_key = "fake-key"
+            with patch("agent_core.llm.service.run_chat", return_value=fake_result):
+                result = ask_business_question(
+                    "Give me the contact email.", "md", "priya", telemetry=_FakeTelemetry(), channel="voice", voice_language="english"
+                )
+
+        self.assertNotIn("@", result["speech_text"])
 
 
 if __name__ == "__main__":

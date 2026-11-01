@@ -123,6 +123,76 @@ def monthly_revenue_series(df=None):
     return series
 
 
+def monthly_partial_safe_comparison(df=None) -> dict | None:
+    """Master task Part 1 fix — a revenue comparison that never compares a
+    full previous month against a still-accumulating current month. The
+    original bug (monthly_revenue_series()-based last-vs-previous
+    comparison in sales_intelligence_agent._detect_anomalies) compared
+    June's PARTIAL total against May's COMPLETE total, which made a
+    perfectly normal in-progress month look like an 84%+ crash — the
+    function's own comment acknowledged "the very last entry may be a
+    partial in-progress month" but never actually corrected for it.
+
+    This compares the SAME number of calendar days at the START of each
+    month: day 1..N of the latest month that has any real transactions,
+    against day 1..N of the month immediately before it (N = the day-of-
+    month of the latest real transaction) — so both sides cover an
+    equally "complete" window, never a full month against a partial one.
+    Returns None when there isn't at least one day of real data in the
+    prior month to compare against (never fabricates a comparison)."""
+    import pandas as pd
+
+    if df is None:
+        df = load_all_years_combined()
+    if df is None or df.empty:
+        return None
+    dates = pd.to_datetime(df["date"], errors="coerce")
+    revenue_col = "gross_total" if "gross_total" in df.columns else "value"
+    revenue = pd.to_numeric(df[revenue_col], errors="coerce").fillna(0)
+    valid = dates.notna()
+    if not valid.any():
+        return None
+    d = dates[valid]
+    r = revenue[valid]
+
+    latest_date = d.max()
+    latest_month_start = latest_date.replace(day=1)
+    days_elapsed = latest_date.day
+    prev_month_end = latest_month_start - pd.Timedelta(days=1)
+    prev_month_start = prev_month_end.replace(day=1)
+    # Same day-count window at the start of the previous month — never
+    # the previous month's full total.
+    prev_window_end = prev_month_start + pd.Timedelta(days=days_elapsed - 1)
+    if prev_window_end > prev_month_end:
+        prev_window_end = prev_month_end  # previous month shorter than N days (e.g. Feb)
+
+    current_mask = (d >= latest_month_start) & (d <= latest_date)
+    prev_mask = (d >= prev_month_start) & (d <= prev_window_end)
+    if not prev_mask.any():
+        return None
+
+    current_sum = float(r[current_mask].sum())
+    prev_sum = float(r[prev_mask].sum())
+    change_pct = ((current_sum - prev_sum) / prev_sum * 100) if prev_sum else None
+
+    return {
+        "data_quality": "real",
+        "comparison_type": "month_to_date_vs_same_days_previous_month",
+        "days_compared": int(days_elapsed),
+        "current_period_label": latest_month_start.strftime("%B %Y"),
+        "current_period_revenue": current_sum,
+        "current_period_through": latest_date.strftime("%Y-%m-%d"),
+        "previous_period_label": prev_month_start.strftime("%B %Y"),
+        "previous_period_revenue": prev_sum,
+        "previous_period_through": prev_window_end.strftime("%Y-%m-%d"),
+        "change_pct": round(change_pct, 1) if change_pct is not None else None,
+        "note": (
+            f"Compares the first {days_elapsed} day(s) of each month only, so both periods are equally "
+            "complete — never a full month compared against a still-in-progress one."
+        ),
+    }
+
+
 def most_recent_recorded_day(df=None) -> dict:
     """Real revenue for the most recent day present in the live sales
     register. A FILTER over existing real rows, not a new calculation.

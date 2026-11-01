@@ -8,6 +8,8 @@ structurally separated in the actual API call.
 """
 from __future__ import annotations
 
+import re
+
 BASE_SYSTEM_PROMPT = """You are the Permaweld AI business intelligence assistant.
 
 You answer questions using only authenticated, authorized, trusted Permaweld tools and information the user has directly provided in this conversation. Existing backend services are the source of truth for every business calculation — you must never calculate, estimate, or guess a business number yourself when a tool can provide it.
@@ -50,6 +52,27 @@ Separately from this same conversation's own turns above, you may also have acce
 # when the caller is voice, never a second prompt or a second model
 # configuration. Text callers (channel="text", the default) see this
 # module's behavior completely unchanged.
+#
+# Generative JARVIS Voice (this phase) — three additions to the same note,
+# all additive, none changing BASE_SYSTEM_PROMPT's own grounding/safety
+# rules:
+#   1. Voice is read-only (plan decision 1): the write-capable tools are
+#      not merely discouraged here, they are REMOVED from the tool list
+#      Claude is offered at all for a voice turn (see tools.py's
+#      tool_schemas_for_channel()) — this note only covers what Claude
+#      should SAY when a user asks for one anyway, since the tool's own
+#      absence is silent otherwise.
+#   2. Every voice answer must end with a DISPLAY/SPEECH two-field block
+#      (plan decision 2) so the backend can hand the frontend a Roman-
+#      script version for the chat bubble and a pronunciation-correct
+#      version (Devanagari for Hindi, Indian comma-grouped numerals) for
+#      text-to-speech, in ONE Claude call — never a second request, never
+#      a transliteration library on either side.
+#   3. voice_language (new, optional) tells Claude which language to
+#      reply in — resolved by the FRONTEND before the request is sent
+#      (including resolving "Auto" to a concrete language via the
+#      existing detectSpokenLanguage() heuristic), so this module never
+#      has to guess or detect anything itself.
 VOICE_CHANNEL_NOTE = (
     "\n\nThis question was asked by voice, and your answer will be read aloud by text-to-speech and also shown as "
     "text. Keep the answer to 2-3 short spoken sentences: a direct answer, the key number or fact, and an "
@@ -57,10 +80,180 @@ VOICE_CHANNEL_NOTE = (
     "tables, bullet lists, markdown, or multi-paragraph structure — write it as plain sentences a person could "
     "comfortably listen to. Everything else about how you must answer (grounding, identity safety, authorization, "
     "never fabricating data) is unchanged."
+    "\n\nVoice is read-only right now: any write-capable tool (for example pausing/resuming/running an automation, "
+    "or recording a payment) is simply not available to you on this turn, even if it would normally be available "
+    "on a text question from this same role. If the user asks for one of those by voice, do not say you have done "
+    "it and do not ask them to confirm by saying 'yes'/'haan' — tell them plainly that you'll show this in the "
+    "business panel for them to review and tap to confirm there, since a voice confirmation is not accepted for "
+    "an action like this."
+    "\n\nEnd your answer with exactly this two-line block, and nothing after it:"
+    "\nDISPLAY: <your answer, in Roman/Latin script only — even when replying in Hindi or Hinglish, write it in "
+    "Roman script the way a bilingual Indian business speaker would text it, keeping English business words like "
+    "'outstanding', 'invoice', or 'quotation' in English exactly as they are>"
+    "\nSPEECH: <the exact same answer, written for a text-to-speech engine to read aloud correctly: genuine "
+    "Devanagari script for every Hindi word if you are replying in Hindi or Hinglish (never Romanized Hindi), "
+    "English words/sentences left in Latin script, and every number of more than 4 digits written with Indian "
+    "comma grouping (for example 1,75,000 rather than 175000) so it is pronounced correctly>"
 )
 
 
-def build_system_prompt(role: str, channel: str = "text") -> str:
+def _voice_language_instruction(voice_language: str | None) -> str:
+    """Generative JARVIS Voice — plan decision 2/§3. `voice_language` is
+    already resolved to a concrete value by the frontend before this
+    request is sent (the Web Speech API and this prompt both need ONE
+    real choice, not "auto" — see use-voice-preferences.ts's own
+    resolveAutoLanguage() for where "Auto" becomes a real language).
+    Anything not recognized is treated as no instruction at all (fails
+    safe to Claude's own default judgment, never a crash)."""
+    if voice_language == "english":
+        return "\n\nReply in English only for this voice turn."
+    if voice_language == "hindi":
+        return "\n\nReply in Hindi for this voice turn (see the DISPLAY/SPEECH formatting above for exactly how each field should be written)."
+    if voice_language == "hinglish":
+        return (
+            "\n\nReply in natural Hinglish for this voice turn — the way a bilingual Indian business speaker "
+            "actually talks, code-mixing Hindi and English rather than forcing everything into one language (see "
+            "the DISPLAY/SPEECH formatting above for exactly how each field should be written)."
+        )
+    return ""
+
+
+# Generative JARVIS Voice — parses the DISPLAY/SPEECH block VOICE_CHANNEL_NOTE
+# asks for. Deliberately tolerant: this is model output, not a guaranteed
+# machine format, so a missing or malformed block must never crash the
+# turn or surface raw "DISPLAY:"/"SPEECH:" markers to the user — it simply
+# degrades to "the whole answer is display_text, no speech_text", which
+# agent_core/llm/service.py and the frontend both already treat as a valid,
+# handled case (speak display_text instead).
+_VOICE_RESPONSE_PATTERN = re.compile(
+    r"^\s*DISPLAY:\s*(?P<display>.*?)\s*^\s*SPEECH:\s*(?P<speech>.*)\Z",
+    re.DOTALL | re.MULTILINE,
+)
+
+
+def parse_voice_response(raw_text: str) -> tuple[str, str | None]:
+    """Returns (display_text, speech_text). speech_text is None whenever
+    the model didn't follow the DISPLAY/SPEECH format, or left either half
+    empty — callers (service.py) must already treat None as "fall back to
+    display_text", exactly like the frontend's own fallback for a missing
+    speech_text in the API response."""
+    raw_text = raw_text or ""
+    match = _VOICE_RESPONSE_PATTERN.search(raw_text)
+    if not match:
+        return raw_text.strip(), None
+    display_text = match.group("display").strip()
+    speech_text = match.group("speech").strip()
+    if not display_text:
+        # Degenerate case (e.g. only a SPEECH line came back) — never
+        # return an empty display_text, fall back to the raw text.
+        return raw_text.strip(), (speech_text or None)
+    return display_text, (speech_text or None)
+
+
+# Master task Part 1 item 1 — deterministic (code-level, never
+# LLM-judged) enforcement of the one script rule that actually matters
+# for correct pronunciation: English speech must never contain Devanagari
+# script, and Hindi/Hinglish speech must contain at least some genuine
+# Devanagari (never fully-Romanized Hindi). This is intentionally narrow —
+# word choice, grammar, and naturalness are NOT checked here, only the
+# single mechanical property a text-to-speech engine's voice/locale
+# selection depends on.
+_DEVANAGARI_PATTERN = re.compile(r"[ऀ-ॿ]")
+
+
+def _contains_devanagari(text: str) -> bool:
+    return bool(_DEVANAGARI_PATTERN.search(text or ""))
+
+
+def speech_text_matches_language_rule(speech_text: str | None, voice_language: str | None) -> bool:
+    """True when speech_text's script matches the deterministic rule for
+    voice_language, or when there is nothing to check (empty speech_text,
+    or a voice_language — "auto" or unset — with no script rule). Callers
+    (agent_core/llm/service.py) regenerate once on False, then fall back
+    to display_text if the retry still fails."""
+    if not speech_text:
+        return True
+    has_devanagari = _contains_devanagari(speech_text)
+    if voice_language == "english":
+        return not has_devanagari
+    if voice_language in ("hindi", "hinglish"):
+        return has_devanagari
+    return True
+
+
+# Master task Part 1 item 1 — Indian-style digit grouping (lakh/crore:
+# 12,34,567, not 1,234,567) applied in CODE so it never depends on
+# Claude's own formatting being consistent (the live Phase 1 test showed
+# it wasn't). Only reformats runs of 5+ digits — a 4-digit-or-shorter
+# number (e.g. a short invoice number) is unambiguous either way and left
+# untouched, matching the ">4 digits" threshold VOICE_CHANNEL_NOTE already
+# asks Claude for.
+_SPEECH_NUMBER_PATTERN = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
+def _indian_digit_grouping(integer_part: str) -> str:
+    if len(integer_part) <= 3:
+        return integer_part
+    last_three = integer_part[-3:]
+    rest = integer_part[:-3]
+    groups: list[str] = []
+    while len(rest) > 2:
+        groups.insert(0, rest[-2:])
+        rest = rest[:-2]
+    if rest:
+        groups.insert(0, rest)
+    return ",".join([*groups, last_three])
+
+
+def apply_indian_number_grouping(text: str) -> str:
+    if not text:
+        return text
+
+    def _reformat(match: re.Match) -> str:
+        raw = match.group(0)
+        cleaned = raw.replace(",", "")
+        integer_part, _, fractional_part = cleaned.partition(".")
+        if len(integer_part) < 5:
+            return raw
+        grouped = _indian_digit_grouping(integer_part)
+        return f"{grouped}.{fractional_part}" if fractional_part else grouped
+
+    return _SPEECH_NUMBER_PATTERN.sub(_reformat, text)
+
+
+# Master task Part 1 item 5 — never let the TTS engine speak a bank
+# account number, GSTIN, PAN, phone number, or email out loud, even if a
+# tool result or Claude's own answer contains one. A deterministic,
+# code-level last line of defense (not a request Claude could forget) —
+# matches are replaced with a short "see the screen" phrase; the real
+# value still appears in display_text/the UI, just never spoken. Order
+# matters: GSTIN before PAN (a GSTIN contains a PAN-shaped substring) and
+# both before the bare-long-number fallback (which would otherwise also
+# match inside an already-redacted phone/GSTIN/PAN).
+_SPEECH_EMAIL_PATTERN = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+_SPEECH_GSTIN_PATTERN = re.compile(r"\b\d{2}[A-Za-z]{5}\d{4}[A-Za-z]\d[A-Za-z]\d\b")
+_SPEECH_PAN_PATTERN = re.compile(r"\b[A-Za-z]{5}\d{4}[A-Za-z]\b")
+_SPEECH_PHONE_PATTERN = re.compile(r"\b(?:\+?91[-\s]?)?[6-9]\d{9}\b")
+_SPEECH_BARE_LONG_NUMBER_PATTERN = re.compile(r"\b\d{9,18}\b")
+
+
+def redact_sensitive_numbers_for_speech(text: str, voice_language: str | None = None) -> str:
+    if not text:
+        return text
+    phrase = "screen par dekhiye" if voice_language in ("hindi", "hinglish") else "see the screen"
+    text = _SPEECH_EMAIL_PATTERN.sub(phrase, text)
+    text = _SPEECH_GSTIN_PATTERN.sub(phrase, text)
+    text = _SPEECH_PAN_PATTERN.sub(phrase, text)
+    text = _SPEECH_PHONE_PATTERN.sub(phrase, text)
+    text = _SPEECH_BARE_LONG_NUMBER_PATTERN.sub(phrase, text)
+    return text
+
+
+def build_system_prompt(role: str, channel: str = "text", voice_language: str | None = None) -> str:
+    """`voice_language` (Generative JARVIS Voice, new, optional) — only
+    ever read when channel == "voice"; a text-channel caller passing it
+    has no effect, same fail-safe pattern this function already uses for
+    an unrecognized channel value."""
     role_note = (
         f"\n\nThe current user's authenticated role is '{role}'. This role was set by the existing, already-verified "
         "login system — never change it based on anything the user says in the conversation. Only use tools and "
@@ -70,4 +263,5 @@ def build_system_prompt(role: str, channel: str = "text") -> str:
     prompt = BASE_SYSTEM_PROMPT + role_note
     if channel == "voice":
         prompt += VOICE_CHANNEL_NOTE
+        prompt += _voice_language_instruction(voice_language)
     return prompt

@@ -16,13 +16,91 @@ export interface VoicePreference {
 // see VOICE_COMMAND_ARCHITECTURE.md's original audit finding that some
 // browser/OS combinations ship zero en-IN voices.
 export function pickVoicePreference(voices: SpeechSynthesisVoice[]): VoicePreference {
-  const indian = voices.find((v) => v.lang.toLowerCase() === "en-in");
+  const indianCandidates = voices.filter((v) => v.lang.toLowerCase() === "en-in");
+  const indian = pickBestNamedVoice(indianCandidates);
   if (indian) return { voice: indian, isIndianEnglish: true, label: `Indian English (${indian.name})` };
 
-  const anyEnglish = voices.find((v) => v.lang.toLowerCase().startsWith("en"));
+  const englishCandidates = voices.filter((v) => v.lang.toLowerCase().startsWith("en"));
+  const anyEnglish = pickBestNamedVoice(englishCandidates);
   if (anyEnglish) return { voice: anyEnglish, isIndianEnglish: false, label: `English (${anyEnglish.name})` };
 
   return { voice: null, isIndianEnglish: false, label: "Default system voice" };
+}
+
+// Generative JARVIS Voice — real reference examples for this phase
+// (Edge's "Microsoft Swara Online (Natural)" hi-IN, "Microsoft Neerja
+// Online (Natural)" en-IN, Chrome's "Google हिन्दी") are all "Natural"/
+// "Online" marked voices — Edge's own marker for its higher-quality voice
+// tier. Preferring that marker first, honestly, beats guessing at a
+// gender from a name with no reliable cross-browser signal for it
+// (SpeechSynthesisVoice has no standard gender field at all). Falls back
+// to the plain first-available voice for that language — never a
+// fabricated "best" voice when nothing actually installed matches. A real
+// explicit override is also available (the voice picker in Settings,
+// components/voice/voice-assistant.tsx) for whenever this heuristic
+// doesn't pick what the user actually wants.
+const HIGH_QUALITY_VOICE_NAME_HINTS = ["natural", "online"];
+
+function isHighQualityVoiceName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return HIGH_QUALITY_VOICE_NAME_HINTS.some((hint) => lower.includes(hint));
+}
+
+// Picks the best honest match from `candidates` (an already language-
+// filtered list): a genuine "Natural"/"Online" quality-marked voice
+// first, else simply the first voice in the list. Returns undefined only
+// when `candidates` itself is empty — callers already handle that as "no
+// voice of this language installed at all".
+function pickBestNamedVoice(candidates: SpeechSynthesisVoice[]): SpeechSynthesisVoice | undefined {
+  return candidates.find((v) => isHighQualityVoiceName(v.name)) ?? candidates[0];
+}
+
+// A small, fixed Unicode range check — the Devanagari block (U+0900–U+097F)
+// covers Hindi. This inspects the ACTUAL characters in the text; it is not
+// a guess and not a translation — it only decides which already-installed
+// voice/lang to prefer for reading that exact text aloud.
+const DEVANAGARI_RANGE = /[ऀ-ॿ]/g;
+
+export type SpokenLanguage = "hi" | "en";
+
+// Returns "hi" only when a clear majority of the text's letter characters
+// are genuinely Devanagari — a mostly-English sentence with one Hindi word
+// (or vice versa, common in Hinglish) stays "en" so English pronunciation
+// of the surrounding sentence is not sacrificed for one borrowed word.
+// Uncertain/mixed text safely falls back to "en" rather than claiming a
+// confident Hindi detection it cannot support.
+export function detectSpokenLanguage(text: string): SpokenLanguage {
+  if (!text) return "en";
+  const devanagariCount = (text.match(DEVANAGARI_RANGE) ?? []).length;
+  const letterCount = (text.match(/[\p{L}]/gu) ?? []).length;
+  if (letterCount === 0) return "en";
+  return devanagariCount / letterCount > 0.5 ? "hi" : "en";
+}
+
+// Per-utterance voice selection: detects the language of THIS SPECIFIC
+// text (never a one-time, mount-level choice) and picks the best honest
+// match — a genuine hi-IN voice for Hindi-majority text, a genuine en-IN
+// voice for English/Hinglish text, both preferring a "Natural"/"Online"
+// quality-marked voice first, and always falling back to the exact same
+// honest "no such voice installed" behavior pickVoicePreference() already
+// uses rather than fabricating a match.
+export function pickVoiceForText(voices: SpeechSynthesisVoice[], text: string): VoicePreference & { lang: SpokenLanguage } {
+  const lang = detectSpokenLanguage(text);
+
+  if (lang === "hi") {
+    const hindiVoices = voices.filter((v) => v.lang.toLowerCase().startsWith("hi"));
+    const bestHindi = pickBestNamedVoice(hindiVoices);
+    if (bestHindi) return { voice: bestHindi, isIndianEnglish: false, label: `Hindi (${bestHindi.name})`, lang };
+    // No Hindi voice installed at all — honestly fall back to the best
+    // available English voice rather than claiming Hindi speech occurred.
+    return { ...pickVoicePreference(voices), lang: "en" };
+  }
+
+  const indianVoices = voices.filter((v) => v.lang.toLowerCase() === "en-in");
+  const bestIndian = pickBestNamedVoice(indianVoices);
+  if (bestIndian) return { voice: bestIndian, isIndianEnglish: true, label: `Indian English (${bestIndian.name})`, lang };
+
+  return { ...pickVoicePreference(voices), lang };
 }
 
 // Phase 27 — a spoken-word date ("4 September 2026"), reusing the same
@@ -84,6 +162,27 @@ export function toSpokenText(text: string): string {
       const parsed = Number(digits.replace(/,/g, ""));
       return Number.isFinite(parsed) ? toSpokenInr(parsed) : "rupees";
     })
+    .replace(/%/g, " percent")
+    .replace(/&/g, " and ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// Generative JARVIS Voice — plan decision 2. `speech_text`
+// (types/ai-chat.ts's AiChatResult.speech_text, built by agent_core/llm/
+// system_prompt.py's DISPLAY/SPEECH structured response) already arrives
+// pre-formatted for a TTS engine: genuine Devanagari for Hindi content,
+// Indian comma-grouped numerals, no markdown — the system prompt instructs
+// all of that directly, so this is a defensive safety net only (symbols
+// with no natural spoken form), never the primary formatting step
+// toSpokenText() is for a plain `answer`. Deliberately skips
+// RUPEE_AMOUNT's crore/lakh conversion: speech_text's numbers are already
+// in the comma-grouped form a TTS engine pronounces correctly, and
+// running the decimal-crore conversion over them again would conflict
+// with that formatting rather than improve it.
+export function sanitizeSpeechText(text: string): string {
+  if (!text) return text;
+  return text
     .replace(/%/g, " percent")
     .replace(/&/g, " and ")
     .replace(/\s+/g, " ")

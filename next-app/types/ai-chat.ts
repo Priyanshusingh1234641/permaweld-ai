@@ -37,4 +37,16 @@ export interface AiChatResult {
   duration_ms: number | null;
   request_id: string | null;
   ui_actions: UiAction[];
+  // Generative JARVIS Voice — present (possibly null) on every response
+  // shape, mirroring agent_core/llm/service.py's own "always include the
+  // key" convention for ui_actions above. Only ever non-null for a
+  // channel:"voice" request whose answer Claude actually structured into
+  // the DISPLAY/SPEECH format (agent_core/llm/system_prompt.py's
+  // VOICE_CHANNEL_NOTE) — `answer` is ALWAYS the clean display_text half
+  // regardless of channel; this is the Devanagari/Indian-numeral SPEECH
+  // half to read aloud instead, when present. null means "speak `answer`
+  // instead" — the same fallback for a text-channel response, an error/
+  // unavailable/limited response, or a voice response where Claude
+  // didn't follow the structured format.
+  speech_text: string | null;
 }

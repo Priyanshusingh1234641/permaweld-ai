@@ -68,6 +68,16 @@ def is_tool_allowed(tool_name: str, role: str) -> bool:
     return required is not None and role in required
 
 
+# Generative JARVIS Voice — plan decision 1 (voice is read-only). The two
+# write-capable tools in this file, named once here rather than duplicated:
+# control_automation (Phase 64) and record_payment_received (Phase 73B).
+# tool_schemas_for_channel() below removes BOTH from the schema list Claude
+# is offered at all on a voice turn — not a prompt instruction Claude could
+# ignore, the same "never trust the model's own restraint" principle every
+# role gate in this file already follows for RBAC.
+WRITE_CAPABLE_TOOL_NAMES = frozenset({"control_automation", "record_payment_received"})
+
+
 # ---------------------------------------------------------------------------
 # Shared, safe customer-identity resolution
 # ---------------------------------------------------------------------------
@@ -1054,3 +1064,14 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         },
     },
 ]
+
+
+# Generative JARVIS Voice — plan decision 1. agent_core/llm/service.py calls
+# this instead of using TOOL_SCHEMAS directly, so a voice turn's Claude call
+# never even sees control_automation/record_payment_received as callable
+# tools. Text-channel behavior is byte-identical (returns TOOL_SCHEMAS
+# unchanged) — this only filters for channel == "voice".
+def tool_schemas_for_channel(channel: str) -> list[dict[str, Any]]:
+    if channel != "voice":
+        return TOOL_SCHEMAS
+    return [schema for schema in TOOL_SCHEMAS if schema.get("name") not in WRITE_CAPABLE_TOOL_NAMES]

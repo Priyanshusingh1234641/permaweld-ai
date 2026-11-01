@@ -389,32 +389,39 @@ class SalesIntelligenceAgent(BaseAgent):
     @staticmethod
     def _detect_anomalies(df, risk_level: RiskLevel) -> tuple[list[dict], RiskLevel]:
         """Deterministic — percentage change against a real chronological
-        series, no LLM call."""
-        from agent_core.agents._shared_sales_data import monthly_revenue_series
+        series, no LLM call.
+
+        Master task Part 1 fix — previously compared the full previous
+        month's total against the CURRENT month's partial-to-date total
+        (monthly_revenue_series()'s last two entries), which made a
+        normal in-progress month look like a huge crash (confirmed live:
+        reported an 84%+ drop for a June that had only 10 days of data).
+        Now uses monthly_partial_safe_comparison() instead — same first-N-
+        days window on both sides, so the comparison is never full-month-
+        vs-partial-month."""
+        from agent_core.agents._shared_sales_data import monthly_partial_safe_comparison
 
         findings: list[dict] = []
-        series = monthly_revenue_series(df)
-        if series is None or len(series) < 2:
+        comparison = monthly_partial_safe_comparison(df)
+        if comparison is None or comparison.get("change_pct") is None:
             return findings, risk_level
-        # Compare the last complete-looking month to the one before it.
-        # (The very last entry may be a partial in-progress month; use the
-        # last two full pairs available rather than assuming which is complete.)
-        last, prev = float(series.iloc[-1]), float(series.iloc[-2])
-        if prev > 0:
-            change_pct = (last - prev) / prev * 100
-            if change_pct <= -DEFAULT_THRESHOLDS.REVENUE_DROP_PERCENT:
-                findings.append({
-                    "type": "monthly_revenue_drop",
-                    "severity": "high",
-                    "message": (
-                        f"Revenue dropped {abs(change_pct):.1f}% from {series.index[-2]} to "
-                        f"{series.index[-1]} (may reflect an incomplete current period — see caveat)."
-                    ),
-                    "value": round(change_pct, 1),
-                    "threshold": -DEFAULT_THRESHOLDS.REVENUE_DROP_PERCENT,
-                    "caveat": "the most recent month in the sales register may be incomplete-to-date",
-                })
-                risk_level = RiskLevel.HIGH if risk_level != RiskLevel.CRITICAL else risk_level
+        change_pct = comparison["change_pct"]
+        if change_pct <= -DEFAULT_THRESHOLDS.REVENUE_DROP_PERCENT:
+            findings.append({
+                "type": "monthly_revenue_drop",
+                "severity": "high",
+                "message": (
+                    f"Revenue for the first {comparison['days_compared']} day(s) of "
+                    f"{comparison['current_period_label']} is down {abs(change_pct):.1f}% versus the same "
+                    f"first {comparison['days_compared']} day(s) of {comparison['previous_period_label']} — "
+                    "a fair, partial-period-safe comparison, not a full-month figure."
+                ),
+                "value": round(change_pct, 1),
+                "threshold": -DEFAULT_THRESHOLDS.REVENUE_DROP_PERCENT,
+                "comparison_type": comparison["comparison_type"],
+                "days_compared": comparison["days_compared"],
+            })
+            risk_level = RiskLevel.HIGH if risk_level != RiskLevel.CRITICAL else risk_level
         return findings, risk_level
 
     @staticmethod
