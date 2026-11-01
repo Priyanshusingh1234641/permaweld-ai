@@ -6,6 +6,7 @@ import { CardSkeleton, ErrorState } from "@/components/shared/state-views";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { MetricCard } from "@/components/dashboard/metric-card";
 import { HeadlineMetric } from "@/components/accounts/headline-metric";
+import { Reveal } from "@/components/motion/stagger";
 import { ACCOUNTS_ROLES } from "@/lib/domain/roles";
 import { usePl } from "@/hooks/use-accounts";
 import { sortedMonthEntries } from "@/lib/domain/accounts";
@@ -25,7 +26,7 @@ function PnlContent() {
     return (
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {Array.from({ length: 4 }).map((_, i) => (
-          <CardSkeleton key={i} />
+          <CardSkeleton key={i} variant="shimmer" />
         ))}
       </div>
     );
@@ -42,6 +43,12 @@ function PnlContent() {
     // components/charts/revenue-trend-chart.tsx (Dashboard, batch 1) —
     // so the chart re-themes under this scope instead of staying the
     // old brown accent. No other logic changes.
+    //
+    // Master task Part 4 — motion rollout: Reveal/stagger on each section
+    // (KPI grid items individually, then one Reveal per Card below),
+    // CountUp on every KPI number (numericValue/formatValue), shimmer
+    // skeleton while loading. Card's own hoverLift already defaults to
+    // "lift" (components/ui/card.tsx) — no per-card change needed here.
     <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
       <HeadlineMetric
         label="Net Profit"
@@ -51,63 +58,98 @@ function PnlContent() {
       />
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <MetricCard label="Total Revenue" value={formatCompactInr(data.total_revenue)} />
-        <MetricCard label="Gross Profit" value={formatCompactInr(data.gross_profit)} hint={`${data.gp_margin.toFixed(1)}% GP margin`} tone="success" />
-        <MetricCard label="EBITDA" value={formatCompactInr(data.ebitda)} hint={`${data.ebitda_margin.toFixed(1)}% EBITDA margin`} tone="warning" />
-        <MetricCard label="Net Profit" value={formatCompactInr(data.net_profit)} hint={`${data.np_margin.toFixed(1)}% net margin`} tone={data.net_profit >= 0 ? "success" : "danger"} />
+        <Reveal index={0}>
+          <MetricCard label="Total Revenue" value={data.total_revenue} numericValue={data.total_revenue} formatValue={formatCompactInr} />
+        </Reveal>
+        <Reveal index={1}>
+          <MetricCard
+            label="Gross Profit"
+            value={data.gross_profit}
+            numericValue={data.gross_profit}
+            formatValue={formatCompactInr}
+            hint={`${data.gp_margin.toFixed(1)}% GP margin`}
+            tone="success"
+          />
+        </Reveal>
+        <Reveal index={2}>
+          <MetricCard
+            label="EBITDA"
+            value={data.ebitda}
+            numericValue={data.ebitda}
+            formatValue={formatCompactInr}
+            hint={`${data.ebitda_margin.toFixed(1)}% EBITDA margin`}
+            tone="warning"
+          />
+        </Reveal>
+        <Reveal index={3}>
+          <MetricCard
+            label="Net Profit"
+            value={data.net_profit}
+            numericValue={data.net_profit}
+            formatValue={formatCompactInr}
+            hint={`${data.np_margin.toFixed(1)}% net margin`}
+            tone={data.net_profit >= 0 ? "success" : "danger"}
+          />
+        </Reveal>
       </div>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Revenue &amp; Collections</CardTitle>
-          <CardDescription>Billing vs. sales-register revenue, and how much of it has actually been collected.</CardDescription>
-        </CardHeader>
-        <CardContent className="grid grid-cols-2 gap-4 sm:grid-cols-3">
-          <Metric label="Billing Revenue" value={formatInr(data.billing_revenue)} />
-          <Metric label="Sales Revenue" value={formatInr(data.sales_revenue)} />
-          <Metric label="Total Invoices" value={formatNumber(data.total_invoices)} />
-          <Metric label="Collected" value={formatInr(data.total_collected)} />
-          <Metric label="Outstanding" value={formatInr(data.total_outstanding)} />
-          <Metric label="Collection Rate" value={`${data.collection_pct.toFixed(1)}%`} />
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Expense Breakdown</CardTitle>
-          <CardDescription>Estimated operating expenses feeding into EBITDA and net profit.</CardDescription>
-        </CardHeader>
-        <CardContent className="grid grid-cols-2 gap-4 sm:grid-cols-3">
-          <Metric label="COGS" value={formatInr(data.cogs)} />
-          <Metric label="Salaries (est.)" value={formatInr(data.salaries_est)} />
-          <Metric label="Rent (est.)" value={formatInr(data.rent_est)} />
-          <Metric label="Admin (est.)" value={formatInr(data.admin_est)} />
-          <Metric label="Travel Expenses" value={formatInr(data.travel_expenses)} />
-          <Metric label="Total Opex" value={formatInr(data.total_opex)} />
-          <Metric label="Tax (est.)" value={formatInr(data.tax_est)} />
-          <Metric label="Employees" value={formatNumber(data.emp_count)} />
-          <Metric label="Revenue / Employee" value={formatInr(data.rev_per_emp)} />
-        </CardContent>
-      </Card>
-
-      {monthly.length > 0 && (
+      <Reveal index={4}>
         <Card>
           <CardHeader>
-            <CardTitle>Monthly Revenue</CardTitle>
-            <CardDescription>Real per-month totals from the same P&amp;L response, charted for trend visibility.</CardDescription>
+            <CardTitle>Revenue &amp; Collections</CardTitle>
+            <CardDescription>Billing vs. sales-register revenue, and how much of it has actually been collected.</CardDescription>
           </CardHeader>
-          <CardContent>
-            <ResponsiveContainer width="100%" height={260}>
-              <BarChart data={monthly}>
-                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
-                <XAxis dataKey="month" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatCompactInr(Number(v))} />
-                <Tooltip formatter={(v) => formatCompactInr(Number(v ?? 0))} />
-                <Bar dataKey="value" fill="var(--accent)" radius={[6, 6, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+          <CardContent className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+            <Metric label="Billing Revenue" value={formatInr(data.billing_revenue)} />
+            <Metric label="Sales Revenue" value={formatInr(data.sales_revenue)} />
+            <Metric label="Total Invoices" value={formatNumber(data.total_invoices)} />
+            <Metric label="Collected" value={formatInr(data.total_collected)} />
+            <Metric label="Outstanding" value={formatInr(data.total_outstanding)} />
+            <Metric label="Collection Rate" value={`${data.collection_pct.toFixed(1)}%`} />
           </CardContent>
         </Card>
+      </Reveal>
+
+      <Reveal index={5}>
+        <Card>
+          <CardHeader>
+            <CardTitle>Expense Breakdown</CardTitle>
+            <CardDescription>Estimated operating expenses feeding into EBITDA and net profit.</CardDescription>
+          </CardHeader>
+          <CardContent className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+            <Metric label="COGS" value={formatInr(data.cogs)} />
+            <Metric label="Salaries (est.)" value={formatInr(data.salaries_est)} />
+            <Metric label="Rent (est.)" value={formatInr(data.rent_est)} />
+            <Metric label="Admin (est.)" value={formatInr(data.admin_est)} />
+            <Metric label="Travel Expenses" value={formatInr(data.travel_expenses)} />
+            <Metric label="Total Opex" value={formatInr(data.total_opex)} />
+            <Metric label="Tax (est.)" value={formatInr(data.tax_est)} />
+            <Metric label="Employees" value={formatNumber(data.emp_count)} />
+            <Metric label="Revenue / Employee" value={formatInr(data.rev_per_emp)} />
+          </CardContent>
+        </Card>
+      </Reveal>
+
+      {monthly.length > 0 && (
+        <Reveal index={6}>
+          <Card>
+            <CardHeader>
+              <CardTitle>Monthly Revenue</CardTitle>
+              <CardDescription>Real per-month totals from the same P&amp;L response, charted for trend visibility.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <ResponsiveContainer width="100%" height={260}>
+                <BarChart data={monthly}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                  <XAxis dataKey="month" tick={{ fontSize: 11 }} />
+                  <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatCompactInr(Number(v))} />
+                  <Tooltip formatter={(v) => formatCompactInr(Number(v ?? 0))} />
+                  <Bar dataKey="value" fill="var(--accent)" radius={[6, 6, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </CardContent>
+          </Card>
+        </Reveal>
       )}
     </div>
   );

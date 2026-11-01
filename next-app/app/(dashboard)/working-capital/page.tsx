@@ -4,6 +4,7 @@ import { RequireRole } from "@/components/shared/auth-guard";
 import { CardSkeleton, ErrorState } from "@/components/shared/state-views";
 import { MetricCard } from "@/components/dashboard/metric-card";
 import { SourceBadge } from "@/components/ui/badge";
+import { Reveal } from "@/components/motion/stagger";
 import { ACCOUNTS_ROLES } from "@/lib/domain/roles";
 import { useWorkingCapital } from "@/hooks/use-accounts";
 import { formatCompactInr, formatNumber } from "@/lib/utils/format";
@@ -21,7 +22,7 @@ function WorkingCapitalContent() {
     return (
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {Array.from({ length: 6 }).map((_, i) => (
-          <CardSkeleton key={i} />
+          <CardSkeleton key={i} variant="shimmer" />
         ))}
       </div>
     );
@@ -44,15 +45,39 @@ function WorkingCapitalContent() {
       </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        <MetricCard label="Stock Value" value={formatCompactInr(data.stock_value)} tone="success" />
-        <MetricCard label="Receivables" value={formatCompactInr(data.receivables)} />
-        <MetricCard label="Net Working Capital" value={formatCompactInr(data.net_working_capital)} tone="success" />
-        <MetricCard label="OD Used" value={formatCompactInr(data.od_used)} tone={data.od_limit > 0 && data.od_used > data.od_limit ? "danger" : "warning"} />
-        <MetricCard label="OD Free" value={formatCompactInr(data.od_free)} />
-        <MetricCard label="Cash Conversion Cycle" value={`${formatNumber(Math.round(data.cash_conversion_cycle))} days`} />
-        <MetricCard label="DSO (Days Sales Outstanding)" value={`${formatNumber(Math.round(data.dso_days))} days`} />
-        <MetricCard label="Inventory Turnover" value={data.inventory_turnover.toFixed(2)} />
-        <MetricCard label="Import Capital (USD)" value={`$${formatNumber(Math.round(data.import_capital_usd))}`} tone="success" />
+        <Reveal index={0}>
+          <MetricCard label="Stock Value" value={data.stock_value} numericValue={data.stock_value} formatValue={formatCompactInr} tone="success" />
+        </Reveal>
+        <Reveal index={1}>
+          <MetricCard label="Receivables" value={data.receivables} numericValue={data.receivables} formatValue={formatCompactInr} />
+        </Reveal>
+        <Reveal index={2}>
+          <MetricCard label="Net Working Capital" value={data.net_working_capital} numericValue={data.net_working_capital} formatValue={formatCompactInr} tone="success" />
+        </Reveal>
+        <Reveal index={3}>
+          <MetricCard
+            label="OD Used"
+            value={data.od_used}
+            numericValue={data.od_used}
+            formatValue={formatCompactInr}
+            tone={data.od_limit > 0 && data.od_used > data.od_limit ? "danger" : "warning"}
+          />
+        </Reveal>
+        <Reveal index={4}>
+          <MetricCard label="OD Free" value={data.od_free} numericValue={data.od_free} formatValue={formatCompactInr} />
+        </Reveal>
+        <Reveal index={5}>
+          <MetricCard label="Cash Conversion Cycle" value={`${formatNumber(Math.round(data.cash_conversion_cycle))} days`} />
+        </Reveal>
+        <Reveal index={6}>
+          <MetricCard label="DSO (Days Sales Outstanding)" value={`${formatNumber(Math.round(data.dso_days))} days`} />
+        </Reveal>
+        <Reveal index={7}>
+          <MetricCard label="Inventory Turnover" value={data.inventory_turnover.toFixed(2)} />
+        </Reveal>
+        <Reveal index={8}>
+          <MetricCard label="Import Capital (USD)" value={`$${formatNumber(Math.round(data.import_capital_usd))}`} tone="success" />
+        </Reveal>
       </div>
     </div>
   );
