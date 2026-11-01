@@ -1,6 +1,5 @@
 "use client";
 import { Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { MetricCard } from "@/components/dashboard/metric-card";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { CardSkeleton, ErrorState } from "@/components/shared/state-views";
 import { formatCompactInr } from "@/lib/utils/format";
@@ -17,6 +16,13 @@ import { useTenderOverview } from "@/hooks/use-tender";
 // chart in the app. categoricalColor's PO Status pie palette is
 // untouched, same out-of-scope rationale as every other
 // multi-category chart.
+//
+// Master task Part 2 — the 4 MetricCard tiles this component used to
+// render up top are gone: the page now has its own CountUp/hoverLift KPI
+// row showing the same real figures (app/(dashboard)/tender/page.tsx,
+// which fetches via the SAME useTenderOverview() queryKey — no second
+// fetch), so keeping a second, plainer copy here was pure visual
+// duplication.
 export function TenderOverviewTab() {
   const { data, isLoading, isError, refetch } = useTenderOverview();
 
@@ -33,14 +39,7 @@ export function TenderOverviewTab() {
 
   return (
     <div>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <MetricCard label="Total Tenders" value={data.total_tenders.toLocaleString("en-IN")} tone="success" />
-        <MetricCard label="Total Value" value={formatCompactInr(data.total_value)} />
-        <MetricCard label="PO Received" value={data.po_received.toLocaleString("en-IN")} tone="warning" />
-        <MetricCard label="Win Rate" value={`${data.win_rate}%`} tone={data.win_rate > 30 ? "success" : "danger"} />
-      </div>
-
-      <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card>
           <CardHeader>
             <CardTitle>PO Status Breakdown</CardTitle>
