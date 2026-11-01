@@ -1,6 +1,8 @@
 import type { LucideIcon } from "lucide-react";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, type CardHoverVariant } from "@/components/ui/card";
 import { DataNotAvailable } from "@/components/shared/state-views";
+import { CountUp } from "@/components/motion/count-up";
+import { formatNumber } from "@/lib/utils/format";
 import { cn } from "@/lib/utils/cn";
 
 export function MetricCard({
@@ -11,6 +13,11 @@ export function MetricCard({
   hint,
   delta,
   deltaDirection,
+  numericValue,
+  formatValue = formatNumber,
+  hoverLift,
+  highlight = false,
+  className,
 }: {
   label: string;
   value: string | number | null | undefined;
@@ -20,6 +27,21 @@ export function MetricCard({
   /** Legacy MetricCard's "delta" — a short comparison string, e.g. "+12% vs 2024-25". */
   delta?: string;
   deltaDirection?: "up" | "down";
+  /** Dashboard 3D/motion redesign — when provided, the displayed number
+   * animates via CountUp (reference: [data-count], ease-out-cubic,
+   * 1.4s) instead of rendering `value` as static text. `value` is still
+   * required (used for the loading/DataNotAvailable fallback shape and
+   * as the display for every pre-existing caller that omits this). */
+  numericValue?: number | null;
+  /** Formatter CountUp uses per-frame — formatNumber by default,
+   * formatCompactInr for lakh/crore-aware currency tiles. */
+  formatValue?: (n: number) => string;
+  hoverLift?: CardHoverVariant;
+  /** Dashboard 3D/motion redesign — the reference's one sage "Activity ·
+   * Live" tile among otherwise-white cards (reference: .card.act). Used
+   * for exactly one KPI (Total Revenue) on the redesigned dashboard. */
+  highlight?: boolean;
+  className?: string;
 }) {
   const toneClass = {
     neutral: "text-foreground",
@@ -29,41 +51,46 @@ export function MetricCard({
   }[tone];
 
   return (
-    // Visual acceptance audit — the reference's own revealed source code
-    // (shown as on-screen b-roll throughout the supplied video) defines
-    // its StatsCard as `motion.div whileHover={{ y: -5 }}`, the direct
-    // equivalent of this component. Reproduced here as a pure-CSS
-    // transform/shadow transition (no framer-motion dependency added —
-    // same "CSS only, GPU-friendly transform/opacity" approach the AI
-    // orb's own animations already established) and scoped to this one
-    // stat-card component, not the generic shared `Card` used for
-    // arbitrary content elsewhere in the app. Three details confirmed
-    // live via computed-style inspection, not assumed: (1) Tailwind v4
-    // animates translate utilities through the CSS `translate`
-    // property, not `transform` — transitioning `transform` alone left
-    // the lift snapping instantly; (2) `.shadow-popover` is a plain CSS
-    // class (globals.css), not a registered Tailwind utility, so a bare
-    // `hover:shadow-popover` was silently a no-op everywhere in the app
-    // that used it (7 files, several pre-dating this component); (3)
-    // even switched to the arbitrary-value form, the hover shadow still
-    // didn't apply, because globals.css's `.shadow-card`/`.shadow-popover`
-    // classes are UNLAYERED CSS while Tailwind's utilities live inside
-    // `@layer utilities` — unlayered CSS always wins the cascade
-    // regardless of specificity or source order, so only an explicit
-    // `!important` (Tailwind's trailing `!`) actually overrides it.
-    <Card className="transition-[translate,box-shadow] duration-200 ease-out hover:-translate-y-1 hover:shadow-[var(--shadow-popover)]!">
+    // UI-match pass's hand-rolled hover transition (translate/shadow) is
+    // now the Card primitive's own default (hoverLift="lift", reference-
+    // matched tokens — app/globals.css's .card-hover-lift) — dropped here
+    // to avoid two competing hover transitions stacking on the same
+    // element; `hoverLift` still passes through for a caller that needs
+    // the "shadow" opt-out (none currently do for MetricCard, but kept
+    // for parity with Card's own API).
+    <Card
+      hoverLift={hoverLift}
+      className={cn(
+        // Visual review pass — a KPI tile is only ever used as one cell in
+        // a CSS grid row of several (often with different hint/delta
+        // content, so different natural heights); without h-full each
+        // card only grows to its own content instead of the grid row's
+        // full height, misaligning the row's bottom edges even though the
+        // grid cells themselves are already equal height.
+        "h-full",
+        highlight &&
+          "border-transparent bg-[linear-gradient(140deg,color-mix(in_srgb,var(--data-accent)_70%,white),var(--data-accent))]",
+        className
+      )}
+    >
       <CardContent className="p-5">
         <div className="flex items-start justify-between">
-          <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</p>
-          {Icon && <Icon className="size-4 text-muted-foreground" />}
+          <p className={cn("text-xs font-medium uppercase tracking-wide", highlight ? "text-white/75" : "text-muted-foreground")}>{label}</p>
+          {Icon && <Icon className={cn("size-4", highlight ? "text-white/75" : "text-muted-foreground")} />}
         </div>
-        <p className={cn("font-display tabular-nums mt-2 text-2xl font-semibold", toneClass)}>
-          {value === null || value === undefined ? <DataNotAvailable /> : value}
+        <p className={cn("font-display tabular-nums mt-2 text-2xl font-semibold", highlight ? "text-white" : toneClass)}>
+          {value === null || value === undefined ? (
+            <DataNotAvailable />
+          ) : typeof numericValue === "number" ? (
+            <CountUp value={numericValue} format={formatValue} />
+          ) : (
+            value
+          )}
         </p>
         {delta && (
           <p className={cn("mt-1 text-xs font-medium", deltaDirection === "down" ? "text-danger" : "text-success")}>{delta}</p>
         )}
-        {hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}
+        {hint && <p className={cn("mt-1 text-xs", highlight ? "text-white/70" : "text-muted-foreground")}>{hint}</p>}
       </CardContent>
     </Card>
   );

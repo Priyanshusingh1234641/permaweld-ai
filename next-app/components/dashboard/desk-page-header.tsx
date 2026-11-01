@@ -12,7 +12,19 @@ function greeting(): string {
   return "Good evening";
 }
 
-const ROLE_LABEL: Record<string, string> = {
+// Visual review pass — "Good afternoon, Demo Person 02 QA" (a full real name,
+// or an all-caps one like "Demo Person 02" straight from a legacy record)
+// read worse than a plain first name. Title-cases just the first word —
+// never invents a name, never drops information the user can't still see
+// (the full name/role still appear in the sidebar's own profile block and
+// TopBar's avatar dropdown).
+export function firstNameTitleCase(name: string): string {
+  const first = name.trim().split(/\s+/)[0] ?? "";
+  if (!first) return "there";
+  return first[0].toUpperCase() + first.slice(1).toLowerCase();
+}
+
+export const ROLE_LABEL: Record<string, string> = {
   md: "Managing Director",
   desk1: "Sales Desk",
   desk2: "Tender Desk",
@@ -36,13 +48,10 @@ export function DeskPageHeader({ title, subtitle }: { title: string; subtitle: s
     <div className="flex flex-wrap items-center justify-between gap-4">
       <div>
         <h1 className="font-display text-2xl font-semibold tracking-tight text-foreground">
-          {greeting()}, {user?.name ?? "there"}
+          {greeting()}, {user?.name ? firstNameTitleCase(user.name) : "there"}
         </h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {user?.role && ROLE_LABEL[user.role] ? <span className="font-medium text-foreground">{ROLE_LABEL[user.role]}</span> : null}
-          {user?.role && ROLE_LABEL[user.role] ? " — " : ""}
-          {subtitle}
-        </p>
+        {user?.role && ROLE_LABEL[user.role] && <p className="mt-1 text-sm font-medium text-foreground">{ROLE_LABEL[user.role]}</p>}
+        <p className="mt-0.5 text-xs text-muted-foreground">{subtitle}</p>
       </div>
       <div className="flex items-center gap-3">
         <form

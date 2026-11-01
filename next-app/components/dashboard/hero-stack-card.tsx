@@ -41,7 +41,13 @@ export function HeroStackCard({
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-6">
+    // Visual review pass — "keep key info left": the real text column
+    // stays first in source order and first visually at every width that
+    // matters (it only drops below the 3D card on the narrowest wraps,
+    // same as before — no change to that). Gap/height trimmed from the
+    // original to reduce empty space around a card whose own content is
+    // usually short (a name + one figure).
+    <div className="flex flex-wrap items-center gap-4">
       <div className="min-w-0 flex-1 basis-[200px]">
         <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{eyebrow}</p>
         <p className="mt-2 truncate font-display text-lg font-semibold text-foreground">{title}</p>
@@ -58,33 +64,36 @@ export function HeroStackCard({
         </Link>
       </div>
 
-      <Tilt3D className="h-[190px] flex-1 basis-[220px]" aria-label="3D card, move pointer to tilt">
+      <Tilt3D className="h-[150px] flex-1 basis-[200px]" aria-label="3D card, move pointer to tilt">
         <div className="tilt-stack">
-          <div className="tilt-layer" style={{ "--z": -2, width: 210, height: 132, left: -105, top: -66, borderRadius: 15 } as React.CSSProperties}>
+          <div className="tilt-layer" style={{ "--z": -2, width: 190, height: 118, left: -95, top: -59, borderRadius: 15 } as React.CSSProperties}>
             <div
               className="size-full rounded-[inherit]"
               style={{ background: "linear-gradient(135deg,#6e8e73,#3d5a43)", boxShadow: "0 34px 34px -8px rgba(30,50,30,.45)" }}
             />
           </div>
-          <div className="tilt-layer" style={{ "--z": -1, width: 210, height: 132, left: -105, top: -66, borderRadius: 15 } as React.CSSProperties}>
+          <div className="tilt-layer" style={{ "--z": -1, width: 190, height: 118, left: -95, top: -59, borderRadius: 15 } as React.CSSProperties}>
             <div className="size-full rounded-[inherit]" style={{ background: "linear-gradient(135deg,#adc4af,#7f9e83)" }} />
           </div>
           <div
             className="tilt-layer overflow-hidden"
-            style={{ "--z": 0, width: 210, height: 132, left: -105, top: -66, borderRadius: 15 } as React.CSSProperties}
+            style={{ "--z": 0, width: 190, height: 118, left: -95, top: -59, borderRadius: 15 } as React.CSSProperties}
           >
             <div
-              className="relative size-full rounded-[inherit] p-4"
+              className="relative size-full rounded-[inherit] p-3.5"
               style={{
                 background: "linear-gradient(125deg,#fefefc 0%,#eceee8 45%,#d6dbd3 100%)",
                 boxShadow: "inset 0 1px 0 #fff, 0 2px 0 #c6cbc3",
               }}
             >
               <span className="tilt-shine" />
-              <span className="absolute right-3.5 top-3 text-[10.5px] font-extrabold tracking-wide text-[color:var(--data-accent)]">
+              <span className="absolute right-3 top-2.5 text-[10.5px] font-extrabold tracking-wide text-[color:var(--data-accent)]">
                 PERMAWELD
               </span>
-              <span className="absolute bottom-4 left-4 max-w-[75%] truncate text-xs font-semibold text-[#59605a]">{title}</span>
+              {/* Visual review pass — was text-xs under a 52deg/-32deg
+                  skew (barely legible); now text-sm under the shallower
+                  30deg/-16deg rest skew (app/globals.css's .tilt-layer). */}
+              <span className="absolute bottom-3.5 left-3.5 max-w-[75%] truncate text-sm font-semibold text-[#454b46]">{title}</span>
             </div>
           </div>
         </div>

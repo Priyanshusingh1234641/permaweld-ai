@@ -163,7 +163,10 @@ function StockOverview() {
 // themselves) — this frontend gate is a UX convenience, never the real
 // permission boundary.
 function StockContent() {
-  usePageHeader("Stock", "Live product balances, and Sales/Dispatch import");
+  // Visual review pass — `minimal` (3rd arg, true): this page already
+  // renders DeskPageHeader below, so TopBar's own title/subtitle/search/
+  // bell would be a duplicate.
+  usePageHeader("Stock", "Live product balances, and Sales/Dispatch import", true);
   const role = useAuthStore((s) => s.user?.role);
   const canImportSales = role !== undefined && (SALES_ROLES as readonly string[]).includes(role);
   // Confirming a dispatch is a stock-write action — gated to STOCK_ROLES
@@ -181,7 +184,10 @@ function StockContent() {
   // role-gating logic above is untouched.
   if (!canImportSales && !canConfirmDispatch) {
     return (
-      <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+      // Visual review pass — dashboard-canvas, not bg-background (a
+      // leftover lavender from a different, older scope); no padding/
+      // rounding here — <main> already provides it.
+      <div className="ai-workspace dashboard-canvas">
         <div className="mb-6">
           <DeskPageHeader title="Stock" subtitle="Live product balances, and Sales/Dispatch import" />
         </div>
@@ -191,7 +197,7 @@ function StockContent() {
   }
 
   return (
-    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace dashboard-canvas">
       <div className="mb-6">
         <DeskPageHeader title="Stock" subtitle="Live product balances, and Sales/Dispatch import" />
       </div>

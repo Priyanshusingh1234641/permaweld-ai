@@ -19,7 +19,10 @@ import { formatCompactInr, formatNumber } from "@/lib/utils/format";
 // Port of web/src/pages/Sales.tsx — Desk1's primary domain page. Backend
 // gate is requireRole("md","desk1") (server/src/routes/sales.routes.ts).
 function SalesContent() {
-  usePageHeader("Sales", "Revenue, clients, and product performance");
+  // Visual review pass — `minimal` (3rd arg, true): this page already
+  // renders DeskPageHeader below (its own greeting + AI search + bell),
+  // so TopBar's matching title/subtitle/search/bell would be a duplicate.
+  usePageHeader("Sales", "Revenue, clients, and product performance", true);
   const years = useSalesYears();
   // null = user hasn't picked a year yet — defaults to the latest year
   // once it arrives, without a setState-in-effect just to seed it once.
@@ -39,8 +42,17 @@ function SalesContent() {
     // pattern app/(dashboard)/dashboard/page.tsx established, additive
     // above the existing year selector + SalesCharts (both untouched
     // below — same hooks, same role gate, same `.ai-workspace` token
-    // scope).
-    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    // scope). Visual review pass — `dashboard-canvas` (app/globals.css),
+    // not `bg-background`: .ai-workspace's own --background is a lavender
+    // left over from an older, different scope (Command Deck's chat
+    // panel) — the reference's actual page canvas is a warm off-white,
+    // exposed as this separate opt-in token precisely so fixing it here
+    // doesn't silently re-tint the other ~45 routes still on the old
+    // scope. No padding/rounding on this div itself either — <main>
+    // (app/(dashboard)/layout.tsx) already provides the page's real
+    // padding; wrapping that in a second, rounded, padded "panel" read as
+    // a card nested inside a bigger card, which the reference never has.
+    <div className="ai-workspace dashboard-canvas">
       <div className="space-y-8">
         <DeskPageHeader title="Sales" subtitle="Revenue, clients, and product performance" />
 

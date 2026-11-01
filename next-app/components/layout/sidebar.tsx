@@ -106,7 +106,12 @@ export function Sidebar() {
           // md and up: back in normal document flow, always visible.
           "fixed inset-y-0 left-0 z-50 md:static md:z-auto md:translate-x-0",
           mobileOpen ? "translate-x-0" : "-translate-x-full",
-          effectiveCollapsed ? "w-[68px]" : "w-64"
+          // Visual review pass — narrower than the original w-64 (256px),
+          // closer to the reference's own slim rail proportions while
+          // still keeping real labels at desktop width (the reference's
+          // own rail never shows labels at all; this app's sidebar
+          // deliberately does, per the original instruction to keep them).
+          effectiveCollapsed ? "w-[68px]" : "w-56"
         )}
       >
         <div className="flex items-center gap-3 px-4 py-5">
@@ -175,9 +180,16 @@ export function Sidebar() {
                       onClick={handleNavClick}
                       className={cn(
                         "flex items-center gap-3 rounded-[var(--radius-control)] px-2.5 py-2 text-sm font-medium transition-colors",
+                        // Visual review pass — was a solid dark-brown
+                        // (--primary) fill; replaced with the sage
+                        // "business data" identity pair (--nav-active/
+                        // --nav-active-soft, app/globals.css) to match the
+                        // reference's own lighter .nav.on treatment
+                        // (light sage background, sage text/icon — never
+                        // a heavy solid-colour pill).
                         isActive
-                          ? "bg-primary text-primary-foreground"
-                          : "text-foreground/70 hover:bg-surface-muted hover:text-foreground"
+                          ? "bg-[color:var(--nav-active-soft)] text-[color:var(--nav-active)]"
+                          : "text-foreground/60 hover:bg-surface-muted hover:text-foreground"
                       )}
                     >
                       <item.icon size={17} strokeWidth={isActive ? 2.25 : 1.75} />

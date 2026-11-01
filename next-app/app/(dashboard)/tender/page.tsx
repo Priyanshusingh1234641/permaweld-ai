@@ -23,7 +23,10 @@ import { formatCompactInr, formatNumber } from "@/lib/utils/format";
 // (server/src/routes/tender.routes.ts); TENDER_ROLES here matches it
 // exactly (see lib/domain/roles.ts / tests/role-permissions.test.ts).
 function TenderContent() {
-  usePageHeader("Tender", "Tender pipeline, PO status, and value breakdown");
+  // Visual review pass — `minimal` (3rd arg, true): this page already
+  // renders DeskPageHeader below, so TopBar's own title/subtitle/search/
+  // bell would be a duplicate.
+  usePageHeader("Tender", "Tender pipeline, PO status, and value breakdown", true);
   // Same queryKey/cache TenderOverviewTab's own useTenderOverview() call
   // already uses (hooks/use-tender.ts) — TanStack Query dedupes this to
   // one real request, never a second fetch, so the new header section
@@ -35,7 +38,12 @@ function TenderContent() {
     // UI-match pass (app-wide rollout, batch 2) — same `.ai-workspace`
     // token scope as the other named pages. Purely a token-cascade
     // change; tab wiring and data/logic below are untouched.
-    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    // Visual review pass — dashboard-canvas (app/globals.css), not
+    // bg-background (a leftover lavender from a different, older scope);
+    // no padding/rounding on this div — <main> already provides it, and
+    // adding a second rounded/padded wrapper read as a card nested inside
+    // a bigger card.
+    <div className="ai-workspace dashboard-canvas">
       <div className="mb-8 space-y-8">
         <DeskPageHeader title="Tender" subtitle="Tender pipeline, PO status, and value breakdown" />
 
@@ -63,11 +71,29 @@ function TenderContent() {
                 />
               </Reveal>
               <Reveal index={2}>
+                {/* Visual review pass — the real underlying figure here is
+                    po_received ÷ total_tenders (utils/tender_loader.py::
+                    get_tender_summary()), i.e. of every tender submitted,
+                    what share ended in a received PO — it does NOT
+                    distinguish "lost" from merely still-undecided/not-yet-
+                    processed, because no "Lost" status exists anywhere in
+                    the real po_status data (confirmed against the live
+                    data: only "Not Processed"/"Processed"/"Order Received"
+                    variants, no rejection/loss category). Calling that a
+                    "Win Rate" implied a competitive loss rate that isn't
+                    actually being measured; "PO Conversion" names the
+                    real calculation honestly, and a low value here isn't
+                    necessarily bad news (it may just mean most tenders
+                    are still undecided) — so this never uses danger red,
+                    only a neutral tone. The pending count is now shown
+                    directly as its own hint so that distinction is
+                    visible, not implied by a red number.
+                */}
                 <MetricCard
-                  label="Win Rate"
+                  label="PO Conversion"
                   value={`${overview.data.win_rate}%`}
                   icon={TrendingUp}
-                  tone={overview.data.win_rate > 30 ? "success" : "danger"}
+                  hint={`${Math.max(0, overview.data.total_tenders - overview.data.po_received)} pending/undecided`}
                 />
               </Reveal>
             </div>
@@ -96,9 +122,10 @@ function TenderContent() {
                   <div className="min-w-[220px] flex-1">
                     <p className="text-sm font-semibold text-foreground">AI insight</p>
                     <p className="mt-0.5 text-sm text-muted-foreground">
-                      {overview.data.win_rate < 25
-                        ? `Win rate is ${overview.data.win_rate}% — below the 30% watch threshold. Review recent lost tenders for a common cause.`
-                        : `Win rate is a healthy ${overview.data.win_rate}% across ${formatNumber(overview.data.total_tenders)} real tenders.`}
+                      {(() => {
+                        const pending = Math.max(0, overview.data.total_tenders - overview.data.po_received);
+                        return `${overview.data.po_received} of ${formatNumber(overview.data.total_tenders)} real tenders have converted to a received PO (${overview.data.win_rate}%), with ${formatNumber(pending)} still pending/undecided.`;
+                      })()}
                     </p>
                   </div>
                 </CardContent>

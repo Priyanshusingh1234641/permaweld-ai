@@ -12,7 +12,13 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         <Sidebar />
         <div className="flex min-w-0 flex-1 flex-col">
           <TopBar />
-          <main className="flex-1 overflow-y-auto p-6">
+          {/* Visual review pass — VoiceCommandButton (components/voice/
+              voice-command-button.tsx) is a viewport-fixed circle at
+              bottom-6 right-6 (56px, 24px inset), rendered globally by
+              <VoiceAssistant/> below on every route. Without extra bottom
+              clearance here, scrolling a page to its end could leave its
+              last card sitting directly underneath that fixed button. */}
+          <main className="flex-1 overflow-y-auto p-6 pb-24">
             <div className="mx-auto max-w-[1600px] animate-page-in">{children}</div>
           </main>
         </div>

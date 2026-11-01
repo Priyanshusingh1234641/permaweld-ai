@@ -62,6 +62,7 @@ export function TopBar() {
   const setMobileSidebarOpen = useUiStore((s) => s.setMobileSidebarOpen);
   const title = useUiStore((s) => s.pageTitle);
   const subtitle = useUiStore((s) => s.pageSubtitle);
+  const minimal = useUiStore((s) => s.pageHeaderMinimal);
   const user = useAuthStore((s) => s.user);
   const handleLogout = useLogout();
   const { theme, setTheme } = useTheme();
@@ -82,30 +83,42 @@ export function TopBar() {
         >
           <Menu className="size-5" />
         </button>
-        <div className="min-w-0">
-          <h1 className="font-display truncate text-lg font-semibold tracking-tight text-foreground">{title}</h1>
-          {subtitle && <p className="mt-0.5 truncate text-xs text-muted-foreground">{subtitle}</p>}
-        </div>
+        {/* Visual review pass — `minimal` pages already render their own
+            title-equivalent greeting (DeskPageHeader/dashboard's own
+            header), so this would be a second, duplicate copy. The ⌘K
+            shortcut below still works globally either way (CommandBar
+            listens on window, not this button) — only the visible title
+            and the button that opens the SAME palette are hidden here. */}
+        {!minimal && (
+          <div className="min-w-0">
+            <h1 className="font-display truncate text-lg font-semibold tracking-tight text-foreground">{title}</h1>
+            {subtitle && <p className="mt-0.5 truncate text-xs text-muted-foreground">{subtitle}</p>}
+          </div>
+        )}
       </div>
 
       <div className="flex items-center gap-1.5 sm:gap-2">
-        {/* Responsive QA fix — real, verified defect: at a 390px viewport
-            this button's label+kbd pushed the row (search + bell + theme
-            + avatar) past the available width, causing horizontal page
-            scroll. Below sm: it collapses to icon-only (same onClick,
-            same command palette, same keyboard shortcut — nothing
-            removed, just not spelled out in pixels that don't exist). */}
-        <button
-          onClick={() => setCommandOpen(true)}
-          aria-label="Search (⌘K)"
-          className="flex items-center gap-2 rounded-full border border-border bg-surface-muted px-2.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-border/40 sm:px-3.5"
-        >
-          <Search className="size-3.5" />
-          <span className="hidden sm:inline">Search</span>
-          <kbd className="hidden rounded border border-border bg-surface px-1 py-0.5 text-[0.6rem] sm:inline">⌘K</kbd>
-        </button>
+        {!minimal && (
+          <>
+            {/* Responsive QA fix — real, verified defect: at a 390px viewport
+                this button's label+kbd pushed the row (search + bell + theme
+                + avatar) past the available width, causing horizontal page
+                scroll. Below sm: it collapses to icon-only (same onClick,
+                same command palette, same keyboard shortcut — nothing
+                removed, just not spelled out in pixels that don't exist). */}
+            <button
+              onClick={() => setCommandOpen(true)}
+              aria-label="Search (⌘K)"
+              className="flex items-center gap-2 rounded-full border border-border bg-surface-muted px-2.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-border/40 sm:px-3.5"
+            >
+              <Search className="size-3.5" />
+              <span className="hidden sm:inline">Search</span>
+              <kbd className="hidden rounded border border-border bg-surface px-1 py-0.5 text-[0.6rem] sm:inline">⌘K</kbd>
+            </button>
 
-        <NotificationBell />
+            <NotificationBell />
+          </>
+        )}
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>

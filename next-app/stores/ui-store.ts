@@ -18,7 +18,16 @@ interface UiState {
   setCommandOpen: (open: boolean) => void;
   pageTitle: string;
   pageSubtitle: string | undefined;
-  setPageHeader: (title: string, subtitle?: string) => void;
+  // Visual review pass — a page that renders its own greeting block
+  // (DeskPageHeader or /dashboard's own header) already shows a title-
+  // equivalent and its own AI search + alerts bell; TopBar's matching
+  // title/subtitle/search/bell would just be a second, duplicate copy of
+  // the same chrome. True on exactly those redesigned pages; every other
+  // route (no greeting block of its own) keeps TopBar's full chrome, same
+  // as before this pass — this never removes the only copy, only the
+  // duplicate one.
+  pageHeaderMinimal: boolean;
+  setPageHeader: (title: string, subtitle?: string, minimal?: boolean) => void;
 }
 
 export const useUiStore = create<UiState>((set) => ({
@@ -30,5 +39,6 @@ export const useUiStore = create<UiState>((set) => ({
   setCommandOpen: (open) => set({ commandOpen: open }),
   pageTitle: "",
   pageSubtitle: undefined,
-  setPageHeader: (title, subtitle) => set({ pageTitle: title, pageSubtitle: subtitle }),
+  pageHeaderMinimal: false,
+  setPageHeader: (title, subtitle, minimal = false) => set({ pageTitle: title, pageSubtitle: subtitle, pageHeaderMinimal: minimal }),
 }));

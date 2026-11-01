@@ -58,6 +58,19 @@
   --shadow-card: 0 1px 2px rgba(33, 23, 18, 0.04), 0 1px 1px rgba(33, 23, 18, 0.03);
   --shadow-popover: 0 8px 24px rgba(33, 23, 18, 0.12), 0 2px 8px rgba(33, 23, 18, 0.06);
 
+  /* Visual review pass — the sidebar lives OUTSIDE .ai-workspace (it's
+   * global chrome shared by every route, mounted once in
+   * app/(dashboard)/layout.tsx as a sibling of <main>, not nested inside
+   * it), so it can't reach .ai-workspace's own --data-accent/
+   * --data-accent-soft (the sage "business data" identity colour .ai-
+   * workspace already reserves, as distinct from --accent's indigo "AI"
+   * identity — see that scope's own comment). Same two sage values,
+   * copied here as :root-level tokens so the sidebar's active-nav state
+   * can use them without pulling in .ai-workspace's full scope (font,
+   * radius, shadows, indigo accent) just for one colour pair.
+   */
+  --nav-active: #3f5a44;
+  --nav-active-soft: #e4ece6;
 }
 
 /* AI Workspace scope (app/(dashboard)/command-deck/page.tsx, the global
@@ -277,7 +290,16 @@
 .tilt-layer {
   position: absolute;
   transform-style: preserve-3d;
-  transform: rotateX(var(--rx, 52deg)) rotateZ(var(--rz, -32deg)) translateZ(calc(var(--z) * var(--spread, 13px)))
+  /* Visual review pass — the reference's own rest skew (52deg/-32deg) is
+   * steep enough that it only ever stays readable there because the
+   * reference's own card face shows almost no text (a brand mark and a
+   * masked "•••• 4821" card number). Every real consumer in this app
+   * (hero-stack-card.tsx, tender-stack-card.tsx) puts an actual business
+   * name on the face, so the rest skew is toned down here — still a
+   * genuine 3D tilt, just shallow enough that the real text stays legible
+   * before the pointer ever engages the full reference-matched tracking
+   * skew below. */
+  transform: rotateX(var(--rx, 30deg)) rotateZ(var(--rz, -16deg)) translateZ(calc(var(--z) * var(--spread, 13px)))
     translateX(calc(var(--z) * -0.5 * var(--spread, 13px)));
   transition: transform 0.5s var(--ease-spring);
 }

@@ -119,7 +119,10 @@ function CollectionConfigForm({ autoTaskCreationEnabled, autoTaskMinRisk }: { au
 // There is exactly one outstanding figure on this page, from exactly one
 // source, labeled as such.
 export function OutstandingContent() {
-  usePageHeader("Outstanding", "Accounts receivable pending collection, by age and by client");
+  // Visual review pass — `minimal` (3rd arg, true): this page already
+  // renders DeskPageHeader below, so TopBar's own title/subtitle/search/
+  // bell would be a duplicate.
+  usePageHeader("Outstanding", "Accounts receivable pending collection, by age and by client", true);
   const { data, isLoading, isError, refetch } = useOutstanding();
   const role = useAuthStore((s) => s.user?.role);
   const intelligence = useOutstandingIntelligence();
@@ -151,7 +154,12 @@ export function OutstandingContent() {
     // var(--accent), same fix as batch 4. Every other section —
     // collection intelligence, sweep, config, RBAC gates (role === "md"
     // / isMd) — is untouched.
-    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    // Visual review pass — dashboard-canvas (app/globals.css), not
+    // bg-background (a leftover lavender from a different, older scope);
+    // no padding/rounding on this div — <main> already provides it, and
+    // adding a second rounded/padded wrapper read as a card nested inside
+    // a bigger card.
+    <div className="ai-workspace dashboard-canvas space-y-6">
       <DeskPageHeader title="Outstanding" subtitle="Accounts receivable pending collection, by age and by client" />
 
       <HeadlineMetric
