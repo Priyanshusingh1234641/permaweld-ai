@@ -4,15 +4,20 @@ import { RequireRole } from "@/components/shared/auth-guard";
 import { CardSkeleton, ErrorState } from "@/components/shared/state-views";
 import { Card, CardContent } from "@/components/ui/card";
 import { MetricCard } from "@/components/dashboard/metric-card";
-import { SourceBadge } from "@/components/ui/badge";
+import { Badge, SourceBadge } from "@/components/ui/badge";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { STOCK_ROLES, SALES_ROLES } from "@/lib/domain/roles";
 import { useStockSummary } from "@/hooks/use-stock";
+import { useStockIntelligence } from "@/hooks/use-stock-intelligence";
 import { useAuthStore } from "@/stores/auth-store";
 import { formatNumber } from "@/lib/utils/format";
 import { categoricalColor } from "@/lib/utils/chart-colors";
 import { SalesImportPanel } from "@/components/stock/sales-import-panel";
 import { DispatchLedgerPanel } from "@/components/stock/dispatch-ledger-panel";
+import { DeskPageHeader } from "@/components/dashboard/desk-page-header";
+import { HeroStackCard } from "@/components/dashboard/hero-stack-card";
+import { Reveal } from "@/components/motion/stagger";
+import { AiOrb } from "@/components/voice/ai-orb";
 
 // Port of web/src/pages/StockIntelligence.tsx — same 3 headline cards
 // (Total Products, Low Stock, Out of Stock) and per-category balance
@@ -23,6 +28,16 @@ import { DispatchLedgerPanel } from "@/components/stock/dispatch-ledger-panel";
 // worthless rather than "not computed by this source."
 function StockOverview() {
   const { data, isLoading, isError, refetch } = useStockSummary();
+  // Master task Part 2 — same real per-product stock_status data
+  // /dashboard's own Low Stock Items tile already fetches (hooks/use-
+  // stock-intelligence.ts) — reused here for the hero stack's real
+  // low-stock product (e.g. an OMEGA/CTRL/TLV grade), never a fabricated
+  // "top product."
+  const stockIntel = useStockIntelligence();
+  const lowStockProducts = (stockIntel.data?.products ?? []).filter(
+    (p) => p.stock_status === "LOW STOCK" || p.stock_status === "CRITICAL STOCK"
+  );
+  const topLowStock = lowStockProducts[0];
 
   if (isLoading) {
     return (
@@ -46,11 +61,61 @@ function StockOverview() {
         </p>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <MetricCard label="Total Products" value={formatNumber(data.total_products)} tone="success" />
-        <MetricCard label="Low Stock" value={`${data.low_stock} products`} tone="warning" />
-        <MetricCard label="Out of Stock" value={`${data.out_of_stock} products`} tone={data.out_of_stock > 0 ? "danger" : "success"} />
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <Reveal index={0}>
+          <MetricCard label="Total Products" value={data.total_products} numericValue={data.total_products} formatValue={formatNumber} tone="success" highlight />
+        </Reveal>
+        <Reveal index={1}>
+          <MetricCard label="Low Stock" value={data.low_stock} numericValue={data.low_stock} formatValue={formatNumber} hint="products" tone="warning" />
+        </Reveal>
+        <Reveal index={2}>
+          <MetricCard
+            label="Out of Stock"
+            value={data.out_of_stock}
+            numericValue={data.out_of_stock}
+            formatValue={formatNumber}
+            hint="products"
+            tone={data.out_of_stock > 0 ? "danger" : "success"}
+          />
+        </Reveal>
       </div>
+
+      <Reveal index={3}>
+        <Card>
+          <CardContent className="p-5">
+            <HeroStackCard
+              eyebrow="Lowest real stock level"
+              title={topLowStock?.product ?? null}
+              subtitle={topLowStock?.category ?? undefined}
+              value={topLowStock ? `${formatNumber(topLowStock.current_stock ?? 0)} ${topLowStock.unit ?? "units"}` : undefined}
+              badge={topLowStock ? <Badge variant={topLowStock.stock_status === "CRITICAL STOCK" ? "danger" : "warning"}>{topLowStock.stock_status}</Badge> : undefined}
+              moreLabel={lowStockProducts.length > 1 ? `+${lowStockProducts.length - 1} more low/critical` : null}
+              href="/stock-intelligence"
+              hrefLabel="Open Stock Intelligence"
+              emptyTitle="No low or critical stock"
+              emptyDescription="Every real product is at a healthy stock level right now."
+            />
+          </CardContent>
+        </Card>
+      </Reveal>
+
+      <Reveal index={4}>
+        <Card>
+          <CardContent className="flex flex-wrap items-center gap-4 p-5">
+            <AiOrb state="stopped" size="sm" />
+            <div className="min-w-[220px] flex-1">
+              <p className="text-sm font-semibold text-foreground">AI insight</p>
+              <p className="mt-0.5 text-sm text-muted-foreground">
+                {data.out_of_stock > 0
+                  ? `${data.out_of_stock} product(s) are completely out of stock — review the categories below for which ones.`
+                  : lowStockProducts.length > 0
+                    ? `${lowStockProducts.length} product(s) are low or critical, led by ${topLowStock?.product}.`
+                    : "No products are low or out of stock right now."}
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+      </Reveal>
 
       {categories.length === 0 ? (
         <p className="text-sm text-muted-foreground">No category data available.</p>
@@ -117,6 +182,9 @@ function StockContent() {
   if (!canImportSales && !canConfirmDispatch) {
     return (
       <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+        <div className="mb-6">
+          <DeskPageHeader title="Stock" subtitle="Live product balances, and Sales/Dispatch import" />
+        </div>
         <StockOverview />
       </div>
     );
@@ -124,6 +192,9 @@ function StockContent() {
 
   return (
     <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+      <div className="mb-6">
+        <DeskPageHeader title="Stock" subtitle="Live product balances, and Sales/Dispatch import" />
+      </div>
       <Tabs defaultValue="overview">
         <TabsList>
           <TabsTrigger value="overview">Overview</TabsTrigger>
