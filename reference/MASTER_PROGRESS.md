@@ -7,6 +7,7 @@ Branch: `feat/dashboard-3d-redesign`. **Read this file first if context was comp
 - [x] **Part 1** — Voice Phase 1 fixes (deterministic language rules, partial-period comparisons, ack TTS, engine-neutral TTS layer, sensitive-data redaction) — commit `d7ca333`
 - [x] **Part 2** — Desk home pages (/sales, /tender, /outstanding, /stock) — commits `c3bae66`, `4a437fc`, `c9747b2`, `9c26390`
 - [x] **Part 3** — Mobile sidebar (drawer <1024px, icon rail tablet) — commit `505f4ca`
+- [ ] **Part 4** — Motion rollout to all remaining routes — **in progress**, group 1/~9 done (commit `7a9ef1f`)
 - [ ] **Part 4** — Motion rollout to all remaining routes
 - [ ] **Part 5** — Voice Phase 2 (streaming + barge-in)
 - [ ] **Part 6** — Voice Phase 3 (Sarvam TTS)
@@ -31,7 +32,7 @@ Branch: `feat/dashboard-3d-redesign`. **Read this file first if context was comp
 - `next-app/tests/voice-transcript-suggestions.test.tsx` — pre-existing `getByText` multi-match (unrelated component)
 
 ## Next step
-Part 3 committed (`505f4ca`). Moving to Part 4 (motion rollout to remaining routes).
+Part 4 in progress — group 1 of several committed (`7a9ef1f`). **Read the Part 4 section below before continuing** — it has a real scoping finding (most remaining routes delegate to nested tab/sub-components, not just page.tsx) that changes the per-route effort estimate, plus the exact route-by-route checklist of what's left.
 
 ### Commit-hygiene note (read before starting Part 2)
 Several core files this session needs (`agent_core/llm/{client,service,system_prompt,tools}.py`, `next-app/hooks/use-voice-commands.ts`, `next-app/components/voice/voice-assistant.tsx`, etc.) carry substantial PRE-EXISTING uncommitted work from other phases (Phase 83B conversation context, Phase 90 screen-aware JARVIS, Phase 91/92 action planning + task memory, Phase 72/75/83A UI actions, "JARVIS Phase A/B" multilingual STT + universal voice nav, "JARVIS Workspace upgrade" wake-word/volume, "ChatGPT-voice-like responsiveness" barge-in/interim-speech, ongoing dashboard-3D-redesign UI). None of that was touched, committed, or lost — it is all still sitting uncommitted in the working tree exactly as before, untouched.
@@ -114,3 +115,39 @@ Testing: 6 new tests added to `tests/sidebar.test.tsx` covering all 3 breakpoint
 Open issues:
 - **No live mobile/tablet screenshot** — same `resize_window` tooling limitation as Part 2 (confirmed again this part: the viewport genuinely did not change). Live-verified instead via direct DOM/attribute inspection in the browser at the actual (desktop) viewport, confirming the hamburger button, its `aria-*` wiring, and the sidebar's `id`/role are all present and correct — plus the 6 new unit tests, which exercise the real breakpoint-dependent render logic directly (not a visual proxy, but a stronger behavioral check than a screenshot would have been for things like focus movement and Escape-to-close). A real device/viewport check is still worth doing in Part 8 or manually by the user if this matters before shipping.
 - Full focus TRAP (Tab cycling confined inside the open drawer) was not implemented — only initial focus-on-open and restore-focus-on-close. A keyboard user can still Tab out of the open drawer into the page behind the backdrop. Noting as a known gap rather than a silent omission; closing it would mean either a small manual Tab-cycling handler or pulling in a focus-trap library, neither of which felt justified for this one drawer without being asked.
+
+---
+
+## Part 4 — Motion rollout to all remaining routes
+Status: **in progress**
+
+### Scoping finding (read this before doing more groups)
+Checking page sizes to plan groups surfaced something that changes the real effort estimate: **most of the remaining routes are thin `page.tsx` wrappers that delegate to separate tab/sub-components** (e.g. `/predictions` → `TenderWinTab`/`CashFlowTab`/`PricingTab`; `/pattern-intelligence` → `PatternIntelligenceView`). The actual KPI numbers and sections to animate live inside those nested components, not in the route file itself — so "apply Reveal/CountUp to this route" usually means editing 2-4 files, not 1. Line-count of `page.tsx` alone is not a reliable effort signal; several of the largest page.tsx files (`learning-intelligence` 949 lines, `command-center` 498, `sales-intelligence` 400) are large precisely because they're NOT thin wrappers — they inline everything, which is actually simpler to treat (one file) despite being "big."
+
+### Group 1 — Accounts dashboard pages: DONE (commit `7a9ef1f`)
+`/pnl`, `/cash-flow`, `/gst`, `/salary`, `/working-capital` — all self-contained single-file pages (no nested tabs), same real `usePl`/`useCashflow`/`useGst`/`useSalary`/`useWorkingCapital` hooks, same `.ai-workspace` scope untouched. Reveal/stagger on every KPI tile and section Card, CountUp (`numericValue`/`formatValue`) on every real number that was a plain formatted string before, shimmer skeleton while loading. `/salary`'s Department Structure table card got `hoverLift="shadow"` (same convention as Part 2's desk pages); every other card kept Card's own default `hoverLift="lift"` — no per-card prop needed there. Screenshots: `reference/screenshots/rollout/pnl-dashboard.png`, `working-capital-dashboard.png`. `tsc`/`eslint` clean, full vitest suite clean (same 1 pre-existing failure), live-verified in browser as md for both screenshotted routes.
+
+### Remaining routes — not yet started, grouped by what the master task asked for (layout type), with the thin-wrapper finding noted per route
+
+**dashboard layout** (single-file, likely quick — do these next):
+`/daily-intelligence` (56 lines), `/analytics` (58), `/forecasting` (65), `/tally` (70), `/stock-movement` (78), `/tally-sync` (88), `/insights` (100) — survey each briefly first (some may also be thin wrappers; only `/predictions` and `/pattern-intelligence` were actually checked and confirmed as wrappers so far).
+
+**dashboard layout, confirmed thin wrappers** (edit the nested component(s), not just page.tsx):
+`/predictions` → `components/predictions/{tender-win-tab,cash-flow-tab,pricing-tab}.tsx`
+`/pattern-intelligence` → `components/pattern-intelligence/pattern-intelligence-view.tsx`
+
+**dashboard layout, large/self-contained** (not yet surveyed in detail — check for nested tabs before assuming single-file):
+`/historical-intelligence` (155), `/automation` (179), `/stock-intelligence` (223), `/sales-intelligence` (400), `/command-center` (498), `/learning-intelligence` (949)
+
+**table-list layout** (not yet started — largest remaining group by route count, ~15 routes): `/quotations`, `/invoices`, `/visits`, `/customer-identity-review`, `/import-planning`, `/quarter-validation`, `/agents`, `/alert-center`, `/alert-history`, `/recommendations`, `/learning-review`, `/quotation-followup`, `/approvals` (+`[id]` detail), `/action-center`, `/admin/users`. Part 2's own desk pages already established the relevant convention here: big data-table cards get `hoverLift="shadow"`, KPI tiles above a table get the usual Reveal+CountUp treatment.
+
+**form layout**: `/data-entry`, `/tally-connect` (already basic), `/admin/settings`
+
+**detail layout**: `/customer-lookup` (already basic)
+
+**other layout** (no card grid pattern established yet — survey each before assuming the same recipe applies): `/reports`, `/presentation`, `/doc-reader`, `/rag-search`, `/ai-memory`, `/daily-report`, `/gmail`
+
+**Already done / out of scope**: `/dashboard`, `/command-deck` (both already "rich"), the 4 desk pages from Part 2, `/customer-identity-review` is table-list not dashboard (listed once above, not twice).
+
+### Why this part stopped here for now
+This is a genuinely large part — on the order of 40 more routes, several confirmed to need multi-file edits, each ideally wanting its own typecheck/lint/vitest pass and at least a spot-check. Grinding through all of it silently in one continuous stretch risked losing the ability to give an honest progress signal for a very long time. Pausing here with this checklist (rather than claiming broader completion) is the more honest state to leave for a resuming session — pick the next group from "Remaining routes" above, survey each route in it first (open the page.tsx, check for a nested tab component before assuming it's self-contained), apply the SAME mechanical recipe group 1 used, screenshot 2 per group, commit per group, and update this section's checklist as groups complete.
