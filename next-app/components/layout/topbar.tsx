@@ -2,7 +2,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useTheme } from "next-themes";
-import { Search, Sun, Moon, Monitor, ChevronDown, Bell } from "lucide-react";
+import { Search, Sun, Moon, Monitor, ChevronDown, Bell, Menu } from "lucide-react";
 import { useUiStore } from "@/stores/ui-store";
 import { useAuthStore } from "@/stores/auth-store";
 import { useAlertHistory } from "@/hooks/use-alert-history";
@@ -58,6 +58,8 @@ function NotificationBell() {
 
 export function TopBar() {
   const setCommandOpen = useUiStore((s) => s.setCommandOpen);
+  const mobileSidebarOpen = useUiStore((s) => s.mobileSidebarOpen);
+  const setMobileSidebarOpen = useUiStore((s) => s.setMobileSidebarOpen);
   const title = useUiStore((s) => s.pageTitle);
   const subtitle = useUiStore((s) => s.pageSubtitle);
   const user = useAuthStore((s) => s.user);
@@ -66,9 +68,24 @@ export function TopBar() {
 
   return (
     <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-surface px-4 py-4 sm:gap-4 sm:px-6">
-      <div className="min-w-0">
-        <h1 className="font-display truncate text-lg font-semibold tracking-tight text-foreground">{title}</h1>
-        {subtitle && <p className="mt-0.5 truncate text-xs text-muted-foreground">{subtitle}</p>}
+      <div className="flex min-w-0 items-center gap-2">
+        {/* Master task Part 3 — mobile-only (<768px) hamburger; the
+            sidebar itself is always visible as an icon rail from 768px
+            up (tablet) or full-width (desktop), so this control would do
+            nothing at either of those sizes. */}
+        <button
+          onClick={() => setMobileSidebarOpen(true)}
+          aria-label="Open navigation"
+          aria-expanded={mobileSidebarOpen}
+          aria-controls="primary-sidebar"
+          className="flex size-8 shrink-0 items-center justify-center rounded-full text-foreground transition-colors hover:bg-surface-muted md:hidden"
+        >
+          <Menu className="size-5" />
+        </button>
+        <div className="min-w-0">
+          <h1 className="font-display truncate text-lg font-semibold tracking-tight text-foreground">{title}</h1>
+          {subtitle && <p className="mt-0.5 truncate text-xs text-muted-foreground">{subtitle}</p>}
+        </div>
       </div>
 
       <div className="flex items-center gap-1.5 sm:gap-2">

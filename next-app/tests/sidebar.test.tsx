@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { screen } from "@testing-library/react";
+import { screen, fireEvent, act } from "@testing-library/react";
 import { renderWithQueryClient } from "./test-utils";
 import { Sidebar } from "@/components/layout/sidebar";
 import { useAuthStore } from "@/stores/auth-store";
+import { useUiStore } from "@/stores/ui-store";
+import { TooltipProvider } from "@/components/ui/tooltip";
 
 // Phase 15, Part 10 — confirms the sidebar actually wires up the new
 // role-based nav filtering (getVisibleNavGroups), not just that the
@@ -54,5 +56,110 @@ describe("Sidebar — role-based visibility", () => {
     renderWithQueryClient(<Sidebar />);
     expect(screen.queryByText("Dashboard")).not.toBeInTheDocument();
     expect(screen.queryByText("Sales")).not.toBeInTheDocument();
+  });
+});
+
+// Master task Part 3 — mobile drawer (<768px) and tablet icon rail
+// (768-1023px). window.matchMedia is mocked per-test to report true for
+// exactly the one query under test (mirroring the real
+// hooks/use-media-query.ts query strings), everything else false — the
+// SAME global vitest.setup.ts matchMedia polyfill (always matches:false)
+// is only a safe default for tests that don't care about a specific
+// breakpoint; these tests need a real, query-aware fake.
+function mockMatchMedia(matchingQuery: string | null) {
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: query === matchingQuery,
+    media: query,
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  }));
+}
+
+const MOBILE_QUERY = "(max-width: 767px)";
+const TABLET_QUERY = "(min-width: 768px) and (max-width: 1023px)";
+
+describe("Sidebar — responsive drawer (mobile) and icon rail (tablet)", () => {
+  beforeEach(() => {
+    useAuthStore.getState().setSession("t", { username: "u", role: "md", name: "MD" });
+  });
+
+  afterEach(() => {
+    useUiStore.setState({ mobileSidebarOpen: false, sidebarCollapsed: false });
+  });
+
+  it("tablet (768-1023px) always shows the icon rail — no labels, no visible Collapse toggle — regardless of the desktop collapse preference", () => {
+    mockMatchMedia(TABLET_QUERY);
+    // The icon rail wraps each item in a Tooltip (so the label is still
+    // reachable) — needs a real TooltipProvider ancestor, same as the
+    // real app root (app/providers.tsx) supplies; the other tests in
+    // this file never exercise the collapsed/tooltip render path.
+    renderWithQueryClient(
+      <TooltipProvider>
+        <Sidebar />
+      </TooltipProvider>
+    );
+    // Labels are not rendered at all on the icon rail (not merely hidden
+    // via CSS) — same pattern the existing collapsed-desktop branch uses.
+    expect(screen.queryByText("Dashboard")).not.toBeInTheDocument();
+    // The Collapse toggle is CSS-hidden (`hidden lg:flex`) below 1024px
+    // rather than removed from the DOM — not meaningfully assertable in
+    // jsdom (no real layout/visibility engine); its class list is the
+    // honest check here.
+    expect(screen.getByText("Collapse").closest("button")).toHaveClass("hidden", "lg:flex");
+    // The real nav items are still reachable (by their icon's tooltip),
+    // never actually removed from the page.
+    expect(screen.getAllByRole("link").length).toBeGreaterThan(0);
+  });
+
+  it("mobile (<768px) starts closed (hidden from assistive tech) and labels are present once open", () => {
+    mockMatchMedia(MOBILE_QUERY);
+    const { container } = renderWithQueryClient(<Sidebar />);
+    const dialog = container.querySelector('[role="dialog"]');
+    expect(dialog).toHaveAttribute("aria-hidden", "true");
+
+    act(() => useUiStore.getState().setMobileSidebarOpen(true));
+    expect(dialog).toHaveAttribute("aria-hidden", "false");
+    expect(screen.getByText("Dashboard")).toBeInTheDocument();
+  });
+
+  it("mobile: Escape closes the open drawer", () => {
+    mockMatchMedia(MOBILE_QUERY);
+    renderWithQueryClient(<Sidebar />);
+    act(() => useUiStore.getState().setMobileSidebarOpen(true));
+    expect(useUiStore.getState().mobileSidebarOpen).toBe(true);
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(useUiStore.getState().mobileSidebarOpen).toBe(false);
+  });
+
+  it("mobile: clicking the backdrop closes the open drawer", () => {
+    mockMatchMedia(MOBILE_QUERY);
+    const { container } = renderWithQueryClient(<Sidebar />);
+    act(() => useUiStore.getState().setMobileSidebarOpen(true));
+
+    const backdrop = container.querySelector('.fixed.inset-0[aria-hidden="true"]');
+    expect(backdrop).toBeTruthy();
+    fireEvent.click(backdrop!);
+    expect(useUiStore.getState().mobileSidebarOpen).toBe(false);
+  });
+
+  it("mobile: clicking a real nav link closes the drawer (desktop/tablet behavior is unaffected by this handler)", () => {
+    mockMatchMedia(MOBILE_QUERY);
+    renderWithQueryClient(<Sidebar />);
+    act(() => useUiStore.getState().setMobileSidebarOpen(true));
+
+    fireEvent.click(screen.getByText("Sales"));
+    expect(useUiStore.getState().mobileSidebarOpen).toBe(false);
+  });
+
+  it("desktop (neither mobile nor tablet query matches) keeps the existing manual Collapse toggle", () => {
+    mockMatchMedia(null);
+    renderWithQueryClient(<Sidebar />);
+    expect(screen.getByText("Collapse")).toBeInTheDocument();
+    expect(screen.getByText("Dashboard")).toBeInTheDocument();
   });
 });
