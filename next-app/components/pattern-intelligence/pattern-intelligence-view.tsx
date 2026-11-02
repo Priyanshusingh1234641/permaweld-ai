@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { PatternCard } from "./pattern-card";
+import { Reveal } from "@/components/motion/stagger";
 import { BarChart3 } from "lucide-react";
 
 export function PatternIntelligenceView() {
@@ -21,15 +22,17 @@ export function PatternIntelligenceView() {
     <div className="space-y-8">
       <section className="space-y-4">
         <h2 className="text-sm font-semibold text-muted-foreground">Business Patterns</h2>
-        {business.isLoading && <CardSkeleton />}
+        {business.isLoading && <CardSkeleton variant="shimmer" />}
         {business.isError && <ErrorState description="Could not load business pattern intelligence." onRetry={() => business.refetch()} />}
         {business.data && business.data.patterns.length === 0 && (
           <EmptyState icon={BarChart3} title="No business patterns available" description="Not enough real data exists yet to compute any pattern." />
         )}
         {business.data && business.data.patterns.length > 0 && (
           <div className="space-y-4">
-            {business.data.patterns.map((p) => (
-              <PatternCard key={p.pattern_id} pattern={p} />
+            {business.data.patterns.map((p, i) => (
+              <Reveal key={p.pattern_id} index={i}>
+                <PatternCard pattern={p} />
+              </Reveal>
             ))}
           </div>
         )}
@@ -59,7 +62,7 @@ export function PatternIntelligenceView() {
           </Button>
         </form>
 
-        {customer.isLoading && <CardSkeleton />}
+        {customer.isLoading && <CardSkeleton variant="shimmer" />}
         {customer.isError && <ErrorState description="Could not load customer pattern intelligence." onRetry={() => customer.refetch()} />}
         {customer.data?.status === "NOT_FOUND" && (
           <EmptyState
@@ -74,8 +77,10 @@ export function PatternIntelligenceView() {
         {customer.data?.status === "OK" && customer.data.patterns.length > 0 && (
           <div className="space-y-4">
             {customer.data.display_name && <p className="text-sm text-muted-foreground">{customer.data.display_name}</p>}
-            {customer.data.patterns.map((p) => (
-              <PatternCard key={p.pattern_id} pattern={p} />
+            {customer.data.patterns.map((p, i) => (
+              <Reveal key={p.pattern_id} index={i}>
+                <PatternCard pattern={p} />
+              </Reveal>
             ))}
           </div>
         )}

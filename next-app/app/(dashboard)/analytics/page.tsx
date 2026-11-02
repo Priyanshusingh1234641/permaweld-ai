@@ -17,7 +17,7 @@ function AnalyticsContent() {
   usePageHeader("Analytics", "Year comparison, growth trends, and seasonal patterns");
   const years = useSalesYears();
 
-  if (years.isLoading) return <CardSkeleton />;
+  if (years.isLoading) return <CardSkeleton variant="shimmer" />;
   if (years.isError || !years.data) return <ErrorState description="Could not load fiscal years." onRetry={() => years.refetch()} />;
 
   return (

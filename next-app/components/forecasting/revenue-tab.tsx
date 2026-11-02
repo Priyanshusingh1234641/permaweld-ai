@@ -4,6 +4,7 @@ import { SectionSkeleton, ErrorState } from "@/components/shared/state-views";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { MetricCard } from "@/components/dashboard/metric-card";
 import { SourceBadge } from "@/components/ui/badge";
+import { Reveal } from "@/components/motion/stagger";
 import { useRevenueForecast } from "@/hooks/use-forecasting";
 import { formatCompactInr } from "@/lib/utils/format";
 
@@ -18,7 +19,7 @@ import { formatCompactInr } from "@/lib/utils/format";
 export function RevenueTab() {
   const { data, isLoading, isError, refetch } = useRevenueForecast();
 
-  if (isLoading) return <SectionSkeleton rows={4} />;
+  if (isLoading) return <SectionSkeleton rows={4} variant="shimmer" />;
   if (isError || !data) return <ErrorState description="Could not load the revenue forecast." onRetry={() => refetch()} />;
 
   return (
@@ -34,9 +35,15 @@ export function RevenueTab() {
       </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <MetricCard label="Next Month Forecast" value={formatCompactInr(data.forecast)} tone="success" />
-        <MetricCard label="Confidence" value={data.confidence} tone={data.confidence === "Low" ? "warning" : "neutral"} />
-        <MetricCard label="Trend" value={data.trend} />
+        <Reveal index={0}>
+          <MetricCard label="Next Month Forecast" value={formatCompactInr(data.forecast)} numericValue={data.forecast} formatValue={formatCompactInr} tone="success" />
+        </Reveal>
+        <Reveal index={1}>
+          <MetricCard label="Confidence" value={data.confidence} tone={data.confidence === "Low" ? "warning" : "neutral"} />
+        </Reveal>
+        <Reveal index={2}>
+          <MetricCard label="Trend" value={data.trend} />
+        </Reveal>
       </div>
       {data.confidence === "Low" && (
         <p className="mt-3 text-sm text-muted-foreground">
@@ -44,22 +51,24 @@ export function RevenueTab() {
         </p>
       )}
       {data.monthly_data && data.monthly_data.length > 0 && (
-        <Card className="mt-6">
-          <CardHeader>
-            <CardTitle>Monthly Revenue (source data)</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <ResponsiveContainer width="100%" height={260}>
-              <BarChart data={data.monthly_data}>
-                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
-                <XAxis dataKey="month" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatCompactInr(Number(v))} />
-                <Tooltip formatter={(v) => formatCompactInr(Number(v ?? 0))} />
-                <Bar dataKey="revenue" fill="var(--accent)" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </CardContent>
-        </Card>
+        <Reveal index={3}>
+          <Card className="mt-6">
+            <CardHeader>
+              <CardTitle>Monthly Revenue (source data)</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <ResponsiveContainer width="100%" height={260}>
+                <BarChart data={data.monthly_data}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                  <XAxis dataKey="month" tick={{ fontSize: 11 }} />
+                  <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatCompactInr(Number(v))} />
+                  <Tooltip formatter={(v) => formatCompactInr(Number(v ?? 0))} />
+                  <Bar dataKey="revenue" fill="var(--accent)" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </CardContent>
+          </Card>
+        </Reveal>
       )}
     </div>
   );

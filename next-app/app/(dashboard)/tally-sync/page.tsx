@@ -4,6 +4,7 @@ import { RequireRole } from "@/components/shared/auth-guard";
 import { Button } from "@/components/ui/button";
 import { CardSkeleton } from "@/components/shared/state-views";
 import { MetricCard } from "@/components/dashboard/metric-card";
+import { Reveal } from "@/components/motion/stagger";
 import { TALLY_ROLES } from "@/lib/domain/roles";
 import { useLiveSyncStatus, useLiveSyncTodaySummary, useRunLiveSyncMutation } from "@/hooks/use-live-sync";
 import { formatCompactInr, formatInr, formatNumber } from "@/lib/utils/format";
@@ -36,16 +37,24 @@ function TallySyncContent() {
       {summary.isLoading && (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
           {Array.from({ length: 4 }).map((_, i) => (
-            <CardSkeleton key={i} />
+            <CardSkeleton key={i} variant="shimmer" />
           ))}
         </div>
       )}
       {summary.data && (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-          <MetricCard label="Today's Revenue" value={formatCompactInr(summary.data.today_revenue)} tone="success" />
-          <MetricCard label="Today's Transactions" value={formatNumber(summary.data.today_txns ?? 0)} />
-          <MetricCard label="Total Outstanding" value={formatCompactInr(summary.data.total_outstanding)} tone="warning" />
-          <MetricCard label="USD/INR" value={formatInr(summary.data.usd_inr)} />
+          <Reveal index={0}>
+            <MetricCard label="Today's Revenue" value={formatCompactInr(summary.data.today_revenue)} numericValue={summary.data.today_revenue} formatValue={formatCompactInr} tone="success" />
+          </Reveal>
+          <Reveal index={1}>
+            <MetricCard label="Today's Transactions" value={formatNumber(summary.data.today_txns ?? 0)} numericValue={summary.data.today_txns ?? 0} formatValue={formatNumber} />
+          </Reveal>
+          <Reveal index={2}>
+            <MetricCard label="Total Outstanding" value={formatCompactInr(summary.data.total_outstanding)} numericValue={summary.data.total_outstanding} formatValue={formatCompactInr} tone="warning" />
+          </Reveal>
+          <Reveal index={3}>
+            <MetricCard label="USD/INR" value={formatInr(summary.data.usd_inr)} numericValue={summary.data.usd_inr} formatValue={formatInr} />
+          </Reveal>
         </div>
       )}
 
@@ -56,10 +65,12 @@ function TallySyncContent() {
           </h3>
           <div className="space-y-2">
             {status.data.alerts.map((a, i) => (
-              <div key={i} className="rounded-[var(--radius-control)] border border-warning/40 bg-warning-soft px-4 py-2 text-sm text-foreground/80">
-                <span className="mr-2 rounded-full bg-surface px-2 py-0.5 text-xs font-semibold text-foreground">{a.priority}</span>
-                {a.message}
-              </div>
+              <Reveal key={i} index={i}>
+                <div className="rounded-[var(--radius-control)] border border-warning/40 bg-warning-soft px-4 py-2 text-sm text-foreground/80">
+                  <span className="mr-2 rounded-full bg-surface px-2 py-0.5 text-xs font-semibold text-foreground">{a.priority}</span>
+                  {a.message}
+                </div>
+              </Reveal>
             ))}
           </div>
         </div>

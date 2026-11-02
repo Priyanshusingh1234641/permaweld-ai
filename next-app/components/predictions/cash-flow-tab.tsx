@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { SourceBadge } from "@/components/ui/badge";
 import { AnalysisResult } from "./analysis-result";
+import { Reveal } from "@/components/motion/stagger";
 import { useCashFlowMutation } from "@/hooks/use-predictions";
 import { formatInr, formatNumber } from "@/lib/utils/format";
 
@@ -39,7 +40,7 @@ export function CashFlowTab() {
       </form>
       {mutation.isError && <p className="mt-3 text-sm text-danger">Could not generate a prediction — try again.</p>}
       {mutation.data && (
-        <>
+        <Reveal>
           <div className="mt-4 flex items-start gap-2 rounded-[var(--radius-control)] border border-warning/40 bg-warning-soft p-3">
             <SourceBadge kind="REAL" />
             <p className="text-xs text-foreground/80">
@@ -49,7 +50,7 @@ export function CashFlowTab() {
             </p>
           </div>
           <AnalysisResult text={mutation.data.prediction} />
-        </>
+        </Reveal>
       )}
     </div>
   );

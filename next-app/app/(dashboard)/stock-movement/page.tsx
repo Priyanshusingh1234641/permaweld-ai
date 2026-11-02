@@ -5,6 +5,7 @@ import { SectionSkeleton, ErrorState } from "@/components/shared/state-views";
 import { DataTable } from "@/components/shared/data-table";
 import { MetricCard } from "@/components/dashboard/metric-card";
 import { SourceBadge } from "@/components/ui/badge";
+import { Reveal } from "@/components/motion/stagger";
 import { STOCK_ROLES } from "@/lib/domain/roles";
 import { useDispatchLog } from "@/hooks/use-stock";
 
@@ -26,7 +27,7 @@ function StockMovementContent() {
   usePageHeader("Stock Movement", "Real dispatch and delivery events from the stock workbook");
   const { data, isLoading, isError, refetch } = useDispatchLog();
 
-  if (isLoading) return <SectionSkeleton rows={6} />;
+  if (isLoading) return <SectionSkeleton rows={6} variant="shimmer" />;
   if (isError || !data) return <ErrorState description="Could not load stock movement data." onRetry={() => refetch()} />;
 
   const rows = data.rows;
@@ -59,12 +60,20 @@ function StockMovementContent() {
       </div>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <MetricCard label="Total Dispatches" value={rows.length} />
-        <MetricCard label="Delivered" value={delivered} tone="success" />
-        <MetricCard label="In Transit / Pending" value={inTransit} tone={inTransit > 0 ? "warning" : "success"} />
+        <Reveal index={0}>
+          <MetricCard label="Total Dispatches" value={rows.length} numericValue={rows.length} />
+        </Reveal>
+        <Reveal index={1}>
+          <MetricCard label="Delivered" value={delivered} numericValue={delivered} tone="success" />
+        </Reveal>
+        <Reveal index={2}>
+          <MetricCard label="In Transit / Pending" value={inTransit} numericValue={inTransit} tone={inTransit > 0 ? "warning" : "success"} />
+        </Reveal>
       </div>
 
-      <DataTable rows={displayRows} searchable emptyLabel="No dispatch records found." />
+      <Reveal index={3}>
+        <DataTable rows={displayRows} searchable emptyLabel="No dispatch records found." />
+      </Reveal>
     </div>
   );
 }

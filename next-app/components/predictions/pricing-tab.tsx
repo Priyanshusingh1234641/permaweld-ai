@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { SourceBadge } from "@/components/ui/badge";
 import { AnalysisResult } from "./analysis-result";
+import { Reveal } from "@/components/motion/stagger";
 import { usePricingMutation } from "@/hooks/use-predictions";
 import type { PricingRequest } from "@/types/predictions";
 
@@ -50,13 +51,13 @@ export function PricingTab() {
       </form>
       {mutation.isError && <p className="mt-3 text-sm text-danger">Could not generate a suggestion — try again.</p>}
       {mutation.data && (
-        <>
+        <Reveal>
           <div className="mt-4 flex items-center gap-2">
             <SourceBadge kind="HEURISTIC" />
             <p className="text-xs text-muted-foreground">AI-generated pricing suggestion, not a guaranteed or approved price.</p>
           </div>
           <AnalysisResult text={mutation.data.suggestion} />
-        </>
+        </Reveal>
       )}
     </div>
   );

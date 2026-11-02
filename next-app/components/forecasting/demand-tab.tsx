@@ -13,7 +13,7 @@ import { useStockDemand } from "@/hooks/use-forecasting";
 export function DemandTab() {
   const { data, isLoading, isError, refetch } = useStockDemand();
 
-  if (isLoading) return <SectionSkeleton rows={6} />;
+  if (isLoading) return <SectionSkeleton rows={6} variant="shimmer" />;
   if (isError || !data) return <ErrorState description="Could not load stock demand data." onRetry={() => refetch()} />;
 
   return (

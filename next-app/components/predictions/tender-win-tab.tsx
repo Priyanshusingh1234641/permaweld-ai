@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { SourceBadge } from "@/components/ui/badge";
 import { AnalysisResult } from "./analysis-result";
+import { Reveal } from "@/components/motion/stagger";
 import { useTenderWinMutation } from "@/hooks/use-predictions";
 import type { TenderWinRequest } from "@/types/predictions";
 
@@ -50,7 +51,7 @@ export function TenderWinTab() {
       </form>
       {mutation.isError && <p className="mt-3 text-sm text-danger">Could not generate an analysis — try again.</p>}
       {mutation.data && (
-        <>
+        <Reveal>
           <div className="mt-4 flex items-center gap-2">
             <SourceBadge kind="HEURISTIC" />
             <p className="text-xs text-muted-foreground">
@@ -58,7 +59,7 @@ export function TenderWinTab() {
             </p>
           </div>
           <AnalysisResult text={mutation.data.analysis} />
-        </>
+        </Reveal>
       )}
     </div>
   );

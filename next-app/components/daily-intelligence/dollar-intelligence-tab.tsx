@@ -2,6 +2,7 @@
 import { MetricCard } from "@/components/dashboard/metric-card";
 import { SectionSkeleton, ErrorState } from "@/components/shared/state-views";
 import { SourceBadge } from "@/components/ui/badge";
+import { Reveal } from "@/components/motion/stagger";
 import { useDollarIntelligence } from "@/hooks/use-daily-intelligence";
 import { formatInr } from "@/lib/utils/format";
 
@@ -16,7 +17,7 @@ import { formatInr } from "@/lib/utils/format";
 export function DollarIntelligenceTab() {
   const { data, isLoading, isError, refetch } = useDollarIntelligence();
 
-  if (isLoading) return <SectionSkeleton rows={3} />;
+  if (isLoading) return <SectionSkeleton rows={3} variant="shimmer" />;
   if (isError || !data) return <ErrorState description="Could not load dollar intelligence." onRetry={() => refetch()} />;
 
   return (
@@ -31,9 +32,15 @@ export function DollarIntelligenceTab() {
       </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <MetricCard label="USD/INR" value={formatInr(data.current_rate)} tone="success" />
-        <MetricCard label="Change vs Last Year" value={data.change_1_year} tone={data.change_1_year.startsWith("+") ? "danger" : "success"} />
-        <MetricCard label="Change vs Last Month" value={data.change_1_month} tone={data.change_1_month.startsWith("+") ? "warning" : "success"} />
+        <Reveal index={0}>
+          <MetricCard label="USD/INR" value={formatInr(data.current_rate)} numericValue={data.current_rate} formatValue={formatInr} tone="success" />
+        </Reveal>
+        <Reveal index={1}>
+          <MetricCard label="Change vs Last Year" value={data.change_1_year} tone={data.change_1_year.startsWith("+") ? "danger" : "success"} />
+        </Reveal>
+        <Reveal index={2}>
+          <MetricCard label="Change vs Last Month" value={data.change_1_month} tone={data.change_1_month.startsWith("+") ? "warning" : "success"} />
+        </Reveal>
       </div>
       <p className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
         <SourceBadge kind="HEURISTIC" /> The 1-year/1-month comparison points are fixed reference values in code, not looked-up historical rates.

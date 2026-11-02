@@ -8,6 +8,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { ApprovalStateBadge, DataQualityBadge, RiskBadge } from "@/components/ui/badge";
 import { formatDateTime } from "@/lib/utils/format";
 import { DiscrepancyNotice, hasDataSourceDiscrepancy } from "@/components/shared/discrepancy-warning";
+import { Reveal } from "@/components/motion/stagger";
 import { Sparkles } from "lucide-react";
 import type { RiskCategory } from "@/types/approvals";
 
@@ -20,7 +21,7 @@ function InsightsContent() {
   );
   const { data, isLoading, isError, refetch } = useApprovals();
 
-  if (isLoading) return <SectionSkeleton rows={5} />;
+  if (isLoading) return <SectionSkeleton rows={5} variant="shimmer" />;
   if (isError || !data) return <ErrorState description="Could not load insights." onRetry={() => refetch()} />;
 
   if (data.approvals.length === 0) {
@@ -55,33 +56,35 @@ function InsightsContent() {
             <h2 className="font-display text-sm font-semibold text-foreground">{items.length} finding(s)</h2>
           </div>
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            {items.map((a) => {
+            {items.map((a, i) => {
               const flagged = hasDataSourceDiscrepancy(a.context.reason);
               return (
-                <Link key={a.approval_id} href={`/approvals/${a.approval_id}`}>
-                  {/* Visual acceptance audit — hover:shadow-popover was a
-                      pre-existing, silent no-op: .shadow-popover is a plain,
-                      UNLAYERED CSS class (not a Tailwind utility), and
-                      unlayered CSS always beats Tailwind's @layer utilities
-                      regardless of specificity (confirmed live via computed
-                      style, not assumed — see metric-card.tsx's full
-                      diagnosis). Fixed with the arbitrary-value form plus
-                      Tailwind's trailing `!important` modifier. */}
-                  <Card className="h-full transition-shadow hover:shadow-[var(--shadow-popover)]!">
-                    <CardContent className="flex h-full flex-col gap-2 p-5">
-                      <p className="text-sm font-medium text-foreground">{a.context.recommended_action}</p>
-                      <p className="line-clamp-3 flex-1 text-xs text-muted-foreground">{a.context.reason}</p>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <DataQualityBadge quality={a.context.data_quality} />
-                        <ApprovalStateBadge state={a.state} />
-                      </div>
-                      <p className="text-xs text-muted-foreground">
-                        {a.context.supporting_agents.join(", ")} · {formatDateTime(a.created_at)}
-                      </p>
-                      {flagged && <DiscrepancyNotice />}
-                    </CardContent>
-                  </Card>
-                </Link>
+                <Reveal key={a.approval_id} index={i}>
+                  <Link href={`/approvals/${a.approval_id}`}>
+                    {/* Visual acceptance audit — hover:shadow-popover was a
+                        pre-existing, silent no-op: .shadow-popover is a plain,
+                        UNLAYERED CSS class (not a Tailwind utility), and
+                        unlayered CSS always beats Tailwind's @layer utilities
+                        regardless of specificity (confirmed live via computed
+                        style, not assumed — see metric-card.tsx's full
+                        diagnosis). Fixed with the arbitrary-value form plus
+                        Tailwind's trailing `!important` modifier. */}
+                    <Card className="h-full transition-shadow hover:shadow-[var(--shadow-popover)]!">
+                      <CardContent className="flex h-full flex-col gap-2 p-5">
+                        <p className="text-sm font-medium text-foreground">{a.context.recommended_action}</p>
+                        <p className="line-clamp-3 flex-1 text-xs text-muted-foreground">{a.context.reason}</p>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <DataQualityBadge quality={a.context.data_quality} />
+                          <ApprovalStateBadge state={a.state} />
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          {a.context.supporting_agents.join(", ")} · {formatDateTime(a.created_at)}
+                        </p>
+                        {flagged && <DiscrepancyNotice />}
+                      </CardContent>
+                    </Card>
+                  </Link>
+                </Reveal>
               );
             })}
           </div>
