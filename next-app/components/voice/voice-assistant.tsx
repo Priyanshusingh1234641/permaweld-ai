@@ -20,6 +20,7 @@ import { VoiceCommandButton } from "./voice-command-button";
 import { VoiceFeedback } from "./voice-feedback";
 import { VoiceHelp } from "./voice-help";
 import { cn } from "@/lib/utils/cn";
+import { synthesizeSpeech } from "@/lib/api/voice-tts";
 
 // Smart Features Phase 6 (original dialog), Phase 89 (wake word), Global
 // JARVIS-style Voice Assistant phase (lifted single useVoiceConversation()
@@ -286,6 +287,18 @@ export function VoiceAssistant() {
                     <RotateCw className="size-3.5 animate-spin" /> Reconnecting to the microphone…
                   </p>
                 )}
+                {/* Voice Phase 4 (master task Part 7) — plan §4b's
+                    "auto-fallback to browser TTS, each with a small
+                    non-blocking notice." Purely informational (the
+                    answer is already being spoken via the browser
+                    engine by the time this shows) — self-clears a few
+                    seconds later (hooks/use-speech-synthesis.ts), never
+                    needs a dismiss control. */}
+                {conversation.ttsFallbackNotice && (
+                  <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <Volume2 className="size-3.5" /> {conversation.ttsFallbackNotice}
+                  </p>
+                )}
               </div>
 
               {/* Message log — reference: .msgs. Real session history
@@ -324,7 +337,21 @@ export function VoiceAssistant() {
                 {isTurnInFlight && (
                   <>
                     {liveUserText && <UserBubble text={liveUserText} />}
-                    {conversation.recognitionState === "processing" && <TypingDotsBubble />}
+                    {conversation.recognitionState === "processing" &&
+                      (conversation.liveDisplayText ? (
+                        // Voice Phase 4 (master task Part 7) — the
+                        // streamed answer's DISPLAY text typing in live
+                        // (Voice Phase 2's display_delta events),
+                        // replacing the generic typing-dots placeholder
+                        // the instant real text starts arriving. The
+                        // final, authoritative version replaces this
+                        // same spot once finish() records it into
+                        // history (reversedHistory above) — this bubble
+                        // only ever shows the IN-FLIGHT turn.
+                        <AssistantBubble text={conversation.liveDisplayText} />
+                      ) : (
+                        <TypingDotsBubble />
+                      ))}
                   </>
                 )}
               </div>
@@ -469,9 +496,8 @@ export function VoiceAssistant() {
                       that one utterance (hooks/use-speech-synthesis.ts)
                       — this toggle only picks which engine is TRIED
                       first, never a hard requirement. A visible fallback
-                      notice (plan §4b) is deferred to Part 7 panel
-                      polish — the fallback mechanics themselves already
-                      work without it. */}
+                      notice (plan §4b) is built below (near the Stop
+                      Speaking/Replay controls, Part 7). */}
                   <label className="flex items-center justify-between text-xs text-muted-foreground">
                     <span>Use Sarvam AI voices (sends spoken text to a second provider)</span>
                     <Switch
@@ -480,6 +506,7 @@ export function VoiceAssistant() {
                       disabled={!welcome.speechSupported}
                     />
                   </label>
+                  {ttsEngine === "sarvam" && <SarvamVoicePicker />}
 
                   {/* Phase 89 — explicit opt-in wake-word listening,
                       defaults OFF (use-voice-preferences.ts). Status text
@@ -599,6 +626,126 @@ function BrowserVoicePicker() {
       <p className="text-xs font-medium text-foreground">Browser voices</p>
       <VoiceLanguagePicker lang="en" label="English" sampleText={EN_SAMPLE_TEXT} voices={voices} />
       <VoiceLanguagePicker lang="hi" label="Hindi" sampleText={HI_SAMPLE_TEXT} voices={voices} />
+    </div>
+  );
+}
+
+// Voice Phase 4 (master task Part 7) — plan §4b/decision 4's own
+// candidate speaker table (real Sarvam bulbul:v4-flash speaker ids, not
+// a fabricated list), picked for conversational/customer-service style.
+// "Default" (no explicit speaker) lets Sarvam's own built-in default
+// speak instead.
+const SARVAM_SPEAKERS: Record<"en" | "hi", { id: string; label: string }[]> = {
+  hi: [
+    { id: "aayan_hi_conversational", label: "Aayan (male, conversational)" },
+    { id: "kavya_hi_conversational", label: "Kavya (female, conversational)" },
+    { id: "aparna_hi_customer", label: "Aparna (female, customer-service)" },
+    { id: "rahul_hi_conversational", label: "Rahul (male, conversational)" },
+  ],
+  en: [
+    { id: "dev_en_conversational", label: "Dev (male, conversational)" },
+    { id: "ishita_en_customer", label: "Ishita (female, customer-service)" },
+    { id: "simran_en_customer", label: "Simran (female, customer-service)" },
+    { id: "roopa_en_conversational", label: "Roopa (female, conversational)" },
+  ],
+};
+
+// Plan §4b: "the Settings picker plays a short sample before committing
+// — Sarvam voices: Phase 3 [this is actually built in Part 7], needs a
+// real TTS call to preview." Deliberately a direct synthesizeSpeech() +
+// plain Audio() call, same "never routed through the shared
+// useSpeechSynthesis()" reasoning VoiceLanguagePicker's own sample-play
+// already follows — a preview must never interfere with or get
+// cancelled by an in-progress real turn, and vice versa.
+function SarvamLanguagePicker({ lang, label, sampleText }: { lang: "en" | "hi"; label: string; sampleText: string }) {
+  const sarvamSpeakerEn = useVoiceStore((s) => s.sarvamSpeakerEn);
+  const sarvamSpeakerHi = useVoiceStore((s) => s.sarvamSpeakerHi);
+  const setSarvamSpeaker = useVoiceStore((s) => s.setSarvamSpeaker);
+  const sarvamPace = useVoiceStore((s) => s.sarvamPace);
+  const selected = lang === "hi" ? sarvamSpeakerHi : sarvamSpeakerEn;
+  const [playing, setPlaying] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+
+  async function playSample() {
+    setError(null);
+    setPlaying(true);
+    try {
+      const result = await synthesizeSpeech({
+        text: sampleText,
+        languageCode: lang === "hi" ? "hi-IN" : "en-IN",
+        speaker: selected,
+        pace: sarvamPace,
+      });
+      if (result.unavailable || !result.audio_base64) {
+        setError(
+          result.reason === "no_key"
+            ? "Sarvam is not configured yet."
+            : result.reason === "rate_limited"
+              ? "Sarvam is busy — try again shortly."
+              : result.reason === "daily_cap"
+                ? "Today's Sarvam limit is reached."
+                : "Could not reach Sarvam right now."
+        );
+        return;
+      }
+      const audio = new Audio(`data:${result.content_type ?? "audio/wav"};base64,${result.audio_base64}`);
+      await audio.play();
+    } catch {
+      setError("Could not reach Sarvam right now.");
+    } finally {
+      setPlaying(false);
+    }
+  }
+
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span className="shrink-0">{label}</span>
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <select
+            value={selected ?? ""}
+            onChange={(e) => setSarvamSpeaker(lang, e.target.value || null)}
+            aria-label={`${label} Sarvam voice`}
+            className="h-7 min-w-0 flex-1 rounded-[var(--radius-control)] border border-border bg-surface px-2 text-xs text-foreground"
+          >
+            <option value="">Default</option>
+            {SARVAM_SPEAKERS[lang].map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+          <Button type="button" size="sm" variant="outline" onClick={playSample} disabled={playing} className="shrink-0 px-2 text-xs">
+            {playing ? "Playing…" : "Play sample"}
+          </Button>
+        </div>
+      </div>
+      {error && <p className="text-xs text-danger">{error}</p>}
+    </div>
+  );
+}
+
+function SarvamVoicePicker() {
+  const sarvamPace = useVoiceStore((s) => s.sarvamPace);
+  const setSarvamPace = useVoiceStore((s) => s.setSarvamPace);
+  return (
+    <div className="space-y-2 rounded-[var(--radius-control)] border border-border bg-surface-muted/30 p-2">
+      <p className="text-xs font-medium text-foreground">Sarvam voices</p>
+      <SarvamLanguagePicker lang="en" label="English" sampleText={EN_SAMPLE_TEXT} />
+      <SarvamLanguagePicker lang="hi" label="Hindi" sampleText={HI_SAMPLE_TEXT} />
+      <label className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
+        <span>Speaking pace</span>
+        <input
+          type="range"
+          min={0.5}
+          max={2}
+          step={0.1}
+          value={sarvamPace}
+          onChange={(e) => setSarvamPace(Number(e.target.value))}
+          aria-label="Sarvam speaking pace"
+          className="h-1.5 w-28 cursor-pointer accent-accent"
+        />
+      </label>
     </div>
   );
 }

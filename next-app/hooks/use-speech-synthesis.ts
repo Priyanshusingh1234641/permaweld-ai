@@ -54,6 +54,23 @@ export function useSpeechSynthesis() {
   // already talking. Set only from the utterance's own onstart/onend/onerror
   // callbacks below — never inferred/guessed from elapsed time.
   const [isSpeaking, setIsSpeaking] = React.useState(false);
+  // Voice Phase 4 (master task Part 7) — plan §4b's "auto-fallback to
+  // browser TTS, each with a small non-blocking notice." A human-
+  // readable reason string whenever speakOneSarvam below falls back,
+  // null otherwise; auto-clears itself a few seconds later so a caller
+  // never has to remember to dismiss it. Deliberately a single shared
+  // value (not a queue/list) — only the MOST RECENT fallback is ever
+  // worth showing; a caller that cares about every individual
+  // occurrence can still see it happen via speakOneSarvam's own
+  // behavior (falling back is never silent to the ANSWER, only to this
+  // specific notice's history).
+  const [ttsFallbackNotice, setTtsFallbackNotice] = React.useState<string | null>(null);
+  const fallbackNoticeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reportFallback = React.useCallback((reason: string) => {
+    if (fallbackNoticeTimerRef.current) clearTimeout(fallbackNoticeTimerRef.current);
+    setTtsFallbackNotice(reason);
+    fallbackNoticeTimerRef.current = setTimeout(() => setTtsFallbackNotice(null), 6000);
+  }, []);
   // Voice Phase 2 (streaming) — a FIFO of not-yet-spoken sentences queued
   // via enqueue() below (used for live, sentence-by-sentence TTS as a
   // streamed answer arrives — see hooks/use-voice-commands.ts). A ref,
@@ -86,6 +103,12 @@ export function useSpeechSynthesis() {
     window.speechSynthesis.addEventListener("voiceschanged", refresh);
     return () => window.speechSynthesis.removeEventListener("voiceschanged", refresh);
   }, [isSupported]);
+
+  React.useEffect(() => {
+    return () => {
+      if (fallbackNoticeTimerRef.current) clearTimeout(fallbackNoticeTimerRef.current);
+    };
+  }, []);
 
   // Builds and plays exactly one utterance via the BROWSER engine (the
   // shared mechanics speak() and the sentence-queue drain below both
@@ -156,6 +179,19 @@ export function useSpeechSynthesis() {
       try {
         const result = await synthesizeSpeech({ text, languageCode, speaker, pace: sarvamPace });
         if (result.unavailable || !result.audio_base64) {
+          // Plan §4b — "no key configured yet" never needs an alarming
+          // notice (it's an expected, unconfigured-feature state, not a
+          // failure the user caused or can fix mid-conversation); every
+          // other reason gets a real, visible notice.
+          if (result.reason !== "no_key") {
+            reportFallback(
+              result.reason === "rate_limited"
+                ? "Sarvam voice is busy right now — using the browser voice instead."
+                : result.reason === "daily_cap"
+                  ? "Today's Sarvam voice limit is reached — using the browser voice instead."
+                  : "Sarvam voice is unavailable right now — using the browser voice instead."
+            );
+          }
           speakOneBrowser(text, onFinished);
           return;
         }
@@ -176,10 +212,11 @@ export function useSpeechSynthesis() {
         // (e.g. a browser autoplay restriction) — either way, the
         // answer must still be heard, so it falls back to the browser
         // engine rather than leaving the queue stuck.
+        reportFallback("Could not reach Sarvam voice — using the browser voice instead.");
         speakOneBrowser(text, onFinished);
       }
     },
-    [sarvamSpeakerEn, sarvamSpeakerHi, sarvamPace, voiceVolume, speakOneBrowser]
+    [sarvamSpeakerEn, sarvamSpeakerHi, sarvamPace, voiceVolume, speakOneBrowser, reportFallback]
   );
 
   // Voice Phase 3 — the engine-dispatching entry point every other
@@ -306,5 +343,5 @@ export function useSpeechSynthesis() {
     setIsSpeaking(false);
   }, [isSupported]);
 
-  return { isSupported, preference, speak, enqueue, cancel, isSpeaking };
+  return { isSupported, preference, speak, enqueue, cancel, isSpeaking, ttsFallbackNotice };
 }

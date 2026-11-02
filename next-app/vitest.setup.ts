@@ -20,3 +20,21 @@ if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
     dispatchEvent: () => false,
   }) as unknown as MediaQueryList;
 }
+
+// Voice Phase 4 (master task Part 7) — jsdom does not implement
+// ResizeObserver at all either, needed by @radix-ui/react-scroll-area
+// (components/ui/scroll-area.tsx, used by VoiceAssistant's Settings
+// panel among others) — any test that mounts a component using
+// ScrollArea throws "ResizeObserver is not defined" from a layout
+// effect. Same behavior-neutral shape as the matchMedia polyfill above:
+// a no-op implementation that satisfies the interface without reporting
+// any real size changes — a component relying on ResizeObserver for
+// actual layout measurement would need a real browser regardless; this
+// only unblocks mounting/interacting with it in jsdom.
+if (typeof window !== "undefined" && typeof window.ResizeObserver !== "function") {
+  window.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+}

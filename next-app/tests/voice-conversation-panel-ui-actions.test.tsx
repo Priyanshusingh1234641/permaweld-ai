@@ -24,6 +24,7 @@ function baseAiChatResult(ui_actions: UiAction[]): AiChatResult {
     request_id: "req-conv-1",
     ui_actions,
     active_context: null,
+    speech_text: null,
   };
 }
 
@@ -46,6 +47,10 @@ function baseConversationReturn(overrides: Partial<ReturnType<typeof useVoiceCon
     isSpeaking: false,
     stopSpeaking: vi.fn(),
     replay: vi.fn(),
+    // Voice Phase 4 (master task Part 7) — additive fields
+    // VoiceConversationPanel itself never reads either, same reasoning.
+    liveDisplayText: null as string | null,
+    ttsFallbackNotice: null as string | null,
     // Step 4 (Dashboard 3D/motion redesign) — additive field
     // VoiceConversationPanel itself never reads either, same reasoning.
     handleTranscript: vi.fn(),

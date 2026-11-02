@@ -8,6 +8,7 @@ import { useVoiceStore } from "@/stores/voice-store";
 import * as aiChatApi from "@/lib/api/ai-chat";
 import * as aiChatStreamApi from "@/lib/api/ai-chat-stream";
 import type { AiChatStreamEvent } from "@/lib/api/ai-chat-stream";
+import * as voiceTtsApi from "@/lib/api/voice-tts";
 import type { AiChatResult } from "@/types/ai-chat";
 import type { SpeechRecognitionLike, SpeechRecognitionResultEvent, SpeechRecognitionErrorEvent } from "@/types/voice";
 
@@ -68,6 +69,42 @@ async function* oneEventStream(events: AiChatStreamEvent[]): AsyncGenerator<AiCh
 // of the final "done" event; every other test leaves it empty.
 function mockStream(result: AiChatResult, extraEvents: AiChatStreamEvent[] = []) {
   return vi.spyOn(aiChatStreamApi, "askBusinessAiStream").mockResolvedValue(oneEventStream([...extraEvents, { type: "done", ...result }]));
+}
+
+// Voice Phase 4 (master task Part 7) — a stream this test file can push
+// events into one at a time, so a test can assert on liveDisplayText's
+// INTERMEDIATE state between events, not just the final accumulated
+// result mockStream()'s fixed-array approach already covers.
+function controllableStream() {
+  const pending: AiChatStreamEvent[] = [];
+  let notify: (() => void) | null = null;
+  async function* gen(): AsyncGenerator<AiChatStreamEvent> {
+    while (true) {
+      if (pending.length > 0) {
+        const event = pending.shift()!;
+        yield event;
+        // Same contract the real backend documents (agent_core/llm/
+        // service.py's ask_business_question_stream()): "done" is
+        // always the LAST event — the generator ends right after it,
+        // same as a real exhausted stream, so the consumer's `for
+        // await` loop actually completes instead of hanging forever
+        // waiting for a next event that will never come.
+        if (event.type === "done") return;
+        continue;
+      }
+      await new Promise<void>((resolve) => {
+        notify = resolve;
+      });
+    }
+  }
+  return {
+    stream: gen(),
+    push: (event: AiChatStreamEvent) => {
+      pending.push(event);
+      notify?.();
+      notify = null;
+    },
+  };
 }
 
 // A minimal, controllable fake of the Web Speech API's SpeechRecognition
@@ -138,7 +175,10 @@ let spoken: string[];
 
 beforeEach(() => {
   useAuthStore.setState({ accessToken: "t", user: { username: "priya", role: "md", name: "Priya" } });
-  useVoiceStore.setState({ assistantOpen: false, history: [] });
+  // Voice Phase 4 — ttsEngine reset here too: without it, a test that
+  // opts into "sarvam" would leak that choice into every later test in
+  // this file (Zustand store state persists across tests otherwise).
+  useVoiceStore.setState({ assistantOpen: false, history: [], ttsEngine: "browser" });
   window.localStorage.clear();
   installFakeSpeechRecognition();
   spoken = installFakeSpeechSynthesis();
@@ -390,6 +430,45 @@ describe("Voice Phase 2 — falls back to the non-streaming call when opening th
     expect(fallbackSpy).toHaveBeenCalled();
     expect(result.current.lastResult?.executionKind).toBe("answered");
     expect(result.current.lastResult?.responseText).toBe("Fallback answer from the non-streaming path.");
+  });
+});
+
+describe("Voice Phase 4 (master task Part 7) — live transcript text + TTS fallback notice", () => {
+  it("liveDisplayText accumulates progressively as display_delta events arrive, and clears once the turn finishes", async () => {
+    useVoiceStore.setState({ voiceLanguageMode: "english" });
+    const ctrl = controllableStream();
+    vi.spyOn(aiChatStreamApi, "askBusinessAiStream").mockResolvedValue(ctrl.stream);
+    const { result } = renderHook(() => useVoiceCommands(), { wrapper });
+
+    act(() => result.current.startListening());
+    act(() => FakeSpeechRecognition.lastInstance!.speak("what is this month's revenue"));
+
+    await waitFor(() => expect(result.current.liveDisplayText).toBe(""));
+
+    act(() => ctrl.push({ type: "display_delta", text: "Revenue is " }));
+    await waitFor(() => expect(result.current.liveDisplayText).toBe("Revenue is "));
+
+    act(() => ctrl.push({ type: "display_delta", text: "high this month." }));
+    await waitFor(() => expect(result.current.liveDisplayText).toBe("Revenue is high this month."));
+
+    act(() => ctrl.push({ type: "done", ...makeResult({ answer: "Revenue is high this month." }) }));
+    await waitFor(() => expect(result.current.lastResult).not.toBeNull());
+
+    // The live bubble's job is done — the real, final answer is now in
+    // lastResult/history, which the non-live rendering path shows.
+    expect(result.current.liveDisplayText).toBeNull();
+  });
+
+  it("surfaces a ttsFallbackNotice when the Sarvam engine fails and falls back to the browser engine", async () => {
+    useVoiceStore.setState({ voiceLanguageMode: "english", ttsEngine: "sarvam" });
+    vi.spyOn(voiceTtsApi, "synthesizeSpeech").mockResolvedValue({ unavailable: true, reason: "error", audio_base64: null, content_type: null });
+    mockStream(makeResult(), [{ type: "speech_sentence", text: "Here is your answer." }]);
+    const { result } = renderHook(() => useVoiceCommands(), { wrapper });
+
+    await speakAndWait(result, "tell me what is happening with Demo Customer 41");
+
+    await waitFor(() => expect(result.current.ttsFallbackNotice).toBeTruthy());
+    expect(result.current.ttsFallbackNotice).toMatch(/browser voice/i);
   });
 });
 

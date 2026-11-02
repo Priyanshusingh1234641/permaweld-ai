@@ -229,6 +229,18 @@ export function useVoiceCommands() {
   // useEffect body.
   const [commandPhase, setCommandPhase] = React.useState<VoiceRecognitionState | null>(null);
   const [lastResult, setLastResult] = React.useState<VoiceCommandResult | null>(null);
+  // Voice Phase 4 (master task Part 7) — the live, progressively-
+  // growing DISPLAY text of the current in-flight streamed turn (Voice
+  // Phase 2's display_delta events), so the UI can show the answer
+  // typing in as it streams instead of only the ack text + a typing-
+  // dots placeholder until the whole answer is ready. null = no
+  // streamed turn is currently in flight (either nothing is happening,
+  // or the turn already finished and finish()'s own lastResult is now
+  // authoritative) — distinct from "" (a turn has started streaming but
+  // no DISPLAY text has arrived yet), so the UI can keep showing the
+  // typing-dots placeholder for that brief gap instead of an empty
+  // bubble.
+  const [liveDisplayText, setLiveDisplayText] = React.useState<string | null>(null);
   // Phase 66 — one stable id for this hook instance's lifetime, so the
   // NEW opt-in persistent voice-history store (if the user has turned it
   // on in Settings) groups this session's turns together. Purely a
@@ -407,6 +419,11 @@ export function useVoiceCommands() {
           }
 
           const requestSentAt = typeof performance !== "undefined" ? performance.now() : 0;
+          // Voice Phase 4 — "" (not null) the instant streaming starts,
+          // so the UI can switch from the typing-dots placeholder to a
+          // (currently empty) live bubble right away; the first
+          // display_delta event below fills it in.
+          setLiveDisplayText("");
 
           // Voice Phase 2 (streaming) — the same endpoint the text panel
           // would hit via askBusinessAi(), but consumed as a live SSE
@@ -450,7 +467,9 @@ export function useVoiceCommands() {
                 firstChunkAt = typeof performance !== "undefined" ? performance.now() : 0;
                 console.debug("[voice:latency] first stream chunk received", { msSinceRequestSent: Math.round(firstChunkAt - requestSentAt) });
               }
-              if (event.type === "speech_sentence") {
+              if (event.type === "display_delta") {
+                setLiveDisplayText((prev) => (prev ?? "") + event.text);
+              } else if (event.type === "speech_sentence") {
                 if (voiceResponseEnabled) {
                   sentencesStreamed += 1;
                   if (firstSpeechQueuedAt === null) {
@@ -520,6 +539,11 @@ export function useVoiceCommands() {
             .find((href): href is string => href !== null);
           if (navigableAction) router.push(navigableAction);
 
+          // Voice Phase 4 — the live bubble's job is done; finish()
+          // below records the real, final responseText into history,
+          // which the normal (non-live) rendering path already shows.
+          setLiveDisplayText(null);
+
           finish("success", {
             transcript,
             recognized: true,
@@ -536,6 +560,7 @@ export function useVoiceCommands() {
           }, { speechAlreadyStreamed: sentencesStreamed > 0 });
         } catch {
           if (myTurnId !== turnIdRef.current) return; // a newer turn has already taken over — don't surface a stale error either
+          setLiveDisplayText(null);
           finish("error", {
             transcript,
             recognized: false,
@@ -712,6 +737,10 @@ export function useVoiceCommands() {
     speechSynthesisSupported: synthesis.isSupported,
     voicePreferenceLabel: synthesis.preference.label,
     isSpeaking: synthesis.isSpeaking,
+    // Voice Phase 4 (master task Part 7) — see each field's own
+    // declaration/comment above for the full reasoning.
+    liveDisplayText,
+    ttsFallbackNotice: synthesis.ttsFallbackNotice,
     // Phase 62 (Continuous Voice Conversation) — the RAW underlying
     // SpeechRecognition status, distinct from `state` above (which
     // overlays commandPhase/isSpeaking on top of it). A continuous-mode

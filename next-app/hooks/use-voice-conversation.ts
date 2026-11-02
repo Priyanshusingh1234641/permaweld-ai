@@ -1,7 +1,7 @@
 "use client";
 import * as React from "react";
 import { useVoiceCommands } from "./use-voice-commands";
-import type { ConversationState } from "@/types/voice";
+import type { ConversationState, VoiceRecognitionState } from "@/types/voice";
 
 // Phase 62 — Continuous Voice Conversation Mode. Composes the EXISTING
 // useVoiceCommands() (recognition -> deterministic match / Claude
@@ -55,6 +55,23 @@ export interface VoiceConversationApi {
   startConversation: () => void;
   endConversation: () => void;
   toggleMute: () => void;
+  // Global JARVIS-style assistant — additive passthroughs of fields the
+  // underlying useVoiceCommands() instance already has, so a caller that
+  // needs the single-utterance detail (the global hologram overlay's
+  // VoiceTranscript, and its explicit Stop Speaking/Replay controls) can
+  // use this ONE lifted instance instead of standing up a second,
+  // independent useVoiceCommands()/useVoiceRecognition() pipeline just to
+  // reach them. Zero new logic — every one of these already existed on
+  // the inner `voice` object, just not re-exported before now.
+  recognitionState: VoiceRecognitionState;
+  isSpeaking: boolean;
+  stopSpeaking: () => void;
+  replay: () => void;
+  // Voice Phase 4 (master task Part 7) — same additive-passthrough
+  // reasoning as the fields above; see use-voice-commands.ts's own
+  // declaration comments for the full account of each.
+  liveDisplayText: string | null;
+  ttsFallbackNotice: string | null;
   // Dashboard 3D/motion redesign — additive passthrough of
   // useVoiceCommands()'s own handleTranscript, same reasoning as the
   // other passthroughs above: lets a caller (the restyled VoiceAssistant
@@ -253,6 +270,12 @@ export function useVoiceConversation(): VoiceConversationApi {
     startConversation,
     endConversation,
     toggleMute,
+    recognitionState: voice.state,
+    isSpeaking: voice.isSpeaking,
+    stopSpeaking: voice.stopSpeaking,
+    replay: voice.replay,
+    liveDisplayText: voice.liveDisplayText,
+    ttsFallbackNotice: voice.ttsFallbackNotice,
     handleTranscript: voice.handleTranscript,
   };
 }
