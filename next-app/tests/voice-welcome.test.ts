@@ -8,13 +8,16 @@ import { useAuthStore } from "@/stores/auth-store";
 // name (not "Raghvendra", not "MD", not any specific user) — and must fall
 // back honestly when no user/name is available, never guessing one.
 describe("buildWelcomeMessage — no hardcoded names", () => {
-  it("uses the real user's name verbatim", () => {
-    expect(buildWelcomeMessage("Raghvendra Singh")).toBe("Welcome back, Raghvendra Singh.");
-    expect(buildWelcomeMessage("Priya Sharma")).toBe("Welcome back, Priya Sharma.");
+  // MASTER TASK v2, Part A.4/D — "first name only in greetings": the
+  // message now uses just the real user's first name, title-cased (same
+  // rule /dashboard's own greeting uses), not the full name verbatim.
+  it("uses the real user's first name, title-cased", () => {
+    expect(buildWelcomeMessage("Raghvendra Singh")).toBe("Welcome back, Raghvendra.");
+    expect(buildWelcomeMessage("PRIYA SHARMA")).toBe("Welcome back, Priya.");
   });
 
   it("trims incidental whitespace from the real name rather than altering identity", () => {
-    expect(buildWelcomeMessage("  Amit Kumar  ")).toBe("Welcome back, Amit Kumar.");
+    expect(buildWelcomeMessage("  Amit Kumar  ")).toBe("Welcome back, Amit.");
   });
 
   it("falls back to a plain, name-free greeting when no name is available — never guesses one", () => {
@@ -37,17 +40,17 @@ describe("useVoiceWelcome — reads the real session, side-effect-free", () => {
     window.localStorage.clear();
   });
 
-  it("builds the message from the real logged-in user's name, not a hardcoded one", () => {
+  it("builds the message from the real logged-in user's first name, not a hardcoded one", () => {
     useAuthStore.getState().setSession("t", { username: "raghvendra.s", role: "md", name: "Raghvendra Singh" });
     const { result } = renderHook(() => useVoiceWelcome());
-    expect(result.current.message).toBe("Welcome back, Raghvendra Singh.");
+    expect(result.current.message).toBe("Welcome back, Raghvendra.");
     expect(result.current.userAvailable).toBe(true);
   });
 
   it("reflects a different real user's own name — proves nothing is hardcoded", () => {
     useAuthStore.getState().setSession("t", { username: "desk1.user", role: "desk1", name: "Suresh Patel" });
     const { result } = renderHook(() => useVoiceWelcome());
-    expect(result.current.message).toBe("Welcome back, Suresh Patel.");
+    expect(result.current.message).toBe("Welcome back, Suresh.");
   });
 
   it("reports userAvailable false and a name-free message when nobody is signed in", () => {

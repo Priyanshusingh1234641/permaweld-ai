@@ -82,6 +82,9 @@ async function openSettingsAndEnableSarvam() {
   renderAssistant();
   await user.click(screen.getByRole("button", { name: /Ask Permaweld/i }));
   await screen.findByRole("button", { name: /Permaweld AI: Idle/ });
+  // MASTER TASK v2, Part D.3 — Settings is now a gear-icon sub-view, not
+  // an always-open inline disclosure.
+  await user.click(screen.getByRole("button", { name: /^Settings$/i }));
   const toggle = screen.getByRole("switch", { name: /Use Sarvam AI voices/i });
   await user.click(toggle);
   return user;
@@ -94,6 +97,8 @@ describe("VoiceAssistant Settings — Sarvam voice picker (Voice Phase 4)", () =
     renderAssistant();
     await user.click(screen.getByRole("button", { name: /Ask Permaweld/i }));
     await screen.findByRole("button", { name: /Permaweld AI: Idle/ });
+    // MASTER TASK v2, Part D.3 — Settings is now a gear-icon sub-view.
+    await user.click(screen.getByRole("button", { name: /^Settings$/i }));
 
     expect(screen.queryByText("Sarvam voices")).not.toBeInTheDocument();
 

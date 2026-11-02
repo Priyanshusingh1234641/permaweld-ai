@@ -1,7 +1,7 @@
 "use client";
 import * as React from "react";
 import { usePathname } from "next/navigation";
-import { Mic, MicOff, RotateCw, Square, Volume2, VolumeX, X } from "lucide-react";
+import { Mic, MicOff, RotateCw, Send, Settings, Square, Volume2, VolumeX, X } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { Switch } from "@/components/ui/switch";
@@ -196,6 +196,46 @@ export function VoiceAssistant() {
     }
   }
 
+  // MASTER TASK v2, Part D.2 — the new text input runs through the exact
+  // same real pipeline sendChip() above already established for chips —
+  // never a second/fake text path.
+  const [typedText, setTypedText] = React.useState("");
+  async function sendTyped(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = typedText.trim();
+    if (!trimmed || pendingTranscript) return;
+    setTypedText("");
+    setPendingTranscript(trimmed);
+    try {
+      await conversation.handleTranscript(trimmed);
+    } finally {
+      setPendingTranscript(null);
+    }
+  }
+
+  // MASTER TASK v2, Part D.3 — Settings is now a gear-icon sub-view
+  // (collapsed by default) instead of an always-open inline disclosure.
+  // Mic errors/mute/stop-replay (the status strip below) stay visible
+  // outside it regardless of which view is showing.
+  const [showSettings, setShowSettings] = React.useState(false);
+
+  // MASTER TASK v2, Part D.5 — a short, never-truncating header status:
+  // "Online"/"Listening"/"Thinking"/"Speaking"/"Reconnecting"/"Offline" +
+  // a colored dot, replacing the old long capability sentence (reference:
+  // .ch small, "Connected to Tally · live data").
+  const HEADER_STATUS: Record<typeof orbState, { label: string; dot: string }> = {
+    stopped: { label: "Online", dot: "bg-success" },
+    waking: { label: "Waking up", dot: "bg-accent" },
+    listening: { label: "Listening", dot: "bg-danger" },
+    processing: { label: "Thinking", dot: "bg-accent" },
+    speaking: { label: "Speaking", dot: "bg-success" },
+    muted: { label: "Muted", dot: "bg-warning" },
+    reconnecting: { label: "Reconnecting", dot: "bg-warning" },
+    offline: { label: "Offline", dot: "bg-muted-foreground" },
+    error: { label: "Error", dot: "bg-danger" },
+  };
+  const headerStatus = HEADER_STATUS[orbState];
+
   // MASTER TASK v2, Part B — closes whichever surface is currently
   // showing the panel: the Dialog overlay everywhere else, or just the
   // docked-on-dashboard preference when that's what's actually visible
@@ -224,8 +264,11 @@ export function VoiceAssistant() {
             <AiOrb ref={orbRef} size="sm" state={orbState} onActivate={conversation.startConversation} />
             <div className="min-w-0 flex-1">
               <p className="text-sm font-semibold text-foreground">Permaweld AI</p>
-              <p className="truncate text-xs text-muted-foreground">
-                {conversation.isSupported ? "Voice input ready — text chat also available" : "Voice unavailable in this browser — text chat still works"}
+              {/* MASTER TASK v2, Part D.5 — short, never-truncating status
+                  + dot, replacing the old long capability sentence. */}
+              <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <span className={cn("size-1.5 shrink-0 rounded-full", headerStatus.dot)} aria-hidden="true" />
+                {headerStatus.label}
               </p>
             </div>
             <button
@@ -240,6 +283,21 @@ export function VoiceAssistant() {
               )}
             >
               {voiceResponseEnabled ? <Volume2 className="size-4" /> : <VolumeX className="size-4" />}
+            </button>
+            {/* MASTER TASK v2, Part D.3 — Settings moved behind this gear
+                icon, a sub-view inside the panel (collapsed by default)
+                instead of an always-open inline disclosure. */}
+            <button
+              type="button"
+              aria-label={showSettings ? "Back to conversation" : "Settings"}
+              title={showSettings ? "Back to conversation" : "Settings"}
+              onClick={() => setShowSettings((s) => !s)}
+              className={cn(
+                "flex size-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-surface-muted",
+                showSettings ? "text-accent" : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <Settings className="size-4" />
             </button>
             <button
               type="button"
@@ -326,6 +384,13 @@ export function VoiceAssistant() {
                 )}
               </div>
 
+              {/* MASTER TASK v2, Part D.3 — conversation view: message
+                  log, chips, mic status strip, and the text input all
+                  swap out for the Settings sub-view below, never shown
+                  together. The status strip above (errors/mute/stop-
+                  replay) stays visible in BOTH views. */}
+              {!showSettings && (
+              <>
               {/* Message log — reference: .msgs. Real session history
                   (useVoiceStore, Phase 6) as user/AI bubble pairs, plus
                   the live in-flight turn appended at the end. */}
@@ -384,10 +449,12 @@ export function VoiceAssistant() {
               {/* Suggestion chips — reference: .sug. Step 4 (adjustment 1):
                   tapping one runs the EXACT SAME handleTranscript()
                   pipeline a spoken command uses, via conversation's
-                  additive passthrough — never a fake text input. */}
+                  additive passthrough — never a fake text input.
+                  MASTER TASK v2, Part D.6 — sentence case (not Title
+                  Case), max 4 visible. */}
               {chips.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
-                  {chips.map((c) => (
+                  {chips.slice(0, 4).map((c) => (
                     <button
                       key={c.id}
                       type="button"
@@ -395,7 +462,7 @@ export function VoiceAssistant() {
                       onClick={() => sendChip(c.phrase)}
                       className="rounded-full border border-border px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:border-accent hover:bg-accent-soft hover:text-accent disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      {titleCase(c.phrase)}
+                      {sentenceCase(c.phrase)}
                     </button>
                   ))}
                 </div>
@@ -424,15 +491,50 @@ export function VoiceAssistant() {
                 )}
               </div>
 
-              {/* Settings — kept, unchanged logic, moved behind a
-                  disclosure so the panel reads as a chat panel first.
-                  Defaults OPEN (not a clutter-reducing collapse like
-                  VoiceHelp's own — every control below must stay reachable
-                  without an extra click), collapsible if the user wants
-                  it out of the way. */}
-              <details className="space-y-2 rounded-[var(--radius-control)] border border-border bg-surface-muted/30 p-3" open>
-                <summary className="cursor-pointer text-xs font-semibold uppercase tracking-wide text-muted-foreground">Settings</summary>
-                <div className="mt-2 space-y-2 border-t border-border pt-2">
+              {/* MASTER TASK v2, Part D.2 — text input, runs through the
+                  exact same real pipeline sendChip() already uses
+                  (sendTyped -> conversation.handleTranscript). Reference:
+                  .inp. min-w-0 on the input keeps this row from
+                  overflowing at the 380px panel width. */}
+              <form onSubmit={sendTyped} className="flex items-center gap-2 rounded-full bg-surface-muted px-1 py-1 pl-4">
+                <input
+                  value={typedText}
+                  onChange={(e) => setTypedText(e.target.value)}
+                  disabled={isTurnInFlight}
+                  placeholder="Ask anything about your business…"
+                  aria-label="Message Permaweld AI"
+                  autoComplete="off"
+                  className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
+                />
+                <button
+                  type="submit"
+                  disabled={isTurnInFlight || !typedText.trim()}
+                  aria-label="Send"
+                  className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--ai-accent)] text-white transition-opacity disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Send className="size-3.5" />
+                </button>
+              </form>
+              </>
+              )}
+
+              {/* MASTER TASK v2, Part D.3 — Settings sub-view: same
+                  controls the old always-open inline disclosure had,
+                  collapsed by default now and reached only via the gear
+                  icon in the header. */}
+              {showSettings && (
+                <div className="space-y-2 rounded-[var(--radius-control)] border border-border bg-surface-muted/30 p-3">
+                  <div className="flex items-center justify-between border-b border-border pb-2">
+                    <p className="text-xs font-semibold text-muted-foreground">Settings</p>
+                    <button
+                      type="button"
+                      onClick={() => setShowSettings(false)}
+                      className="text-xs font-medium text-accent hover:underline"
+                    >
+                      Back
+                    </button>
+                  </div>
+                  <div className="space-y-2 pt-2">
                   <div className="flex items-center justify-between">
                     <div>
                       <p className="text-sm font-medium text-foreground">{welcome.message}</p>
@@ -560,8 +662,9 @@ export function VoiceAssistant() {
                   )}
 
                   <VoiceHelp />
+                  </div>
                 </div>
-              </details>
+              )}
             </div>
           </ScrollArea>
     </>
@@ -850,6 +953,10 @@ const CHIP_CANDIDATES: { id: string; phrase: string }[] = [
   { id: "quotation_intelligence", phrase: "quotation ka status kya hai" },
 ];
 
-function titleCase(phrase: string): string {
-  return phrase.replace(/\b\w/g, (c) => c.toUpperCase());
+// MASTER TASK v2, Part D.6 — "natural sentence case (e.g. 'Quotation ka
+// status kya hai?')," replacing the old per-word Title Case.
+function sentenceCase(phrase: string): string {
+  const trimmed = phrase.trim();
+  if (!trimmed) return trimmed;
+  return trimmed[0].toUpperCase() + trimmed.slice(1);
 }

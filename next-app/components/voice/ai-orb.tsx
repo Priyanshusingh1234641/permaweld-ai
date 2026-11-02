@@ -75,20 +75,6 @@ const STATE_META: Record<
   error: { label: "Error", icon: AlertTriangle, ring: "border-danger", glow: "shadow-[0_0_20px_-5px_var(--danger)]", pulse: false, spin: false },
 };
 
-// Fixed, deterministic particle positions/delays — never Math.random() at
-// render time (that would reshuffle on every re-render and could differ
-// between server/client). Purely decorative; carries no state of its own.
-const PARTICLES: { top: string; left: string; delay: string; dx: string; dy: string }[] = [
-  { top: "10%", left: "50%", delay: "0s", dx: "6px", dy: "-4px" },
-  { top: "25%", left: "85%", delay: "0.4s", dx: "-5px", dy: "6px" },
-  { top: "50%", left: "92%", delay: "0.8s", dx: "-6px", dy: "-5px" },
-  { top: "80%", left: "78%", delay: "1.2s", dx: "5px", dy: "6px" },
-  { top: "90%", left: "45%", delay: "1.6s", dx: "-4px", dy: "-6px" },
-  { top: "75%", left: "12%", delay: "2.0s", dx: "6px", dy: "4px" },
-  { top: "45%", left: "6%", delay: "0.6s", dx: "-5px", dy: "-4px" },
-  { top: "18%", left: "20%", delay: "1.4s", dx: "4px", dy: "5px" },
-];
-
 export interface AiOrbProps {
   state: AiOrbState;
   size?: "sm" | "lg";
@@ -141,19 +127,12 @@ export const AiOrb = React.forwardRef<HTMLButtonElement, AiOrbProps>(function Ai
         isThinking && "motion-safe:animate-orb-think-pulse"
       )}
     >
-      {/* Outer counter-rotating holographic ring — only for "live" states;
-          idle/offline/muted/error stay calm, matching the directive's
-          "avoid excessive glowing/clutter" constraint. */}
-      {size === "lg" && isActive && (
-        <div
-          className={cn(
-            "absolute -inset-2 rounded-full border border-dashed",
-            meta.ring,
-            "opacity-60 motion-safe:animate-orb-rotate-reverse"
-          )}
-        />
-      )}
-
+      {/* MASTER TASK v2, Part D.5 — the reference's orb is a plain glossy
+          sphere with a single soft ring, no outer dashed counter-rotating
+          ring or inset rotating ring (both removed below too) — this is
+          the one ring the reference actually has, kept for its real
+          functional purpose (listening/speaking/error state), unlike the
+          decorative-only layers that were removed. */}
       {/* Primary ring — stays MOUNTED in every state (never conditionally
           removed) so the stopped <-> listening transition keeps animating
           smoothly via CSS, exactly as before; only its opacity now also
@@ -181,39 +160,26 @@ export const AiOrb = React.forwardRef<HTMLButtonElement, AiOrbProps>(function Ai
         )}
       />
 
-      {size === "lg" && isActive && (
-        <div className="absolute inset-[6%] rounded-full border border-accent/30 motion-safe:animate-orb-rotate-slow" />
-      )}
-
-      {/* Drifting particles — decorative only, never implies real audio
-          data (see VoiceTranscript/transcript text for that). */}
-      {size === "lg" &&
-        isActive &&
-        PARTICLES.map((p, i) => (
-          <span
-            key={i}
-            className="absolute size-1 rounded-full bg-accent motion-safe:animate-orb-particle-drift"
-            style={
-              {
-                top: p.top,
-                left: p.left,
-                animationDelay: p.delay,
-                "--orb-particle-x": p.dx,
-                "--orb-particle-y": p.dy,
-              } as React.CSSProperties
-            }
-          />
-        ))}
-
-      {/* Holographic core — radial gradient for depth, breathing glow for
-          idle, steady for active states (the ring/particles above carry
-          the "busy" signal instead, so the core itself never looks
-          frantic). */}
+      {/* MASTER TASK v2, Part D.5 — fixed purple gradient core, exact
+          colours/stops from reference/tally-ai-dashboard.html's .orb
+          (radial-gradient(circle at 32% 28%, #b1aeff 0%, #6c64ff 38%,
+          #3b2fd6 75%, #281ca5 100%)) plus its own box-shadow — a
+          deliberately fixed identity, not theme-token-driven, so the orb
+          reads the same regardless of light/dark or which page's
+          .ai-workspace scope it's in (same reasoning --ai-accent already
+          uses for the floating trigger button). Idle breathing glow kept
+          (motion-safe, respects prefers-reduced-motion) — the gradient
+          itself doesn't need to change for that, only its shadow pulses. */}
       <div
         className={cn(
-          "absolute inset-[15%] rounded-full bg-[radial-gradient(circle_at_35%_30%,var(--primary-foreground)_0%,var(--primary)_55%,var(--accent-foreground)_100%)] shadow-popover",
+          "absolute inset-[15%] rounded-full",
           !isActive && state !== "offline" && state !== "error" && "motion-safe:animate-orb-breathe"
         )}
+        style={{
+          background: "radial-gradient(circle at 32% 28%, #b1aeff 0%, #6c64ff 38%, #3b2fd6 75%, #281ca5 100%)",
+          boxShadow:
+            "0 0 0 5px rgba(106,99,255,.12), 0 0 28px rgba(90,85,242,.5), inset -4px -6px 12px rgba(20,10,90,.5), inset 3px 4px 8px rgba(255,255,255,.35)",
+        }}
       />
       {/* Step 4 — reference's blinking-eyes face (reference: .orb i /
           @keyframes eyes). Positioned by % so it scales at both sm/lg;

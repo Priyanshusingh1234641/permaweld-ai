@@ -3,6 +3,7 @@ import * as React from "react";
 import { useAuthStore } from "@/stores/auth-store";
 import { useSpeechSynthesis } from "./use-speech-synthesis";
 import { useVoicePreferences } from "./use-voice-preferences";
+import { firstNameTitleCase } from "@/components/dashboard/desk-page-header";
 
 // Smart Features Phase 6 — Personalized Voice Welcome. `message` is built
 // only from the real authenticated user's own `name` field (the same
@@ -17,9 +18,14 @@ import { useVoicePreferences } from "./use-voice-preferences";
 // effect lives only in components/voice/voice-welcome.tsx, which is
 // mounted exactly once in the dashboard layout, so it can never fire
 // twice just because two components both called this hook.
+// MASTER TASK v2, Part A.4/D — "first name only in greetings," same
+// rule /dashboard's own greeting already follows (firstNameTitleCase) —
+// "Welcome back, Demo Person 02." read as a dumped legacy-record
+// name, not a greeting. Still built only from the real authenticated
+// user's own name — never a hardcoded or guessed one.
 export function buildWelcomeMessage(name: string | undefined | null): string {
   const trimmed = name?.trim();
-  return trimmed ? `Welcome back, ${trimmed}.` : "Welcome back.";
+  return trimmed ? `Welcome back, ${firstNameTitleCase(trimmed)}.` : "Welcome back.";
 }
 
 export function useVoiceWelcome() {
