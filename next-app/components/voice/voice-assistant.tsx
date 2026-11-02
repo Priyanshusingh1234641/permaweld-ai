@@ -5,10 +5,10 @@ import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/compone
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { useVoiceStore } from "@/stores/voice-store";
+import { useVoiceStore, type VoiceLanguageMode } from "@/stores/voice-store";
 import { useAuthStore } from "@/stores/auth-store";
 import { useVoiceConversation } from "@/hooks/use-voice-conversation";
-import { useVoicePreferences, type RecognitionLanguage } from "@/hooks/use-voice-preferences";
+import { useVoicePreferences } from "@/hooks/use-voice-preferences";
 import { useVoiceWelcome } from "@/hooks/use-voice-welcome";
 import { useWakeWord } from "@/hooks/use-wake-word";
 import { getAvailableVoiceIntents } from "@/lib/voice/command-intents";
@@ -55,8 +55,10 @@ export function VoiceAssistant() {
     setWakeWordEnabled,
     voiceVolume,
     setVoiceVolume,
-    recognitionLanguage,
-    setRecognitionLanguage,
+    voiceLanguageMode,
+    setVoiceLanguageMode,
+    ttsEngine,
+    setTtsEngine,
   } = useVoicePreferences();
   const welcome = useVoiceWelcome();
   const role = useAuthStore((s) => s.user?.role);
@@ -420,31 +422,64 @@ export function VoiceAssistant() {
                       className="h-1.5 w-28 cursor-pointer accent-accent disabled:cursor-not-allowed disabled:opacity-50"
                     />
                   </label>
-                  {/* JARVIS Phase A (Multilingual Speech Recognition) — the
-                      Web Speech API only listens in ONE language per
-                      session, never a true mixed mode, so this is a real,
-                      honest two-way choice, not a fake "Hinglish" option.
-                      Applies only to the command/conversation microphone
-                      above — the wake-word listener deliberately stays
+                  {/* Generative JARVIS Voice (plan §3) — replaces the old
+                      two-option "Recognition language" select. One setting
+                      now controls STT locale, the reply language hint sent
+                      to Claude, and (via pickVoiceForText's own per-turn
+                      detection, unaffected) TTS voice selection — see
+                      stores/voice-store.ts's VoiceLanguageMode for the
+                      exact en-IN/hi-IN mapping and why Hinglish/Auto both
+                      use en-IN for the microphone specifically. The Web
+                      Speech API still only ever listens in ONE real locale
+                      per session — this is an honest mapping onto that
+                      constraint, not a claim of true mixed-language STT.
+                      Applies only to the command/conversation microphone —
+                      the wake-word listener deliberately stays
                       English-only, unchanged, since its phrases ("Hey
                       Permaweld") are English. */}
                   <label className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
-                    <span>Recognition language</span>
+                    <span>Voice language</span>
                     <select
-                      value={recognitionLanguage}
-                      onChange={(e) => setRecognitionLanguage(e.target.value as RecognitionLanguage)}
+                      value={voiceLanguageMode}
+                      onChange={(e) => setVoiceLanguageMode(e.target.value as VoiceLanguageMode)}
                       disabled={!conversation.isSupported}
-                      aria-label="Speech recognition language"
+                      aria-label="Voice language"
                       className="h-7 rounded-[var(--radius-control)] border border-border bg-surface px-2 text-xs text-foreground disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      <option value="en-IN">English (India)</option>
-                      <option value="hi-IN">Hindi</option>
+                      <option value="auto">Auto</option>
+                      <option value="english">English</option>
+                      <option value="hindi">Hindi</option>
+                      <option value="hinglish">Hinglish</option>
                     </select>
                   </label>
                   <p className="text-xs text-muted-foreground">
-                    Hinglish is understood either way once a question reaches Permaweld — this only changes which language the microphone itself
-                    listens for.
+                    Auto picks up both languages naturally. English/Hindi/Hinglish fix the reply language and (for Hindi) switch the microphone to
+                    listen in Hindi specifically.
                   </p>
+
+                  <BrowserVoicePicker />
+
+                  {/* Voice Phase 3 (master task Part 6) — plan §4b/
+                      decision 3. Defaults OFF ("browser") — Sarvam only
+                      ever receives real business text once the user
+                      explicitly opts in here. Every failure mode
+                      (missing key, rate limited, daily cap, a Sarvam-
+                      side error, or a network failure reaching our own
+                      backend) already falls back to browser TTS for
+                      that one utterance (hooks/use-speech-synthesis.ts)
+                      — this toggle only picks which engine is TRIED
+                      first, never a hard requirement. A visible fallback
+                      notice (plan §4b) is deferred to Part 7 panel
+                      polish — the fallback mechanics themselves already
+                      work without it. */}
+                  <label className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span>Use Sarvam AI voices (sends spoken text to a second provider)</span>
+                    <Switch
+                      checked={ttsEngine === "sarvam"}
+                      onCheckedChange={(checked) => setTtsEngine(checked ? "sarvam" : "browser")}
+                      disabled={!welcome.speechSupported}
+                    />
+                  </label>
 
                   {/* Phase 89 — explicit opt-in wake-word listening,
                       defaults OFF (use-voice-preferences.ts). Status text
@@ -480,6 +515,91 @@ export function VoiceAssistant() {
         </DialogContent>
       </Dialog>
     </>
+  );
+}
+
+// Generative JARVIS Voice — plan §4a/decision 4. A real, explicit voice
+// override per language, with a sample-play button (your explicit
+// requirement: "I will pick after listening"). Populated ONLY from the
+// browser's own live speechSynthesis.getVoices() — never a fabricated or
+// hardcoded voice list, since which voices exist varies by OS/browser.
+// Sample playback is a direct, one-off speechSynthesis.speak() call (not
+// routed through the shared useSpeechSynthesis()/synthesis.speak() used
+// for real answers) so previewing a voice here can never interfere with
+// or get cancelled by an in-progress real turn, and vice versa.
+const EN_SAMPLE_TEXT = "This is how Permaweld AI will sound in English.";
+const HI_SAMPLE_TEXT = "नमस्ते, मैं Permaweld AI हूँ। मैं हिंदी में ऐसे बोलूँगा।";
+
+function useLiveVoices(): SpeechSynthesisVoice[] {
+  const [voices, setVoices] = React.useState<SpeechSynthesisVoice[]>(() =>
+    typeof window !== "undefined" && "speechSynthesis" in window ? window.speechSynthesis.getVoices() : []
+  );
+  React.useEffect(() => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    function refresh() {
+      setVoices(window.speechSynthesis.getVoices());
+    }
+    refresh();
+    window.speechSynthesis.addEventListener("voiceschanged", refresh);
+    return () => window.speechSynthesis.removeEventListener("voiceschanged", refresh);
+  }, []);
+  return voices;
+}
+
+function VoiceLanguagePicker({ lang, label, sampleText, voices }: { lang: "en" | "hi"; label: string; sampleText: string; voices: SpeechSynthesisVoice[] }) {
+  const preferredVoiceUriEn = useVoiceStore((s) => s.preferredVoiceUriEn);
+  const preferredVoiceUriHi = useVoiceStore((s) => s.preferredVoiceUriHi);
+  const setPreferredVoiceUri = useVoiceStore((s) => s.setPreferredVoiceUri);
+  const selected = lang === "hi" ? preferredVoiceUriHi : preferredVoiceUriEn;
+  const candidates = voices.filter((v) => v.lang.toLowerCase().startsWith(lang));
+
+  function playSample() {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(sampleText);
+    const voice = candidates.find((v) => v.voiceURI === selected) ?? candidates[0];
+    if (voice) utterance.voice = voice;
+    utterance.lang = voice?.lang ?? (lang === "hi" ? "hi-IN" : "en-IN");
+    window.speechSynthesis.speak(utterance);
+  }
+
+  if (candidates.length === 0) {
+    return <p className="text-xs text-muted-foreground">{label}: no {lang === "hi" ? "Hindi" : "English"} voice installed in this browser.</p>;
+  }
+
+  return (
+    <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+      <span className="shrink-0">{label}</span>
+      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        <select
+          value={selected ?? ""}
+          onChange={(e) => setPreferredVoiceUri(lang, e.target.value || null)}
+          aria-label={`${label} voice`}
+          className="h-7 min-w-0 flex-1 rounded-[var(--radius-control)] border border-border bg-surface px-2 text-xs text-foreground"
+        >
+          <option value="">Auto (best match)</option>
+          {candidates.map((v) => (
+            <option key={v.voiceURI} value={v.voiceURI}>
+              {v.name}
+            </option>
+          ))}
+        </select>
+        <Button type="button" size="sm" variant="outline" onClick={playSample} className="shrink-0 px-2 text-xs">
+          Play sample
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function BrowserVoicePicker() {
+  const voices = useLiveVoices();
+  return (
+    <div className="space-y-2 rounded-[var(--radius-control)] border border-border bg-surface-muted/30 p-2">
+      <p className="text-xs font-medium text-foreground">Browser voices</p>
+      <VoiceLanguagePicker lang="en" label="English" sampleText={EN_SAMPLE_TEXT} voices={voices} />
+      <VoiceLanguagePicker lang="hi" label="Hindi" sampleText={HI_SAMPLE_TEXT} voices={voices} />
+    </div>
   );
 }
 

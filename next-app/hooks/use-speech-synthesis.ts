@@ -1,8 +1,9 @@
 "use client";
 import * as React from "react";
-import { DEFAULT_VOICE_RATE, pickVoicePreference, pickVoiceForText, type VoicePreference } from "@/lib/voice/speech-utils";
+import { DEFAULT_VOICE_RATE, pickVoicePreference, pickVoiceForText, detectSpokenLanguage, type VoicePreference } from "@/lib/voice/speech-utils";
 import { useVoicePreferences } from "@/hooks/use-voice-preferences";
 import { useVoiceStore } from "@/stores/voice-store";
+import { synthesizeSpeech } from "@/lib/api/voice-tts";
 
 // Smart Features Phase 6 — a thin wrapper over the native
 // window.speechSynthesis. The voice list is populated asynchronously by
@@ -29,6 +30,19 @@ export function useSpeechSynthesis() {
   // point in the tree than the settings UI that sets it.
   const preferredVoiceUriEn = useVoiceStore((s) => s.preferredVoiceUriEn);
   const preferredVoiceUriHi = useVoiceStore((s) => s.preferredVoiceUriHi);
+  // Voice Phase 3 (master task Part 6) — plan §4b/decision 3. "browser"
+  // (the default) is byte-identical to every pre-Part-6 call; "sarvam"
+  // is read directly from the shared store for the same multi-instance
+  // reason preferredVoiceUriEn/Hi are above.
+  const ttsEngine = useVoiceStore((s) => s.ttsEngine);
+  const sarvamSpeakerEn = useVoiceStore((s) => s.sarvamSpeakerEn);
+  const sarvamSpeakerHi = useVoiceStore((s) => s.sarvamSpeakerHi);
+  const sarvamPace = useVoiceStore((s) => s.sarvamPace);
+  // The currently-playing Sarvam <audio> element, if any — tracked so
+  // cancel() (every barge-in trigger's one real stop path) can pause and
+  // detach it, exactly like it already stops a browser utterance. A ref,
+  // not state: purely an imperative handle, never read for rendering.
+  const currentAudioRef = React.useRef<HTMLAudioElement | null>(null);
   // Lazy initializer: some browsers already have getVoices() populated on
   // first render; this covers that case without needing an effect just to
   // set the initial value. The effect below only ever sets state from
@@ -57,6 +71,11 @@ export function useSpeechSynthesis() {
   // static-analysis limitation around recursive callbacks, not a runtime
   // bug); routing through a ref sidesteps it cleanly.
   const drainQueueRef = React.useRef<() => void>(() => {});
+  // Voice Phase 3 (master task Part 6) — see speakOne's own comment
+  // below for why this exists: an engine-agnostic "is a speakOne call
+  // currently in flight" flag, since window.speechSynthesis.speaking is
+  // meaningless while the Sarvam engine is active.
+  const busyRef = React.useRef(false);
 
   React.useEffect(() => {
     if (!isSupported) return;
@@ -68,11 +87,14 @@ export function useSpeechSynthesis() {
     return () => window.speechSynthesis.removeEventListener("voiceschanged", refresh);
   }, [isSupported]);
 
-  // Builds and plays exactly one utterance (the shared mechanics speak()
-  // and the sentence-queue drain below both need), WITHOUT touching the
-  // queue or calling cancel() itself — those decisions belong to the two
-  // callers below, which differ on exactly that point.
-  const speakOne = React.useCallback(
+  // Builds and plays exactly one utterance via the BROWSER engine (the
+  // shared mechanics speak() and the sentence-queue drain below both
+  // need), WITHOUT touching the queue or calling cancel() itself — those
+  // decisions belong to the two callers below, which differ on exactly
+  // that point. Voice Phase 3 — renamed from speakOne; speakOne (below)
+  // is now the engine-dispatching entry point every other function in
+  // this hook actually calls.
+  const speakOneBrowser = React.useCallback(
     (text: string, onFinished: () => void) => {
       const utterance = new SpeechSynthesisUtterance(text);
       // JARVIS Workspace upgrade — per-utterance, not per-mount: picks the
@@ -115,6 +137,82 @@ export function useSpeechSynthesis() {
     [preference, voiceVolume, preferredVoiceUriEn, preferredVoiceUriHi]
   );
 
+  // Voice Phase 3 (master task Part 6) — the Sarvam engine's own
+  // speakOne. Same (text, onFinished) contract as speakOneBrowser, so
+  // every caller (speak()/drainQueue()) can stay engine-agnostic. ANY
+  // failure here (no_key/rate_limited/daily_cap/error from the backend,
+  // or a network/transport failure reaching it at all) falls back to
+  // speakOneBrowser for this SAME utterance rather than going silent —
+  // plan §4b's "auto-fallback to browser TTS, each with a small non-
+  // blocking notice" (the notice itself is Part 7 panel-polish scope;
+  // the fallback mechanics themselves are not optional and are built
+  // here). Never throws — a caller treating this like any other
+  // fire-and-forget speakOne call is always safe.
+  const speakOneSarvam = React.useCallback(
+    async (text: string, onFinished: () => void) => {
+      const lang = detectSpokenLanguage(text);
+      const languageCode = lang === "hi" ? "hi-IN" : "en-IN";
+      const speaker = lang === "hi" ? sarvamSpeakerHi : sarvamSpeakerEn;
+      try {
+        const result = await synthesizeSpeech({ text, languageCode, speaker, pace: sarvamPace });
+        if (result.unavailable || !result.audio_base64) {
+          speakOneBrowser(text, onFinished);
+          return;
+        }
+        const audio = new Audio(`data:${result.content_type ?? "audio/wav"};base64,${result.audio_base64}`);
+        audio.volume = Math.min(1, Math.max(0, voiceVolume));
+        currentAudioRef.current = audio;
+        audio.onplay = () => setIsSpeaking(true);
+        const finish = () => {
+          if (currentAudioRef.current === audio) currentAudioRef.current = null;
+          onFinished();
+        };
+        audio.onended = finish;
+        audio.onerror = finish;
+        await audio.play();
+      } catch {
+        // Covers both a rejected synthesizeSpeech() call (network/auth
+        // failure reaching our OWN backend) and a rejected audio.play()
+        // (e.g. a browser autoplay restriction) — either way, the
+        // answer must still be heard, so it falls back to the browser
+        // engine rather than leaving the queue stuck.
+        speakOneBrowser(text, onFinished);
+      }
+    },
+    [sarvamSpeakerEn, sarvamSpeakerHi, sarvamPace, voiceVolume, speakOneBrowser]
+  );
+
+  // Voice Phase 3 — the engine-dispatching entry point every other
+  // function in this hook calls instead of speakOneBrowser directly.
+  // "browser" (the default) is byte-identical to this hook's pre-Part-6
+  // behavior; "sarvam" is fire-and-forget here (speakOneSarvam is async
+  // but this function's own callers never await it, matching
+  // speakOneBrowser's already-synchronous, event-driven contract).
+  //
+  // Sets busyRef SYNCHRONOUSLY, before either engine actually starts —
+  // enqueue()'s own "is something already playing" check (below) reads
+  // this instead of window.speechSynthesis.speaking, which Sarvam never
+  // touches at all (it would always read false during Sarvam playback,
+  // letting enqueue() fire every queued sentence at once instead of one
+  // at a time). Cleared only once onFinished actually runs, for either
+  // engine, so the two enqueue() calls separated by an await (Sarvam's
+  // own synthesizeSpeech() call) can never both see "nothing playing."
+  const speakOne = React.useCallback(
+    (text: string, onFinished: () => void) => {
+      busyRef.current = true;
+      const wrappedFinished = () => {
+        busyRef.current = false;
+        onFinished();
+      };
+      if (ttsEngine === "sarvam") {
+        void speakOneSarvam(text, wrappedFinished);
+        return;
+      }
+      speakOneBrowser(text, wrappedFinished);
+    },
+    [ttsEngine, speakOneSarvam, speakOneBrowser]
+  );
+
   const drainQueue = React.useCallback(() => {
     const next = sentenceQueueRef.current.shift();
     if (next === undefined) {
@@ -133,12 +231,25 @@ export function useSpeechSynthesis() {
   // immediate "one moment, checking" ack utterance below a streamed
   // answer's first sentence arriving) — without routing through
   // drainQueue here, that queued sentence would never be picked up, since
-  // enqueue() itself only auto-starts draining when speechSynthesis was
-  // NOT already speaking at the moment it was called.
+  // enqueue() itself only auto-starts draining when nothing was already
+  // busy (busyRef, see speakOne's own comment) at the moment it was called.
   const speak = React.useCallback(
     (text: string) => {
       if (!isSupported || !text.trim()) return;
       sentenceQueueRef.current = []; // a fresh whole-utterance call always replaces any queued streaming sentences
+      busyRef.current = false;
+      // Voice Phase 3 — stop any in-flight SARVAM utterance too, not
+      // just the browser engine below — otherwise a fresh speak() call
+      // (e.g. the non-streaming fallback path) could overlap with a
+      // still-playing Sarvam clip from a moment ago instead of replacing
+      // it, exactly the "never queue/overlap two utterances" guarantee
+      // this function already makes for the browser engine.
+      if (currentAudioRef.current) {
+        currentAudioRef.current.onended = null;
+        currentAudioRef.current.onerror = null;
+        currentAudioRef.current.pause();
+        currentAudioRef.current = null;
+      }
       window.speechSynthesis.cancel(); // never queue/overlap two utterances
       speakOne(text, drainQueue);
     },
@@ -155,7 +266,10 @@ export function useSpeechSynthesis() {
   const enqueue = React.useCallback(
     (text: string) => {
       if (!isSupported || !text.trim()) return;
-      const wasEmpty = sentenceQueueRef.current.length === 0 && !window.speechSynthesis.speaking;
+      // busyRef, not window.speechSynthesis.speaking — see speakOne's
+      // own comment for why the browser-only flag can't represent "is
+      // the Sarvam engine currently playing something."
+      const wasEmpty = sentenceQueueRef.current.length === 0 && !busyRef.current;
       sentenceQueueRef.current.push(text);
       if (wasEmpty) drainQueue();
     },
@@ -171,8 +285,23 @@ export function useSpeechSynthesis() {
   // utterance; without clearing the ref first, that utterance's own
   // onend/onerror (which calls drainQueue()) would immediately start the
   // next queued sentence right after being "stopped."
+  //
+  // Voice Phase 3 — the SAME requirement applies to a currently-playing
+  // Sarvam <audio> element: pausing it alone would still fire its own
+  // onended handler asynchronously (unlike speechSynthesis.cancel(),
+  // which the browser fires synchronously enough that drainQueue's own
+  // onend never runs after a cancel) — detaching onended/onerror FIRST,
+  // before pause(), is what actually prevents that stale callback from
+  // calling drainQueue() and starting the next queued sentence anyway.
   const cancel = React.useCallback(() => {
     sentenceQueueRef.current = [];
+    busyRef.current = false;
+    if (currentAudioRef.current) {
+      currentAudioRef.current.onended = null;
+      currentAudioRef.current.onerror = null;
+      currentAudioRef.current.pause();
+      currentAudioRef.current = null;
+    }
     if (isSupported) window.speechSynthesis.cancel();
     setIsSpeaking(false);
   }, [isSupported]);

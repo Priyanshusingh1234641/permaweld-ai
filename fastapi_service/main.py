@@ -61,6 +61,7 @@ from routers import (
     tally_connect,
     tender,
     visit_tracker,
+    voice_tts,
 )
 
 app = FastAPI(title="Permaweld AI Service")
@@ -111,6 +112,11 @@ app.include_router(quotation.router, prefix="/quotation")
 app.include_router(quotation_followup.router, prefix="/quotation-followup")
 app.include_router(collection_intelligence.router, prefix="/collection-intelligence")
 app.include_router(visit_tracker.router, prefix="/visit-tracker")
+# Voice Phase 3 (master task Part 6) — Sarvam TTS. Mirrors ai_chat's own
+# registration pattern exactly (no auth dependency here either — role/
+# username come from the verified-JWT-derived request body, same as
+# every other ai_chat-adjacent endpoint).
+app.include_router(voice_tts.router, prefix="/voice/tts")
 app.include_router(backup.router, prefix="/backup")
 app.include_router(reports.router, prefix="/reports")
 app.include_router(tally_connect.router, prefix="/tally-connect")

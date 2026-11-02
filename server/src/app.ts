@@ -58,6 +58,7 @@ import tallyConnectRoutes from "./routes/tallyConnect.routes";
 import tallyRoutes from "./routes/tally.routes";
 import tenderRoutes from "./routes/tender.routes";
 import visitTrackerRoutes from "./routes/visitTracker.routes";
+import voiceTtsRoutes from "./routes/voiceTts.routes";
 
 // Phase 14, Part 1 — extracted from index.ts (which previously built the app
 // AND called app.listen()/started schedulers in one file, making it
@@ -127,6 +128,8 @@ app.use("/api/predictions", predictionsRoutes);
 app.use("/api/analytics", analyticsRoutes);
 app.use("/api/quotation", quotationRoutes);
 app.use("/api/visit-tracker", visitTrackerRoutes);
+// Voice Phase 3 (master task Part 6) — Sarvam TTS passthrough.
+app.use("/api/voice", voiceTtsRoutes);
 app.use("/api/backup", backupRoutes);
 app.use("/api/reports", reportsRoutes);
 app.use("/api/admin", adminRoutes);

@@ -13,12 +13,26 @@ import type { VoiceHistoryEntry } from "@/types/voice";
 
 const MAX_HISTORY = 20;
 
-// Generative JARVIS Voice — the real BCP-47 locale passed to the
-// browser's SpeechRecognition `lang` ("en-IN"/"hi-IN" are the only two
-// this app uses). Lives in this shared Zustand store (not per-instance
-// component state) because more than one hook instance in the same
-// render tree needs to see the SAME value — a per-instance useState
-// would only ever update the instance that called its own setter.
+// JARVIS Phase A (Multilingual Speech Recognition) — which language the
+// command/conversation microphone listens in. Deliberately lives HERE,
+// in the already-shared Zustand store, not as a second independent
+// useState in hooks/use-voice-preferences.ts (where the other voice
+// preferences live): that hook is called at more than one point in the
+// SAME render tree (directly in voice-assistant.tsx, and again, nested,
+// inside useVoiceConversation -> useVoiceCommands), and React's useState
+// lazy-initializer only ever runs once per call site, at that instance's
+// own mount — a change made through one instance's setter is invisible
+// to the other instance's state for the rest of the session (confirmed
+// live: the UI showed "Hindi" selected, localStorage held "hi-IN", but
+// the actual SpeechRecognition session started with "en-IN" regardless,
+// since use-voice-commands.ts's own separate hook instance never saw the
+// change). Zustand state is a true single shared store across every
+// consumer by construction — the same reason recognitionOwnerId below
+// already has to live here rather than in per-instance component state.
+// Persisted to the SAME localStorage key a plain useVoicePreferences()
+// implementation would have used, read once at module load (this store
+// is created once per page load, same timing the hook's lazy
+// initializer already had) so the choice still survives a reload.
 export type RecognitionLanguage = "en-IN" | "hi-IN";
 const RECOGNITION_LANGUAGE_KEY = "permaweld.voice.recognitionLanguage";
 const DEFAULT_RECOGNITION_LANGUAGE: RecognitionLanguage = "en-IN";
@@ -39,17 +53,18 @@ function readStoredRecognitionLanguage(): RecognitionLanguage {
 // there is no such thing as a "hinglish" or "auto" locale at the Web
 // Speech API level). setVoiceLanguageMode() below derives the correct
 // `recognitionLanguage` as a side effect of setting this, so every
-// existing caller of recognitionLanguage (use-voice-recognition.ts)
-// needs zero changes.
+// existing caller of recognitionLanguage (use-voice-recognition.ts,
+// use-wake-word.ts) needs zero changes.
 //
-// STT mapping, per the plan's own audit finding: "english" -> en-IN;
-// "hindi" -> hi-IN; "hinglish"/"auto" -> en-IN (en-IN tends to romanize
-// code-mixed speech more usably than hi-IN forcing Devanagari on English
-// words). "auto" additionally resolves its reply language dynamically
-// per-turn in hooks/use-voice-commands.ts, via the ALREADY-EXISTING
-// detectSpokenLanguage() (lib/voice/speech-utils.ts) run on the
-// recognized transcript — no new detection logic, reused exactly as
-// pickVoiceForText() already uses it for TTS voice selection.
+// STT mapping, per the plan's own audit finding (not yet empirically
+// verified live — Phase 1's own live test is the first real check):
+// "english" -> en-IN; "hindi" -> hi-IN; "hinglish"/"auto" -> en-IN (en-IN
+// tends to romanize code-mixed speech more usably than hi-IN forcing
+// Devanagari on English words). "auto" additionally resolves its reply
+// language dynamically per-turn in hooks/use-voice-commands.ts, via the
+// ALREADY-EXISTING detectSpokenLanguage() (lib/voice/speech-utils.ts) run
+// on the recognized transcript — no new detection logic, reused exactly
+// as pickVoiceForText() already uses it for TTS voice selection.
 export type VoiceLanguageMode = "english" | "hindi" | "hinglish" | "auto";
 const VOICE_LANGUAGE_MODE_KEY = "permaweld.voice.languageMode";
 const DEFAULT_VOICE_LANGUAGE_MODE: VoiceLanguageMode = "auto";
@@ -72,13 +87,17 @@ function readStoredVoiceLanguageMode(): VoiceLanguageMode {
 // Generative JARVIS Voice — plan §4a. An explicit, real-voice override for
 // whenever the auto-pick heuristic (lib/voice/speech-utils.ts's
 // pickBestNamedVoice()) doesn't choose what the user actually wants — the
-// Settings voice picker (components/voice/voice-assistant.tsx) populates
-// its options live from the browser's own speechSynthesis.getVoices(),
-// never a fabricated list, and lets the user hear a sample before
-// committing. Stored by voiceURI (the one stable, unique identifier
+// new Settings voice picker (components/voice/voice-assistant.tsx)
+// populates its options live from the browser's own speechSynthesis.
+// getVoices(), never a fabricated list, and lets the user hear a sample
+// before committing. Stored by voiceURI (the one stable, unique identifier
 // SpeechSynthesisVoice provides — .name is not guaranteed unique) and
 // split per language, since a single override cannot sensibly serve both
-// (a Hindi voice cannot correctly read English and vice versa).
+// (a Hindi voice cannot correctly read English and vice versa). Lives in
+// this shared store for the exact same multi-instance reason
+// recognitionLanguage/voiceLanguageMode do (hooks/use-speech-synthesis.ts
+// is instantiated at a different point in the tree than the Settings UI
+// that sets this).
 const PREFERRED_VOICE_URI_EN_KEY = "permaweld.voice.preferredVoiceUriEn";
 const PREFERRED_VOICE_URI_HI_KEY = "permaweld.voice.preferredVoiceUriHi";
 
@@ -91,12 +110,81 @@ function readStoredVoiceUri(key: string): string | null {
   }
 }
 
+// Voice Phase 3 (master task Part 6) — plan §4b/decision 3: Sarvam is
+// approved to receive real business text for TTS, but defaults OFF
+// ("browser") and only switches on when the user explicitly opts in —
+// same "default off until explicit opt-in" posture autoGreetingEnabled/
+// wakeWordEnabled already follow in use-voice-preferences.ts, applied
+// here to the one setting that sends conversation content to a SECOND
+// external vendor. Lives in this shared store for the same multi-
+// instance reason recognitionLanguage/voiceLanguageMode do.
+export type TtsEngine = "browser" | "sarvam";
+const TTS_ENGINE_KEY = "permaweld.voice.ttsEngine";
+const DEFAULT_TTS_ENGINE: TtsEngine = "browser";
+
+function readStoredTtsEngine(): TtsEngine {
+  if (typeof window === "undefined") return DEFAULT_TTS_ENGINE;
+  try {
+    return window.localStorage.getItem(TTS_ENGINE_KEY) === "sarvam" ? "sarvam" : DEFAULT_TTS_ENGINE;
+  } catch {
+    return DEFAULT_TTS_ENGINE;
+  }
+}
+
+// Plan §4b's own candidate speaker table — real Sarvam bulbul:v4-flash
+// speaker ids, not a fabricated list. null means "let the backend/Sarvam
+// pick its own default speaker for the language."
+const SARVAM_SPEAKER_EN_KEY = "permaweld.voice.sarvamSpeakerEn";
+const SARVAM_SPEAKER_HI_KEY = "permaweld.voice.sarvamSpeakerHi";
+const SARVAM_PACE_KEY = "permaweld.voice.sarvamPace";
+const DEFAULT_SARVAM_PACE = 1.0;
+
+function readStoredSarvamSpeaker(key: string): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function readStoredSarvamPace(): number {
+  if (typeof window === "undefined") return DEFAULT_SARVAM_PACE;
+  try {
+    const raw = window.localStorage.getItem(SARVAM_PACE_KEY);
+    const parsed = raw ? Number.parseFloat(raw) : NaN;
+    return Number.isFinite(parsed) && parsed >= 0.5 && parsed <= 2.0 ? parsed : DEFAULT_SARVAM_PACE;
+  } catch {
+    return DEFAULT_SARVAM_PACE;
+  }
+}
+
 interface VoiceState {
   assistantOpen: boolean;
   setAssistantOpen: (open: boolean) => void;
   history: VoiceHistoryEntry[];
   addHistoryEntry: (entry: VoiceHistoryEntry) => void;
   clearHistory: () => void;
+  // Command Deck mic-activation fix — a single shared lock preventing two
+  // independent useVoiceRecognition() instances (there are currently up
+  // to four: the global VoiceAssistant, Command Deck's own
+  // useVoiceConversation(), VoiceConversationPanel's separate
+  // useVoiceConversation() call, and useWakeWord()'s passive listener —
+  // all of them funnel through the same low-level hook, so a lock there
+  // covers every caller with this one small addition, never a per-caller
+  // change) from ever running a REAL browser SpeechRecognition session at
+  // the same time. Deliberately NOT a new state-management layer: reuses
+  // this exact existing store, the same "small, cohesive, self-contained"
+  // convention this file's own top comment already describes.
+  recognitionOwnerId: string | null;
+  // Returns true if `ownerId` now holds the lock (either it already did,
+  // or no one else did and it just acquired it) — false if someone else
+  // currently holds it. Never steals a lock another owner is using.
+  acquireRecognitionLock: (ownerId: string) => boolean;
+  // A no-op unless `ownerId` is the current holder — so a late/stale
+  // release from an already-superseded instance can never clear a
+  // DIFFERENT instance's active lock.
+  releaseRecognitionLock: (ownerId: string) => void;
   recognitionLanguage: RecognitionLanguage;
   setRecognitionLanguage: (language: RecognitionLanguage) => void;
   // Generative JARVIS Voice — see the type's own comment above.
@@ -107,14 +195,32 @@ interface VoiceState {
   preferredVoiceUriEn: string | null;
   preferredVoiceUriHi: string | null;
   setPreferredVoiceUri: (lang: "en" | "hi", voiceURI: string | null) => void;
+  // Voice Phase 3 (master task Part 6) — see TtsEngine's own comment above.
+  ttsEngine: TtsEngine;
+  setTtsEngine: (engine: TtsEngine) => void;
+  sarvamSpeakerEn: string | null;
+  sarvamSpeakerHi: string | null;
+  setSarvamSpeaker: (lang: "en" | "hi", speaker: string | null) => void;
+  sarvamPace: number;
+  setSarvamPace: (pace: number) => void;
 }
 
-export const useVoiceStore = create<VoiceState>((set) => ({
+export const useVoiceStore = create<VoiceState>((set, get) => ({
   assistantOpen: false,
   setAssistantOpen: (open) => set({ assistantOpen: open }),
   history: [],
   addHistoryEntry: (entry) => set((s) => ({ history: [entry, ...s.history].slice(0, MAX_HISTORY) })),
   clearHistory: () => set({ history: [] }),
+  recognitionOwnerId: null,
+  acquireRecognitionLock: (ownerId) => {
+    const current = get().recognitionOwnerId;
+    if (current !== null && current !== ownerId) return false;
+    set({ recognitionOwnerId: ownerId });
+    return true;
+  },
+  releaseRecognitionLock: (ownerId) => {
+    if (get().recognitionOwnerId === ownerId) set({ recognitionOwnerId: null });
+  },
   recognitionLanguage: readStoredRecognitionLanguage(),
   setRecognitionLanguage: (language) => {
     set({ recognitionLanguage: language });
@@ -154,6 +260,47 @@ export const useVoiceStore = create<VoiceState>((set) => ({
       const storageKey = lang === "hi" ? PREFERRED_VOICE_URI_HI_KEY : PREFERRED_VOICE_URI_EN_KEY;
       if (voiceURI) window.localStorage.setItem(storageKey, voiceURI);
       else window.localStorage.removeItem(storageKey);
+    } catch {
+      // Private browsing / storage disabled — same honest no-throw
+      // behavior every other preference write in this codebase already
+      // follows; the in-session choice still works, it just won't
+      // survive a reload.
+    }
+  },
+  ttsEngine: readStoredTtsEngine(),
+  setTtsEngine: (engine) => {
+    set({ ttsEngine: engine });
+    try {
+      window.localStorage.setItem(TTS_ENGINE_KEY, engine);
+    } catch {
+      // Private browsing / storage disabled — same honest no-throw
+      // behavior every other preference write in this codebase already
+      // follows; the in-session choice still works, it just won't
+      // survive a reload.
+    }
+  },
+  sarvamSpeakerEn: readStoredSarvamSpeaker(SARVAM_SPEAKER_EN_KEY),
+  sarvamSpeakerHi: readStoredSarvamSpeaker(SARVAM_SPEAKER_HI_KEY),
+  setSarvamSpeaker: (lang, speaker) => {
+    const key = lang === "hi" ? "sarvamSpeakerHi" : "sarvamSpeakerEn";
+    set({ [key]: speaker } as Partial<VoiceState>);
+    try {
+      const storageKey = lang === "hi" ? SARVAM_SPEAKER_HI_KEY : SARVAM_SPEAKER_EN_KEY;
+      if (speaker) window.localStorage.setItem(storageKey, speaker);
+      else window.localStorage.removeItem(storageKey);
+    } catch {
+      // Private browsing / storage disabled — same honest no-throw
+      // behavior every other preference write in this codebase already
+      // follows; the in-session choice still works, it just won't
+      // survive a reload.
+    }
+  },
+  sarvamPace: readStoredSarvamPace(),
+  setSarvamPace: (pace) => {
+    const clamped = Math.min(2.0, Math.max(0.5, pace));
+    set({ sarvamPace: clamped });
+    try {
+      window.localStorage.setItem(SARVAM_PACE_KEY, String(clamped));
     } catch {
       // Private browsing / storage disabled — same honest no-throw
       // behavior every other preference write in this codebase already

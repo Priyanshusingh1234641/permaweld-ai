@@ -120,6 +120,13 @@ DEFAULT_LIMITERS = {
     # generous-safety-net design intent as the other named limiters here,
     # not a new policy.
     "ai_chat": RateLimiter("ai_chat", max_calls=15, window_seconds=60.0),
+    # Voice Phase 3 (master task Part 6) — a single streamed voice answer
+    # can call this once per spoken SENTENCE (Voice Phase 2's
+    # _StreamSplitter), not once per turn like ai_chat above, so this
+    # needs real headroom above ai_chat's own 15/min rather than reusing
+    # it — a generous safety net against a runaway client, same design
+    # intent as every other limiter here, not a tight per-sentence quota.
+    "voice_tts": RateLimiter("voice_tts", max_calls=60, window_seconds=60.0),
 }
 
 

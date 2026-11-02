@@ -1,0 +1,91 @@
+"""Sarvam text-to-speech endpoint — Voice Phase 3 (master task Part 6).
+
+Thin router, same philosophy as ai_chat.py's own docstring: the real
+Sarvam HTTP/auth/response-shape logic lives in
+agent_core/integrations/sarvam_tts_client.py, and this endpoint can
+NEVER 500 just because an external TTS vendor is unavailable or
+misbehaves — every failure mode (no key, rate limited, HTTP error,
+malformed response, daily cap hit) degrades to a 200 response with
+`{"unavailable": true, "reason": ...}` so the frontend can fall back to
+browser TTS without needing exception-handling for this endpoint at all
+(reference/GENERATIVE_VOICE_PLAN.md §4b's own design: "FastAPI doesn't
+need to know about browser voices" — the frontend decides the fallback).
+
+Any authenticated role may call this (matching ai_chat.py's own gate) —
+TTS is not business-data-sensitive the way a tool call is; role/username
+are still taken from the verified-JWT-derived request body, never
+trusted from the text being spoken.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from core import config  # noqa: F401 — sets sys.path to C:\Users\rajpu\Desktop\permaweld_ai
+from fastapi import APIRouter
+from pydantic import BaseModel, Field
+
+router = APIRouter()
+
+
+class VoiceTtsRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=2500)
+    role: str
+    username: str
+    # "en-IN" | "hi-IN" — already resolved by the frontend before this
+    # request is sent, same "no auto-detect reaches the backend" pattern
+    # agent_core/llm/system_prompt.py's voice_language already follows.
+    language_code: str = Field(default="en-IN", max_length=10)
+    # A real Sarvam speaker id (plan §4b's own candidate table), optional
+    # — Sarvam's own default speaker is used when omitted.
+    speaker: str | None = Field(default=None, max_length=50)
+    # Plan §4b: 0.5-2.0 for bulbul:v4-flash. Bounded loosely here purely
+    # to reject a malformed request outright; Sarvam's own API is the
+    # real authority on the valid range.
+    pace: float | None = Field(default=None, ge=0.1, le=5.0)
+
+
+def _unavailable(reason: str) -> dict[str, Any]:
+    return {"unavailable": True, "reason": reason, "audio_base64": None, "content_type": None}
+
+
+@router.post("")
+@router.post("/")
+def synthesize(body: VoiceTtsRequest) -> dict[str, Any]:
+    from agent_core.integrations.sarvam_telemetry import get_sarvam_telemetry
+    from agent_core.integrations.sarvam_tts_client import SarvamUnavailableError, get_sarvam_config, synthesize_speech
+    from agent_core.operations.rate_limiter import get_rate_limiter_registry
+
+    limit_check = get_rate_limiter_registry().check("voice_tts", body.username)
+    if not limit_check.allowed:
+        return _unavailable("rate_limited")
+
+    sarvam_config = get_sarvam_config()
+    if not sarvam_config.api_key:
+        # Plan §4b — "missing key → silent fallback (no key configured
+        # yet, no need to alarm)." Same reason code either way; the
+        # frontend's own notice logic (plan §4b) only surfaces a visible
+        # message for the OTHER failure reasons, not this one.
+        return _unavailable("no_key")
+
+    import os
+
+    daily_limit = int(os.getenv("TTS_DAILY_CHAR_LIMIT", "50000") or "50000")
+    telemetry = get_sarvam_telemetry()
+    if telemetry.would_exceed(len(body.text), daily_limit):
+        return _unavailable("daily_cap")
+
+    try:
+        audio_base64 = synthesize_speech(
+            body.text,
+            language_code=body.language_code,
+            speaker=body.speaker,
+            pace=body.pace,
+            config=sarvam_config,
+        )
+    except SarvamUnavailableError as exc:
+        return _unavailable(exc.reason)
+    except Exception:  # noqa: BLE001 — final safety net; must never crash the caller
+        return _unavailable("error")
+
+    telemetry.record(len(body.text))
+    return {"unavailable": False, "reason": None, "audio_base64": audio_base64, "content_type": "audio/wav"}
