@@ -10,7 +10,7 @@ Branch: `feat/dashboard-3d-redesign`. **Read this file first if context was comp
 - [ ] **Part 4** — Motion rollout to all remaining routes — **in progress**, group 1/~9 done (commit `7a9ef1f`); a user-requested visual-review pass also landed on top of the already-redesigned pages (dashboard + 4 desk pages) — commit `7c4d07f`, see its own section below
 - [x] **Part 5** — Voice Phase 2 (streaming + barge-in) — commit `2f4fcae`
 - [x] **Part 6** — Voice Phase 3 (Sarvam TTS) — commit `fa84b66`
-- [ ] **Part 7** — Voice Phase 4 (panel polish)
+- [x] **Part 7** — Voice Phase 4 (panel polish) — commit `52fe15a`
 - [ ] **Part 8** — Final verification report
 
 ## Rules recap (do not re-derive, just follow)
@@ -31,7 +31,7 @@ Branch: `feat/dashboard-3d-redesign`. **Read this file first if context was comp
 - `next-app/tests/voice-transcript-suggestions.test.tsx` — pre-existing `getByText` multi-match (unrelated component)
 
 ## Next step
-Part 6 done (`fa84b66`) — continuing with Part 7 (Voice Phase 4, panel polish). Note: despite the task description, `SARVAM_API_KEY` is NOT actually present in the real `.env` (confirmed by direct read — only an empty placeholder exists in `.env.example`); the feature was built and tested end-to-end against this exact state (the "no_key" graceful-fallback path, live-verified via a real FastAPI TestClient call), so nothing is blocked, but no real Sarvam audio has ever actually been generated or heard. If a real key gets added later, the feature should just start working — worth a quick live smoke test at that point. Part 4 is separately still in progress (group 1 of several committed, `7a9ef1f`) — **read the Part 4 section below before resuming it** — it has a real scoping finding (most remaining routes delegate to nested tab/sub-components, not just page.tsx) that changes the per-route effort estimate, plus the exact route-by-route checklist of what's left. The master task's own ordering for this session is Part 5 → 6 → 7 → Part 4 (top ~10 routes only) → Part 8, so Part 4 will be picked back up after Part 7.
+Part 7 done (`52fe15a`) — the voice-phase run (Parts 5-7) is now complete. Continuing with Part 4 (motion rollout), scoped to the top ~10 remaining routes only per this session's explicit instruction, then Part 8 (final verification report). Note: despite the original task description, `SARVAM_API_KEY` is NOT actually present in the real `.env` (confirmed by direct read — only an empty placeholder exists in `.env.example`); the feature was built and tested end-to-end against this exact state (the "no_key" graceful-fallback path, live-verified via a real FastAPI TestClient call), so nothing is blocked, but no real Sarvam audio has ever actually been generated or heard — worth a quick live smoke test once a real key is added. **Read the Part 4 section below before resuming it** — it has a real scoping finding (most remaining routes delegate to nested tab/sub-components, not just page.tsx) that changes the per-route effort estimate, plus the exact route-by-route checklist of what's left; pick the next ~10 routes from "Remaining routes" there.
 
 ### Full-suite pytest is impractical as a per-part gate — use the scoped regression instead
 Attempted once for Part 5: `python -m pytest tests/ -q` in the background was killed by the environment after ~2 hours at only 26% progress (extrapolates to 7-8+ hours for a full run) — not a hang (CPU time was climbing steadily and consistently throughout), just genuinely too large now (2500+ tests). **Do not re-attempt the literal full suite as a part-completion gate.** Instead, scope to the actual blast radius: `grep -rl "agent_core.llm\|ask_business_question\|run_chat\b\|routers.ai_chat\|ai_chat_stream\|sarvam\|voice_tts\|rate_limiter" tests/*.py` finds every test file that could plausibly be affected by a change to the Claude/voice pipeline (40 files as of Part 6) — running exactly that set takes under 3 minutes and gives an honest, real regression signal. Re-run that same grep for each future part in case the touched-file set shifts. A full exhaustive run is still worth attempting once, in the background, for Part 8's final verification — just don't block any individual part's commit on it finishing.
@@ -207,3 +207,25 @@ Open issues:
 - The speaker/pace picker's own sample-play UI (plan §4b: "the Settings picker plays a short sample before committing... Sarvam voices need a real TTS call to preview") is not built — only a plain engine on/off toggle exists in Settings. Deferred to Part 7.
 - No visible "falling back to browser TTS" notice (plan §4b) — the fallback itself works correctly, it's just silent to the user right now. Deferred to Part 7.
 - `display_delta` text still isn't rendered live in the transcript (Part 5's same open issue, still Part 7's scope) — Sarvam sentence audio plays correctly regardless, this only affects the VISIBLE chat bubble's progressive update.
+
+---
+
+## Part 7 — Voice Phase 4 (panel polish)
+Status: **done, committed** — `52fe15a`
+
+Closes the 3 concrete open issues Parts 5 and 6 each flagged and explicitly deferred here.
+
+**Live-updating transcript text**: `hooks/use-voice-commands.ts` gains `liveDisplayText` — `null` when no streamed turn is in flight, `""` the instant one starts (so the UI can switch away from the typing-dots placeholder immediately), growing as Voice Phase 2's `display_delta` events arrive, back to `null` once `finish()` records the real, final answer into history (the normal, non-live rendering path takes over from there). `voice-assistant.tsx` swaps `TypingDotsBubble` for a live-updating `AssistantBubble` the instant real text starts arriving.
+
+**Visible Sarvam fallback notice** (plan §4b): `hooks/use-speech-synthesis.ts` gains `ttsFallbackNotice`, set to a human-readable reason whenever `speakOneSarvam` falls back to the browser engine — deliberately NOT set for the `"no_key"` case (an unconfigured feature isn't a failure worth alarming the user about), self-clears after 6s via its own timer. Rendered as a small, non-blocking line near the Stop Speaking/Replay controls.
+
+**Sarvam speaker + pace picker with sample-play** (plan §4b/decision 4): new `SarvamVoicePicker` in `voice-assistant.tsx`, shown once the Part 6 engine toggle is on — a speaker `<select>` per language populated from the plan's own real candidate speaker-id table, plus a 0.5-2.0 pace slider, plus a "Play sample" button that calls the real `POST /api/voice/tts` directly (same "never routed through the shared synthesis hook" reasoning the pre-existing browser-voice picker already uses, so a preview can never collide with a real in-progress turn) and shows an honest, specific error (not configured / busy / daily limit reached / unreachable) rather than failing silently.
+
+**Also found and fixed**: jsdom has no `ResizeObserver` at all, needed by `@radix-ui/react-scroll-area` (used by the Settings panel, among other places) — any test mounting a ScrollArea-using component that actually reaches its layout effect threw `"ResizeObserver is not defined"`. Added a no-op polyfill to `vitest.setup.ts`, same behavior-neutral shape the existing `matchMedia` polyfill there already uses.
+
+Tests: 2 new tests in `voice-claude-integration.test.ts` (a new `controllableStream()` helper lets a test assert `liveDisplayText`'s INTERMEDIATE state between individual `display_delta` events, not just the final result; the fallback notice appearing when a mocked Sarvam call fails) and a new `tests/voice-assistant-sarvam-picker.test.tsx` (4 tests: the picker only shows once the engine toggle is on, a successful sample play calls the right speaker and plays the audio, an unavailable sample play shows the right honest error, the pace slider persists to the store). Full vitest suite: 1037 passed, same 1 pre-existing failure. tsc/eslint clean. Backend untouched this part.
+
+Open issues:
+- No real device/visual check of the new UI (live bubble, fallback notice, Sarvam picker) was done — covered by component/hook-level tests only, same testing-approach limitation the whole master task has had since Part 2/3's own "no live mobile screenshot" notes (browser-automation `resize_window` limitation; this part didn't attempt a desktop live check either, for time).
+- `SarvamVoicePicker`'s sample-play still can't be heard live end-to-end (same missing-`SARVAM_API_KEY` situation as Part 6) — the picker UI, request shape, and error handling are all real and tested against a mocked backend response, just never against a real Sarvam call.
+- The fallback notice's wording is generic per failure reason (not customized per language) — judged sufficient for this part; worth revisiting only if real usage shows it's confusing.
