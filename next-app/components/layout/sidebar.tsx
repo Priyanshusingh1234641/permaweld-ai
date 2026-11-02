@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils/cn";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { ROLE_LABEL } from "@/components/dashboard/desk-page-header";
 
 function sidebarInitials(name: string) {
   return name
@@ -121,7 +122,7 @@ export function Sidebar() {
           {!effectiveCollapsed && (
             <div className="min-w-0 flex-1">
               <p className="font-display truncate text-sm font-semibold text-foreground">Permaweld AI</p>
-              <p className="truncate text-[0.65rem] uppercase tracking-wider text-muted-foreground">Command Center</p>
+              <p className="truncate text-[0.65rem] tracking-wider text-muted-foreground">Command Center</p>
             </div>
           )}
           {isMobile && (
@@ -139,7 +140,7 @@ export function Sidebar() {
           {visibleGroups.map((group) => (
             <div key={group.label}>
               {!effectiveCollapsed && (
-                <p className="mb-1.5 px-2 text-[0.65rem] font-semibold uppercase tracking-wider text-muted-foreground/70">
+                <p className="mb-1.5 px-2 text-[0.65rem] font-semibold tracking-wider text-muted-foreground/70">
                   {group.label}
                 </p>
               )}
@@ -226,34 +227,54 @@ export function Sidebar() {
                 </div>
               </TooltipTrigger>
               <TooltipContent side="right">
-                {user.name} — {user.role}
+                {user.name} — {ROLE_LABEL[user.role] ?? user.role}
               </TooltipContent>
             </Tooltip>
           )}
           {!effectiveCollapsed && user && (
             <div className="mb-2 px-2">
               <p className="truncate text-xs font-medium text-foreground">{user.name}</p>
-              <p className="truncate text-[0.65rem] uppercase tracking-wide text-muted-foreground">{user.role}</p>
+              <p className="truncate text-[0.65rem] tracking-wide text-muted-foreground">{ROLE_LABEL[user.role] ?? user.role}</p>
             </div>
           )}
           {/* Master task Part 3 — the manual collapse toggle only makes
               sense at ≥1024px (tablet is always forced to the icon rail,
               mobile is always the full drawer) — hidden, never merely
-              disabled, at the two breakpoints where it would do nothing. */}
-          <button
-            onClick={toggleSidebar}
-            className="hidden w-full items-center gap-3 rounded-[var(--radius-control)] px-2.5 py-2 text-sm text-muted-foreground transition-colors hover:bg-surface-muted hover:text-foreground lg:flex"
-          >
-            {collapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
-            {!collapsed && "Collapse"}
-          </button>
-          <button
-            onClick={handleLogout}
-            className="flex w-full items-center gap-3 rounded-[var(--radius-control)] px-2.5 py-2 text-sm text-muted-foreground transition-colors hover:bg-danger-soft hover:text-danger"
-          >
-            <LogOut size={17} />
-            {!effectiveCollapsed && "Sign out"}
-          </button>
+              disabled, at the two breakpoints where it would do nothing.
+              MASTER TASK v2, Part A.2 — the rail is now collapsed by
+              default, so this and "Sign out" below are icon-only far more
+              often than before. One constant button structure (never
+              swapped out for a differently-shaped one depending on state)
+              wrapped in the same real Tooltip every nav item above already
+              uses for hover discoverability; the label itself stays in the
+              DOM at all times (sr-only, not conditionally rendered) so it
+              is always reachable by assistive tech and by name, exactly
+              like the nav items' own tooltip label is never the only copy
+              of that text. */}
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                onClick={toggleSidebar}
+                className="hidden w-full items-center gap-3 rounded-[var(--radius-control)] px-2.5 py-2 text-sm text-muted-foreground transition-colors hover:bg-surface-muted hover:text-foreground lg:flex"
+              >
+                {collapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
+                <span className={collapsed ? "sr-only" : undefined}>Collapse</span>
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="right">{collapsed ? "Expand sidebar" : "Collapse sidebar"}</TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                onClick={handleLogout}
+                className="flex w-full items-center gap-3 rounded-[var(--radius-control)] px-2.5 py-2 text-sm text-muted-foreground transition-colors hover:bg-danger-soft hover:text-danger"
+              >
+                <LogOut size={17} />
+                <span className={effectiveCollapsed ? "sr-only" : undefined}>Sign out</span>
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="right">Sign out</TooltipContent>
+          </Tooltip>
         </div>
       </aside>
     </>

@@ -40,7 +40,7 @@ function GstContent() {
     // UI-match pass (app-wide sweep, batch 10) — same `.ai-workspace`
     // token scope. Monthly GST bar fill switched from CHART_PRIMARY to
     // var(--accent), same fix as earlier batches.
-    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace space-y-6">
       <HeadlineMetric
         label="Total GST Liability"
         value={formatCompactInr(data.total_gst)}

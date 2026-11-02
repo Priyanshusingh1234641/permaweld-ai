@@ -55,7 +55,7 @@ function GmailContent() {
     // the role selector and AI-draft-reply mutation below are
     // untouched. The pre-existing, unrelated missing-google-auth
     // environment limitation (documented above) is also untouched.
-    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace">
       <div className="mb-4 flex items-center gap-3">
         <select
           className={`${nativeSelectClass} w-fit`}

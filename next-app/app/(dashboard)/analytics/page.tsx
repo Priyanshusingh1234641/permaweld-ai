@@ -28,7 +28,7 @@ function AnalyticsContent() {
     // components/charts/revenue-trend-chart.tsx) so they re-theme under
     // this scope too. categoricalColor's 10-color palette is left
     // untouched — out of scope, not a single accent/border swap.
-    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace">
       <Tabs defaultValue="year">
         <TabsList>
           <TabsTrigger value="year">Year Comparison</TabsTrigger>

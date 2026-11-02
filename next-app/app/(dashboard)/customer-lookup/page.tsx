@@ -37,7 +37,7 @@ function CustomerLookupContent() {
     // token scope as the other named pages. Purely a token-cascade
     // change; the Phase 72 OPEN_CUSTOMER pre-select wiring above is
     // untouched.
-    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace space-y-6">
       {clients.isLoading && <CardSkeleton />}
       {clients.isError && <ErrorState description="Could not load the client list." onRetry={() => clients.refetch()} />}
       {clients.data && (

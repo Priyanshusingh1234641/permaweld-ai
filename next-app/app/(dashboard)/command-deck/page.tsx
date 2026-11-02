@@ -1,6 +1,7 @@
 "use client";
 import { useEffect } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   Landmark,
   FileText,
@@ -175,6 +176,10 @@ function CommandDeckContent() {
   usePageHeader("Command Deck", "Permaweld AI — your business operating system");
   useCommandDeckIconRail();
   const greetingName = useAuthStore((s) => s.user?.name);
+  // Dashboard 3D/motion redesign — the new dashboard header search bar
+  // links here as /command-deck?ask=<question>; read once, passed straight
+  // through to BusinessAiChatPanel's own existing initialQuestion prop.
+  const askParam = useSearchParams().get("ask") ?? undefined;
   const conversation = useVoiceConversation();
   const history = useVoiceStore((s) => s.history);
   const orbState = deriveOrbState({
@@ -198,7 +203,7 @@ function CommandDeckContent() {
     // working normally for every OTHER page. The page header above this
     // (outside this component) intentionally stays theme-reactive,
     // matching the rest of the dashboard chrome.
-    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace">
       {/* UI-match pass — the reference's personalized greeting header
           ("Hey, Codexr!"), adapted to a real, authenticated name rather
           than a fabricated one. Omitted entirely if the name hasn't
@@ -297,7 +302,7 @@ function CommandDeckContent() {
                 </TabsTrigger>
               </TabsList>
               <TabsContent value="chat">
-                <BusinessAiChatPanel />
+                <BusinessAiChatPanel initialQuestion={askParam} />
               </TabsContent>
               <TabsContent value="voice">
                 <VoiceConversationPanel />

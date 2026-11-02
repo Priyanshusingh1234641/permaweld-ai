@@ -44,7 +44,7 @@ function InsightsContent() {
     // token scope as the other pages. Purely a token-cascade change;
     // the risk-grouping logic and discrepancy-flagging below are
     // untouched.
-    <div className="ai-workspace space-y-8 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace space-y-8">
       <p className="rounded-[var(--radius-control)] border border-border bg-surface-muted px-3 py-2 text-xs text-muted-foreground">
         Source: <code>/agent-core/approvals</code> — each card below is one workflow-generated{" "}
         <code>ApprovalCandidate</code>, grouped by risk level.

@@ -34,7 +34,7 @@ function WorkingCapitalContent() {
     // token scope as the other pages. Purely a token-cascade change;
     // the warning-tone data-authority banner keeps its own semantic
     // colors (not meant to follow the AI-identity/data-accent swap).
-    <div className="ai-workspace space-y-4 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace space-y-4">
       <div className="flex items-start gap-2 rounded-[var(--radius-control)] border border-warning/40 bg-warning-soft p-3">
         <SourceBadge kind="REAL" />
         <p className="text-xs text-foreground/80">

@@ -16,8 +16,27 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn() }),
 }));
 
+// MASTER TASK v2, Part A.2 — the sidebar collapses to the icon rail by
+// default now (previously expanded), so EVERY render exercises the
+// Tooltip-wrapped icon-only path (nav items, Collapse, Sign out) — not
+// just the tablet-specific one this file used to special-case. A real
+// TooltipProvider ancestor (same as the real app root, app/providers.tsx)
+// is needed for all of them now.
+function renderSidebar() {
+  return renderWithQueryClient(
+    <TooltipProvider>
+      <Sidebar />
+    </TooltipProvider>
+  );
+}
+
 beforeEach(() => {
   useAuthStore.setState({ accessToken: null, user: null });
+  // MASTER TASK v2, Part A.2 — sidebarCollapsed now persists via
+  // zustand's persist middleware; reset the in-memory store state (not
+  // real localStorage, jsdom's own per-file instance) to the real default
+  // before each test so no test's toggle leaks into the next.
+  useUiStore.setState({ sidebarCollapsed: true });
 });
 
 afterEach(() => {
@@ -25,16 +44,24 @@ afterEach(() => {
 });
 
 describe("Sidebar — role-based visibility", () => {
+  // MASTER TASK v2, Part A.2 — these tests check WHICH items render for a
+  // role, not collapse behavior (covered separately below) — expanded so
+  // labels are plain text in the DOM, same simple queries this file
+  // already used before the default changed.
+  beforeEach(() => {
+    useUiStore.setState({ sidebarCollapsed: false });
+  });
+
   it("shows md-only items (Dashboard, Admin) for the md role", () => {
     useAuthStore.getState().setSession("t", { username: "u", role: "md", name: "MD" });
-    renderWithQueryClient(<Sidebar />);
+    renderSidebar();
     expect(screen.getByText("Dashboard")).toBeInTheDocument();
     expect(screen.getByText("Users")).toBeInTheDocument();
   });
 
   it("hides md-only items for desk1, while still showing desk1's own real pages", () => {
     useAuthStore.getState().setSession("t", { username: "u", role: "desk1", name: "Desk1" });
-    renderWithQueryClient(<Sidebar />);
+    renderSidebar();
     expect(screen.queryByText("Dashboard")).not.toBeInTheDocument();
     // Not "Command Center" the text — that string also appears as the
     // sidebar's own header subtitle ("Permaweld AI / Command Center"),
@@ -47,13 +74,13 @@ describe("Sidebar — role-based visibility", () => {
 
   it("shows Alert Center and Alert History for every desk role", () => {
     useAuthStore.getState().setSession("t", { username: "u", role: "desk4", name: "Desk4" });
-    renderWithQueryClient(<Sidebar />);
+    renderSidebar();
     expect(screen.getByText("Alert Center")).toBeInTheDocument();
     expect(screen.getByText("Alert History")).toBeInTheDocument();
   });
 
   it("renders nothing in the nav when unauthenticated (no user)", () => {
-    renderWithQueryClient(<Sidebar />);
+    renderSidebar();
     expect(screen.queryByText("Dashboard")).not.toBeInTheDocument();
     expect(screen.queryByText("Sales")).not.toBeInTheDocument();
   });
@@ -88,20 +115,12 @@ describe("Sidebar — responsive drawer (mobile) and icon rail (tablet)", () => 
   });
 
   afterEach(() => {
-    useUiStore.setState({ mobileSidebarOpen: false, sidebarCollapsed: false });
+    useUiStore.setState({ mobileSidebarOpen: false });
   });
 
   it("tablet (768-1023px) always shows the icon rail — no labels, no visible Collapse toggle — regardless of the desktop collapse preference", () => {
     mockMatchMedia(TABLET_QUERY);
-    // The icon rail wraps each item in a Tooltip (so the label is still
-    // reachable) — needs a real TooltipProvider ancestor, same as the
-    // real app root (app/providers.tsx) supplies; the other tests in
-    // this file never exercise the collapsed/tooltip render path.
-    renderWithQueryClient(
-      <TooltipProvider>
-        <Sidebar />
-      </TooltipProvider>
-    );
+    renderSidebar();
     // Labels are not rendered at all on the icon rail (not merely hidden
     // via CSS) — same pattern the existing collapsed-desktop branch uses.
     expect(screen.queryByText("Dashboard")).not.toBeInTheDocument();
@@ -117,7 +136,7 @@ describe("Sidebar — responsive drawer (mobile) and icon rail (tablet)", () => 
 
   it("mobile (<768px) starts closed (hidden from assistive tech) and labels are present once open", () => {
     mockMatchMedia(MOBILE_QUERY);
-    const { container } = renderWithQueryClient(<Sidebar />);
+    const { container } = renderSidebar();
     const dialog = container.querySelector('[role="dialog"]');
     expect(dialog).toHaveAttribute("aria-hidden", "true");
 
@@ -128,7 +147,7 @@ describe("Sidebar — responsive drawer (mobile) and icon rail (tablet)", () => 
 
   it("mobile: Escape closes the open drawer", () => {
     mockMatchMedia(MOBILE_QUERY);
-    renderWithQueryClient(<Sidebar />);
+    renderSidebar();
     act(() => useUiStore.getState().setMobileSidebarOpen(true));
     expect(useUiStore.getState().mobileSidebarOpen).toBe(true);
 
@@ -138,7 +157,7 @@ describe("Sidebar — responsive drawer (mobile) and icon rail (tablet)", () => 
 
   it("mobile: clicking the backdrop closes the open drawer", () => {
     mockMatchMedia(MOBILE_QUERY);
-    const { container } = renderWithQueryClient(<Sidebar />);
+    const { container } = renderSidebar();
     act(() => useUiStore.getState().setMobileSidebarOpen(true));
 
     const backdrop = container.querySelector('.fixed.inset-0[aria-hidden="true"]');
@@ -149,17 +168,23 @@ describe("Sidebar — responsive drawer (mobile) and icon rail (tablet)", () => 
 
   it("mobile: clicking a real nav link closes the drawer (desktop/tablet behavior is unaffected by this handler)", () => {
     mockMatchMedia(MOBILE_QUERY);
-    renderWithQueryClient(<Sidebar />);
+    renderSidebar();
     act(() => useUiStore.getState().setMobileSidebarOpen(true));
 
     fireEvent.click(screen.getByText("Sales"));
     expect(useUiStore.getState().mobileSidebarOpen).toBe(false);
   });
 
-  it("desktop (neither mobile nor tablet query matches) keeps the existing manual Collapse toggle", () => {
+  it("desktop (neither mobile nor tablet query matches) collapses to the icon rail by default, and the manual toggle still expands it", () => {
     mockMatchMedia(null);
-    renderWithQueryClient(<Sidebar />);
-    expect(screen.getByText("Collapse")).toBeInTheDocument();
+    renderSidebar();
+    // MASTER TASK v2, Part A.2 — collapsed by default now: nav labels are
+    // not in the DOM at all yet (same "removed, not merely hidden"
+    // treatment the tablet icon rail already used), only reachable via
+    // each item's own tooltip. The toggle's own label stays in the DOM
+    // (sr-only) even while collapsed.
+    expect(screen.queryByText("Dashboard")).not.toBeInTheDocument();
+    act(() => fireEvent.click(screen.getByText("Collapse").closest("button")!));
     expect(screen.getByText("Dashboard")).toBeInTheDocument();
   });
 });

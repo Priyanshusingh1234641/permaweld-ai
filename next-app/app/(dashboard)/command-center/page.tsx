@@ -124,7 +124,7 @@ export function CommandCenterContent() {
     // change; every query, alert, and data-quality section below is
     // untouched. BusinessAiChatPanel is already confirmed theme-
     // reactive regardless of this scope (see its own header comment).
-    <div className="ai-workspace space-y-8 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace space-y-8">
       {/* A — Today's Business Status */}
       <section className="space-y-3">
         <h2 className="font-display text-sm font-semibold text-foreground">Today&apos;s Business Status</h2>

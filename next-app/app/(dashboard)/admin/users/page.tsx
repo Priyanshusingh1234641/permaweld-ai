@@ -2,6 +2,7 @@
 import { usePageHeader } from "@/hooks/use-page-header";
 import { RequireRole } from "@/components/shared/auth-guard";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { Card, CardContent } from "@/components/ui/card";
 import { ADMIN_ROLES } from "@/lib/domain/roles";
 import { UsersTab } from "@/components/admin/users-tab";
 import { LoginHistoryTab } from "@/components/admin/login-history-tab";
@@ -22,23 +23,32 @@ function AdminUsersContent() {
     // password reset, clear history, run backup) is untouched and
     // none was exercised during this pass's own verification, same
     // as the original migration's own stated practice above.
-    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
-      <Tabs defaultValue="users">
-        <TabsList>
-          <TabsTrigger value="users">Users</TabsTrigger>
-          <TabsTrigger value="history">Login History</TabsTrigger>
-          <TabsTrigger value="backup">Backup</TabsTrigger>
-        </TabsList>
-        <TabsContent value="users">
-          <UsersTab />
-        </TabsContent>
-        <TabsContent value="history">
-          <LoginHistoryTab />
-        </TabsContent>
-        <TabsContent value="backup">
-          <BackupTab />
-        </TabsContent>
-      </Tabs>
+    <div className="ai-workspace">
+      {/* MASTER TASK v2, Part A.1 — TabsContent itself carries no surface
+          styling (components/ui/tabs.tsx), and the page's own old
+          bg-background wrapper (removed) used to be the only thing giving
+          these tabs a white surface. A real Card now does that job instead
+          of a second canvas-coloured wrapper div. */}
+      <Card>
+        <CardContent className="p-5 sm:p-6">
+          <Tabs defaultValue="users">
+            <TabsList>
+              <TabsTrigger value="users">Users</TabsTrigger>
+              <TabsTrigger value="history">Login History</TabsTrigger>
+              <TabsTrigger value="backup">Backup</TabsTrigger>
+            </TabsList>
+            <TabsContent value="users">
+              <UsersTab />
+            </TabsContent>
+            <TabsContent value="history">
+              <LoginHistoryTab />
+            </TabsContent>
+            <TabsContent value="backup">
+              <BackupTab />
+            </TabsContent>
+          </Tabs>
+        </CardContent>
+      </Card>
     </div>
   );
 }

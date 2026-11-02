@@ -71,6 +71,13 @@
    */
   --nav-active: #3f5a44;
   --nav-active-soft: #e4ece6;
+
+  /* MASTER TASK v2, Part A.1 — the reference's single warm-grey page
+   * canvas (reference/tally-ai-dashboard.html's --bg), now the real page
+   * background on every route (app/(dashboard)/layout.tsx's <main>), not
+   * a per-page opt-in. Hoisted to :root (was .ai-workspace-scoped only)
+   * so <main> — which sits OUTSIDE .ai-workspace — can read it too. */
+  --dashboard-canvas: #ebeae5;
 }
 
 /* AI Workspace scope (app/(dashboard)/command-deck/page.tsx, the global
@@ -154,15 +161,12 @@
   --dur-chat-in: 600ms;
   --dur-dialog: 200ms;
 
-  /* The reference's own page canvas (--bg:#ebeae5, a warm grey) is
-   * deliberately NOT applied to .ai-workspace's shared --background
-   * (#f3f4fb) here — that would silently re-tint all 53 existing routes'
-   * page background, not just the dashboard being redesigned this task.
-   * Exposed as its own token instead; only the dashboard page itself
-   * opts in via a wrapper class (see app/(dashboard)/dashboard/page.tsx).
-   * This IS a real colour difference from the current app — flagged, not
-   * silently applied app-wide. */
-  --dashboard-canvas: #ebeae5;
+  /* MASTER TASK v2, Part A.1 — superseded: the reference's warm-grey
+   * canvas is now deliberately applied app-wide (--dashboard-canvas is
+   * :root-scoped above, and <main> paints it directly). This scope's own
+   * --background now matches it too, for any component that reads
+   * --background rather than --surface for a "page-level" fill. */
+  --background: var(--dashboard-canvas);
 
   /* Typography — reference: reference/tally-ai-dashboard.html's sole
    * typeface, Plus Jakarta Sans (used for both body copy and headings

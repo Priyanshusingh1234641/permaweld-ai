@@ -1,6 +1,4 @@
 "use client";
-import { useState } from "react";
-import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
   IndianRupee,
@@ -11,8 +9,6 @@ import {
   ArrowRight,
   ShieldCheck,
   Activity,
-  Search,
-  Bell,
   Boxes,
   Truck,
 } from "lucide-react";
@@ -24,7 +20,6 @@ import { useSavedTenders } from "@/hooks/use-tender";
 import { useOutstandingIntelligence } from "@/hooks/use-outstanding-intelligence";
 import { useStockIntelligence } from "@/hooks/use-stock-intelligence";
 import { useDispatchLog } from "@/hooks/use-stock";
-import { useAuthStore } from "@/stores/auth-store";
 import { RequireRole } from "@/components/shared/auth-guard";
 import { CardSkeleton, ErrorState } from "@/components/shared/state-views";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -39,57 +34,15 @@ import { Reveal } from "@/components/motion/stagger";
 import { AnimatedGauge } from "@/components/motion/animated-gauge";
 import { TenderStackCard } from "@/components/dashboard/tender-stack-card";
 import { AiOrb } from "@/components/voice/ai-orb";
-import { firstNameTitleCase, ROLE_LABEL } from "@/components/dashboard/desk-page-header";
-
-function greeting(): string {
-  const h = new Date().getHours();
-  if (h < 12) return "Good morning";
-  if (h < 17) return "Good afternoon";
-  return "Good evening";
-}
-
-// Dashboard 3D/motion redesign — reference: reference/tally-ai-dashboard.html's
-// top search bar, which submits straight to the chat brain. Here it
-// navigates to Command Deck (the real JARVIS hub) with the typed question
-// as a query param; BusinessAiChatPanel's own existing initialQuestion
-// prop (see that component) auto-asks it through the SAME real
-// askBusinessAi() path a manually-typed question already uses — never a
-// second AI entry point.
-function AskSearchBar() {
-  const router = useRouter();
-  const [q, setQ] = useState("");
-  return (
-    <form
-      className="flex h-11 w-full max-w-[320px] items-center gap-2 rounded-full border border-border bg-surface px-4 shadow-card"
-      onSubmit={(e) => {
-        e.preventDefault();
-        const trimmed = q.trim();
-        if (!trimmed) return;
-        router.push(`/command-deck?ask=${encodeURIComponent(trimmed)}`);
-      }}
-    >
-      <Search className="size-4 shrink-0 text-muted-foreground" />
-      <input
-        value={q}
-        onChange={(e) => setQ(e.target.value)}
-        placeholder="Search or ask Permaweld AI…"
-        aria-label="Ask Permaweld AI"
-        className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
-      />
-    </form>
-  );
-}
 
 function DashboardContent() {
-  // Visual review pass — `minimal` (3rd arg, true) hides TopBar's own
-  // title/subtitle/search/bell: this page already renders its own
-  // equivalent greeting block + AI search + bell below, so TopBar's
-  // copies would just be a second, duplicate set of the same chrome.
-  usePageHeader("Dashboard", "Business overview and automation posture — real APIs only", true);
-  const user = useAuthStore((s) => s.user);
-
   const years = useOverviewYears();
   const latestYear = years.data?.years[years.data.years.length - 1];
+  // MASTER TASK v2, Part A.3/B — TopBar (components/layout/topbar.tsx) now
+  // renders the real "{greeting}, {firstName}" + role + "FY <year>" header
+  // row itself (greeting=true), including the AI search + bell + avatar —
+  // this page no longer renders its own duplicate copy of that row below.
+  usePageHeader("Dashboard", latestYear ? `FY ${latestYear}` : undefined, true);
   const overview = useOverview(latestYear);
   const history = useOverviewHistory(years.data?.years ?? []);
   const automation = useAutomationStatus();
@@ -153,35 +106,6 @@ function DashboardContent() {
   return (
     <div className="dashboard-canvas ai-workspace">
       <div className="space-y-8">
-        {/* Header — greeting + AI search + alerts bell */}
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h1 className="font-display text-2xl font-semibold tracking-tight text-foreground">
-              {greeting()}, {user?.name ? firstNameTitleCase(user.name) : "there"}
-            </h1>
-            {user?.role && ROLE_LABEL[user.role] && <p className="mt-1 text-sm font-medium text-foreground">{ROLE_LABEL[user.role]}</p>}
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              Fiscal year <span className="font-medium text-foreground">{kpi.year}</span> — here&rsquo;s what&rsquo;s happening with your
-              business today.
-            </p>
-          </div>
-          <div className="flex items-center gap-3">
-            <AskSearchBar />
-            <Link
-              href="/insights"
-              aria-label={`Notifications — ${criticalAndHigh.length} critical or high-risk item(s)`}
-              className="relative flex size-11 shrink-0 items-center justify-center rounded-full border border-border bg-surface shadow-card transition-[translate,box-shadow] duration-200 ease-out hover:-translate-y-0.5 hover:shadow-[var(--shadow-card-hover)]"
-            >
-              <Bell className="size-4 text-foreground" />
-              {criticalAndHigh.length > 0 && (
-                <span className="absolute -right-1 -top-1 flex size-4 items-center justify-center rounded-full bg-danger text-[9px] font-bold text-white">
-                  {criticalAndHigh.length > 9 ? "9+" : criticalAndHigh.length}
-                </span>
-              )}
-            </Link>
-          </div>
-        </div>
-
         {/* KPI row — 4 cols desktop, 2 tablet, 1 mobile; staggered reveal, count-up */}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {kpiTiles.map((tile, i) => (

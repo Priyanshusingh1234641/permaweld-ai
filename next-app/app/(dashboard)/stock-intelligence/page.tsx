@@ -38,7 +38,7 @@ export function StockIntelligenceContent() {
     // token scope as the other named pages. Purely a token-cascade
     // change; every tab's real/heuristic/stale data labeling and logic
     // below is untouched.
-    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace">
     <Tabs defaultValue="overview">
       <TabsList>
         <TabsTrigger value="overview">Overview</TabsTrigger>
@@ -126,7 +126,10 @@ export function StockIntelligenceContent() {
       </TabsContent>
 
       <TabsContent value="history">
-        <Card>
+        {/* Dashboard 3D/motion redesign — hoverLift="shadow": contains a
+            real data table further down; shadow-only hover avoids a 6px
+            lift visibly jumping table rows. */}
+        <Card hoverLift="shadow">
           <CardHeader>
             <CardTitle>Stock Change Since Previous Snapshot</CardTitle>
             <CardDescription>

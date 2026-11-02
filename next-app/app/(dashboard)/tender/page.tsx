@@ -10,7 +10,6 @@ import { NewTenderTab } from "@/components/tender/new-tender-tab";
 import { SavedTendersTab } from "@/components/tender/saved-tenders-tab";
 import { AwardedTab } from "@/components/tender/awarded-tab";
 import { useTenderOverview } from "@/hooks/use-tender";
-import { DeskPageHeader } from "@/components/dashboard/desk-page-header";
 import { MetricCard } from "@/components/dashboard/metric-card";
 import { HeroStackCard } from "@/components/dashboard/hero-stack-card";
 import { Reveal } from "@/components/motion/stagger";
@@ -23,9 +22,9 @@ import { formatCompactInr, formatNumber } from "@/lib/utils/format";
 // (server/src/routes/tender.routes.ts); TENDER_ROLES here matches it
 // exactly (see lib/domain/roles.ts / tests/role-permissions.test.ts).
 function TenderContent() {
-  // Visual review pass — `minimal` (3rd arg, true): this page already
-  // renders DeskPageHeader below, so TopBar's own title/subtitle/search/
-  // bell would be a duplicate.
+  // MASTER TASK v2, Part A.3 — TopBar now renders the real greeting +
+  // role + AI search + bell + avatar header row itself (greeting=true);
+  // this page no longer renders its own duplicate DeskPageHeader.
   usePageHeader("Tender", "Tender pipeline, PO status, and value breakdown", true);
   // Same queryKey/cache TenderOverviewTab's own useTenderOverview() call
   // already uses (hooks/use-tender.ts) — TanStack Query dedupes this to
@@ -45,8 +44,6 @@ function TenderContent() {
     // a bigger card.
     <div className="ai-workspace dashboard-canvas">
       <div className="mb-8 space-y-8">
-        <DeskPageHeader title="Tender" subtitle="Tender pipeline, PO status, and value breakdown" />
-
         {overview.data && (
           <>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">

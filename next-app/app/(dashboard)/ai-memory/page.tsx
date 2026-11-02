@@ -343,7 +343,7 @@ function AiMemoryContent() {
     // token scope as the other named pages. Purely a token-cascade
     // change; every consent toggle, delete-all confirmation dialog, and
     // preference mutation below is untouched.
-    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace space-y-6">
       <ConsentSection />
       <ConversationMemorySection />
       <PreferencesSection />

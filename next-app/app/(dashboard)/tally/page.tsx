@@ -2,6 +2,7 @@
 import { usePageHeader } from "@/hooks/use-page-header";
 import { RequireRole } from "@/components/shared/auth-guard";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { Card, CardContent } from "@/components/ui/card";
 import { TALLY_ROLES } from "@/lib/domain/roles";
 import { TallyOverviewTab } from "@/components/tally/overview-tab";
 import { TallySalesTab } from "@/components/tally/sales-tab";
@@ -24,39 +25,46 @@ function TallyContent() {
     // constants to var(--accent)/var(--primary), same fix as earlier
     // batches. Every other tab's data and the AI Chat tab's own pipeline
     // are untouched.
-    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
-      <Tabs defaultValue="overview">
-        <TabsList>
-          <TabsTrigger value="overview">Overview</TabsTrigger>
-          <TabsTrigger value="sales">Sales</TabsTrigger>
-          <TabsTrigger value="stock">Stock</TabsTrigger>
-          <TabsTrigger value="outstanding">Outstanding</TabsTrigger>
-          <TabsTrigger value="purchases">Purchases</TabsTrigger>
-          <TabsTrigger value="analytics">Analytics</TabsTrigger>
-          <TabsTrigger value="ai">AI Chat</TabsTrigger>
-        </TabsList>
-        <TabsContent value="overview">
-          <TallyOverviewTab />
-        </TabsContent>
-        <TabsContent value="sales">
-          <TallySalesTab />
-        </TabsContent>
-        <TabsContent value="stock">
-          <TallyStockTab />
-        </TabsContent>
-        <TabsContent value="outstanding">
-          <TallyOutstandingTab />
-        </TabsContent>
-        <TabsContent value="purchases">
-          <TallyPurchasesTab />
-        </TabsContent>
-        <TabsContent value="analytics">
-          <TallyAnalyticsTab />
-        </TabsContent>
-        <TabsContent value="ai">
-          <TallyAiChatTab />
-        </TabsContent>
-      </Tabs>
+    <div className="ai-workspace">
+      {/* MASTER TASK v2, Part A.1 — see admin/users/page.tsx's identical
+          comment: a real Card now supplies the white surface TabsContent
+          itself doesn't. */}
+      <Card>
+        <CardContent className="p-5 sm:p-6">
+          <Tabs defaultValue="overview">
+            <TabsList>
+              <TabsTrigger value="overview">Overview</TabsTrigger>
+              <TabsTrigger value="sales">Sales</TabsTrigger>
+              <TabsTrigger value="stock">Stock</TabsTrigger>
+              <TabsTrigger value="outstanding">Outstanding</TabsTrigger>
+              <TabsTrigger value="purchases">Purchases</TabsTrigger>
+              <TabsTrigger value="analytics">Analytics</TabsTrigger>
+              <TabsTrigger value="ai">AI Chat</TabsTrigger>
+            </TabsList>
+            <TabsContent value="overview">
+              <TallyOverviewTab />
+            </TabsContent>
+            <TabsContent value="sales">
+              <TallySalesTab />
+            </TabsContent>
+            <TabsContent value="stock">
+              <TallyStockTab />
+            </TabsContent>
+            <TabsContent value="outstanding">
+              <TallyOutstandingTab />
+            </TabsContent>
+            <TabsContent value="purchases">
+              <TallyPurchasesTab />
+            </TabsContent>
+            <TabsContent value="analytics">
+              <TallyAnalyticsTab />
+            </TabsContent>
+            <TabsContent value="ai">
+              <TallyAiChatTab />
+            </TabsContent>
+          </Tabs>
+        </CardContent>
+      </Card>
     </div>
   );
 }

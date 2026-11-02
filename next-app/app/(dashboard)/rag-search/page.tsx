@@ -17,7 +17,7 @@ function RagSearchContent() {
     // Tally's own page (components/tally/ai-chat-tab.tsx), so the scope
     // is applied here at the page level only, not inside the shared
     // component itself. Purely a token-cascade change.
-    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace">
       <AgentChat
         endpoint="/api/search"
         bodyKey="query"

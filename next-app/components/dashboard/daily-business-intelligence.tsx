@@ -45,10 +45,7 @@ export function DailyBusinessIntelligenceCard() {
             <Sunrise className="size-4 text-muted-foreground" />
             Daily Business Intelligence
           </CardTitle>
-          <CardDescription>
-            Composed from OutstandingAgent, InventoryAgent, SalesIntelligenceAgent, and Business Monitoring — read-only, real
-            data only.
-          </CardDescription>
+          <CardDescription>Outstanding, inventory, sales, and monitoring data — read-only, real data only.</CardDescription>
         </div>
         {summary.data && (
           <p className="whitespace-nowrap text-xs text-muted-foreground">Generated {formatRelativeTime(summary.data.generated_at)}</p>

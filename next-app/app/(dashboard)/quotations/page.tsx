@@ -5,6 +5,7 @@ import { usePageHeader } from "@/hooks/use-page-header";
 import { useAuthStore } from "@/stores/auth-store";
 import { RequireRole } from "@/components/shared/auth-guard";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { Card, CardContent } from "@/components/ui/card";
 import { QUOTATION_ROLES } from "@/lib/domain/roles";
 import { NewQuotationTab } from "@/components/quotation/new-quotation-tab";
 import { PastQuotationsTab } from "@/components/quotation/past-quotations-tab";
@@ -42,23 +43,32 @@ function QuotationContent() {
     // already reads shared Tabs/Card/form tokens, so this is purely a
     // token-cascade change — zero layout or logic changes, and the
     // Phase 72 OPEN_QUOTATION tab/search wiring above is untouched.
-    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
-      <Tabs value={tab} onValueChange={setTab}>
-        <TabsList>
-          <TabsTrigger value="new">New Quotation</TabsTrigger>
-          <TabsTrigger value="past">Past Quotations</TabsTrigger>
-          <TabsTrigger value="intelligence">Intelligence Summary</TabsTrigger>
-        </TabsList>
-        <TabsContent value="new">
-          <NewQuotationTab key={editQuote?.quote_no ?? "new"} defaultCategory={defaultCategory} editQuote={editQuote} />
-        </TabsContent>
-        <TabsContent value="past">
-          <PastQuotationsTab onEdit={handleEdit} role={role} initialSearch={initialQuote} />
-        </TabsContent>
-        <TabsContent value="intelligence">
-          <QuotationIntelligenceTab />
-        </TabsContent>
-      </Tabs>
+    <div className="ai-workspace">
+      {/* MASTER TASK v2, Part A.1 — the explicitly named example: New/Past
+          Quotation tabs have no Card of their own (QuotationIntelligenceTab
+          does), so a real Card now supplies the white surface the old
+          bg-background wrapper used to, instead of raw form fields/tables
+          floating on the grey canvas. */}
+      <Card>
+        <CardContent className="p-5 sm:p-6">
+          <Tabs value={tab} onValueChange={setTab}>
+            <TabsList>
+              <TabsTrigger value="new">New Quotation</TabsTrigger>
+              <TabsTrigger value="past">Past Quotations</TabsTrigger>
+              <TabsTrigger value="intelligence">Intelligence Summary</TabsTrigger>
+            </TabsList>
+            <TabsContent value="new">
+              <NewQuotationTab key={editQuote?.quote_no ?? "new"} defaultCategory={defaultCategory} editQuote={editQuote} />
+            </TabsContent>
+            <TabsContent value="past">
+              <PastQuotationsTab onEdit={handleEdit} role={role} initialSearch={initialQuote} />
+            </TabsContent>
+            <TabsContent value="intelligence">
+              <QuotationIntelligenceTab />
+            </TabsContent>
+          </Tabs>
+        </CardContent>
+      </Card>
     </div>
   );
 }

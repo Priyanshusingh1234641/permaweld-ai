@@ -42,7 +42,7 @@ function PresentationMakerContent() {
     // UI-match pass (app-wide sweep, batch 13) — same `.ai-workspace`
     // token scope as the other pages. Purely a token-cascade change;
     // the generate/build mutations below are untouched.
-    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace">
       <div className="flex max-w-xl gap-3">
         <Input placeholder="Topic, e.g. Q2 Sales Review" value={topic} onChange={(e) => setTopic(e.target.value)} className="flex-1" />
         <Input type="number" min={3} max={20} className="w-24" value={numSlides} onChange={(e) => setNumSlides(Number(e.target.value))} />

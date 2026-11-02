@@ -40,7 +40,7 @@ function CashFlowContent() {
     // Master task Part 4 — motion rollout: Reveal/stagger, CountUp on the
     // 2 KPI numbers, shimmer skeleton. Card's hoverLift already defaults
     // to "lift" — no per-card change needed.
-    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace space-y-6">
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <Reveal index={0}>
           <MetricCard label="Total Revenue" value={data.total_revenue} numericValue={data.total_revenue} formatValue={formatCompactInr} tone="success" />

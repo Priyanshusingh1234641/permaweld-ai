@@ -49,7 +49,7 @@ function PnlContent() {
     // CountUp on every KPI number (numericValue/formatValue), shimmer
     // skeleton while loading. Card's own hoverLift already defaults to
     // "lift" (components/ui/card.tsx) — no per-card change needed here.
-    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace space-y-6">
       <HeadlineMetric
         label="Net Profit"
         value={formatCompactInr(data.net_profit)}

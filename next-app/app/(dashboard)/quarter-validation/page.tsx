@@ -36,7 +36,7 @@ function QuarterValidationContent() {
     // token scope as the other pages. Purely a token-cascade change;
     // the AI validation mutation and Phase quarter-filter fix above are
     // untouched.
-    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace space-y-6">
       <p className="text-sm text-muted-foreground">
         {data.quarter} — {data.period}
       </p>

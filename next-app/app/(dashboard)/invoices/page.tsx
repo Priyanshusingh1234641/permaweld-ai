@@ -4,6 +4,7 @@ import { useSearchParams } from "next/navigation";
 import { usePageHeader } from "@/hooks/use-page-header";
 import { RequireRole } from "@/components/shared/auth-guard";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { Card, CardContent } from "@/components/ui/card";
 import { INVOICES_ROLES } from "@/lib/domain/roles";
 import { NewInvoiceTab } from "@/components/invoices/new-invoice-tab";
 import { InvoiceListTab } from "@/components/invoices/invoice-list-tab";
@@ -30,23 +31,30 @@ export function InvoicesContent() {
     // token scope as the other named pages. Purely a token-cascade
     // change; the Phase 83A OPEN_INVOICE tab/search wiring above is
     // untouched.
-    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
-      <Tabs value={tab} onValueChange={setTab}>
-        <TabsList>
-          <TabsTrigger value="new">New Invoice</TabsTrigger>
-          <TabsTrigger value="list">All Invoices</TabsTrigger>
-          <TabsTrigger value="print">Print</TabsTrigger>
-        </TabsList>
-        <TabsContent value="new">
-          <NewInvoiceTab />
-        </TabsContent>
-        <TabsContent value="list">
-          <InvoiceListTab initialSearch={initialInvoice} />
-        </TabsContent>
-        <TabsContent value="print">
-          <PrintInvoiceTab />
-        </TabsContent>
-      </Tabs>
+    <div className="ai-workspace">
+      {/* MASTER TASK v2, Part A.1 — see admin/users/page.tsx's identical
+          comment: NewInvoiceTab has no Card of its own, so a real Card now
+          supplies the white surface the old bg-background wrapper used to. */}
+      <Card>
+        <CardContent className="p-5 sm:p-6">
+          <Tabs value={tab} onValueChange={setTab}>
+            <TabsList>
+              <TabsTrigger value="new">New Invoice</TabsTrigger>
+              <TabsTrigger value="list">All Invoices</TabsTrigger>
+              <TabsTrigger value="print">Print</TabsTrigger>
+            </TabsList>
+            <TabsContent value="new">
+              <NewInvoiceTab />
+            </TabsContent>
+            <TabsContent value="list">
+              <InvoiceListTab initialSearch={initialInvoice} />
+            </TabsContent>
+            <TabsContent value="print">
+              <PrintInvoiceTab />
+            </TabsContent>
+          </Tabs>
+        </CardContent>
+      </Card>
     </div>
   );
 }

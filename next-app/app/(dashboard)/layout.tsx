@@ -18,7 +18,12 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               <VoiceAssistant/> below on every route. Without extra bottom
               clearance here, scrolling a page to its end could leave its
               last card sitting directly underneath that fixed button. */}
-          <main className="flex-1 overflow-y-auto p-6 pb-24">
+          {/* MASTER TASK v2, Part A.1 — the reference's single warm-grey
+              canvas (--dashboard-canvas), now painted here directly so it
+              fills the whole content area edge-to-edge on every route
+              regardless of a given page's own content height — not a
+              per-page opt-in class any more (see globals.css). */}
+          <main className="flex-1 overflow-y-auto bg-[var(--dashboard-canvas)] p-6 pb-24">
             <div className="mx-auto max-w-[1600px] animate-page-in">{children}</div>
           </main>
         </div>

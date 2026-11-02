@@ -15,7 +15,7 @@ function ReportsContent() {
     // UI-match pass (app-wide rollout, batch 2) — same `.ai-workspace`
     // token scope as the other named pages. Purely a token-cascade
     // change; report generation/download logic below is untouched.
-    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace">
       <SendStockReport />
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <ReportCard title="Full Business Report" description="Sales, Billing, Tender, and Stock — complete snapshot" path="/api/reports/full" filename="Permaweld_Full_Report.pdf" />

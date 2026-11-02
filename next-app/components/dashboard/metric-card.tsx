@@ -75,7 +75,10 @@ export function MetricCard({
     >
       <CardContent className="p-5">
         <div className="flex items-start justify-between">
-          <p className={cn("text-xs font-medium uppercase tracking-wide", highlight ? "text-white/75" : "text-muted-foreground")}>{label}</p>
+          {/* MASTER TASK v2, Part A.4 — the reference's KPI labels are
+              sentence case (reference: .lab, no text-transform), not ALL
+              CAPS. */}
+          <p className={cn("text-xs font-medium", highlight ? "text-white/75" : "text-muted-foreground")}>{label}</p>
           {Icon && <Icon className={cn("size-4", highlight ? "text-white/75" : "text-muted-foreground")} />}
         </div>
         <p className={cn("font-display tabular-nums mt-2 text-2xl font-semibold", highlight ? "text-white" : toneClass)}>

@@ -168,7 +168,7 @@ export function AlertCenterContent() {
     // token scope as the other pages. Purely a token-cascade change;
     // the per-role source gating and filter/acknowledge logic above are
     // untouched.
-    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace space-y-6">
       {anyErrored.length > 0 && (
         <ErrorState
           title="Some alert sources could not be loaded"

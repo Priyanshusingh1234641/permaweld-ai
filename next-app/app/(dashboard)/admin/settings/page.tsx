@@ -2,6 +2,7 @@
 import { usePageHeader } from "@/hooks/use-page-header";
 import { RequireRole } from "@/components/shared/auth-guard";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { Card, CardContent } from "@/components/ui/card";
 import { ADMIN_ROLES } from "@/lib/domain/roles";
 import { WhatsAppTab } from "@/components/settings/whatsapp-tab";
 import { EmailTab } from "@/components/settings/email-tab";
@@ -16,23 +17,30 @@ function SettingsContent() {
     // UI-match pass (app-wide rollout, batch 5) — same `.ai-workspace`
     // token scope as the other named pages. Purely a token-cascade
     // change; every tab's config logic below is untouched.
-    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
-      <Tabs defaultValue="whatsapp">
-        <TabsList>
-          <TabsTrigger value="whatsapp">WhatsApp</TabsTrigger>
-          <TabsTrigger value="email">Email</TabsTrigger>
-          <TabsTrigger value="schedule">Scheduled Jobs</TabsTrigger>
-        </TabsList>
-        <TabsContent value="whatsapp">
-          <WhatsAppTab />
-        </TabsContent>
-        <TabsContent value="email">
-          <EmailTab />
-        </TabsContent>
-        <TabsContent value="schedule">
-          <ScheduleTab />
-        </TabsContent>
-      </Tabs>
+    <div className="ai-workspace">
+      {/* MASTER TASK v2, Part A.1 — see admin/users/page.tsx's identical
+          comment: a real Card now supplies the white surface TabsContent
+          itself doesn't. */}
+      <Card>
+        <CardContent className="p-5 sm:p-6">
+          <Tabs defaultValue="whatsapp">
+            <TabsList>
+              <TabsTrigger value="whatsapp">WhatsApp</TabsTrigger>
+              <TabsTrigger value="email">Email</TabsTrigger>
+              <TabsTrigger value="schedule">Scheduled Jobs</TabsTrigger>
+            </TabsList>
+            <TabsContent value="whatsapp">
+              <WhatsAppTab />
+            </TabsContent>
+            <TabsContent value="email">
+              <EmailTab />
+            </TabsContent>
+            <TabsContent value="schedule">
+              <ScheduleTab />
+            </TabsContent>
+          </Tabs>
+        </CardContent>
+      </Card>
     </div>
   );
 }

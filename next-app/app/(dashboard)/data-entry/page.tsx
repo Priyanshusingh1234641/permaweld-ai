@@ -5,6 +5,7 @@ import { useAuthStore } from "@/stores/auth-store";
 import { RequireRole } from "@/components/shared/auth-guard";
 import { SectionSkeleton, ErrorState } from "@/components/shared/state-views";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { Card, CardContent } from "@/components/ui/card";
 import { tabsForRole, viewEntriesShowFor } from "@/lib/domain/data-entry-tabs";
 import { DATA_ENTRY_ROLES } from "@/lib/domain/roles";
 import { SalesEntryForm } from "@/components/data-entry/sales-entry-form";
@@ -61,21 +62,29 @@ function DataEntryContent() {
     // token scope as the other named pages. Purely a token-cascade
     // change; every entry form's fields, validation, and submission
     // logic below is untouched.
-    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
-      <Tabs defaultValue={tabs[0].value}>
-        <TabsList>
-          {tabs.map((t) => (
-            <TabsTrigger key={t.value} value={t.value}>
-              {t.label}
-            </TabsTrigger>
-          ))}
-        </TabsList>
-        {tabs.map((t) => (
-          <TabsContent key={t.value} value={t.value}>
-            {renderTab(t.value)}
-          </TabsContent>
-        ))}
-      </Tabs>
+    <div className="ai-workspace">
+      {/* MASTER TASK v2, Part A.1 — see admin/users/page.tsx's identical
+          comment: these entry forms have no Card of their own, so a real
+          Card now supplies the white surface the old bg-background
+          wrapper used to. */}
+      <Card>
+        <CardContent className="p-5 sm:p-6">
+          <Tabs defaultValue={tabs[0].value}>
+            <TabsList>
+              {tabs.map((t) => (
+                <TabsTrigger key={t.value} value={t.value}>
+                  {t.label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+            {tabs.map((t) => (
+              <TabsContent key={t.value} value={t.value}>
+                {renderTab(t.value)}
+              </TabsContent>
+            ))}
+          </Tabs>
+        </CardContent>
+      </Card>
     </div>
   );
 }

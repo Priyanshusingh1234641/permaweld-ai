@@ -3,6 +3,7 @@
 // collapse and the command palette's open flag are exactly the kind of
 // state the spec calls out as appropriate for Zustand.
 import { create } from "zustand";
+import { persist } from "zustand/middleware";
 
 interface UiState {
   sidebarCollapsed: boolean;
@@ -18,27 +19,49 @@ interface UiState {
   setCommandOpen: (open: boolean) => void;
   pageTitle: string;
   pageSubtitle: string | undefined;
-  // Visual review pass — a page that renders its own greeting block
-  // (DeskPageHeader or /dashboard's own header) already shows a title-
-  // equivalent and its own AI search + alerts bell; TopBar's matching
-  // title/subtitle/search/bell would just be a second, duplicate copy of
-  // the same chrome. True on exactly those redesigned pages; every other
-  // route (no greeting block of its own) keeps TopBar's full chrome, same
-  // as before this pass — this never removes the only copy, only the
-  // duplicate one.
-  pageHeaderMinimal: boolean;
-  setPageHeader: (title: string, subtitle?: string, minimal?: boolean) => void;
+  // MASTER TASK v2, Part A.3 — renamed from the visual-review pass's
+  // `pageHeaderMinimal`. TopBar (components/layout/topbar.tsx) now renders
+  // ONE unified header row on every route (title/subtitle left, AI search
+  // + bell + avatar right — the reference's own single `.top` row), so the
+  // old "minimal = hide search/bell too" meaning is gone. `greeting: true`
+  // instead tells TopBar to show a real "{greeting}, {firstName}" +
+  // role line (computed from the authenticated user, same as the old
+  // DeskPageHeader/dashboard's own inline header did) instead of the
+  // plain `title`/`subtitle` strings — used by the 5 "home" pages
+  // (/dashboard + the 4 desk pages); every other route keeps the plain
+  // title/subtitle it already had.
+  pageHeaderGreeting: boolean;
+  setPageHeader: (title: string, subtitle?: string, greeting?: boolean) => void;
 }
 
-export const useUiStore = create<UiState>((set) => ({
-  sidebarCollapsed: false,
-  toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
-  mobileSidebarOpen: false,
-  setMobileSidebarOpen: (open) => set({ mobileSidebarOpen: open }),
-  commandOpen: false,
-  setCommandOpen: (open) => set({ commandOpen: open }),
-  pageTitle: "",
-  pageSubtitle: undefined,
-  pageHeaderMinimal: false,
-  setPageHeader: (title, subtitle, minimal = false) => set({ pageTitle: title, pageSubtitle: subtitle, pageHeaderMinimal: minimal }),
-}));
+export const useUiStore = create<UiState>()(
+  persist(
+    (set) => ({
+      // MASTER TASK v2, Part A.2 — icon rail by default on desktop for
+      // every role (persisted below), matching the reference's own
+      // always-68px rail. Tablet/mobile behavior (sidebar.tsx's
+      // effectiveCollapsed) is unaffected — this is only the desktop
+      // manual-toggle default.
+      sidebarCollapsed: true,
+      toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
+      mobileSidebarOpen: false,
+      setMobileSidebarOpen: (open) => set({ mobileSidebarOpen: open }),
+      commandOpen: false,
+      setCommandOpen: (open) => set({ commandOpen: open }),
+      pageTitle: "",
+      pageSubtitle: undefined,
+      pageHeaderGreeting: false,
+      setPageHeader: (title, subtitle, greeting = false) => set({ pageTitle: title, pageSubtitle: subtitle, pageHeaderGreeting: greeting }),
+    }),
+    {
+      name: "permaweld-ui-store",
+      // MASTER TASK v2, Part A.2 — "remember the user's choice": only the
+      // desktop collapse preference persists. Every other field here is
+      // transient per-session/per-page UI state that must never survive a
+      // reload (a stale `pageTitle` from the last page visited before
+      // closing the tab would flash wrong, and commandOpen/mobileSidebarOpen
+      // persisting as `true` would re-open a dialog/drawer on load).
+      partialize: (state) => ({ sidebarCollapsed: state.sidebarCollapsed }),
+    }
+  )
+);

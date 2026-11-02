@@ -228,7 +228,7 @@ function LearningReviewContent() {
     // token scope as the other named pages. Purely a token-cascade
     // change; every proposal-review action, snapshot-creation dialog,
     // and the MD-only RBAC gate below are untouched.
-    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace space-y-6">
       <ProposalsSection />
       <DatasetSnapshotsSection />
       <ModelVersionsSection />

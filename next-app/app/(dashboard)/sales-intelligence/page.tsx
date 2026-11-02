@@ -272,7 +272,11 @@ function ExecutiveOverviewSection() {
         </CardContent>
       </Card>
 
-      <Card>
+      {/* Dashboard 3D/motion redesign — hoverLift="shadow": this card
+          contains two real data tables; a 6px translateY lift would
+          visibly jump table rows on hover, so it keeps a shadow-only
+          hover instead of the new app-wide default. */}
+      <Card hoverLift="shadow">
         <CardHeader>
           <CardTitle>What&rsquo;s Driving the Change</CardTitle>
           <CardDescription>
@@ -359,7 +363,7 @@ export function SalesIntelligenceContent() {
     // token scope as the other named pages. Purely a token-cascade
     // change; the md-only Executive Overview gate and every driver/task
     // mutation below are untouched.
-    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace space-y-6">
       {isMd && <ExecutiveOverviewSection />}
 
       <Card>

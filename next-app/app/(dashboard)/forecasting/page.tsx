@@ -23,7 +23,7 @@ function ForecastingContent() {
     // token scope as the other pages. Revenue tab's chart fill switched
     // from CHART_PRIMARY to var(--accent), same fix as earlier batches.
     // The AI strategic summary mutation is untouched.
-    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace">
       <Tabs defaultValue="revenue">
         <TabsList>
           <TabsTrigger value="revenue">Revenue Forecast</TabsTrigger>

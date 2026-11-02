@@ -323,7 +323,7 @@ function QuotationFollowUpContent() {
     // token scope as the other pages. Purely a token-cascade change;
     // the md-only sweep/config gates and every mutation below are
     // untouched.
-    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace space-y-6">
       {isMd && (
         <Card>
           <CardHeader>

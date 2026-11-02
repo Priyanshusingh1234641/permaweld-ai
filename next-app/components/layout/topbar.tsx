@@ -1,6 +1,7 @@
 "use client";
 import * as React from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
 import { Search, Sun, Moon, Monitor, ChevronDown, Bell, Menu } from "lucide-react";
 import { useUiStore } from "@/stores/ui-store";
@@ -16,6 +17,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useLogout } from "@/hooks/use-logout";
+import { greeting, firstNameTitleCase, ROLE_LABEL } from "@/components/dashboard/desk-page-header";
 
 function initials(name?: string) {
   if (!name) return "?";
@@ -56,19 +58,58 @@ function NotificationBell() {
   );
 }
 
+// MASTER TASK v2, Part A.3 — the reference's own `.top .tools .search`:
+// a real input that submits straight to the AI, not a command-palette
+// trigger. Replaces the old per-page AskSearchBar/DeskPageHeader copies
+// (now removed) — ONE implementation, always visible, routes through the
+// same /command-deck?ask= entry point every other "ask" surface uses.
+function HeaderAskInput() {
+  const router = useRouter();
+  const [q, setQ] = React.useState("");
+  return (
+    <form
+      className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-full border border-border bg-surface px-4 shadow-card sm:w-72 sm:flex-none"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const trimmed = q.trim();
+        if (!trimmed) return;
+        router.push(`/command-deck?ask=${encodeURIComponent(trimmed)}`);
+        setQ("");
+      }}
+    >
+      <Search className="size-4 shrink-0 text-muted-foreground" />
+      <input
+        value={q}
+        onChange={(e) => setQ(e.target.value)}
+        placeholder="Ask Permaweld AI…"
+        aria-label="Ask Permaweld AI"
+        className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+      />
+    </form>
+  );
+}
+
 export function TopBar() {
-  const setCommandOpen = useUiStore((s) => s.setCommandOpen);
   const mobileSidebarOpen = useUiStore((s) => s.mobileSidebarOpen);
   const setMobileSidebarOpen = useUiStore((s) => s.setMobileSidebarOpen);
   const title = useUiStore((s) => s.pageTitle);
   const subtitle = useUiStore((s) => s.pageSubtitle);
-  const minimal = useUiStore((s) => s.pageHeaderMinimal);
+  const isGreeting = useUiStore((s) => s.pageHeaderGreeting);
   const user = useAuthStore((s) => s.user);
   const handleLogout = useLogout();
   const { theme, setTheme } = useTheme();
 
   return (
-    <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-surface px-4 py-4 sm:gap-4 sm:px-6">
+    // MASTER TASK v2, Part A.3 — no border/bg of its own any more: this
+    // used to be a separate bordered white strip sitting above an
+    // otherwise-empty gap before the page's own content started (the
+    // literal "mostly-empty top white strip" complaint). It now blends
+    // directly into the shared canvas (<main>, app/(dashboard)/layout.tsx)
+    // and is the ONE header row every page gets — title/greeting left,
+    // AI search + bell + avatar right, same single row the reference's
+    // own `.top` uses, always shown (not hidden behind a `minimal` flag
+    // any more — every page needs exactly these tools).
+    <header className="flex flex-wrap items-center justify-between gap-3 px-2 pb-5 sm:gap-4">
       <div className="flex min-w-0 items-center gap-2">
         {/* Master task Part 3 — mobile-only (<768px) hamburger; the
             sidebar itself is always visible as an icon rail from 768px
@@ -83,42 +124,32 @@ export function TopBar() {
         >
           <Menu className="size-5" />
         </button>
-        {/* Visual review pass — `minimal` pages already render their own
-            title-equivalent greeting (DeskPageHeader/dashboard's own
-            header), so this would be a second, duplicate copy. The ⌘K
-            shortcut below still works globally either way (CommandBar
-            listens on window, not this button) — only the visible title
-            and the button that opens the SAME palette are hidden here. */}
-        {!minimal && (
-          <div className="min-w-0">
-            <h1 className="font-display truncate text-lg font-semibold tracking-tight text-foreground">{title}</h1>
-            {subtitle && <p className="mt-0.5 truncate text-xs text-muted-foreground">{subtitle}</p>}
-          </div>
-        )}
+        <div className="min-w-0">
+          {isGreeting ? (
+            <>
+              <h1 className="font-display truncate text-2xl font-semibold tracking-tight text-foreground">
+                {greeting()}, {user?.name ? firstNameTitleCase(user.name) : "there"}
+              </h1>
+              {(user?.role ? ROLE_LABEL[user.role] : undefined) || subtitle ? (
+                <p className="mt-1 truncate text-sm font-medium text-foreground">
+                  {user?.role && ROLE_LABEL[user.role] ? ROLE_LABEL[user.role] : null}
+                  {user?.role && ROLE_LABEL[user.role] && subtitle ? " · " : null}
+                  {subtitle}
+                </p>
+              ) : null}
+            </>
+          ) : (
+            <>
+              <h1 className="font-display truncate text-lg font-semibold tracking-tight text-foreground">{title}</h1>
+              {subtitle && <p className="mt-0.5 truncate text-xs text-muted-foreground">{subtitle}</p>}
+            </>
+          )}
+        </div>
       </div>
 
       <div className="flex items-center gap-1.5 sm:gap-2">
-        {!minimal && (
-          <>
-            {/* Responsive QA fix — real, verified defect: at a 390px viewport
-                this button's label+kbd pushed the row (search + bell + theme
-                + avatar) past the available width, causing horizontal page
-                scroll. Below sm: it collapses to icon-only (same onClick,
-                same command palette, same keyboard shortcut — nothing
-                removed, just not spelled out in pixels that don't exist). */}
-            <button
-              onClick={() => setCommandOpen(true)}
-              aria-label="Search (⌘K)"
-              className="flex items-center gap-2 rounded-full border border-border bg-surface-muted px-2.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-border/40 sm:px-3.5"
-            >
-              <Search className="size-3.5" />
-              <span className="hidden sm:inline">Search</span>
-              <kbd className="hidden rounded border border-border bg-surface px-1 py-0.5 text-[0.6rem] sm:inline">⌘K</kbd>
-            </button>
-
-            <NotificationBell />
-          </>
-        )}
+        <HeaderAskInput />
+        <NotificationBell />
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -154,7 +185,7 @@ export function TopBar() {
           <DropdownMenuContent align="end">
             <DropdownMenuLabel>
               {user?.name}
-              <div className="font-normal text-muted-foreground">{user?.role}</div>
+              <div className="font-normal text-muted-foreground">{user?.role ? (ROLE_LABEL[user.role] ?? user.role) : null}</div>
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={handleLogout}>Sign out</DropdownMenuItem>

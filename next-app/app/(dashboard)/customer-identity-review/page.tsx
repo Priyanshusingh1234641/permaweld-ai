@@ -14,7 +14,7 @@ export default function CustomerIdentityReviewPage() {
       {/* UI-match pass (app-wide sweep, batch 11) — same `.ai-workspace`
           token scope as the other pages. Purely a token-cascade change;
           the resolve/review logic inside IdentityReviewList is untouched. */}
-      <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+      <div className="ai-workspace">
         <IdentityReviewList />
       </div>
     </RequireRole>

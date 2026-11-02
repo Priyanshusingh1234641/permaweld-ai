@@ -8,7 +8,6 @@ import { nativeSelectClass } from "@/components/shared/form-field";
 import { SALES_ROLES } from "@/lib/domain/roles";
 import { useSalesOverview, useSalesYears } from "@/hooks/use-sales";
 import { SalesCharts } from "@/components/sales/sales-charts";
-import { DeskPageHeader } from "@/components/dashboard/desk-page-header";
 import { MetricCard } from "@/components/dashboard/metric-card";
 import { HeroStackCard } from "@/components/dashboard/hero-stack-card";
 import { Reveal } from "@/components/motion/stagger";
@@ -19,9 +18,9 @@ import { formatCompactInr, formatNumber } from "@/lib/utils/format";
 // Port of web/src/pages/Sales.tsx — Desk1's primary domain page. Backend
 // gate is requireRole("md","desk1") (server/src/routes/sales.routes.ts).
 function SalesContent() {
-  // Visual review pass — `minimal` (3rd arg, true): this page already
-  // renders DeskPageHeader below (its own greeting + AI search + bell),
-  // so TopBar's matching title/subtitle/search/bell would be a duplicate.
+  // MASTER TASK v2, Part A.3 — TopBar now renders the real greeting +
+  // role + AI search + bell + avatar header row itself (greeting=true);
+  // this page no longer renders its own duplicate DeskPageHeader.
   usePageHeader("Sales", "Revenue, clients, and product performance", true);
   const years = useSalesYears();
   // null = user hasn't picked a year yet — defaults to the latest year
@@ -54,8 +53,6 @@ function SalesContent() {
     // a card nested inside a bigger card, which the reference never has.
     <div className="ai-workspace dashboard-canvas">
       <div className="space-y-8">
-        <DeskPageHeader title="Sales" subtitle="Revenue, clients, and product performance" />
-
         {data && (
           <>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">

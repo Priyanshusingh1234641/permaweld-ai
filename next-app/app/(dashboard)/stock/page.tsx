@@ -14,7 +14,6 @@ import { formatNumber } from "@/lib/utils/format";
 import { categoricalColor } from "@/lib/utils/chart-colors";
 import { SalesImportPanel } from "@/components/stock/sales-import-panel";
 import { DispatchLedgerPanel } from "@/components/stock/dispatch-ledger-panel";
-import { DeskPageHeader } from "@/components/dashboard/desk-page-header";
 import { HeroStackCard } from "@/components/dashboard/hero-stack-card";
 import { Reveal } from "@/components/motion/stagger";
 import { AiOrb } from "@/components/voice/ai-orb";
@@ -163,9 +162,9 @@ function StockOverview() {
 // themselves) — this frontend gate is a UX convenience, never the real
 // permission boundary.
 function StockContent() {
-  // Visual review pass — `minimal` (3rd arg, true): this page already
-  // renders DeskPageHeader below, so TopBar's own title/subtitle/search/
-  // bell would be a duplicate.
+  // MASTER TASK v2, Part A.3 — TopBar now renders the real greeting +
+  // role + AI search + bell + avatar header row itself (greeting=true);
+  // this page no longer renders its own duplicate DeskPageHeader.
   usePageHeader("Stock", "Live product balances, and Sales/Dispatch import", true);
   const role = useAuthStore((s) => s.user?.role);
   const canImportSales = role !== undefined && (SALES_ROLES as readonly string[]).includes(role);
@@ -188,9 +187,6 @@ function StockContent() {
       // leftover lavender from a different, older scope); no padding/
       // rounding here — <main> already provides it.
       <div className="ai-workspace dashboard-canvas">
-        <div className="mb-6">
-          <DeskPageHeader title="Stock" subtitle="Live product balances, and Sales/Dispatch import" />
-        </div>
         <StockOverview />
       </div>
     );
@@ -198,9 +194,6 @@ function StockContent() {
 
   return (
     <div className="ai-workspace dashboard-canvas">
-      <div className="mb-6">
-        <DeskPageHeader title="Stock" subtitle="Live product balances, and Sales/Dispatch import" />
-      </div>
       <Tabs defaultValue="overview">
         <TabsList>
           <TabsTrigger value="overview">Overview</TabsTrigger>

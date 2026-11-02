@@ -30,7 +30,6 @@ import type { CollectionTask, CollectionTaskStatus } from "@/types/collection-in
 import { sortedAgingEntries } from "@/lib/domain/accounts";
 import { formatCompactInr, formatInr, formatLongDate } from "@/lib/utils/format";
 import { ClipboardList, RefreshCw } from "lucide-react";
-import { DeskPageHeader } from "@/components/dashboard/desk-page-header";
 import { HeroStackCard } from "@/components/dashboard/hero-stack-card";
 import { Reveal } from "@/components/motion/stagger";
 import { AnimatedGauge } from "@/components/motion/animated-gauge";
@@ -119,9 +118,9 @@ function CollectionConfigForm({ autoTaskCreationEnabled, autoTaskMinRisk }: { au
 // There is exactly one outstanding figure on this page, from exactly one
 // source, labeled as such.
 export function OutstandingContent() {
-  // Visual review pass — `minimal` (3rd arg, true): this page already
-  // renders DeskPageHeader below, so TopBar's own title/subtitle/search/
-  // bell would be a duplicate.
+  // MASTER TASK v2, Part A.3 — TopBar now renders the real greeting +
+  // role + AI search + bell + avatar header row itself (greeting=true);
+  // this page no longer renders its own duplicate DeskPageHeader.
   usePageHeader("Outstanding", "Accounts receivable pending collection, by age and by client", true);
   const { data, isLoading, isError, refetch } = useOutstanding();
   const role = useAuthStore((s) => s.user?.role);
@@ -160,13 +159,11 @@ export function OutstandingContent() {
     // adding a second rounded/padded wrapper read as a card nested inside
     // a bigger card.
     <div className="ai-workspace dashboard-canvas space-y-6">
-      <DeskPageHeader title="Outstanding" subtitle="Accounts receivable pending collection, by age and by client" />
-
       <HeadlineMetric
         label="Total Outstanding"
         value={formatCompactInr(data.total_outstanding)}
         tone={data.od_pct > 80 ? "danger" : data.od_pct > 60 ? "warning" : "neutral"}
-        caption="Source: OutstandingAgent (smart_accounts.py, Phase 2.5-corrected) — the sole authoritative outstanding figure system-wide."
+        caption="The sole authoritative outstanding figure system-wide."
       />
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -251,7 +248,7 @@ export function OutstandingContent() {
         <CardHeader className="flex flex-row items-center justify-between space-y-0">
           <div>
             <CardTitle>Daily Outstanding Status</CardTitle>
-            <CardDescription>Derived from OutstandingAgent&rsquo;s existing worst-client-risk classification — no new threshold.</CardDescription>
+            <CardDescription>Derived from the existing worst-client-risk classification — no new threshold.</CardDescription>
           </div>
           {intelligence.data?.daily_status.status && intelligence.data.daily_status.status !== "DATA_NOT_AVAILABLE" && (
             <RiskBadge level={intelligence.data.daily_status.status.toLowerCase() as "low" | "medium" | "high" | "critical"} />
@@ -366,7 +363,7 @@ export function OutstandingContent() {
         <CardHeader>
           <CardTitle>Customer Intelligence</CardTitle>
           <CardDescription>
-            Every customer with an outstanding balance — risk and collection priority reuse OutstandingAgent&rsquo;s existing deterministic
+            Every customer with an outstanding balance — risk and collection priority reuse the existing deterministic
             classification.
           </CardDescription>
         </CardHeader>

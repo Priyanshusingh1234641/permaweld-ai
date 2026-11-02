@@ -30,7 +30,7 @@ function DailyIntelligenceContent() {
     // UI-match pass (app-wide rollout, batch 9) — same `.ai-workspace`
     // token scope as the other named pages. Purely a token-cascade
     // change; both tabs' logic is untouched.
-    <div className="ai-workspace rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace">
       <Tabs defaultValue="briefing">
         <TabsList>
           <TabsTrigger value="briefing">AI Briefing</TabsTrigger>

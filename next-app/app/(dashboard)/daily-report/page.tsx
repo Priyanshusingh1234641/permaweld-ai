@@ -449,7 +449,7 @@ function DailyReportContent() {
     // token scope as the other pages. Purely a token-cascade change;
     // the Kill-Switch-gated delivery config, opening-balance dialog's
     // 409-conflict handling, and every mutation below are untouched.
-    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace space-y-6">
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">

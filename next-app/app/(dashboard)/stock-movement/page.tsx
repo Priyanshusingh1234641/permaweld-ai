@@ -51,7 +51,7 @@ function StockMovementContent() {
     // UI-match pass (app-wide rollout, batch 6) — same `.ai-workspace`
     // token scope as the other named pages. Purely a token-cascade
     // change; dispatch-log data below is untouched.
-    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace space-y-6">
       <div className="flex items-center gap-2">
         <SourceBadge kind="REAL" />
         <p className="text-xs text-muted-foreground">

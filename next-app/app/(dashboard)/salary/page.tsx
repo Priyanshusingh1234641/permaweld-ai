@@ -41,7 +41,7 @@ function SalaryContent() {
   return (
     // UI-match pass (app-wide sweep, batch 10) — same `.ai-workspace`
     // token scope as the other pages. Purely a token-cascade change.
-    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace space-y-6">
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Reveal index={0}>
           <MetricCard label="Employees" value={data.emp_count} numericValue={data.emp_count} formatValue={formatNumber} />

@@ -18,7 +18,7 @@ export function VoiceHelp() {
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className="flex w-full items-center justify-between text-xs font-semibold uppercase tracking-wide text-muted-foreground"
+        className="flex w-full items-center justify-between text-xs font-semibold text-muted-foreground"
         aria-expanded={open}
       >
         <span>What can I say? ({intents.length})</span>

@@ -38,7 +38,7 @@ export function HistoricalIntelligenceContent() {
     // UI-match pass (app-wide sweep, batch 13) — same `.ai-workspace`
     // token scope as the other pages. Purely a token-cascade change;
     // the snapshot-capture mutation below is untouched.
-    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace space-y-6">
       <div className="flex items-center justify-between">
         <p className="text-sm text-muted-foreground">
           {snapshots.length} snapshot{snapshots.length === 1 ? "" : "s"} stored.

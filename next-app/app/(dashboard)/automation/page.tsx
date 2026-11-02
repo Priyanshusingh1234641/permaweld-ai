@@ -50,7 +50,7 @@ function AutomationCenterContent() {
     // change — the Kill Switch panel and every other safety-critical
     // control below is untouched, same component, same props, same
     // logic, only its surrounding color tokens repaint.
-    <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+    <div className="ai-workspace space-y-6">
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Reveal index={0}>
           <Card>
