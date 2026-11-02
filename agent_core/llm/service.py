@@ -18,10 +18,15 @@ payload (see telemetry.py's own docstring for why).
 """
 from __future__ import annotations
 
-from typing import Any, Callable
+import queue
+import re
+import threading
+from typing import Any, Callable, Iterator
 
 from agent_core.llm.client import ChatResult, ClaudeUnavailableError, regenerate_speech_text, run_chat
 from agent_core.llm.config import get_llm_config
+from agent_core.llm.context_resolution import classify_reference
+from agent_core.llm.conversation_context import ACTION_TYPE_TO_VIEW, get_conversation_context_store
 from agent_core.llm.system_prompt import (
     apply_indian_number_grouping,
     build_system_prompt,
@@ -33,6 +38,13 @@ from agent_core.llm.telemetry import AiChatTelemetry, get_ai_chat_telemetry
 from agent_core.llm.tools import AGENT_CORE_TOOL_EXECUTORS, is_tool_allowed, tool_schemas_for_channel
 
 UNAVAILABLE_MESSAGE = "AI assistant is temporarily unavailable. Existing business intelligence remains available."
+# Phase 83B Section 16 — a deterministic, zero-Claude-call clarification
+# for the one case structured context genuinely cannot resolve: a
+# customer-referring pronoun with NO active customer anywhere in this
+# conversation yet. Deliberately a fixed string (reliable, not a model
+# guess) rather than letting Claude attempt — and possibly mis-handle — a
+# tool call with no real customer to resolve.
+NEEDS_CUSTOMER_CONTEXT_MESSAGE = "Sir, I need the customer name first — could you tell me which customer you mean?"
 
 # Phase 63 — multi-turn conversational context. Bounded to the last 10
 # messages (5 user/assistant turn pairs) — enough for a real follow-up
@@ -90,8 +102,11 @@ def _unavailable_result(reason: str) -> dict[str, Any]:
         # Phase 72 — present on every response shape so the frontend type
         # never needs an optional/undefined check for this field.
         "ui_actions": [],
-        # Generative JARVIS Voice — present (possibly null) on every
-        # response shape, same reasoning as ui_actions above.
+        # Phase 83B — same reasoning as ui_actions above.
+        "active_context": None,
+        # Generative JARVIS Voice — same reasoning as ui_actions above;
+        # None here means "nothing to speak beyond answer" (frontend
+        # already treats a missing/None speech_text as "speak answer").
         "speech_text": None,
     }
 
@@ -125,6 +140,56 @@ def _save_turn_to_memory_if_consented(username: str, conversation_id: str | None
         pass
 
 
+def _finalize_voice_speech(display_text_raw: str, voice_language: str | None, config) -> tuple[str, str | None]:
+    """Shared by ask_business_question() and the Voice Phase 2 streaming
+    entrypoint (ask_business_question_stream(), below) — exactly the same
+    deterministic finishing pipeline for a COMPLETE Claude answer, so the
+    two entrypoints can never silently drift on this correctness-critical
+    logic. Returns (display_text, speech_text) — speech_text is None
+    whenever nothing should be spoken beyond display_text (English turns,
+    a malformed DISPLAY/SPEECH block, or a failed regeneration retry).
+
+    Master task Part 1 item 1 — deterministic language-rule enforcement.
+    English needs no script transformation at all, so Claude's SPEECH
+    field is skipped entirely and display_text is used directly (zero
+    risk of Claude drifting into Devanagari on an "english" turn). For
+    Hindi/Hinglish, a speech_text that fails the deterministic script
+    check gets exactly one regeneration attempt
+    (agent_core/llm/client.py's regenerate_speech_text()); if that still
+    fails, fall back to display_text, per the master task's own "if
+    speech_text breaks the rule, regenerate once, else speak
+    display_text" instruction.
+
+    Master task Part 1 items 1 & 5 — Indian-style number grouping and
+    sensitive-data redaction are applied in CODE, never left to Claude's
+    own formatting, on whichever text will actually be spoken. Order
+    matters and is deliberate: redaction runs FIRST, while a phone/GSTIN/
+    PAN number is still in its original contiguous-digit shape (the
+    pattern redact_sensitive_numbers_for_speech's own regexes expect);
+    grouping runs SECOND, on whatever survived redaction. Found via Voice
+    Phase 2's own streaming tests (tests/test_voice_phase2_streaming.py)
+    while testing a sentence containing both a long amount and a phone
+    number: grouping-then-redact (the original order) inserted commas
+    into the phone number first, which then no longer matched the
+    bare-10-digit redaction pattern — a real, pre-existing leak of a
+    sensitive number past the Part 1 redaction guarantee for any
+    sentence combining a 5+ digit number with a 10-digit number. Fixed
+    here rather than left in place, same as Part 1 itself fixing the
+    run_chat() tool_result bug it found during its own verification."""
+    display_text, speech_text = parse_voice_response(display_text_raw)
+
+    if voice_language == "english":
+        speech_text = None
+    elif speech_text and not speech_text_matches_language_rule(speech_text, voice_language):
+        regenerated = regenerate_speech_text(display_text, voice_language, config=config)
+        speech_text = regenerated if regenerated and speech_text_matches_language_rule(regenerated, voice_language) else None
+
+    speech_text = apply_indian_number_grouping(
+        redact_sensitive_numbers_for_speech(speech_text if speech_text is not None else display_text, voice_language)
+    )
+    return display_text, speech_text
+
+
 def ask_business_question(
     message: str,
     role: str,
@@ -134,6 +199,7 @@ def ask_business_question(
     channel: str = "text",
     history: list[dict[str, Any]] | None = None,
     conversation_id: str | None = None,
+    current_screen: str | None = None,
     voice_language: str | None = None,
 ) -> dict[str, Any]:
     """Phase 52 — `channel` ("text" or "voice") selects whether
@@ -156,46 +222,52 @@ def ask_business_question(
     voice session) so a user's later "delete this conversation" request
     can target exactly the right turns; if omitted, turns are grouped by
     (channel, username, calendar day) instead — a reasonable default, not
-    a precise session boundary. This id is ONLY ever used for the NEW
-    Phase 66 persistent memory store (_save_turn_to_memory_if_consented,
-    below) — it has no effect on `history` or on this same call's own
-    Claude request.
+    a precise session boundary. Originally used ONLY for the Phase 66
+    persistent memory store (_save_turn_to_memory_if_consented, below).
 
-    Generative JARVIS Voice — `voice_language` ("english"|"hindi"|
-    "hinglish", already resolved from "auto" by the frontend) is only
-    ever read when channel == "voice" (build_system_prompt() ignores it
-    otherwise). When channel == "voice" and the turn completes "ok",
-    Claude's answer is parsed for the DISPLAY/SPEECH block
-    (system_prompt.py's parse_voice_response()): `answer` becomes the
-    clean display_text, and a separate `speech_text` is derived via a
-    deterministic, code-level pipeline — never left to Claude's own
-    formatting alone (Master task Part 1 item 1: a speech_text that
-    breaks the script rule for voice_language is regenerated once, else
-    display_text is used; Indian-style number grouping and sensitive-
-    data redaction, item 5, are then applied in code to whichever text
-    will actually be spoken)."""
+    Phase 83B — `conversation_id` is now ALSO the key for the NEW,
+    separate, in-memory structured conversation context
+    (agent_core/llm/conversation_context.py) — reusing this SAME existing
+    id rather than inventing a second session concept. Entity resolution
+    ("its"/"that customer"/"its latest invoice") is looked up and updated
+    here, around the unchanged run_chat() call: a pronoun with no active
+    customer anywhere in this conversation short-circuits to an honest,
+    deterministic clarification BEFORE any Claude call; otherwise, any
+    existing resolved customer/document is injected into the system
+    prompt as authoritative context, and whatever a tool resolves this
+    turn is applied back to the store AFTER run_chat() returns. When
+    conversation_id is omitted, context simply never applies — identical
+    to every pre-Phase-83B caller's behavior.
+
+    Phase 90 — `current_screen` (new, optional) is a purely informational
+    hint about which page the user's browser is currently showing,
+    surfaced to Claude ONLY as an additive system-prompt note
+    (system_prompt.py's own validation and wording — see its docstring for
+    why this can never be mistaken for an instruction or used to infer a
+    verified business entity). It is NEVER written into the Phase 83B
+    conversation_context store above, never affects context_snapshot, and
+    never changes which tools are available or what this role may do —
+    those remain entirely governed by `role` and the existing tool
+    allowlist, regardless of this value. When omitted, behavior is
+    byte-identical to every pre-Phase-90 caller."""
     telemetry = telemetry or get_ai_chat_telemetry()
     channel = channel if channel == "voice" else "text"
 
-    if not message or not message.strip():
-        result = {**_unavailable_result("empty message"), "status": "invalid_request", "answer": "Please enter a question."}
-        telemetry.record(status=result["status"], duration_ms=None, channel=channel)
-        return result
-
-    config = get_llm_config()
-    if not config.api_key:
-        result = _unavailable_result("ANTHROPIC_API_KEY not configured")
-        telemetry.record(status=result["status"], duration_ms=None, channel=channel)
-        return result
-
-    executors = dict(AGENT_CORE_TOOL_EXECUTORS)
-    if extra_tool_executors:
-        executors.update(extra_tool_executors)
+    prepared = _prepare_call(message, username, channel, conversation_id, extra_tool_executors, telemetry)
+    if isinstance(prepared, dict):
+        return prepared
+    config, context_store, executors, context_snapshot = prepared
 
     try:
         chat_result: ChatResult = run_chat(
             message=message.strip(),
-            system_prompt=build_system_prompt(role, channel=channel, voice_language=voice_language),
+            system_prompt=build_system_prompt(
+                role,
+                channel=channel,
+                context_snapshot=context_snapshot,
+                current_screen=current_screen,
+                voice_language=voice_language,
+            ),
             role=role,
             tool_schemas=tool_schemas_for_channel(channel),
             tool_executors=executors,
@@ -213,45 +285,96 @@ def ask_business_question(
         telemetry.record(status=result["status"], duration_ms=None, channel=channel)
         return result
 
-    # Generative JARVIS Voice — plan decision 2. Parsed BEFORE telemetry/
-    # memory/to_dict() below so every downstream consumer (the persistent
-    # memory store, the frontend) only ever sees the clean display_text —
-    # the raw "DISPLAY:"/"SPEECH:" markers never leak past this point.
-    # speech_text stays None on a text-channel turn, on a non-"ok" status,
-    # or whenever Claude didn't follow the format (parse_voice_response()'s
-    # own tolerant fallback) — every one of those is already the
-    # frontend's "speak display_text instead" case.
+    # Generative JARVIS Voice — plan decision 2. See _finalize_voice_speech()
+    # below (shared with the Voice Phase 2 streaming entrypoint) for what
+    # this does and why. Parsed BEFORE telemetry/memory/to_dict() below so
+    # every downstream consumer (the persistent memory store, the Phase
+    # 83B context store, the frontend) only ever sees the clean
+    # display_text — the raw "DISPLAY:"/"SPEECH:" markers never leak past
+    # this point.
     speech_text: str | None = None
     if channel == "voice" and chat_result.status == "ok":
-        display_text, speech_text = parse_voice_response(chat_result.answer)
-        chat_result.answer = display_text
+        chat_result.answer, speech_text = _finalize_voice_speech(chat_result.answer, voice_language, config)
 
-        # Master task Part 1 item 1 — deterministic language-rule
-        # enforcement. English needs no script transformation at all, so
-        # skip Claude's SPEECH field entirely and work from display_text
-        # (zero risk of Claude drifting into Devanagari on an "english"
-        # turn). For Hindi/Hinglish, a speech_text that fails the
-        # deterministic script check gets exactly one regeneration
-        # attempt (agent_core/llm/client.py's regenerate_speech_text());
-        # if that still fails, fall back to display_text, per the master
-        # task's own "if speech_text breaks the rule, regenerate once,
-        # else speak display_text" instruction.
-        if voice_language == "english":
-            speech_text = None
-        elif speech_text and not speech_text_matches_language_rule(speech_text, voice_language):
-            regenerated = regenerate_speech_text(display_text, voice_language, config=config)
-            speech_text = regenerated if regenerated and speech_text_matches_language_rule(regenerated, voice_language) else None
+    return _finalize_chat_result(chat_result, channel, username, conversation_id, context_store, speech_text, message, telemetry)
 
-        # Master task Part 1 items 1 & 5 — Indian-style number grouping
-        # and sensitive-data redaction are applied in CODE, never left to
-        # Claude's own formatting, on whichever text will actually be
-        # spoken (speech_text when it survived the checks above, else
-        # display_text).
-        speech_text = redact_sensitive_numbers_for_speech(
-            apply_indian_number_grouping(speech_text if speech_text is not None else display_text),
-            voice_language,
-        )
 
+def _prepare_call(
+    message: str,
+    username: str,
+    channel: str,
+    conversation_id: str | None,
+    extra_tool_executors: dict[str, Callable[..., dict[str, Any]]] | None,
+    telemetry: AiChatTelemetry,
+):
+    """Shared by ask_business_question() and the Voice Phase 2 streaming
+    entrypoint — every check that must happen BEFORE a real Claude call
+    (empty message, missing API key, the Phase 83B Section 16 customer-
+    pronoun short-circuit) plus the executors dict / context snapshot
+    both entrypoints need to build their own run_chat() call. Returns
+    EITHER a complete, ready-to-return result dict (an early exit — the
+    caller must return it as-is and never call run_chat()) OR a
+    `(config, context_store, executors, context_snapshot)` tuple to
+    proceed with."""
+    if not message or not message.strip():
+        result = {**_unavailable_result("empty message"), "status": "invalid_request", "answer": "Please enter a question."}
+        telemetry.record(status=result["status"], duration_ms=None, channel=channel)
+        return result
+
+    config = get_llm_config()
+    if not config.api_key:
+        result = _unavailable_result("ANTHROPIC_API_KEY not configured")
+        telemetry.record(status=result["status"], duration_ms=None, channel=channel)
+        return result
+
+    context_store = get_conversation_context_store()
+    existing_context = context_store.get(username, conversation_id)
+
+    # Phase 83B Section 16 — the ONE deterministic, zero-Claude-call
+    # failure path: a customer-referring pronoun with no active customer
+    # anywhere in this conversation. Reliable by construction (a fixed
+    # string), never a model guess at what to ask.
+    reference = classify_reference(message)
+    if reference["has_customer_pronoun"] and not (existing_context and existing_context.active_customer):
+        result = {
+            "answer": NEEDS_CUSTOMER_CONTEXT_MESSAGE,
+            "status": "ok",
+            "tool_calls": [],
+            "model": None,
+            "input_tokens": None,
+            "output_tokens": None,
+            "duration_ms": None,
+            "request_id": None,
+            "ui_actions": [],
+            "active_context": existing_context.snapshot() if existing_context else None,
+            "speech_text": None,
+        }
+        telemetry.record(status="ok", duration_ms=None, channel=channel)
+        return result
+
+    executors = dict(AGENT_CORE_TOOL_EXECUTORS)
+    if extra_tool_executors:
+        executors.update(extra_tool_executors)
+
+    context_snapshot = existing_context.snapshot() if existing_context else None
+    return config, context_store, executors, context_snapshot
+
+
+def _finalize_chat_result(
+    chat_result: ChatResult,
+    channel: str,
+    username: str,
+    conversation_id: str | None,
+    context_store,
+    speech_text: str | None,
+    message: str,
+    telemetry: AiChatTelemetry,
+) -> dict[str, Any]:
+    """Shared tail of ask_business_question() and the Voice Phase 2
+    streaming entrypoint — telemetry, memory save, Phase 83B context-
+    store bookkeeping, and the final response-dict assembly, identical
+    for both entrypoints once each has its own (streamed or
+    non-streamed) completed ChatResult + speech_text in hand."""
     telemetry.record(
         status=chat_result.status,
         duration_ms=chat_result.duration_ms,
@@ -266,8 +389,254 @@ def ask_business_question(
     # affect the answer itself.
     if chat_result.status == "ok":
         _save_turn_to_memory_if_consented(username, conversation_id, channel, message.strip(), chat_result.answer)
+
+    # Phase 83B — apply whatever this turn's tool call(s) actually
+    # resolved to the structured context store, AFTER the real answer is
+    # already finalized (same ordering reason as memory-saving above: a
+    # context-store problem must never affect the answer itself). Each
+    # context_update only ever comes from a tool call that succeeded and
+    # resolved something cleanly (Section 6) — a failed/ambiguous
+    # resolution never produces one, so valid existing context is never
+    # overwritten by one.
+    try:
+        if conversation_id:
+            for update in chat_result.context_updates:
+                context_store.apply_update(username, conversation_id, update)
+            if chat_result.ui_actions:
+                last_action = chat_result.ui_actions[-1]
+                view = ACTION_TYPE_TO_VIEW.get(last_action.get("type"))
+                if view:
+                    context_store.apply_update(username, conversation_id, {"active_view": view, "last_action": {"type": last_action.get("type"), "parameters": last_action.get("parameters")}})
+            if chat_result.tool_calls:
+                last_tool_call = chat_result.tool_calls[-1]
+                context_store.apply_update(username, conversation_id, {"last_tool_result": {"tool_name": last_tool_call.tool_name, "status": last_tool_call.status}})
+    except Exception:  # noqa: BLE001 — context bookkeeping must never affect the real answer
+        pass
+
     result = chat_result.to_dict()
+    # Phase 83B Section 19 — a minimal, already-safe snapshot (IDs/
+    # references only, see ConversationContext.snapshot()) for an
+    # optional frontend "Context: X" indicator. None when there is
+    # nothing active, or no conversation_id was supplied at all.
+    final_context = context_store.get(username, conversation_id) if conversation_id else None
+    result["active_context"] = final_context.snapshot() if final_context else None
     # Generative JARVIS Voice — see the parse_voice_response() call above;
     # already None for every text-channel/non-"ok" path.
     result["speech_text"] = speech_text
     return result
+
+
+# ===========================================================================
+# Voice Phase 2 — streaming
+# ===========================================================================
+# Sentence boundary characters the live SPEECH stream is split on — Latin
+# ., !, ? plus the Hindi danda (।), matching §5 of
+# reference/GENERATIVE_VOICE_PLAN.md exactly (the frontend's own future
+# sentence-splitting, for the non-streamed/whole-utterance languages
+# below, should use the same set).
+_SENTENCE_BOUNDARY_PATTERN = re.compile(r"[.!?।]")
+
+
+class _StreamSplitter:
+    """Voice Phase 2 — incrementally splits the raw DISPLAY:/SPEECH:
+    formatted stream (system_prompt.py's VOICE_CHANNEL_NOTE format) into
+    live display-text deltas (every language) and, for English only,
+    ready-to-speak sentence events, applying the SAME deterministic
+    number-grouping/redaction pipeline _finalize_voice_speech() applies,
+    per sentence as each one completes — never waiting for the whole
+    answer.
+
+    Hindi/Hinglish speech is deliberately NOT split here: the one-shot
+    script-rule regeneration (speech_text_matches_language_rule() /
+    regenerate_speech_text()) needs the COMPLETE speech_text before it
+    can tell whether Claude's Devanagari output needs a retry, and that
+    retry — if needed — replaces the text entirely, so nothing from the
+    original can safely be spoken ahead of it. Those two languages keep
+    today's whole-utterance behavior: only the final "done" event (see
+    ask_business_question_stream()) carries their speech_text. English
+    needs no such gate (speech_text is skipped and display_text is used
+    directly for "english" — see _finalize_voice_speech()), so it is the
+    one case where speaking the stream live is also safe. A malformed
+    answer that never produces a DISPLAY:/SPEECH: block at all (same
+    tolerant case parse_voice_response() already handles) simply never
+    emits any live event — no crash, just no streaming benefit for that
+    one turn; the final "done" event still carries the correct,
+    fallback-parsed result."""
+
+    def __init__(self, voice_language: str | None, event_queue: "queue.Queue[dict[str, Any]]"):
+        self._voice_language = voice_language
+        self._queue = event_queue
+        self._buffer = ""
+        self._display_start: int | None = None
+        self._display_emitted_to: int | None = None
+        self._speech_start: int | None = None
+        self._speech_emitted_to: int | None = None
+
+    def on_delta(self, chunk: str) -> None:
+        if not chunk:
+            return
+        self._buffer += chunk
+
+        if self._display_start is None:
+            idx = self._buffer.find("DISPLAY:")
+            if idx == -1:
+                return
+            self._display_start = idx + len("DISPLAY:")
+            self._display_emitted_to = self._display_start
+
+        if self._speech_start is None:
+            marker = "\nSPEECH:"
+            idx = self._buffer.find(marker, self._display_start)
+            if idx == -1:
+                # The marker hasn't arrived yet — but the buffer's OWN
+                # trailing characters might be the start of it, split
+                # across this chunk and a future one (e.g. this chunk
+                # ends "...rupees.\nSPE", the next begins "ECH: ..."). Flush
+                # everything except the last len(marker)-1 characters,
+                # which are held back until a future delta either
+                # completes the marker there or proves they were real
+                # display text after all (next call's wider search then
+                # correctly includes them). Without this holdback, a
+                # chunk-boundary-split marker could leak its own
+                # fragment ("\nSPE") into the live display text.
+                safe_end = max(self._display_emitted_to, len(self._buffer) - (len(marker) - 1))
+                new_text = self._buffer[self._display_emitted_to : safe_end]
+                if new_text:
+                    self._display_emitted_to = safe_end
+                    self._queue.put({"type": "display_delta", "text": new_text})
+                return
+            new_text = self._buffer[self._display_emitted_to:idx]
+            if new_text:
+                self._queue.put({"type": "display_delta", "text": new_text})
+            self._speech_start = idx + len("\nSPEECH:")
+            self._speech_emitted_to = self._speech_start
+
+        if self._voice_language == "english":
+            self._flush_speech_sentences()
+
+    def _flush_speech_sentences(self) -> None:
+        while True:
+            pending = self._buffer[self._speech_emitted_to:]
+            match = _SENTENCE_BOUNDARY_PATTERN.search(pending)
+            if not match:
+                break
+            end = match.end()
+            sentence = pending[:end].strip()
+            self._speech_emitted_to += end
+            if sentence:
+                # Redact BEFORE grouping — see _finalize_voice_speech()'s
+                # own comment for why the order matters (grouping first
+                # can insert commas into a phone/account number, which
+                # then no longer matches the redaction patterns' bare-
+                # digit shape).
+                cleaned = apply_indian_number_grouping(redact_sensitive_numbers_for_speech(sentence, self._voice_language))
+                self._queue.put({"type": "speech_sentence", "text": cleaned})
+
+
+def ask_business_question_stream(
+    message: str,
+    role: str,
+    username: str,
+    extra_tool_executors: dict[str, Callable[..., dict[str, Any]]] | None = None,
+    telemetry: AiChatTelemetry | None = None,
+    history: list[dict[str, Any]] | None = None,
+    conversation_id: str | None = None,
+    current_screen: str | None = None,
+    voice_language: str | None = None,
+) -> Iterator[dict[str, Any]]:
+    """Voice Phase 2 — streaming variant of ask_business_question().
+    VOICE ONLY (channel is hardcoded "voice" — there is no text-channel
+    caller for this; §5 of the plan keeps the existing, already-tested
+    `/ai/chat` endpoint completely untouched for text). Reuses
+    _prepare_call()/_finalize_voice_speech()/_finalize_chat_result() so
+    this can never silently diverge from ask_business_question() on any
+    of the pre- or post-call logic — the only real difference is HOW the
+    answer is produced and delivered (streamed vs. one shot).
+
+    Yields a sequence of small JSON-able event dicts, always ending with
+    exactly one "done" event (even on an early short-circuit, an error,
+    or a malformed Claude response — this function never raises):
+      {"type": "display_delta", "text": "..."}   — live DISPLAY text,
+          every language, as Claude generates it.
+      {"type": "speech_sentence", "text": "..."} — one redacted/grouped
+          sentence ready to speak NOW. English voice turns only — see
+          _StreamSplitter's own docstring for why Hindi/Hinglish cannot
+          stream this safely.
+      {"type": "done", **result}                 — exactly the SAME
+          dict shape ask_business_question() returns (including the
+          final, fully-validated speech_text for every language) —
+          always the last event, exactly once.
+
+    Bridges run_chat()'s synchronous on_text_delta callback to this
+    generator via a background thread + a thread-safe queue (the
+    standard pattern for turning a callback-driven call into a live
+    generator): the Anthropic stream is consumed in the thread, each
+    live event is put on the queue the instant that _StreamSplitter
+    produces it, and this generator's main loop yields them as they
+    arrive — real incremental delivery, not a buffer-then-replay."""
+    telemetry = telemetry or get_ai_chat_telemetry()
+    channel = "voice"
+
+    prepared = _prepare_call(message, username, channel, conversation_id, extra_tool_executors, telemetry)
+    if isinstance(prepared, dict):
+        yield {"type": "done", **prepared}
+        return
+    config, context_store, executors, context_snapshot = prepared
+
+    system_prompt = build_system_prompt(
+        role,
+        channel=channel,
+        context_snapshot=context_snapshot,
+        current_screen=current_screen,
+        voice_language=voice_language,
+    )
+
+    event_queue: "queue.Queue[tuple[str, Any] | dict[str, Any]]" = queue.Queue()
+    splitter = _StreamSplitter(voice_language=voice_language, event_queue=event_queue)
+
+    def _run() -> None:
+        try:
+            chat_result = run_chat(
+                message=message.strip(),
+                system_prompt=system_prompt,
+                role=role,
+                tool_schemas=tool_schemas_for_channel(channel),
+                tool_executors=executors,
+                is_tool_allowed=is_tool_allowed,
+                config=config,
+                history=_sanitize_history(history),
+                username=username,
+                on_text_delta=splitter.on_delta,
+            )
+            event_queue.put(("__result__", chat_result))
+        except ClaudeUnavailableError as exc:
+            event_queue.put(("__error__", str(exc)))
+        except Exception as exc:  # noqa: BLE001 — final safety net; must never crash the stream
+            event_queue.put(("__error__", f"unexpected error: {type(exc).__name__}"))
+
+    thread = threading.Thread(target=_run, daemon=True)
+    thread.start()
+
+    outcome: tuple[str, Any] | None = None
+    while True:
+        item = event_queue.get()
+        if isinstance(item, tuple):
+            outcome = item
+            break
+        yield item
+    thread.join()
+
+    kind, payload = outcome
+    if kind == "__error__":
+        result = _unavailable_result(payload)
+        telemetry.record(status=result["status"], duration_ms=None, channel=channel)
+        yield {"type": "done", **result}
+        return
+
+    chat_result: ChatResult = payload
+    speech_text: str | None = None
+    if chat_result.status == "ok":
+        chat_result.answer, speech_text = _finalize_voice_speech(chat_result.answer, voice_language, config)
+
+    result = _finalize_chat_result(chat_result, channel, username, conversation_id, context_store, speech_text, message, telemetry)
+    yield {"type": "done", **result}

@@ -1,6 +1,6 @@
 "use client";
 import * as React from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, usePathname } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuthStore } from "@/stores/auth-store";
 import { useVoiceStore, type VoiceLanguageMode } from "@/stores/voice-store";
@@ -9,6 +9,8 @@ import { useSpeechSynthesis } from "./use-speech-synthesis";
 import { useVoicePreferences } from "./use-voice-preferences";
 import { matchIntent } from "@/lib/voice/command-matcher";
 import { checkVoicePermission } from "@/lib/voice/voice-permissions";
+import { buildNavigationHref, isValidUiAction } from "@/lib/actions/action-registry";
+import { normalizeScreenContext } from "@/lib/screen-context";
 import {
   buildDailySummaryResponse,
   buildFastMovingResponse,
@@ -33,8 +35,10 @@ import { getAutomationStatus } from "@/lib/api/automation";
 import { listApprovals } from "@/lib/api/approvals";
 import { getAlertHistory } from "@/lib/api/alert-history";
 import { askBusinessAi } from "@/lib/api/ai-chat";
-import { toSpokenText, sanitizeSpeechText, detectSpokenLanguage } from "@/lib/voice/speech-utils";
+import { askBusinessAiStream } from "@/lib/api/ai-chat-stream";
+import { toSpokenText, sanitizeSpeechText, detectSpokenLanguage, isLikelyOwnVoiceEcho, shouldInterruptOnInterimSpeech } from "@/lib/voice/speech-utils";
 import type { Role } from "@/types/auth";
+import type { AiChatResult } from "@/types/ai-chat";
 import type { VoiceCommandResult, VoiceHistoryEntry, VoiceRecognitionState } from "@/types/voice";
 
 // Smart Features Phase 6 — orchestrates recognition → deterministic intent
@@ -208,6 +212,7 @@ function resolveVoiceLanguage(mode: VoiceLanguageMode, transcript: string): stri
 
 export function useVoiceCommands() {
   const router = useRouter();
+  const pathname = usePathname();
   const queryClient = useQueryClient();
   const role = useAuthStore((s) => s.user?.role);
   const addHistoryEntry = useVoiceStore((s) => s.addHistoryEntry);
@@ -236,9 +241,43 @@ export function useVoiceCommands() {
   // fabricating. Cleared implicitly by simply never being set until that
   // query runs again — never persisted, never shared across sessions.
   const followUpContextRef = React.useRef<FollowUpPriorityContext | null>(null);
+  // Global JARVIS-style assistant — root-cause investigation into "voice
+  // commands not producing a spoken response". Holds the exact text most
+  // recently HANDED to synthesis.speak() (never the displayed
+  // responseText — that can differ after toSpokenText()'s ₹/%/&
+  // conversions), so handleTranscript below can tell a genuine new
+  // command apart from the mic picking up the assistant's own voice
+  // while it's still talking (continuous mode deliberately keeps the mic
+  // live during "speaking" for barge-in — see Phase 62 — but the Web
+  // Speech API has no echo cancellation for that path). See
+  // lib/voice/speech-utils.ts::isLikelyOwnVoiceEcho for the heuristic.
+  const lastSpokenTextRef = React.useRef<string | null>(null);
+  // ChatGPT-voice-like responsiveness phase — a monotonically-increasing
+  // "whose turn is this" counter. Each handleTranscript call claims the
+  // next id at the moment it actually starts processing; after either of
+  // the two async calls below (askBusinessAi / fetchAndBuildQueryResponse)
+  // resolves, the result is only applied if no NEWER turn has started in
+  // the meantime — otherwise it is a stale answer to a question that is
+  // no longer the current one and is silently dropped (never shown,
+  // never spoken, never added to history). Guards against a slow turn's
+  // response landing after a faster, later turn has already answered.
+  const turnIdRef = React.useRef(0);
+  // ChatGPT-voice-like responsiveness phase — lightweight, dev-console-only
+  // latency instrumentation (no business data, just timestamps) so actual
+  // bottlenecks can be measured instead of guessed. See this phase's
+  // report for real numbers captured with this exact logging.
+  const turnStartedAtRef = React.useRef<number>(0);
+  // Voice Phase 2 (streaming) — the in-flight streamed request's own
+  // AbortController, if any. A newer turn starting (barge-in or a fresh
+  // transcript) aborts the previous turn's stream outright, rather than
+  // just letting its events arrive and be silently dropped by the
+  // existing turnIdRef staleness check below — this stops the backend
+  // from continuing to run a Claude call (and keep incurring real token
+  // cost) for an answer nobody is listening for anymore.
+  const activeStreamAbortRef = React.useRef<AbortController | null>(null);
 
   const finish = React.useCallback(
-    (visualState: VoiceRecognitionState, result: VoiceCommandResult) => {
+    (visualState: VoiceRecognitionState, result: VoiceCommandResult, opts?: { speechAlreadyStreamed?: boolean }) => {
       setLastResult(result);
       setCommandPhase(visualState);
       addHistoryEntry({
@@ -264,10 +303,31 @@ export function useVoiceCommands() {
       // conflict). Every other execution kind (navigated/spoke-and-
       // navigated/denied/etc.) has no aiChatResult at all and keeps using
       // toSpokenText(responseText) exactly as before — unaffected.
-      if (voiceResponseEnabled) {
+      //
+      // Voice Phase 2 (streaming) — `opts.speechAlreadyStreamed` is true
+      // only for an "answered" turn whose speech was already spoken live,
+      // sentence-by-sentence, as it streamed in (English voice turns —
+      // see handleTranscript's streaming branch and
+      // agent_core/llm/service.py's _StreamSplitter for why only English
+      // qualifies). Calling synthesis.speak() again here on the SAME full
+      // text would cancel that in-progress sentence queue and restart
+      // speaking the whole answer from the beginning — exactly the
+      // double-speak this flag exists to prevent.
+      if (voiceResponseEnabled && !opts?.speechAlreadyStreamed) {
         const speechText = result.aiChatResult?.speech_text;
         const spokenText = speechText ? sanitizeSpeechText(speechText) : toSpokenText(result.responseText);
+        lastSpokenTextRef.current = spokenText;
+        const requestedSpeakAt = typeof performance !== "undefined" ? performance.now() : 0;
+        console.debug("[voice:latency] response ready -> requesting speech", { msSinceTurnStart: Math.round(requestedSpeakAt - turnStartedAtRef.current) });
         synthesis.speak(spokenText);
+      } else if (opts?.speechAlreadyStreamed) {
+        // Still record what was actually spoken, for isLikelyOwnVoiceEcho's
+        // own barge-in-vs-echo heuristic above — the streamed sentences
+        // were already individually sanitized/redacted/grouped
+        // server-side (agent_core/llm/service.py's _StreamSplitter), so
+        // the concatenation of what was queued is the real spoken text.
+        const speechText = result.aiChatResult?.speech_text;
+        if (speechText) lastSpokenTextRef.current = sanitizeSpeechText(speechText);
       }
     },
     [addHistoryEntry, synthesis, voiceResponseEnabled]
@@ -275,6 +335,17 @@ export function useVoiceCommands() {
 
   const handleTranscript = React.useCallback(
     async (transcript: string) => {
+      // Global JARVIS-style assistant — discard a transcript that is very
+      // likely the mic hearing the assistant's OWN in-progress answer,
+      // not a real new command. Must run BEFORE the barge-in cancel()
+      // below: a genuine echo must never cut off the real answer that is
+      // still playing. A real interruption (even a short one, "stop",
+      // "wait") is never discarded — see the heuristic's own length/
+      // substring guards.
+      if (synthesis.isSpeaking && isLikelyOwnVoiceEcho(transcript, lastSpokenTextRef.current)) {
+        return;
+      }
+
       // Phase 62 (Continuous Voice Conversation) — barge-in: if a new
       // result arrives while the assistant is still speaking a previous
       // answer, stop that playback IMMEDIATELY, before any async
@@ -285,6 +356,13 @@ export function useVoiceCommands() {
       // latency gap this closes for both the single-shot assistant and
       // the new continuous conversation mode built on top of it.
       if (synthesis.isSpeaking) synthesis.cancel();
+      // Voice Phase 2 (streaming) — see activeStreamAbortRef's own
+      // comment: a brand-new transcript always supersedes whatever
+      // streamed request (if any) was still in flight for the previous
+      // turn.
+      activeStreamAbortRef.current?.abort();
+      const myTurnId = ++turnIdRef.current;
+      turnStartedAtRef.current = typeof performance !== "undefined" ? performance.now() : 0;
       setCommandPhase("processing");
       const match = matchIntent(transcript);
 
@@ -305,7 +383,12 @@ export function useVoiceCommands() {
           // Phase 63 — the same conversational-context parameter the text
           // panel now sends, sourced from this session's own voiceStore
           // history so a spoken follow-up ("and for last month?") can
-          // resolve naturally too.
+          // resolve naturally too. Phase 83B's structured conversation
+          // context (agent_core/llm/conversation_context.py) already
+          // resolves "its"/"that customer" server-side keyed by this
+          // SAME conversationIdRef — nothing new to thread through here.
+          // Phase 90 — the current route, normalized against the known-
+          // page whitelist (lib/screen-context.ts), same as the text panel.
           const resolvedVoiceLanguage = resolveVoiceLanguage(voiceLanguageMode, transcript);
 
           // Master task Part 1 item 3 — speak a short, immediate
@@ -313,21 +396,135 @@ export function useVoiceCommands() {
           // Claude, so the user hears SOMETHING well under a second in,
           // rather than silence for however long the real answer takes.
           // Browser TTS only (no backend round-trip for this). The real
-          // answer's later synthesis.speak() call (in finish()) already
-          // cancels any in-progress utterance first (see use-speech-
-          // synthesis.ts's speak()), so this can never overlap with or
-          // delay the real answer — it simply fills the gap.
+          // answer's later synthesis.speak() call (in finish(), or the
+          // one right below if it arrives before this utterance finishes)
+          // already cancels any in-progress utterance first (see
+          // use-speech-synthesis.ts's speak()), so this can never overlap
+          // with or delay the real answer — it simply fills the gap.
           if (voiceResponseEnabled) {
             const ackText = resolvedVoiceLanguage === "hindi" || resolvedVoiceLanguage === "hinglish" ? "Ek second, check kar raha hoon." : "One moment, checking.";
             synthesis.speak(ackText);
           }
 
-          const result = await askBusinessAi(transcript, "voice", buildVoiceHistory(voiceHistory), conversationIdRef.current, resolvedVoiceLanguage);
+          const requestSentAt = typeof performance !== "undefined" ? performance.now() : 0;
+
+          // Voice Phase 2 (streaming) — the same endpoint the text panel
+          // would hit via askBusinessAi(), but consumed as a live SSE
+          // stream so the first spoken sentence can play well before the
+          // full answer has finished generating (see
+          // agent_core/llm/service.py's ask_business_question_stream()
+          // and reference/GENERATIVE_VOICE_PLAN.md §5).
+          const abortController = new AbortController();
+          activeStreamAbortRef.current = abortController;
+          let firstChunkAt: number | null = null;
+          let firstSpeechQueuedAt: number | null = null;
+          let sentencesStreamed = 0;
+          let result: AiChatResult | null = null;
+
+          let events: Awaited<ReturnType<typeof askBusinessAiStream>> | null = null;
+          try {
+            events = await askBusinessAiStream({
+              message: transcript,
+              history: buildVoiceHistory(voiceHistory),
+              conversationId: conversationIdRef.current,
+              currentScreen: normalizeScreenContext(pathname),
+              voiceLanguage: resolvedVoiceLanguage,
+              signal: abortController.signal,
+            });
+          } catch {
+            // Opening the stream itself failed (network error, a 403/429
+            // from the same pre-flight gates ai_chat_stream() applies,
+            // etc.) — fall back to the existing one-shot, non-streaming
+            // call rather than surfacing an error for what may be a
+            // transient streaming-specific problem. No sentence has been
+            // queued yet at this point, so there is nothing to undo.
+            if (myTurnId === turnIdRef.current) {
+              result = await askBusinessAi(transcript, "voice", buildVoiceHistory(voiceHistory), conversationIdRef.current, normalizeScreenContext(pathname), resolvedVoiceLanguage);
+            }
+          }
+
+          if (events) {
+            for await (const event of events) {
+              if (myTurnId !== turnIdRef.current) break; // a newer turn has already taken over — stop acting on this one
+              if (firstChunkAt === null) {
+                firstChunkAt = typeof performance !== "undefined" ? performance.now() : 0;
+                console.debug("[voice:latency] first stream chunk received", { msSinceRequestSent: Math.round(firstChunkAt - requestSentAt) });
+              }
+              if (event.type === "speech_sentence") {
+                if (voiceResponseEnabled) {
+                  sentencesStreamed += 1;
+                  if (firstSpeechQueuedAt === null) {
+                    firstSpeechQueuedAt = typeof performance !== "undefined" ? performance.now() : 0;
+                    console.debug("[voice:latency] first TTS audio actually playing", { msSinceTurnStart: Math.round(firstSpeechQueuedAt - turnStartedAtRef.current) });
+                  }
+                  synthesis.enqueue(event.text);
+                }
+              } else if (event.type === "done") {
+                // `result` must be byte-shaped like AiChatResult (what
+                // every other finish() caller already passes as
+                // aiChatResult) — built explicitly here rather than via
+                // the event object directly, since that carries an extra
+                // SSE-only "type" discriminant AiChatResult does not have.
+                result = {
+                  answer: event.answer,
+                  status: event.status,
+                  tool_calls: event.tool_calls,
+                  model: event.model,
+                  input_tokens: event.input_tokens,
+                  output_tokens: event.output_tokens,
+                  duration_ms: event.duration_ms,
+                  request_id: event.request_id,
+                  ui_actions: event.ui_actions,
+                  active_context: event.active_context,
+                  speech_text: event.speech_text,
+                };
+              }
+            }
+          }
+          if (myTurnId !== turnIdRef.current) return;
+          if (!result) {
+            // The stream ended (aborted, or the connection dropped)
+            // without ever delivering a "done" event — the same
+            // "unavailable" degradation a network failure on the
+            // non-streaming endpoint would already produce.
+            throw new Error("voice stream ended without a result");
+          }
+
+          const responseReceivedAt = typeof performance !== "undefined" ? performance.now() : 0;
+          console.debug("[voice:latency] AI-routed turn (streamed)", {
+            msRecognitionToRequest: Math.round(requestSentAt - turnStartedAtRef.current),
+            msRequestRoundTrip: Math.round(responseReceivedAt - requestSentAt),
+            backendReportedMs: result.duration_ms,
+            sentencesStreamedLive: sentencesStreamed,
+          });
+
+          // Phase 84A — voice-driven navigation. Reuses the EXISTING
+          // 3-gate Action Registry unchanged: isValidUiAction() (the same
+          // independent frontend gate business-ai-chat-panel.tsx already
+          // uses) then buildNavigationHref(), which already returns null
+          // for every GENERATE_*_PDF type (a browser download needs a
+          // real user gesture, never auto-triggered) and for any action
+          // whose risk_level isn't READ_ONLY — so this can only ever
+          // auto-navigate to an existing, already-RBAC-checked, read-only
+          // page. Never a write action: control_automation/
+          // record_payment_received never attach a ui_action at all (see
+          // tests/test_phase84a_voice_navigation.ts's own regression
+          // guard). Only the FIRST navigable action auto-opens, exactly
+          // mirroring the deterministic query intents below (one
+          // destination per turn) — every action still renders its own
+          // tappable card too (voice-transcript.tsx, unchanged), so a
+          // second/later action in the same turn remains reachable.
+          const navigableAction = (result.ui_actions ?? [])
+            .filter(isValidUiAction)
+            .map((action) => buildNavigationHref(action))
+            .find((href): href is string => href !== null);
+          if (navigableAction) router.push(navigableAction);
+
           finish("success", {
             transcript,
             recognized: true,
             matchedIntentId: null,
-            targetRoute: null,
+            targetRoute: navigableAction ?? null,
             permission: null,
             executionKind: "answered",
             // result.answer is already an honest, safe string for every
@@ -336,8 +533,9 @@ export function useVoiceCommands() {
             // — so no per-status branching is needed here.
             responseText: result.answer,
             aiChatResult: result,
-          });
+          }, { speechAlreadyStreamed: sentencesStreamed > 0 });
         } catch {
+          if (myTurnId !== turnIdRef.current) return; // a newer turn has already taken over — don't surface a stale error either
           finish("error", {
             transcript,
             recognized: false,
@@ -412,7 +610,13 @@ export function useVoiceCommands() {
 
       // Query intent — real data only, never fabricated.
       try {
+        const requestSentAt = typeof performance !== "undefined" ? performance.now() : 0;
         const responseText = await fetchAndBuildQueryResponse(intent.id, queryClient, role, followUpContextRef);
+        console.debug("[voice:latency] deterministic-intent turn", {
+          msRecognitionToRequest: Math.round(requestSentAt - turnStartedAtRef.current),
+          msRequest: Math.round((typeof performance !== "undefined" ? performance.now() : 0) - requestSentAt),
+        });
+        if (myTurnId !== turnIdRef.current) return; // a newer turn has already taken over
         if (intent.route) router.push(intent.route);
         finish("success", {
           transcript,
@@ -424,6 +628,7 @@ export function useVoiceCommands() {
           responseText,
         });
       } catch {
+        if (myTurnId !== turnIdRef.current) return;
         finish("error", {
           transcript,
           recognized: true,
@@ -435,14 +640,35 @@ export function useVoiceCommands() {
         });
       }
     },
-    [finish, queryClient, router, role, synthesis, voiceHistory, voiceLanguageMode, voiceResponseEnabled]
+    [finish, queryClient, router, pathname, role, synthesis, voiceHistory, voiceLanguageMode, voiceResponseEnabled]
   );
 
-  // Generative JARVIS Voice — the command/conversation recognition
-  // session now listens in whichever language the user has chosen
-  // (use-voice-preferences.ts), defaulting to the same "en-IN" every
-  // existing user already has.
-  const recognition = useVoiceRecognition(handleTranscript, recognitionLanguage);
+  // ChatGPT-voice-like responsiveness phase — the actual "immediate
+  // interruption" behavior (requirement 1). Fires on every INTERIM
+  // result (use-voice-recognition.ts now always requests them), as soon
+  // as the engine has any real guess at what's being said — never
+  // waiting for the full sentence or a final result. Only ever CANCELS
+  // the in-progress utterance; it never executes anything as a command
+  // (that still only ever happens from handleTranscript above, on a
+  // real final result) and never duplicates the final-result echo guard
+  // there — this is a SEPARATE, more conservative check tuned for short,
+  // still-growing fragments (see shouldInterruptOnInterimSpeech's own
+  // header comment for why the two can't share one threshold).
+  const handleInterimResult = React.useCallback(
+    (interimTranscript: string) => {
+      if (!synthesis.isSpeaking) return;
+      if (!shouldInterruptOnInterimSpeech(interimTranscript, lastSpokenTextRef.current)) return;
+      synthesis.cancel();
+    },
+    [synthesis]
+  );
+
+  // JARVIS Phase A — the command/conversation recognition session (NOT
+  // the wake-word listener, which deliberately stays English-only; see
+  // use-wake-word.ts) now listens in whichever language the user has
+  // chosen (use-voice-preferences.ts), defaulting to the same "en-IN"
+  // every existing user already has.
+  const recognition = useVoiceRecognition(handleTranscript, handleInterimResult, recognitionLanguage);
 
   // Derived, not synced via an effect: as soon as a transcript exists,
   // commandPhase (set by finish()/handleTranscript above) takes over from

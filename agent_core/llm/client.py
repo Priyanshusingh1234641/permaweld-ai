@@ -27,6 +27,15 @@ from agent_core.llm.config import LlmConfig, get_llm_config
 # safe "unavailable" fallback, never retried.
 _RETRYABLE_EXCEPTION_NAMES = ("APIConnectionError", "APITimeoutError", "RateLimitError", "InternalServerError")
 
+# Phase 92 — JARVIS Task Memory & Recovery, Safe Recovery. An IDENTICAL
+# tool call (same tool_name, same arguments) that fails this many times
+# within ONE run_chat() call is refused deterministically (see the
+# RETRY_LIMIT_REACHED branch below) — "the original attempt plus one
+# genuine retry," never an unbounded loop, mirroring the existing
+# config.max_retries=2 default for the Anthropic API call itself (a
+# different, already-existing retry budget this does not change).
+MAX_IDENTICAL_TOOL_FAILURES = 2
+
 
 class ClaudeUnavailableError(Exception):
     """Raised whenever Claude cannot be reached or used at all — missing
@@ -39,7 +48,7 @@ class ClaudeUnavailableError(Exception):
 @dataclass
 class ToolCallRecord:
     tool_name: str
-    status: str  # "executed" | "unauthorized" | "unknown_tool" | "error"
+    status: str  # "executed" | "unauthorized" | "unknown_tool" | "error" | "cached" (Phase 91) | "retry_limit_reached" (Phase 92)
     duration_ms: float
 
     def to_dict(self) -> dict[str, Any]:
@@ -62,6 +71,15 @@ class ChatResult:
     # the loop below, via is_valid_ui_action(), never set directly from a
     # tool's raw payload.
     ui_actions: list[dict[str, Any]] = field(default_factory=list)
+    # Phase 83B — structured conversation-context updates a tool attached
+    # to its own payload (agent_core/llm/conversation_context.py). Popped
+    # out the exact same way ui_action already is — never sent to Claude,
+    # never returned to the frontend (see to_dict() below, which
+    # deliberately omits this field) — this is internal, server-side-only
+    # state for agent_core/llm/service.py to apply AFTER the loop
+    # finishes. Only ever present when a tool call actually succeeded and
+    # resolved something; a failed/ambiguous resolution never attaches one.
+    context_updates: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -109,6 +127,47 @@ def _tool_result_block(tool_use_id: str, payload: dict[str, Any], is_error: bool
     return block
 
 
+def _stream_and_collect(
+    client: Any,
+    config: LlmConfig,
+    system_prompt: str,
+    tool_schemas: list[dict[str, Any]],
+    messages: list[dict[str, Any]],
+    on_text_delta: Callable[[str], None],
+) -> Any:
+    """Voice Phase 2 (streaming) — the streamed equivalent of a single
+    `client.messages.create()` call. Returns the SAME shape `.create()`
+    does (an object with `.content`/`.stop_reason`/`.usage`), via the
+    Anthropic SDK's `stream.get_final_message()`, so every line of
+    run_chat()'s loop below this call is completely unchanged whether
+    streaming is on or not.
+
+    Deliberately streams EVERY turn (not only the final, tool-call-free
+    one) when `on_text_delta` is provided, forwarding text deltas live as
+    they arrive. The plan's own wording ("only for the final text-
+    generation turn") is an idealization: which turn is final is only
+    knowable AFTER a turn completes (Claude decides whether to call a
+    tool), so there is no way to decide in advance to skip streaming an
+    intermediate turn. In practice this is a non-issue: under this
+    system prompt's existing brevity/no-filler instructions, a tool-use
+    turn essentially never carries leading prose, so there is nothing to
+    suppress — documented here as a deliberate scope decision rather than
+    a silent approximation."""
+    text_parts: list[str] = []
+    with client.messages.stream(
+        model=config.model,
+        max_tokens=config.max_tokens,
+        system=system_prompt,
+        tools=tool_schemas,
+        messages=messages,
+    ) as stream:
+        for delta in stream.text_stream:
+            if delta:
+                text_parts.append(delta)
+                on_text_delta(delta)
+        return stream.get_final_message()
+
+
 def run_chat(
     message: str,
     system_prompt: str,
@@ -120,6 +179,7 @@ def run_chat(
     anthropic_client: Any = None,
     history: list[dict[str, str]] | None = None,
     username: str = "",
+    on_text_delta: Callable[[str], None] | None = None,
 ) -> ChatResult:
     """The controlled tool-calling loop (Requirement 9). Never runs more
     than config.max_tool_calls tool executions total across the whole
@@ -146,7 +206,46 @@ def run_chat(
     specific `updated_by` in its own audit trail rather than a generic
     placeholder — the same real username every other write path in this
     codebase (Kill Switch, Approval Engine, config stores) already
-    records."""
+    records.
+
+    Phase 91 — within THIS SINGLE run_chat() call (never across requests,
+    never persisted), an identical tool call (same tool_name and the
+    exact same arguments) that already produced a successful result is
+    never re-executed a second time: the earlier result is returned again
+    for free, and that repeat does not consume any of config.max_tool_calls
+    — Claude planning out several steps and later re-confirming one of
+    them should not run out of budget doing work it already has the
+    answer to. This is a plain, function-local dict — not a new store, not
+    a new engine, and it never changes WHICH tool is called, WHAT
+    arguments reach it, or WHAT it returns on the real (first) call; it
+    only skips repeating already-done work. The moment any tool call in
+    this same turn completes a real write (its own payload reports
+    `"status": "DONE"` — the one value every write-capable tool in this
+    codebase uses on real success, e.g. control_automation,
+    record_payment_received), every cached result is discarded, so a
+    later read in the same turn can never return now-stale data from
+    before that write.
+
+    Phase 92 — a SEPARATE, equally function-local counter bounds
+    retries of a FAILING call: an identical call (same tool_name, same
+    arguments) that raises MAX_IDENTICAL_TOOL_FAILURES times in this one
+    run_chat() call is refused on any further identical attempt with a
+    deterministic RETRY_LIMIT_REACHED result, rather than letting Claude
+    keep re-attempting one broken step and burning the shared
+    config.max_tool_calls budget doing it. This is mutually exclusive
+    with the Phase 91 success cache above by construction — a given
+    (tool_name, args) key only ever enters ONE of the two: a successful
+    call is cached and never fails again on repeat; a failing call is
+    never cached, so a genuine identical retry really re-executes (up to
+    this new limit) rather than silently replaying a stale success.
+
+    Voice Phase 2 — `on_text_delta`, new, optional. When provided, every
+    API call in this loop streams instead of using a single `.create()`
+    call, invoking `on_text_delta(chunk)` once per text delta as Claude
+    generates it — see `_stream_and_collect()`'s own docstring for what
+    "every call" (not just the final one) means in practice. `None`
+    (the default) is byte-identical to this function's pre-streaming
+    behavior: every existing caller is unaffected."""
     config = config or get_llm_config()
     if not config.api_key:
         raise ClaudeUnavailableError("ANTHROPIC_API_KEY is not configured")
@@ -158,21 +257,42 @@ def run_chat(
     messages: list[dict[str, Any]] = [*(history or []), {"role": "user", "content": message}]
     tool_calls: list[ToolCallRecord] = []
     ui_actions: list[dict[str, Any]] = []
+    context_updates: list[dict[str, Any]] = []
     total_input_tokens = 0
     total_output_tokens = 0
     tool_call_budget = config.max_tool_calls
+    # Phase 91 — see this function's own docstring. Keyed by (tool_name,
+    # canonical JSON of its arguments); cleared entirely the moment a real
+    # write succeeds (see below).
+    cached_results: dict[tuple[str, str], dict[str, Any]] = {}
+    # Counts only real executor invocations toward the budget (unknown/
+    # unauthorized/executed/error) — a cache hit below never increments
+    # this, which is the whole point: it must never shrink the real
+    # budget available for new work.
+    budget_consumed = 0
+    # Phase 92 — see this function's own docstring. Same key shape as
+    # cached_results above; only ever incremented on a genuine executor
+    # exception (status "error"), never on UNAUTHORIZED/NOT_AVAILABLE/any
+    # other clean, informative status a tool itself chooses to return.
+    failure_counts: dict[tuple[str, str], int] = {}
 
     while True:
-        response = _call_with_retry(
-            lambda: client.messages.create(
-                model=config.model,
-                max_tokens=config.max_tokens,
-                system=system_prompt,
-                tools=tool_schemas,
-                messages=messages,
-            ),
-            max_retries=config.max_retries,
-        )
+        if on_text_delta is not None:
+            response = _call_with_retry(
+                lambda: _stream_and_collect(client, config, system_prompt, tool_schemas, messages, on_text_delta),
+                max_retries=config.max_retries,
+            )
+        else:
+            response = _call_with_retry(
+                lambda: client.messages.create(
+                    model=config.model,
+                    max_tokens=config.max_tokens,
+                    system=system_prompt,
+                    tools=tool_schemas,
+                    messages=messages,
+                ),
+                max_retries=config.max_retries,
+            )
 
         usage = getattr(response, "usage", None)
         if usage is not None:
@@ -196,6 +316,7 @@ def run_chat(
                 duration_ms=(time.monotonic() - started) * 1000,
                 request_id=request_id,
                 ui_actions=ui_actions,
+                context_updates=context_updates,
             )
 
         # Append the assistant turn (with its tool_use blocks) before we can
@@ -209,10 +330,49 @@ def run_chat(
             tool_args = getattr(block, "input", None) or {}
             tool_use_id = getattr(block, "id", "")
 
-            if len(tool_calls) >= tool_call_budget:
+            # Phase 91 — an exact repeat of an already-successful call in
+            # this same run_chat() invocation. Checked BEFORE the budget
+            # gate below (deliberately — a free repeat must never consume
+            # or be blocked by the real budget) and before the RBAC/
+            # unknown-tool checks (safe by construction: a cache entry can
+            # only exist here if that exact role already passed both
+            # checks earlier in this same call, and role never changes
+            # mid-call).
+            cache_key = (tool_name, json.dumps(tool_args, sort_keys=True, default=str))
+            if cache_key in cached_results:
+                tool_calls.append(ToolCallRecord(tool_name=tool_name, status="cached", duration_ms=0.0))
+                repeated_payload = dict(cached_results[cache_key])
+                repeated_payload["repeated_call_note"] = (
+                    "This is the exact same result already retrieved earlier in this same conversation turn — "
+                    "no new data was fetched. Do not call this tool again with these same arguments; reuse this result."
+                )
+                result_blocks.append(_tool_result_block(tool_use_id, repeated_payload))
+                continue
+
+            # Phase 92 — this EXACT call has already failed
+            # MAX_IDENTICAL_TOOL_FAILURES times in this same turn.
+            # Refused deterministically, same as the cache-hit and
+            # budget-limit short-circuits above/below: never consumes
+            # budget_consumed (it is not a real attempt), checked before
+            # the budget gate so it can never be masked by "limited"
+            # instead of the more specific, actionable signal.
+            if failure_counts.get(cache_key, 0) >= MAX_IDENTICAL_TOOL_FAILURES:
+                tool_calls.append(ToolCallRecord(tool_name=tool_name, status="retry_limit_reached", duration_ms=0.0))
+                result_blocks.append(_tool_result_block(tool_use_id, {
+                    "status": "RETRY_LIMIT_REACHED",
+                    "reason": (
+                        "This exact call has already failed twice in this conversation turn. Stop retrying it "
+                        "automatically — tell the user plainly that this step is blocked and ask how they want "
+                        "to proceed, or continue with a different step if one exists."
+                    ),
+                }, is_error=True))
+                continue
+
+            if budget_consumed >= tool_call_budget:
                 limit_hit_this_turn = True
                 result_blocks.append(_tool_result_block(tool_use_id, {"status": "TOOL_CALL_LIMIT_REACHED", "reason": "Maximum number of tool calls for this request was reached."}, is_error=True))
                 continue
+            budget_consumed += 1
 
             call_started = time.monotonic()
             if tool_name not in tool_executors:
@@ -238,13 +398,47 @@ def run_chat(
                     candidate = payload.pop("ui_action", None)
                     if candidate is not None and is_valid_ui_action(candidate):
                         ui_actions.append(candidate)
+                    # Phase 83B — same pop-before-send pattern as ui_action
+                    # above: an internal, never-sent-to-Claude structural
+                    # hint a tool MAY attach to its own successful result,
+                    # for agent_core/llm/service.py to apply to the
+                    # structured conversation context AFTER this loop
+                    # returns. Only a dict is ever accepted; anything else
+                    # is silently dropped, never passed through.
+                    context_update = payload.pop("_context_update", None)
+                    if isinstance(context_update, dict):
+                        context_updates.append(context_update)
+                    # Phase 91 — see this function's own docstring. A real
+                    # write succeeding invalidates every cached read from
+                    # earlier in this turn (never trust a read from before
+                    # a state change); otherwise this exact call's result
+                    # becomes available for a free repeat later in this
+                    # same turn.
+                    if payload.get("status") == "DONE":
+                        cached_results.clear()
+                    else:
+                        cached_results[cache_key] = dict(payload)
+                # Phase 92 — a real success for this exact call clears any
+                # earlier failure tally it had (mostly relevant for an
+                # idempotent read retried with identical args after a
+                # transient failure then succeeding) — a prior failure
+                # should never keep counting against a now-working call.
+                failure_counts.pop(cache_key, None)
                 result_blocks.append(_tool_result_block(tool_use_id, payload))
             except Exception as exc:  # noqa: BLE001 — a tool bug must never crash the conversation
+                failure_counts[cache_key] = failure_counts.get(cache_key, 0) + 1
                 tool_calls.append(ToolCallRecord(tool_name=tool_name, status="error", duration_ms=(time.monotonic() - call_started) * 1000))
                 result_blocks.append(_tool_result_block(tool_use_id, {"status": "ERROR", "reason": "This tool could not complete the request."}, is_error=True))
 
+        # Required by the Anthropic API: a "tool_use" assistant turn must be
+        # immediately followed by a "user" turn carrying the matching
+        # tool_result block(s) — unconditional, whether or not the budget
+        # was hit this turn (the limit-hit case below still needs its own
+        # result_blocks, e.g. the TOOL_CALL_LIMIT_REACHED block appended
+        # above, sent back before the loop ends).
+        messages.append({"role": "user", "content": result_blocks})
+
         if limit_hit_this_turn:
-            messages.append({"role": "user", "content": result_blocks})
             return ChatResult(
                 answer="I've reached the maximum number of lookups allowed for a single question. Please ask a more specific question, or ask again to continue.",
                 status="limited",
@@ -255,9 +449,8 @@ def run_chat(
                 duration_ms=(time.monotonic() - started) * 1000,
                 request_id=request_id,
                 ui_actions=ui_actions,
+                context_updates=context_updates,
             )
-
-        messages.append({"role": "user", "content": result_blocks})
 
 
 def regenerate_speech_text(
@@ -304,3 +497,5 @@ def regenerate_speech_text(
         return text or None
     except Exception:  # noqa: BLE001 — this is a best-effort retry, never allowed to crash the turn
         return None
+
+        messages.append({"role": "user", "content": result_blocks})

@@ -6,18 +6,38 @@ import { useVoiceCommands } from "@/hooks/use-voice-commands";
 import { useAuthStore } from "@/stores/auth-store";
 import { useVoiceStore } from "@/stores/voice-store";
 import * as aiChatApi from "@/lib/api/ai-chat";
+import * as aiChatStreamApi from "@/lib/api/ai-chat-stream";
+import type { AiChatStreamEvent } from "@/lib/api/ai-chat-stream";
 import type { AiChatResult } from "@/types/ai-chat";
 import type { SpeechRecognitionLike, SpeechRecognitionResultEvent, SpeechRecognitionErrorEvent } from "@/types/voice";
 
-// Phase 52 — Voice 2.0. Verifies use-voice-commands.ts's new Claude
-// fallback wiring: an unrecognized transcript reaches the SAME
-// askBusinessAi() the text Ask Business AI panel already calls (mocked
-// here — no real network, no real Claude call), never a second client.
-// Known deterministic commands (Section 5) and blocked commands (Section
-// 19/29-J) must never reach Claude at all.
+// Phase 52 — Voice 2.0. Verifies use-voice-commands.ts's Claude fallback
+// wiring: an unrecognized transcript reaches the SAME backend
+// ask_business_question() the text Ask Business AI panel already calls.
+//
+// Voice Phase 2 (streaming) — the fallback now goes through
+// askBusinessAiStream() (lib/api/ai-chat-stream.ts), not the older
+// one-shot askBusinessAi(), as its PRIMARY path (askBusinessAi() is kept
+// only as a same-turn fallback if opening the stream itself fails — see
+// the dedicated describe block for that). mockStream() below installs a
+// canned async generator that yields a single "done" event carrying the
+// given result and nothing else (no speech_sentence/display_delta
+// events) — every test in this file that only cares about the FINAL
+// outcome (lastResult, what got spoken) behaves identically to the old
+// one-shot mock, since zero streamed sentences means finish() still
+// calls synthesis.speak() on the whole answer exactly as before (see
+// use-voice-commands.ts's `speechAlreadyStreamed` flag). The streaming-
+// specific behavior itself (live sentence playback, the English-only
+// scope decision) has its own dedicated describe block near the bottom.
+//
+// No real network, no real Claude call, no real microphone anywhere in
+// this file.
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn() }),
+  // Phase 90 — use-voice-commands.ts now also reads usePathname() to send
+  // screen context alongside every backend call.
+  usePathname: () => "/dashboard",
 }));
 
 function makeResult(overrides: Partial<AiChatResult> = {}): AiChatResult {
@@ -31,8 +51,23 @@ function makeResult(overrides: Partial<AiChatResult> = {}): AiChatResult {
     duration_ms: 900,
     request_id: "req-voice-1",
     ui_actions: [],
+    active_context: null,
+    speech_text: null,
     ...overrides,
   };
+}
+
+async function* oneEventStream(events: AiChatStreamEvent[]): AsyncGenerator<AiChatStreamEvent> {
+  for (const event of events) yield event;
+}
+
+// The one real seam every test in this file uses instead of the old
+// `vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(result)` —
+// same idea, new entry point. `extraEvents` lets the dedicated streaming
+// describe block below inject speech_sentence/display_delta events ahead
+// of the final "done" event; every other test leaves it empty.
+function mockStream(result: AiChatResult, extraEvents: AiChatStreamEvent[] = []) {
+  return vi.spyOn(aiChatStreamApi, "askBusinessAiStream").mockResolvedValue(oneEventStream([...extraEvents, { type: "done", ...result }]));
 }
 
 // A minimal, controllable fake of the Web Speech API's SpeechRecognition
@@ -81,6 +116,7 @@ function installFakeSpeechSynthesis() {
   (globalThis as unknown as { SpeechSynthesisUtterance: unknown }).SpeechSynthesisUtterance = FakeUtterance;
   (window as unknown as { speechSynthesis: unknown }).speechSynthesis = {
     getVoices: () => [],
+    speaking: false,
     speak: (u: FakeUtterance) => {
       spoken.push(u.text);
       u.onstart?.();
@@ -123,28 +159,35 @@ async function speakAndWait(result: { current: ReturnType<typeof useVoiceCommand
   await waitFor(() => expect(result.current.lastResult).not.toBeNull());
 }
 
-describe("C — Claude routing: unrecognized transcript falls back to the SAME askBusinessAi()", () => {
-  it("calls askBusinessAi with the raw transcript and channel 'voice', never a second client", async () => {
-    const spy = vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(makeResult());
+describe("C — Claude routing: unrecognized transcript falls back to the SAME backend endpoint (streamed)", () => {
+  it("calls askBusinessAiStream with the raw transcript and voice-only args, never a second client", async () => {
+    const spy = mockStream(makeResult());
     const { result } = renderHook(() => useVoiceCommands(), { wrapper });
 
     await speakAndWait(result, "tell me what is happening with Demo Customer 41");
 
-    // Phase 63 — a 3rd argument (conversational history, [] for a fresh
-    // session) is now always sent too; see voice-conversation-mode.test.ts
-    // and this file's own RBAC section below for that argument's own
-    // dedicated coverage. Phase 66 — a 4th argument (an opaque, randomly
-    // generated per-session conversation_id for the new opt-in memory
-    // store) is now always sent too; asserted only by shape here, not by
-    // exact value — see test_phase66_ai_memory.py for the backend's own
-    // consent-gated save behavior this id feeds into.
-    expect(spy).toHaveBeenCalledWith("tell me what is happening with Demo Customer 41", "voice", [], expect.stringMatching(/^voice_/));
+    // Phase 63 — history (conversational context, [] for a fresh
+    // session). Phase 66 — conversationId (an opaque, randomly generated
+    // per-session grouping key for the opt-in memory store), asserted
+    // only by shape. Generative JARVIS Voice — voiceLanguage (resolved
+    // client-side); "hinglish" here because the default voiceLanguageMode
+    // is "auto" and this transcript has no Devanagari (see
+    // resolveVoiceLanguage()'s own comment in use-voice-commands.ts).
+    expect(spy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: "tell me what is happening with Demo Customer 41",
+        history: [],
+        conversationId: expect.stringMatching(/^voice_/),
+        currentScreen: "/dashboard",
+        voiceLanguage: "hinglish",
+      })
+    );
     expect(result.current.lastResult?.executionKind).toBe("answered");
     expect(result.current.lastResult?.responseText).toBe(makeResult().answer);
   });
 
   it("D — a multi-tool-shaped natural question is routed the same way (Claude's own tool loop decides which tools to call, not the frontend)", async () => {
-    vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(
+    mockStream(
       makeResult({
         answer: "Three customers have both high outstanding and declining sales this month.",
         tool_calls: [
@@ -163,6 +206,48 @@ describe("C — Claude routing: unrecognized transcript falls back to the SAME a
   });
 });
 
+describe("Generative JARVIS Voice — voice_language resolution (plan §3)", () => {
+  it("an explicit 'english' mode is sent literally, never resolved/guessed", async () => {
+    useVoiceStore.setState({ voiceLanguageMode: "english" });
+    const spy = mockStream(makeResult());
+    const { result } = renderHook(() => useVoiceCommands(), { wrapper });
+    await speakAndWait(result, "tell me what is happening with Demo Customer 41");
+    expect(spy.mock.calls[0][0].voiceLanguage).toBe("english");
+  });
+
+  it("an explicit 'hindi' mode is sent literally even for a Latin-script transcript", async () => {
+    useVoiceStore.setState({ voiceLanguageMode: "hindi" });
+    const spy = mockStream(makeResult());
+    const { result } = renderHook(() => useVoiceCommands(), { wrapper });
+    await speakAndWait(result, "tell me what is happening with Demo Customer 41");
+    expect(spy.mock.calls[0][0].voiceLanguage).toBe("hindi");
+  });
+
+  it("an explicit 'hinglish' mode is sent literally", async () => {
+    useVoiceStore.setState({ voiceLanguageMode: "hinglish" });
+    const spy = mockStream(makeResult());
+    const { result } = renderHook(() => useVoiceCommands(), { wrapper });
+    await speakAndWait(result, "tell me what is happening with Demo Customer 41");
+    expect(spy.mock.calls[0][0].voiceLanguage).toBe("hinglish");
+  });
+
+  it("'auto' mode resolves to 'hindi' when the recognized transcript is Devanagari-majority", async () => {
+    useVoiceStore.setState({ voiceLanguageMode: "auto" });
+    const spy = mockStream(makeResult());
+    const { result } = renderHook(() => useVoiceCommands(), { wrapper });
+    await speakAndWait(result, "आपका कुल बकाया क्या है और यह किस कारण से बढ़ा");
+    expect(spy.mock.calls[0][0].voiceLanguage).toBe("hindi");
+  });
+
+  it("'auto' mode resolves to 'hinglish' (never a narrower 'english' guess) for a Latin-script transcript", async () => {
+    useVoiceStore.setState({ voiceLanguageMode: "auto" });
+    const spy = mockStream(makeResult());
+    const { result } = renderHook(() => useVoiceCommands(), { wrapper });
+    await speakAndWait(result, "tell me what is happening with Demo Customer 41");
+    expect(spy.mock.calls[0][0].voiceLanguage).toBe("hinglish");
+  });
+});
+
 describe("Phase 63 — conversational history is threaded from voiceStore into the Claude fallback call", () => {
   it("sends the most recent voiceStore entries as history, oldest first, mapped to role/content pairs", async () => {
     // voiceStore prepends newest-first (stores/voice-store.ts); the
@@ -173,35 +258,40 @@ describe("Phase 63 — conversational history is threaded from voiceStore into t
         { id: "1", timestamp: "t1", transcript: "first question", resultSummary: "first answer", executionKind: "answered" },
       ],
     });
-    const spy = vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(makeResult());
+    const spy = mockStream(makeResult());
     const { result } = renderHook(() => useVoiceCommands(), { wrapper });
 
     await speakAndWait(result, "a brand new unrecognized question");
 
-    expect(spy).toHaveBeenCalledWith("a brand new unrecognized question", "voice", [
-      { role: "user", content: "first question" },
-      { role: "assistant", content: "first answer" },
-      { role: "user", content: "second question" },
-      { role: "assistant", content: "second answer" },
-    ], expect.stringMatching(/^voice_/));
+    expect(spy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: "a brand new unrecognized question",
+        history: [
+          { role: "user", content: "first question" },
+          { role: "assistant", content: "first answer" },
+          { role: "user", content: "second question" },
+          { role: "assistant", content: "second answer" },
+        ],
+      })
+    );
   });
 
   it("omits an entry with no real resultSummary (e.g. a denied/blocked command) from history", async () => {
     useVoiceStore.setState({
       history: [{ id: "1", timestamp: "t1", transcript: "make a payment", resultSummary: "", executionKind: "blocked" }],
     });
-    const spy = vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(makeResult());
+    const spy = mockStream(makeResult());
     const { result } = renderHook(() => useVoiceCommands(), { wrapper });
 
     await speakAndWait(result, "a brand new unrecognized question");
 
-    expect(spy).toHaveBeenCalledWith("a brand new unrecognized question", "voice", [], expect.stringMatching(/^voice_/));
+    expect(spy).toHaveBeenCalledWith(expect.objectContaining({ message: "a brand new unrecognized question", history: [] }));
   });
 });
 
 describe("Section 5 — known deterministic commands never reach Claude", () => {
   it("a recognized navigation phrase short-circuits before Claude", async () => {
-    const spy = vi.spyOn(aiChatApi, "askBusinessAi");
+    const spy = vi.spyOn(aiChatStreamApi, "askBusinessAiStream");
     const { result } = renderHook(() => useVoiceCommands(), { wrapper });
     await speakAndWait(result, "open sales");
     expect(spy).not.toHaveBeenCalled();
@@ -211,7 +301,7 @@ describe("Section 5 — known deterministic commands never reach Claude", () => 
 
 describe("J — action boundary: blocked phrases never reach Claude either", () => {
   it("a blocked payment phrase is refused deterministically, no Claude call", async () => {
-    const spy = vi.spyOn(aiChatApi, "askBusinessAi");
+    const spy = vi.spyOn(aiChatStreamApi, "askBusinessAiStream");
     const { result } = renderHook(() => useVoiceCommands(), { wrapper });
     await speakAndWait(result, "make a payment");
     expect(spy).not.toHaveBeenCalled();
@@ -222,22 +312,23 @@ describe("J — action boundary: blocked phrases never reach Claude either", () 
 
 describe("F/G — customer identity safety flows through unchanged (Claude's own answer, spoken verbatim)", () => {
   it("an ambiguous-customer clarification from Claude is spoken and displayed exactly as returned", async () => {
-    vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(
-      makeResult({ answer: "I found more than one matching customer. Which one do you mean?" })
-    );
+    mockStream(makeResult({ answer: "I found more than one matching customer. Which one do you mean?" }));
     const { result } = renderHook(() => useVoiceCommands(), { wrapper });
     await speakAndWait(result, "tell me about Hikal");
 
     expect(result.current.lastResult?.responseText).toBe("I found more than one matching customer. Which one do you mean?");
-    expect(spoken[0]).toContain("I found more than one matching customer");
+    // Part 1 item 3 — spoken[0] is the immediate acknowledgement (always
+    // spoken first, ahead of the real answer); the real answer is
+    // spoken[1] — unaffected by streaming here since mockStream() emits
+    // zero speech_sentence events, so finish() still speaks the whole
+    // answer in one call exactly as before.
+    expect(spoken[1]).toContain("I found more than one matching customer");
   });
 });
 
 describe("H/I — insufficient data / Tally unavailable: Claude's own honest text is spoken as-is, never invented", () => {
   it("an INSUFFICIENT_DATA-shaped answer is spoken and shown verbatim", async () => {
-    vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(
-      makeResult({ answer: "Tally data is not connected for this account. That information is not available right now." })
-    );
+    mockStream(makeResult({ answer: "Tally data is not connected for this account. That information is not available right now." }));
     const { result } = renderHook(() => useVoiceCommands(), { wrapper });
     // Deliberately avoids the literal word "tally" (a bare navigation
     // trigger in command-intents.ts, which would deterministically
@@ -252,29 +343,35 @@ describe("H/I — insufficient data / Tally unavailable: Claude's own honest tex
 
 describe("K — speech normalization only affects what is SPOKEN, never the displayed text", () => {
   it("₹ and lakh figures are converted for speech but the displayed responseText is untouched", async () => {
-    vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(
-      makeResult({ answer: "Outstanding is ₹25,00,000 which is 18% higher than last month." })
-    );
+    mockStream(makeResult({ answer: "Outstanding is ₹25,00,000 which is 18% higher than last month." }));
     const { result } = renderHook(() => useVoiceCommands(), { wrapper });
     await speakAndWait(result, "how is hikal doing");
 
     // Displayed text: verbatim, symbols intact.
     expect(result.current.lastResult?.responseText).toBe("Outstanding is ₹25,00,000 which is 18% higher than last month.");
     // Spoken text: normalized — no raw ₹ or % handed to the TTS engine.
-    expect(spoken[0]).not.toContain("₹");
-    expect(spoken[0]).not.toContain("%");
-    expect(spoken[0]).toContain("percent");
-    expect(spoken[0]).toContain("rupees");
+    // Part 1 item 3 — spoken[0] is the immediate acknowledgement; the
+    // real, normalized answer is spoken[1].
+    expect(spoken[1]).not.toContain("₹");
+    expect(spoken[1]).not.toContain("%");
+    expect(spoken[1]).toContain("percent");
+    expect(spoken[1]).toContain("rupees");
   });
 });
 
 describe("O — errors: a failed Claude call never crashes the assistant, text stays available", () => {
-  it("a rejected askBusinessAi call resolves to a safe error state, not an unhandled exception", async () => {
+  it("a rejected stream AND a rejected fallback both failing resolves to a safe error state, not an unhandled exception", async () => {
+    // Voice Phase 2 — opening the stream failing alone is not enough to
+    // reach the error state, since use-voice-commands.ts falls back to
+    // the one-shot askBusinessAi() on exactly that failure (see its own
+    // dedicated describe block below) — both must fail here to exercise
+    // the genuine "nothing worked" error path.
+    vi.spyOn(aiChatStreamApi, "askBusinessAiStream").mockRejectedValue(new Error("network down"));
     vi.spyOn(aiChatApi, "askBusinessAi").mockRejectedValue(new Error("network down"));
     const { result } = renderHook(() => useVoiceCommands(), { wrapper });
     // Avoids "how is business"/"business summary" (daily_summary's own
     // deterministic triggers) so this genuinely exercises the Claude
-    // fallback's error path, not a deterministic match.
+    // fallback, not a deterministic match.
     await speakAndWait(result, "please tell me the overall health of the company right now");
 
     expect(result.current.lastResult?.executionKind).toBe("error");
@@ -282,9 +379,62 @@ describe("O — errors: a failed Claude call never crashes the assistant, text s
   });
 });
 
+describe("Voice Phase 2 — falls back to the non-streaming call when opening the stream itself fails", () => {
+  it("a rejected askBusinessAiStream still produces a real answer via askBusinessAi", async () => {
+    vi.spyOn(aiChatStreamApi, "askBusinessAiStream").mockRejectedValue(new Error("stream failed to open"));
+    const fallbackSpy = vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(makeResult({ answer: "Fallback answer from the non-streaming path." }));
+    const { result } = renderHook(() => useVoiceCommands(), { wrapper });
+
+    await speakAndWait(result, "tell me what is happening with Demo Customer 41");
+
+    expect(fallbackSpy).toHaveBeenCalled();
+    expect(result.current.lastResult?.executionKind).toBe("answered");
+    expect(result.current.lastResult?.responseText).toBe("Fallback answer from the non-streaming path.");
+  });
+});
+
+describe("Voice Phase 2 — live sentence streaming (English voice turns only)", () => {
+  it("speech_sentence events are enqueued live, and finish() does not re-speak the whole answer afterward", async () => {
+    useVoiceStore.setState({ voiceLanguageMode: "english" });
+    mockStream(makeResult({ speech_text: "Revenue is 1,75,000 rupees this month." }), [
+      { type: "display_delta", text: "Revenue is 1,75,000 rupees this month." },
+      { type: "speech_sentence", text: "Revenue is one lakh seventy five thousand rupees this month." },
+    ]);
+    const { result } = renderHook(() => useVoiceCommands(), { wrapper });
+
+    await speakAndWait(result, "what is this month's revenue");
+
+    // spoken[0] is the immediate ack; spoken[1] is the ONE streamed
+    // sentence (queued live via synthesis.enqueue(), which this file's
+    // fake speechSynthesis.speak() resolves synchronously) — critically,
+    // there must be no THIRD spoken entry re-speaking the whole
+    // speech_text, which `speechAlreadyStreamed: true` exists to prevent.
+    expect(spoken).toHaveLength(2);
+    expect(spoken[1]).toBe("Revenue is one lakh seventy five thousand rupees this month.");
+  });
+
+  it("a Hindi/Hinglish turn never streams speech_sentence events and still speaks the whole final answer once", async () => {
+    useVoiceStore.setState({ voiceLanguageMode: "hindi" });
+    mockStream(makeResult({ speech_text: "आउटस्टैंडिंग ज्यादा है।" }), [{ type: "display_delta", text: "Outstanding zyada hai." }]);
+    const { result } = renderHook(() => useVoiceCommands(), { wrapper });
+
+    // Deliberately NOT "outstanding kitna hai" — that exact phrase is a
+    // literal deterministic trigger (lib/voice/command-intents.ts) and
+    // would navigate to /outstanding without ever reaching Claude.
+    await speakAndWait(result, "is customer ka outstanding kyun badh gaya");
+
+    // spoken[0] is the ack; spoken[1] is the whole speech_text spoken in
+    // one shot via finish()'s own synthesis.speak() call, exactly as the
+    // pre-streaming behavior — no speech_sentence events exist for this
+    // language (see agent_core/llm/service.py's _StreamSplitter).
+    expect(spoken).toHaveLength(2);
+    expect(spoken[1]).toContain("आउटस्टैंडिंग");
+  });
+});
+
 describe("P — secrets: nothing resembling an API key ever appears in a spoken or displayed result", () => {
   it("no result field ever contains an Anthropic key prefix", async () => {
-    vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(makeResult());
+    mockStream(makeResult());
     const { result } = renderHook(() => useVoiceCommands(), { wrapper });
     await speakAndWait(result, "tell me what is happening with Demo Customer 41");
 
@@ -295,7 +445,7 @@ describe("P — secrets: nothing resembling an API key ever appears in a spoken 
 
 describe("Q — feedback integration: a Claude-sourced voice answer carries everything submitAiFeedback needs", () => {
   it("aiChatResult is attached so the existing Phase 48/51 feedback fields are derivable", async () => {
-    vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(makeResult());
+    mockStream(makeResult());
     const { result } = renderHook(() => useVoiceCommands(), { wrapper });
     await speakAndWait(result, "tell me what is happening with Demo Customer 41");
 
@@ -309,7 +459,7 @@ describe("Q — feedback integration: a Claude-sourced voice answer carries ever
 describe("R — text fallback: the transcript and answer are always available as plain state, speech is optional", () => {
   it("lastResult.responseText is populated even when nothing is ever spoken (voice response disabled)", async () => {
     window.localStorage.setItem("permaweld.voice.responseEnabled", "false");
-    vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(makeResult());
+    mockStream(makeResult());
     const { result } = renderHook(() => useVoiceCommands(), { wrapper });
     await speakAndWait(result, "tell me what is happening with Demo Customer 41");
 
@@ -319,8 +469,8 @@ describe("R — text fallback: the transcript and answer are always available as
 });
 
 describe("N — stop speaking / M — replay", () => {
-  it("stopSpeaking and replay are exposed and replay re-speaks the same already-fetched answer without a new askBusinessAi call", async () => {
-    const spy = vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(makeResult());
+  it("stopSpeaking and replay are exposed and replay re-speaks the same already-fetched answer without a new stream call", async () => {
+    const spy = mockStream(makeResult());
     const { result } = renderHook(() => useVoiceCommands(), { wrapper });
     await speakAndWait(result, "tell me what is happening with Demo Customer 41");
 
@@ -332,7 +482,7 @@ describe("N — stop speaking / M — replay", () => {
   });
 
   it("stopSpeaking reliably clears the speaking state", async () => {
-    vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(makeResult());
+    mockStream(makeResult());
     const { result } = renderHook(() => useVoiceCommands(), { wrapper });
     await speakAndWait(result, "tell me what is happening with Demo Customer 41");
 
@@ -343,24 +493,29 @@ describe("N — stop speaking / M — replay", () => {
 
 describe("E — RBAC: voice never gains more permission than a text request", () => {
   it("the Claude fallback call carries no role/username — those are resolved server-side from the SAME verified JWT the text panel already uses", async () => {
-    const spy = vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(makeResult());
+    const spy = mockStream(makeResult());
     const { result } = renderHook(() => useVoiceCommands(), { wrapper });
     await speakAndWait(result, "tell me what is happening with Demo Customer 41");
 
-    // askBusinessAi's own signature (lib/api/ai-chat.ts) takes
-    // (message, channel, history, conversationId) — history is plain
-    // conversational text the user already said/heard in THIS session,
-    // and conversationId (Phase 66) is an opaque grouping string for the
-    // new opt-in memory store; neither is a role or username, so there is
-    // structurally no argument here through which the voice hook could
-    // smuggle a different role than the server's own JWT-derived one.
-    expect(spy).toHaveBeenCalledWith("tell me what is happening with Demo Customer 41", "voice", [], expect.stringMatching(/^voice_/));
-    expect(spy.mock.calls[0]).toHaveLength(4);
+    // askBusinessAiStream's own signature (lib/api/ai-chat-stream.ts)
+    // takes one options object — history is plain conversational text
+    // the user already said/heard in THIS session, conversationId (Phase
+    // 66) is an opaque grouping string for the opt-in memory store,
+    // currentScreen (Phase 90) is a normalized route label, and
+    // voiceLanguage (Generative JARVIS Voice) is a plain language-mode
+    // string resolved client-side; none of these is a role or username,
+    // so there is structurally no argument here through which the voice
+    // hook could smuggle a different role than the server's own
+    // JWT-derived one.
+    const callArgs = spy.mock.calls[0][0];
+    expect(callArgs).not.toHaveProperty("role");
+    expect(callArgs).not.toHaveProperty("username");
+    expect(callArgs.message).toBe("tell me what is happening with Demo Customer 41");
   });
 
   it("a role-restricted deterministic intent is still denied through voice exactly as it would be for a click (unchanged permission path)", async () => {
     useAuthStore.setState({ accessToken: "t", user: { username: "suresh", role: "desk4", name: "Suresh" } });
-    const spy = vi.spyOn(aiChatApi, "askBusinessAi");
+    const spy = vi.spyOn(aiChatStreamApi, "askBusinessAiStream");
     const { result } = renderHook(() => useVoiceCommands(), { wrapper });
     await speakAndWait(result, "open sales"); // desk4 is STOCK_ROLES only, not SALES_ROLES
 

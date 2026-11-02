@@ -30,5 +30,17 @@ export const pyClient = {
     withRetry(() => client.get(url, { params, responseType: "arraybuffer" })),
   postBinary: (url: string, body?: unknown) =>
     withRetry(() => client.post(url, body, { responseType: "arraybuffer" })),
+  // Voice Phase 2 (streaming) — same client/baseURL/timeout/shared-secret
+  // header as every other pyClient call, just with axios's "stream"
+  // responseType so the caller gets the raw Node.js Readable the moment
+  // headers arrive, instead of axios buffering the whole body first (the
+  // entire point of the new /ai/chat/stream SSE endpoint). No retry
+  // wrapper here, unlike the other methods: retrying a partially-piped
+  // stream after some bytes have already reached the client would mean
+  // either double-sending data or silently truncating — the one existing
+  // retry case (ECONNREFUSED) fails before any bytes exist either way, so
+  // it degrades to a normal connection-error the caller's own .catch/
+  // error listener handles, same as any other network failure would.
+  postStream: (url: string, body?: unknown) => client.post(url, body, { responseType: "stream" }),
   delete: <T = any>(url: string) => withRetry(() => client.delete<T>(url).then((r) => r.data)),
 };

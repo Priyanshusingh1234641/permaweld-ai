@@ -61,6 +61,24 @@ class AiChatRequest(BaseModel):
     # grouping when omitted. Never trusted for anything beyond grouping
     # this user's OWN later-saved turns.
     conversation_id: str | None = None
+    # Phase 90 — Screen-Aware JARVIS. The frontend's own already-normalized
+    # screen label (next-app/lib/screen-context.ts) for the page the user is
+    # currently viewing, or omitted entirely when the current route isn't a
+    # recognized page. Bounded length here purely to reject a malformed
+    # request outright — agent_core/llm/system_prompt.py applies the real,
+    # authoritative check (a strict route-shape regex) before this value
+    # ever becomes part of a system instruction, since it is UNTRUSTED
+    # CONTEXT regardless of what reaches this endpoint.
+    current_screen: str | None = Field(default=None, max_length=200)
+    # Generative JARVIS Voice — only ever read when channel == "voice"
+    # (agent_core/llm/system_prompt.py's build_system_prompt() ignores it
+    # otherwise, same fail-safe pattern current_screen already uses).
+    # Already resolved to one concrete value by the frontend before this
+    # request is sent — "Auto" never reaches the backend as a literal
+    # value, it's resolved client-side first (see the frontend's own
+    # resolveAutoLanguage()). Bounded length purely to reject a malformed
+    # request outright, same reasoning as current_screen's own Field().
+    voice_language: str | None = Field(default=None, max_length=20)
 
 
 def _tool_get_recommendations(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
@@ -343,6 +361,97 @@ def ai_chat(body: AiChatRequest) -> dict[str, Any]:
             "request_id": None,
             "ui_actions": [],
         }
+
+
+def _stream_events(body: "AiChatStreamRequest") -> Any:
+    """Voice Phase 2 — the actual SSE byte generator. A thin wrapper
+    around agent_core.llm.service.ask_business_question_stream(): one
+    `data: <json>\\n\\n` frame per event it yields, the standard SSE
+    framing every browser EventSource/fetch-stream reader expects.
+    Deliberately NOT itself wrapped in a try/except — the generator it
+    wraps already never raises (same guarantee ask_business_question()
+    gives; see that module's docstring), so there is nothing here that
+    legitimately needs catching, and catching broadly here would risk
+    silently swallowing a real bug instead of surfacing it as a 500
+    before any bytes are sent (FastAPI's own handling for an exception
+    raised before the first yield)."""
+    import json
+
+    from agent_core.llm.service import ask_business_question_stream
+
+    # Voice Phase 2 — deliberately the SAME extra_tool_executors set
+    # ai_chat()'s own committed version already uses (not the larger set
+    # the current, mostly-uncommitted working tree's ai_chat() actually
+    # calls with) — see this commit's own message for why: several of
+    # those extra tools (get_daily_briefing, get_latest_invoice_for_
+    # customer, get_latest_quotation_for_customer, get_financial_summary,
+    # and especially the write-capable record_payment_received) are not
+    # yet part of any committed history here, and record_payment_received
+    # specifically still routes through the older send_confirmation.py
+    # mechanism the master task's standing rules say never to touch.
+    # Voice stays read-only regardless (tools.py's tool_schemas_for_
+    # channel() already excludes every write-capable tool from what
+    # Claude is even offered on a voice turn), so this restriction only
+    # narrows which READ tools a streamed voice answer can use — a real,
+    # temporary capability gap versus the non-streaming endpoint, closed
+    # the moment those other tools' own owning phases are committed.
+    for event in ask_business_question_stream(
+        body.message,
+        body.role,
+        body.username,
+        extra_tool_executors={
+            "get_recommendations": _tool_get_recommendations,
+            "get_business_intelligence": _tool_get_business_intelligence_cached,
+            "get_sales_intelligence": _tool_get_sales_intelligence_cached,
+            "get_collection_intelligence": _tool_get_collection_intelligence,
+            "get_quotation_by_reference": _tool_get_quotation_by_reference,
+            "get_invoice_by_reference": _tool_get_invoice_by_reference,
+            "generate_quotation_pdf": _tool_generate_quotation_pdf,
+        },
+        history=[m.model_dump() for m in body.history],
+        conversation_id=body.conversation_id,
+        current_screen=body.current_screen,
+        voice_language=body.voice_language,
+    ):
+        yield f"data: {json.dumps(event, default=str)}\n\n"
+
+
+class AiChatStreamRequest(AiChatRequest):
+    """Voice Phase 2 — identical fields to AiChatRequest; `channel` is
+    accepted but ignored (this endpoint is voice-only by construction,
+    see ask_business_question_stream()'s own docstring) rather than
+    rejected, so a caller that reuses the same request-building code as
+    the non-streaming endpoint doesn't need a special case."""
+
+
+@router.post("/stream")
+def ai_chat_stream(body: AiChatStreamRequest):
+    from fastapi.responses import StreamingResponse
+
+    from agent_core.llm.telemetry import get_ai_chat_telemetry
+
+    telemetry = get_ai_chat_telemetry()
+
+    # Same two pre-flight gates ai_chat() applies, in the same order, for
+    # the same reasons (see that function's own comments) — checked here,
+    # BEFORE the StreamingResponse is constructed, so a rejected request
+    # gets a real 403/429 status code rather than a 200 stream that then
+    # immediately emits an error event.
+    from agent_core.llm.config import get_rollout_allowed_usernames
+
+    allowed_usernames = get_rollout_allowed_usernames()
+    if allowed_usernames is not None and body.username not in allowed_usernames:
+        telemetry.record(status="rollout_restricted", duration_ms=None, channel="voice")
+        raise HTTPException(status_code=403, detail="Ask Business AI is not yet enabled for this account.")
+
+    from agent_core.operations.rate_limiter import get_rate_limiter_registry
+
+    limit_check = get_rate_limiter_registry().check("ai_chat", body.username)
+    if not limit_check.allowed:
+        telemetry.record(status="rate_limited", duration_ms=None, channel="voice")
+        raise HTTPException(status_code=429, detail={"error": "rate limit exceeded for ai_chat", **limit_check.to_dict()})
+
+    return StreamingResponse(_stream_events(body), media_type="text/event-stream")
 
 
 @router.get("/telemetry")

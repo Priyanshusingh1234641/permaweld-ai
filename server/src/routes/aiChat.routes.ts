@@ -35,6 +35,15 @@ router.use(requireAuth);
 // key for the NEW persistent conversation-memory store only — it has no
 // effect on `history` or the real-time Claude request. Bounded length
 // purely to reject a malformed request outright.
+//
+// Phase 90 — `current_screen` is optional (defaults to none, byte-
+// identical behavior to every pre-Phase-90 caller), the frontend's own
+// already-normalized screen label (next-app/lib/screen-context.ts) for
+// the page the user is currently viewing. Bounded length here purely to
+// reject a malformed request outright — agent_core/llm/system_prompt.py
+// is the real, authoritative gate (a strict route-shape regex), since
+// this value is UNTRUSTED CONTEXT that must never become part of a
+// system instruction, no matter what reaches this endpoint.
 const chatSchema = z.object({
   message: z.string().trim().min(1).max(2000),
   channel: z.enum(["text", "voice"]).optional().default("text"),
@@ -44,6 +53,15 @@ const chatSchema = z.object({
     .optional()
     .default([]),
   conversation_id: z.string().trim().min(1).max(200).optional(),
+  current_screen: z.string().trim().min(1).max(200).optional(),
+  // Generative JARVIS Voice — optional (defaults to none, byte-identical
+  // behavior to every pre-existing caller), only ever meaningful when
+  // channel is "voice" (agent_core/llm/system_prompt.py ignores it
+  // otherwise). Already resolved to one concrete language by the frontend
+  // before this request is sent — "auto" never reaches the backend as a
+  // literal value. Bounded length purely to reject a malformed request
+  // outright, same convention as current_screen above.
+  voice_language: z.string().trim().min(1).max(20).optional(),
 });
 
 router.post("/chat", validate(chatSchema), async (req, res, next) => {
@@ -54,10 +72,63 @@ router.post("/chat", validate(chatSchema), async (req, res, next) => {
         channel: req.body.channel,
         history: req.body.history,
         conversation_id: req.body.conversation_id,
+        current_screen: req.body.current_screen,
+        voice_language: req.body.voice_language,
         role: req.user!.role,
         username: req.user!.username,
       })
     );
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Voice Phase 2 (streaming) — same request shape/validation as POST /chat
+// above (reuses chatSchema as-is; `channel` is accepted but ignored, see
+// AiChatStreamRequest's own docstring in ai_chat.py — this endpoint is
+// voice-only by construction), but pipes FastAPI's SSE response straight
+// through to the browser as bytes arrive instead of buffering the whole
+// body first — the entire point of streaming. Used ONLY by the voice
+// pipeline (hooks/use-voice-commands.ts); the existing POST /chat above
+// stays completely untouched for the text panel and every other caller.
+router.post("/chat/stream", validate(chatSchema), async (req, res, next) => {
+  try {
+    const upstream = await pyClient.postStream("/ai/chat/stream", {
+      message: req.body.message,
+      history: req.body.history,
+      conversation_id: req.body.conversation_id,
+      current_screen: req.body.current_screen,
+      voice_language: req.body.voice_language,
+      role: req.user!.role,
+      username: req.user!.username,
+    });
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders();
+    upstream.data.on("error", (err: Error) => {
+      // The upstream FastAPI stream itself never raises mid-stream (see
+      // ask_business_question_stream()'s own docstring) — this covers a
+      // genuine transport-level failure (FastAPI process dying mid-
+      // response, a dropped connection) after headers were already sent,
+      // where next(err)'s normal JSON error handler can no longer apply
+      // (the response has already started as text/event-stream).
+      // Ending the response is the best available recovery; the
+      // frontend's own stream reader treats an unexpectedly-closed
+      // connection as "no 'done' event arrived" and falls back
+      // accordingly (same degradation path as a request that never
+      // reached the server at all).
+      res.end();
+    });
+    req.on("close", () => {
+      // The client (tab closed, navigated away, barge-in abort) hung up
+      // before the stream finished — stop reading from FastAPI rather
+      // than leaving that upstream request to run to completion for
+      // nobody. destroy() on an axios "stream" responseType's Readable
+      // aborts the underlying HTTP request.
+      upstream.data.destroy();
+    });
+    upstream.data.pipe(res);
   } catch (err) {
     next(err);
   }
