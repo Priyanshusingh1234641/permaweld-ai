@@ -145,3 +145,60 @@ Verified via the REAL conversation pipeline (typed through the new text input �
 Verification across items 9-11: `tsc --noEmit` and `eslint` clean on every touched file (frontend + the one Express file); backend: the full scoped regression (42 files, 1134 tests) shows the exact same 4 pre-existing, unrelated failures this session already confirmed predate this work, zero new failures.
 
 **Next step**: Part E (verification/screenshots) — the final part of MASTER TASK v2.
+
+## Part E — Verify
+
+**Status: done, committed — see commit after this doc update.**
+
+### Screenshots
+
+Captured live, authenticated (QA session, role `md`, real name "Demo Person 02" so `firstNameTitleCase` renders on realistic input), at **1280px wide — the real width this environment's browser actually rendered at, stated honestly**: `resize_window` still does not change the real CDP viewport in this environment (confirmed again this part, after multiple attempts including a fresh tab) — every "1440px" instruction in the original task could only be followed in spirit (the docked-panel code path itself checks a real `>=1440px` media query; it just couldn't be visually *proven* at that width here). All 8 saved to `reference/screenshots/v2/`: `dashboard.jpg`, `sales.jpg`, `tender.jpg`, `outstanding.jpg`, `stock.jpg`, `quotations.jpg`, `command-deck.jpg`, `jarvis-panel.jpg`.
+
+One real environment quirk worth recording: this session's Chrome extension tab state degraded partway through Part D (screenshots timing out, `window.innerWidth` reporting 0, click coordinates landing off-screen) — fixed by opening a **fresh tab** rather than reusing the degraded one, which fully resolved it for the rest of Part E. Noting this as a now-known recovery step, not just a limitation.
+
+### `/dashboard` vs `reference/permaweld-dashboard-preview.png` — differences found
+
+The mockup's own names/amounts are explicitly examples, not a target to literally reproduce — real data is correctly different (e.g. "No overdue 30+ day invoices" instead of the mockup's example "4 overdue," because the real outstanding book genuinely has none right now). Differences that are NOT just real-vs-example-data:
+
+1. **Revenue trend chart** (ours) has no inline period selector ("FY ▾" in the mockup) and no highlighted "₹2.66Cr (so far)" tooltip bubble on the latest bar — `RevenueTrendChart` is a pre-existing component from the earlier master task's Part 4, not rebuilt this task; this is a real, visible gap but a polish item, not a functional defect (the real per-year data itself is correct and already shown).
+2. **Pending tender value tile's mini-chart** is bars, not a smooth connected line like the mockup's — a deliberate Part B choice (documented there): the underlying data is a sorted value distribution, not a real time series, and a connected line would visually imply a trend that isn't real.
+3. **"Needs attention today"** currently shows 2 real items, not 4 — correct: only 2 real signals are currently active (5 low/critical stock products, stale sales data); the mockup's 4-item example composition doesn't reflect this dataset's real current state.
+
+Everything else — canvas color, icon-rail sidebar (collapsed by default, confirmed via a real fresh-session screenshot after clearing the one stale `localStorage` value left over from earlier testing), the unified greeting/search/bell/avatar header row, all 4 KPI tiles with real mini-charts, the 3-column hero row, and the docked-panel code path itself — matches.
+
+### Element match table
+
+| element | reference | ours | match? |
+|---|---|---|---|
+| Page canvas | warm grey `#ebeae5`, edge-to-edge | same (`--dashboard-canvas` on `<main>`, every route) | yes |
+| Sidebar | 68px icon rail always | 68px icon rail, collapsed by default + persisted, tooltips | yes |
+| Header row | greeting/title + search + bell + avatar, one row | same (TopBar unified, Part A) | yes |
+| Dashboard KPI tiles | 4, with mini-charts | 4, with mini-charts (sparkline/bars/ring, real data only) | yes |
+| Dashboard row 3 (trend + attention) | 2/3 + 1/3 | 2/3 + 1/3 | yes, chart polish gap noted above |
+| Dashboard row 4 (hero/outstanding/stock) | 3-col, "View all" links | 3-col, "View all" links, all verified reachable | yes |
+| Desk pages (Sales/Tender/Outstanding/Stock) | header/KPI/hero/attention pattern | same pattern, attention list added this part | yes |
+| Quotations — card-in-card | real white Card around the form, never raw fields on canvas | confirmed via live screenshot | yes |
+| JARVIS orb | fixed purple gradient, blinking eyes | exact RGB match confirmed via computed style | yes |
+| JARVIS header status | short, non-truncating + dot | "● Online" etc., confirmed | yes |
+| JARVIS settings | gear icon, sub-view | confirmed live | yes |
+| JARVIS text input | yes | confirmed live, routes through the real pipeline | yes |
+| JARVIS chips | sentence case, max 4 | confirmed live ("Outstanding kitna hai", etc.) | yes |
+| JARVIS docked panel at >=1440px | docked, closes to floating orb | built (Part B), not visually provable at 1440px this environment | not visually verified (documented limitation) |
+| No ALL CAPS | sentence/title case everywhere | fixed: KPI labels, sidebar nav groups, VoiceHelp heading, orb state labels, Command Deck's "Automation"/"AI Business Intelligence" | partial — ~85 small field-label/table-header eyebrows across ~35 unrelated pages still uppercase (scoped out since Part A, flagged each part; the explicitly-named examples are all fixed) |
+| No internal/developer text | none shown to users | fixed every confirmed-visible leak found across Parts A-C | partial — `/outstanding`'s Daily Outstanding Status alerts still show raw `OutstandingAgent.findings`/`monitoring_thresholds.*` text (backend-generated `explanation` field, out of scope for a frontend-only task — flagged in Part C) |
+| Sarvam TTS | fast, streaming | real `/text-to-speech/stream` + MediaSource/buffered-stream, ~459ms avg first-byte (target <1s) | yes |
+| Hinglish voice routing | Devanagari + hi-IN | confirmed live via the real pipeline, 2/3 captured answers (3rd produced a real answer too, not separately captured due to a mid-test navigation) | yes |
+| Sarvam default engine | on when key configured | confirmed live, fresh session | yes |
+
+### Fixes made this part
+Removed `uppercase` from `ai-orb.tsx`'s state label (e.g. "IDLE"→"Idle"), Command Deck's "Automation" label and "AI Business Intelligence" subtitle — found while screenshot-comparing Command Deck against the reference.
+
+### Final verification run
+- `tsc --noEmit`: clean (full project).
+- `eslint`: clean on every file touched across all of MASTER TASK v2.
+- `next-app` vitest: full suite, `--no-file-parallelism` for a reliable single final read: **1 failed | 99 passed (100 files)**, 321.47s. The one failure is the same pre-existing `voice-transcript-suggestions.test.tsx` case as every prior part (caused by an unrelated pre-existing uncommitted change to `command-intents.ts` from before this session) — confirmed by file name in the run output, not a new regression.
+  - This run also caught and fixed 2 real regressions introduced in Part E itself (on top of the 2 already caught and fixed in Part D): `voice-welcome-component.test.tsx` (3 assertions still expecting the old full-name welcome text after Part A/D's first-name-only change) and `ai-orb.test.tsx` (one test still asserting the now-removed particle layer for the "listening" state, instead of the real remaining ring-opacity/pulse signal). Both fixed and reconfirmed passing (6/6 and 21/21 in isolation) before this final full-suite run.
+  - Full regression tally for MASTER TASK v2: 4 self-introduced test regressions found and fixed across Parts A/D/E (`sidebar.test.tsx`, `speech-synthesis-sarvam.test.ts`'s onPlay-timing bug, `voice-welcome-component.test.tsx`, `ai-orb.test.tsx`), all confirmed passing in this final run.
+- Backend: the scoped regression (42 files) — same 4 pre-existing, unrelated failures confirmed at the start of Part A, zero new ones.
+
+**MASTER TASK v2 — all parts (A through E, including items 9-11) are now done and committed.**

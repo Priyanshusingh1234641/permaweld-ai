@@ -220,7 +220,7 @@ export const AiOrb = React.forwardRef<HTMLButtonElement, AiOrbProps>(function Ai
         >
           {orbVisual}
         </button>
-        {size === "lg" && <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{meta.label}</p>}
+        {size === "lg" && <p className="text-xs font-medium tracking-wide text-muted-foreground">{meta.label}</p>}
       </div>
     );
   }
@@ -228,7 +228,7 @@ export const AiOrb = React.forwardRef<HTMLButtonElement, AiOrbProps>(function Ai
   return (
     <div className="flex flex-col items-center gap-2" role="status" aria-label={`Permaweld AI: ${meta.label}`}>
       {orbVisual}
-      {size === "lg" && <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{meta.label}</p>}
+      {size === "lg" && <p className="text-xs font-medium tracking-wide text-muted-foreground">{meta.label}</p>}
     </div>
   );
 });

@@ -96,7 +96,7 @@ function AutomationHealthIndicator() {
 
   return (
     <div className="flex flex-col items-center gap-1.5 text-xs">
-      <p className="font-medium uppercase tracking-wide text-muted-foreground">Automation</p>
+      <p className="font-medium tracking-wide text-muted-foreground">Automation</p>
       {summary.isLoading ? (
         <Badge variant="neutral">CHECKING…</Badge>
       ) : isUnavailable ? (
@@ -231,7 +231,7 @@ function CommandDeckContent() {
                   instruction, to be swapped for the real asset once provided. */}
               <div>
                 <p className="font-display text-2xl font-bold tracking-[0.2em] text-accent sm:text-4xl">PERMAWELD</p>
-                <p className="mt-1 text-[10px] font-medium uppercase tracking-[0.35em] text-muted-foreground sm:text-xs">
+                <p className="mt-1 text-[10px] font-medium tracking-[0.35em] text-muted-foreground sm:text-xs">
                   AI Business Intelligence
                 </p>
               </div>
