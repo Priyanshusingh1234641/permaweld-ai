@@ -282,7 +282,7 @@ export function CommandCenterContent() {
       <Card>
         <CardHeader>
           <CardTitle>Sales Attention Summary</CardTitle>
-          <CardDescription>Real findings from SalesIntelligenceAgent — see SALES_ALERT_RULES.md for the exact thresholds.</CardDescription>
+          <CardDescription>Real findings, against existing sales alert thresholds.</CardDescription>
         </CardHeader>
         <CardContent>
           {s.sales.findings.length === 0 && !s.sales.most_recent_day.freshness_warning ? (

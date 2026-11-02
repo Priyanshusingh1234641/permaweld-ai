@@ -1,17 +1,6 @@
 "use client";
 import Link from "next/link";
-import {
-  IndianRupee,
-  Users,
-  PackageX,
-  Receipt,
-  Landmark,
-  ArrowRight,
-  ShieldCheck,
-  Activity,
-  Boxes,
-  Truck,
-} from "lucide-react";
+import { IndianRupee, Landmark, Percent, ClipboardList, ArrowRight, Boxes } from "lucide-react";
 import { usePageHeader } from "@/hooks/use-page-header";
 import { useOverview, useOverviewHistory, useOverviewYears } from "@/hooks/use-overview";
 import { useAutomationStatus } from "@/hooks/use-automation-status";
@@ -19,21 +8,22 @@ import { useApprovals } from "@/hooks/use-approvals";
 import { useSavedTenders } from "@/hooks/use-tender";
 import { useOutstandingIntelligence } from "@/hooks/use-outstanding-intelligence";
 import { useStockIntelligence } from "@/hooks/use-stock-intelligence";
-import { useDispatchLog } from "@/hooks/use-stock";
+import { useSnapshotHistory } from "@/hooks/use-daily-snapshot";
 import { RequireRole } from "@/components/shared/auth-guard";
 import { CardSkeleton, ErrorState } from "@/components/shared/state-views";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { MetricCard } from "@/components/dashboard/metric-card";
+import { MiniSparkline } from "@/components/dashboard/mini-sparkline";
+import { MiniBars, MiniRing } from "@/components/dashboard/kpi-mini-charts";
 import { RevenueTrendChart } from "@/components/charts/revenue-trend-chart";
-import { HealthBadge, RiskBadge, Badge } from "@/components/ui/badge";
-import { formatCompactInr, formatNumber, formatRelativeTime } from "@/lib/utils/format";
-import { FailureList } from "@/components/automation/failure-list";
-import { DailyBusinessIntelligenceCard } from "@/components/dashboard/daily-business-intelligence";
-import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { formatCompactInr, formatLongDate, daysSince } from "@/lib/utils/format";
 import { Reveal } from "@/components/motion/stagger";
-import { AnimatedGauge } from "@/components/motion/animated-gauge";
 import { TenderStackCard } from "@/components/dashboard/tender-stack-card";
-import { AiOrb } from "@/components/voice/ai-orb";
+import { AttentionList, sortByUrgency, type AttentionItem } from "@/components/dashboard/attention-list";
+import { useMediaQuery } from "@/hooks/use-media-query";
+
+const DOCKED_PANEL_QUERY = "(min-width: 1440px)";
 
 function DashboardContent() {
   const years = useOverviewYears();
@@ -50,13 +40,19 @@ function DashboardContent() {
   const tenders = useSavedTenders();
   const outstandingIntel = useOutstandingIntelligence();
   const stockIntel = useStockIntelligence();
-  const dispatchLog = useDispatchLog();
+  const snapshotHistory = useSnapshotHistory();
+  // MASTER TASK v2, Part B — JARVIS docks open on the right at >=1440px
+  // (components/voice/voice-assistant.tsx reads this same query + route to
+  // decide whether to render docked instead of as a dialog); this page
+  // only needs to know whether to reserve the matching gutter so its own
+  // content never renders underneath the fixed docked panel.
+  const isDockWidth = useMediaQuery(DOCKED_PANEL_QUERY);
 
   if (years.isLoading || overview.isLoading) {
     return (
       <div className="dashboard-canvas ai-workspace">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {Array.from({ length: 8 }).map((_, i) => (
+          {Array.from({ length: 4 }).map((_, i) => (
             <CardSkeleton key={i} variant="shimmer" />
           ))}
         </div>
@@ -81,57 +77,168 @@ function DashboardContent() {
   const topOutstandingCustomers = [...(outstandingIntel.data?.customers ?? [])]
     .sort((a, b) => b.total_outstanding - a.total_outstanding)
     .slice(0, 5);
+  const overdueCustomers = (outstandingIntel.data?.customers ?? []).filter((c) => c.is_overdue && (c.overdue_days ?? 0) >= 30);
   const lowStockProducts = (stockIntel.data?.products ?? [])
     .filter((p) => p.stock_status === "LOW STOCK" || p.stock_status === "CRITICAL STOCK")
     .slice(0, 5);
-  const recentDispatch = [...(dispatchLog.data?.rows ?? [])].slice(-5).reverse();
 
-  const kpiTiles = [
-    { label: "Total Revenue", numericValue: kpi.total_revenue, format: formatCompactInr, icon: IndianRupee, highlight: true },
-    { label: "Total Outstanding", numericValue: kpi.total_outstanding, format: formatCompactInr, icon: Landmark, tone: "warning" as const },
-    { label: "Total Clients", numericValue: kpi.total_clients, format: formatNumber, icon: Users },
-    { label: "Pending Invoices", numericValue: kpi.pending_invoices, format: formatNumber, icon: Receipt },
-    {
-      label: "Out of Stock",
-      numericValue: kpi.out_of_stock,
-      format: formatNumber,
-      icon: PackageX,
-      tone: kpi.out_of_stock > 0 ? ("danger" as const) : ("success" as const),
-    },
-    { label: "Low Stock", numericValue: kpi.low_stock, format: formatNumber, tone: kpi.low_stock > 0 ? ("warning" as const) : ("success" as const) },
-    { label: "Tenders", numericValue: kpi.total_tenders, format: formatNumber, hint: `${kpi.po_received} PO received` },
-    { label: "Tender Value", numericValue: kpi.tender_value, format: formatCompactInr },
+  // MASTER TASK v2, Part B — real per-year revenue, chronological, for the
+  // Revenue tile's trend line (same data source RevenueTrendChart below
+  // already uses — never a second, divergent figure).
+  const revenueSeries = (years.data?.years ?? []).map((_, i) => history[i]?.data?.total_revenue).filter((v): v is number => typeof v === "number");
+
+  // Real per-captured-day outstanding totals (historical-intelligence
+  // snapshots) — only real-quality points, oldest first; omitted entirely
+  // (MiniSparkline itself no-ops below 2 points) rather than ever
+  // fabricating a trend.
+  const outstandingSeries = (snapshotHistory.data?.snapshots ?? [])
+    .filter((s) => s.outstanding.data_quality === "real" && typeof s.outstanding.total_outstanding === "number")
+    .map((s) => s.outstanding.total_outstanding as number);
+
+  // Real distribution of the top pending-tender values (not a time series —
+  // rendered as bars, not a connected line, so it never implies a trend
+  // that doesn't exist).
+  const tenderValueSeries = [...(tenders.data?.rows ?? [])]
+    .map((t) => t.tender_value)
+    .filter((v): v is number => typeof v === "number" && v > 0)
+    .sort((a, b) => b - a)
+    .slice(0, 6)
+    .reverse();
+
+  // MASTER TASK v2, Part B — "Sales data last updated <date>" note: real
+  // field from the most recent real daily snapshot, never a guess. Only
+  // shown when that real date is >30 days old.
+  const latestRealSalesSnapshot = (snapshotHistory.data?.snapshots ?? [])
+    .filter((s) => s.sales.data_quality === "real" && s.sales.most_recent_recorded_date)
+    .sort((a, b) => (a.sales.most_recent_recorded_date! < b.sales.most_recent_recorded_date! ? 1 : -1))[0];
+  const staleSalesDate = latestRealSalesSnapshot?.sales.most_recent_recorded_date;
+  const staleSalesDays = daysSince(staleSalesDate);
+  const showStaleSalesNote = staleSalesDays !== null && staleSalesDays > 30;
+
+  // MASTER TASK v2, Part B — "Needs attention today": merges alerts,
+  // pending approvals, and automation failures into ONE real, ranked list
+  // (max 5 — AttentionList itself also caps, this trims the candidate
+  // pool first so sortByUrgency has a reasonable set to rank). Every item
+  // sources from data this page already fetches — nothing is invented,
+  // and nothing here duplicates a figure the KPI tiles above already show
+  // on its own (this is action-shaped, not a second copy of a number).
+  const attentionItems: AttentionItem[] = [
+    ...criticalAndHigh.slice(0, 3).map((a) => ({
+      id: `approval-${a.approval_id}`,
+      severity: a.context.risk_level as AttentionItem["severity"],
+      text: a.context.recommended_action,
+      actionLabel: "Review",
+      href: `/approvals/${a.approval_id}`,
+    })),
+    ...(overdueCustomers.length > 0
+      ? [
+          {
+            id: "overdue-30",
+            severity: "high" as const,
+            text: `${overdueCustomers.length} invoice${overdueCustomers.length === 1 ? "" : "s"} overdue 30+ days`,
+            detail: `${formatCompactInr(overdueCustomers.reduce((sum, c) => sum + c.total_outstanding, 0))} · ${overdueCustomers
+              .slice(0, 2)
+              .map((c) => c.client)
+              .join(", ")}${overdueCustomers.length > 2 ? ` +${overdueCustomers.length - 2}` : ""}`,
+            actionLabel: "Open",
+            href: "/outstanding",
+          },
+        ]
+      : []),
+    ...(automation.data && automation.data.recent_failures.length > 0
+      ? [
+          {
+            id: "automation-failures",
+            severity: "medium" as const,
+            text: `${automation.data.recent_failures.length} recent automation failure${automation.data.recent_failures.length === 1 ? "" : "s"}`,
+            actionLabel: "Fix",
+            href: "/automation",
+          },
+        ]
+      : []),
+    ...(lowStockProducts.length > 0
+      ? [
+          {
+            id: "low-stock",
+            severity: lowStockProducts.some((p) => p.stock_status === "CRITICAL STOCK") ? ("high" as const) : ("medium" as const),
+            text: `${lowStockProducts.length} product${lowStockProducts.length === 1 ? "" : "s"} low or critical on stock`,
+            actionLabel: "Review",
+            href: "/stock-intelligence",
+          },
+        ]
+      : []),
+    ...(showStaleSalesNote
+      ? [
+          {
+            id: "stale-sales",
+            severity: "low" as const,
+            text: `Sales data is ${staleSalesDays} days old`,
+            detail: "Update the sales workbook to keep figures current.",
+            actionLabel: "Fix",
+            href: "/data-entry",
+          },
+        ]
+      : []),
   ];
 
   return (
-    <div className="dashboard-canvas ai-workspace">
-      <div className="space-y-8">
-        {/* KPI row — 4 cols desktop, 2 tablet, 1 mobile; staggered reveal, count-up */}
+    // MASTER TASK v2, Part B — reserves the docked JARVIS panel's own
+    // gutter (380px + 24px gap) at >=1440px so dashboard content never
+    // renders underneath the fixed panel voice-assistant.tsx renders at
+    // that width (see that file's own isDockedContext).
+    <div className={`dashboard-canvas ai-workspace ${isDockWidth ? "min-[1440px]:pr-[404px]" : ""}`}>
+      <div className="space-y-6">
+        {/* Row 2 — exactly 4 KPI tiles, each with a real mini-chart where
+            real history exists. */}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {kpiTiles.map((tile, i) => (
-            <Reveal key={tile.label} index={i}>
-              <MetricCard
-                label={tile.label}
-                value={tile.numericValue}
-                numericValue={tile.numericValue}
-                formatValue={tile.format}
-                icon={tile.icon}
-                tone={tile.tone}
-                hint={tile.hint}
-                highlight={tile.highlight}
-              />
-            </Reveal>
-          ))}
+          <Reveal index={0}>
+            <MetricCard
+              label="Revenue"
+              value={kpi.total_revenue}
+              numericValue={kpi.total_revenue}
+              formatValue={formatCompactInr}
+              highlight
+              hint={showStaleSalesNote ? `Sales data last updated ${formatLongDate(staleSalesDate!)}` : `Fiscal year ${kpi.year}`}
+              chart={revenueSeries.length >= 2 ? <MiniSparkline data={revenueSeries} color="#fff" /> : <IndianRupee className="size-4 text-white/75" />}
+            />
+          </Reveal>
+          <Reveal index={1}>
+            <MetricCard
+              label="Outstanding"
+              value={kpi.total_outstanding}
+              numericValue={kpi.total_outstanding}
+              formatValue={formatCompactInr}
+              tone="warning"
+              hint={overdueCustomers.length > 0 ? `${overdueCustomers.length} overdue 30+ days` : "No overdue 30+ day invoices"}
+              chart={outstandingSeries.length >= 2 ? <MiniBars values={outstandingSeries} /> : <Landmark className="size-4 text-muted-foreground" />}
+            />
+          </Reveal>
+          <Reveal index={2}>
+            <MetricCard
+              label="Collection rate"
+              value={collectionRate === null ? null : `${collectionRate.toFixed(0)}%`}
+              hint={collectionRate === null ? "Not enough billing data yet" : `${formatCompactInr(kpi.total_collected)} of ${formatCompactInr(kpi.total_billed)} billed`}
+              chart={collectionRate === null ? <Percent className="size-4 text-muted-foreground" /> : <MiniRing pct={collectionRate} />}
+            />
+          </Reveal>
+          <Reveal index={3}>
+            <MetricCard
+              label="Pending tender value"
+              value={kpi.tender_value}
+              numericValue={kpi.tender_value}
+              formatValue={formatCompactInr}
+              hint={`${kpi.total_tenders} pending · ${kpi.po_received} PO received`}
+              chart={tenderValueSeries.length >= 2 ? <MiniBars values={tenderValueSeries} /> : <ClipboardList className="size-4 text-muted-foreground" />}
+            />
+          </Reveal>
         </div>
 
-        <DailyBusinessIntelligenceCard />
-
-        {/* Revenue trend + 3D Tender Stack hero */}
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <Reveal index={8}>
+        {/* Row 3 — Revenue trend (2/3) + Needs attention today (1/3). */}
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+          <Reveal index={4} className="lg:col-span-2">
             <Card className="h-full">
               <CardHeader>
-                <CardTitle>Revenue by Fiscal Year</CardTitle>
+                <CardTitle>Revenue trend</CardTitle>
                 <CardDescription>Real per-year totals from the Overview API — not a fabricated trend.</CardDescription>
               </CardHeader>
               <CardContent>
@@ -140,51 +247,43 @@ function DashboardContent() {
             </Card>
           </Reveal>
 
-          <Reveal index={9}>
+          <Reveal index={5}>
             <Card className="h-full">
               <CardHeader>
-                <CardTitle>Tender Pipeline</CardTitle>
-                <CardDescription>From the real saved-tenders store — the same data /tender shows.</CardDescription>
+                <CardTitle className="text-sm">Needs attention today</CardTitle>
+                <CardDescription>Merged alerts, approvals, and automation — real, ranked by urgency.</CardDescription>
               </CardHeader>
               <CardContent>
-                {tenders.isLoading && <CardSkeleton variant="shimmer" />}
-                {tenders.isError && <ErrorState description="Could not load tenders." onRetry={() => tenders.refetch()} />}
-                {tenders.data && <TenderStackCard tenders={tenders.data.rows} />}
+                <AttentionList items={sortByUrgency(attentionItems)} />
               </CardContent>
             </Card>
           </Reveal>
         </div>
 
-        {/* Collection rate gauge + real-data lists */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <Reveal index={10}>
+        {/* Row 4 — 3D Tender stack | Top 5 outstanding | Low stock, each
+            with a real "View all ->" link. */}
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+          <Reveal index={6}>
             <Card className="h-full">
               <CardHeader>
-                <CardTitle>Collection Rate</CardTitle>
-                <CardDescription>Collected vs. billed this fiscal year.</CardDescription>
+                <CardTitle className="text-sm">Top pending tender</CardTitle>
+                <CardDescription>From the real saved-tenders store.</CardDescription>
               </CardHeader>
               <CardContent>
-                {collectionRate === null ? (
-                  <p className="text-sm italic text-muted-foreground">
-                    Not enough real billing/collection data yet (total_collected or total_billed is 0).
-                  </p>
-                ) : (
-                  <>
-                    <AnimatedGauge value={collectionRate} label={<span className="font-display text-xl font-semibold text-foreground">{collectionRate.toFixed(0)}%</span>} />
-                    <div className="mt-2 flex items-center justify-between text-xs text-muted-foreground">
-                      <span>Collected {formatCompactInr(kpi.total_collected)}</span>
-                      <span>Billed {formatCompactInr(kpi.total_billed)}</span>
-                    </div>
-                  </>
-                )}
+                {tenders.isLoading && <CardSkeleton variant="shimmer" />}
+                {tenders.isError && <ErrorState description="Could not load tenders." onRetry={() => tenders.refetch()} />}
+                {tenders.data && <TenderStackCard tenders={tenders.data.rows} />}
+                <Link href="/tender" className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline">
+                  View all tenders <ArrowRight className="size-3" />
+                </Link>
               </CardContent>
             </Card>
           </Reveal>
 
-          <Reveal index={11}>
+          <Reveal index={7}>
             <Card className="h-full">
               <CardHeader>
-                <CardTitle className="text-sm">Top Outstanding</CardTitle>
+                <CardTitle className="text-sm">Top outstanding customers</CardTitle>
                 <CardDescription>By real collection-priority value.</CardDescription>
               </CardHeader>
               <CardContent>
@@ -204,16 +303,16 @@ function DashboardContent() {
                   ))}
                 </ul>
                 <Link href="/outstanding" className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline">
-                  Open Outstanding <ArrowRight className="size-3" />
+                  View all <ArrowRight className="size-3" />
                 </Link>
               </CardContent>
             </Card>
           </Reveal>
 
-          <Reveal index={12}>
+          <Reveal index={8}>
             <Card className="h-full">
               <CardHeader>
-                <CardTitle className="text-sm">Low Stock Items</CardTitle>
+                <CardTitle className="text-sm">Low stock</CardTitle>
                 <CardDescription>Real product-level stock status.</CardDescription>
               </CardHeader>
               <CardContent>
@@ -234,174 +333,12 @@ function DashboardContent() {
                   ))}
                 </ul>
                 <Link href="/stock-intelligence" className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline">
-                  Open Stock Intelligence <ArrowRight className="size-3" />
-                </Link>
-              </CardContent>
-            </Card>
-          </Reveal>
-
-          <Reveal index={13}>
-            <Card className="h-full">
-              <CardHeader>
-                <CardTitle className="text-sm">Recent Dispatch</CardTitle>
-                <CardDescription>Real delivery/dispatch events.</CardDescription>
-              </CardHeader>
-              <CardContent>
-                {dispatchLog.isLoading && <CardSkeleton variant="shimmer" />}
-                {dispatchLog.isError && <p className="text-sm italic text-muted-foreground">Dispatch log not available for this role.</p>}
-                {dispatchLog.data && recentDispatch.length === 0 && <p className="text-sm text-muted-foreground">No dispatch events yet.</p>}
-                <ul className="space-y-2.5">
-                  {recentDispatch.map((d, i) => (
-                    <li key={`${d.inv_no}-${i}`} className="flex items-center justify-between gap-2 text-sm">
-                      <span className="flex min-w-0 items-center gap-1.5 truncate text-foreground">
-                        <Truck className="size-3.5 shrink-0 text-muted-foreground" />
-                        {d.customer}
-                      </span>
-                      <span className="shrink-0 text-xs text-muted-foreground">{d.inv_date ?? "—"}</span>
-                    </li>
-                  ))}
-                </ul>
-                <Link href="/stock-movement" className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline">
-                  Open Stock Movement <ArrowRight className="size-3" />
+                  View all <ArrowRight className="size-3" />
                 </Link>
               </CardContent>
             </Card>
           </Reveal>
         </div>
-
-        {/* AI insight strip */}
-        <Reveal index={14}>
-          <Card>
-            <CardContent className="flex flex-wrap items-center gap-4 p-5">
-              <AiOrb state="stopped" size="sm" />
-              <div className="min-w-[220px] flex-1">
-                <p className="text-sm font-semibold text-foreground">AI insight</p>
-                <p className="mt-0.5 text-sm text-muted-foreground">
-                  {criticalAndHigh.length > 0
-                    ? `${criticalAndHigh.length} critical or high-risk item${criticalAndHigh.length === 1 ? "" : "s"} ${criticalAndHigh.length === 1 ? "is" : "are"} awaiting your review.`
-                    : "No critical or high-risk items pending review right now."}
-                </p>
-              </div>
-              {criticalAndHigh.length > 0 && (
-                <Link href="/insights" className="shrink-0 text-xs font-semibold text-accent hover:underline">
-                  Review now →
-                </Link>
-              )}
-            </CardContent>
-          </Card>
-        </Reveal>
-
-        {/* Critical AI Insights (detail list — preserved from the previous dashboard) */}
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0">
-            <div>
-              <CardTitle>Critical AI Insights</CardTitle>
-              <CardDescription>HIGH/CRITICAL-risk approval candidates awaiting review.</CardDescription>
-            </div>
-            <Button asChild variant="outline" size="sm">
-              <Link href="/insights">
-                View Insights Center <ArrowRight className="size-3.5" />
-              </Link>
-            </Button>
-          </CardHeader>
-          <CardContent>
-            {approvals.isLoading && <CardSkeleton />}
-            {criticalAndHigh.length === 0 && !approvals.isLoading && (
-              <p className="text-sm text-muted-foreground">No critical or high-risk items pending review.</p>
-            )}
-            <div className="space-y-2">
-              {criticalAndHigh.slice(0, 4).map((a) => (
-                <Link
-                  key={a.approval_id}
-                  href={`/approvals/${a.approval_id}`}
-                  className="flex items-center justify-between gap-3 rounded-[var(--radius-control)] border border-border px-3 py-2 text-sm transition-colors hover:bg-surface-muted"
-                >
-                  <span className="truncate text-foreground">{a.context.recommended_action}</span>
-                  <RiskBadge level={a.context.risk_level} />
-                </Link>
-              ))}
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Automation Status */}
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0">
-            <div>
-              <CardTitle>Automation Status</CardTitle>
-              <CardDescription>Live snapshot from the Production Reliability layer.</CardDescription>
-            </div>
-            <Button asChild variant="outline" size="sm">
-              <Link href="/automation">
-                Open Automation Center <ArrowRight className="size-3.5" />
-              </Link>
-            </Button>
-          </CardHeader>
-          <CardContent>
-            {automation.isLoading && <CardSkeleton />}
-            {automation.isError && <ErrorState description="Could not load automation status." onRetry={() => automation.refetch()} />}
-            {automation.data && (
-              <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-                <div>
-                  <p className="text-xs uppercase tracking-wide text-muted-foreground">System</p>
-                  <div className="mt-1.5">
-                    <HealthBadge status={automation.data.system_status} />
-                  </div>
-                </div>
-                <div>
-                  <p className="text-xs uppercase tracking-wide text-muted-foreground">Kill Switch</p>
-                  <p className={`mt-1.5 text-sm font-semibold ${automation.data.kill_switch.active ? "text-danger" : "text-success"}`}>
-                    {automation.data.kill_switch.active ? "DISABLED" : "ENABLED"}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-xs uppercase tracking-wide text-muted-foreground">Active Workflows</p>
-                  <p className="mt-1.5 text-sm font-semibold tabular-nums text-foreground">{automation.data.active_workflows}</p>
-                </div>
-                <div>
-                  <p className="text-xs uppercase tracking-wide text-muted-foreground">Last Activity</p>
-                  <p className="mt-1.5 text-sm text-foreground">{formatRelativeTime(automation.data.last_activity) || "None yet"}</p>
-                </div>
-              </div>
-            )}
-          </CardContent>
-        </Card>
-
-        {/* Approval Queue */}
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0">
-            <div>
-              <CardTitle>Approval Queue</CardTitle>
-              <CardDescription>Pending human decisions.</CardDescription>
-            </div>
-            <Button asChild variant="outline" size="sm">
-              <Link href="/approvals">
-                <ShieldCheck className="size-3.5" /> Open Approval Center
-              </Link>
-            </Button>
-          </CardHeader>
-          <CardContent>
-            <p className="font-display tabular-nums text-3xl font-semibold text-foreground">{approvals.data?.approvals.length ?? "—"}</p>
-            <p className="text-xs text-muted-foreground">pending approval(s)</p>
-          </CardContent>
-        </Card>
-
-        {/* Recent Activity */}
-        <Card>
-          <CardHeader>
-            <CardTitle>Recent Activity</CardTitle>
-            <CardDescription>Recent automation failures — from the Automation Status API.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            {automation.data ? (
-              <FailureList failures={automation.data.recent_failures.slice(0, 5)} />
-            ) : (
-              <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                <Activity className="size-4" /> Loading…
-              </div>
-            )}
-          </CardContent>
-        </Card>
       </div>
     </div>
   );

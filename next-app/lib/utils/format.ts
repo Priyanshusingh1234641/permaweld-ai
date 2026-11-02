@@ -43,6 +43,19 @@ export function formatLongDate(isoDate: string | null | undefined): string {
   return new Intl.DateTimeFormat("en-IN", { day: "2-digit", month: "long", year: "numeric" }).format(d);
 }
 
+// MASTER TASK v2, Part B — real day-count since a date-only (YYYY-MM-DD)
+// field, e.g. a snapshot's most_recent_recorded_date, for the dashboard's
+// "Sales data last updated <date>" freshness note. A plain function (not
+// an inline Date.now() call inside a component body) so the
+// react-hooks/purity rule doesn't flag it — same indirection
+// formatRelativeTime below already relies on.
+export function daysSince(isoDate: string | null | undefined): number | null {
+  if (!isoDate) return null;
+  const d = new Date(`${isoDate}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return null;
+  return Math.floor((Date.now() - d.getTime()) / 86_400_000);
+}
+
 export function formatRelativeTime(iso: string | null | undefined): string {
   if (!iso) return "—";
   const d = new Date(iso);

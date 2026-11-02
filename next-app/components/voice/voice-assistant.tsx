@@ -1,7 +1,9 @@
 "use client";
 import * as React from "react";
+import { usePathname } from "next/navigation";
 import { Mic, MicOff, RotateCw, Square, Volume2, VolumeX, X } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { useMediaQuery } from "@/hooks/use-media-query";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -47,6 +49,21 @@ export function VoiceAssistant() {
   const setOpen = useVoiceStore((s) => s.setAssistantOpen);
   const history = useVoiceStore((s) => s.history);
   const clearHistory = useVoiceStore((s) => s.clearHistory);
+
+  // MASTER TASK v2, Part B — "the JARVIS chat panel docked open on the
+  // right of /dashboard by default on >=1440px screens; closing it
+  // reverts to the floating orb." dashboardDockClosed is per-mount
+  // session state (not persisted) — reopening the dashboard (or growing
+  // the window past 1440px again later in the same visit) goes back to
+  // docked-open, matching "by default." Gated to the exact route (not
+  // just "any page >=1440px") since only /dashboard reserves the matching
+  // content gutter (app/(dashboard)/dashboard/page.tsx's own
+  // min-[1440px]:pr-[404px]) — docking anywhere else would overlap real
+  // content with nothing making room for it.
+  const pathname = usePathname();
+  const isDockWidth = useMediaQuery("(min-width: 1440px)");
+  const [dashboardDockClosed, setDashboardDockClosed] = React.useState(false);
+  const isDockedContext = pathname === "/dashboard" && isDockWidth && !dashboardDockClosed;
 
   const conversation = useVoiceConversation();
   const {
@@ -179,22 +196,30 @@ export function VoiceAssistant() {
     }
   }
 
-  return (
+  // MASTER TASK v2, Part B — closes whichever surface is currently
+  // showing the panel: the Dialog overlay everywhere else, or just the
+  // docked-on-dashboard preference when that's what's actually visible
+  // (never both — isDockedContext already means the Dialog isn't open).
+  function closePanel() {
+    if (isDockedContext) {
+      setDashboardDockClosed(true);
+    } else {
+      handleOpenChange(false);
+    }
+  }
+
+  // MASTER TASK v2, Part B — the panel's own UI, shared verbatim between
+  // the Dialog overlay (every other context) and the docked-on-dashboard
+  // aside below — ONE body, so Part D's later content changes (gear-icon
+  // settings, text input, etc.) land in exactly one place rather than two
+  // copies that could drift. Plain closures over this component's own
+  // state/hooks (not a child component) — deliberately avoids a second
+  // useVoiceConversation() call site, which would be a real bug (two
+  // independent recognition/mic sessions).
+  const panelBody = (
     <>
-      {/* Reference: .fab is display:none while .chat is open — the
-          floating trigger is redundant once the panel itself is visible. */}
-      {!open && <VoiceCommandButton state={conversation.recognitionState} onClick={() => setOpen(true)} wakeWordListening={wakeWord.isListening} />}
-
-      <Dialog open={open} onOpenChange={handleOpenChange}>
-        <DialogContent variant="panel" className="ai-workspace bg-surface" onOpenAutoFocus={handleOpenAutoFocus}>
-          {/* Visually replaced by the header below, but Radix requires a
-              real title/description for the dialog's own accessible
-              contract — kept, not removed. */}
-          <DialogTitle className="sr-only">Ask Permaweld</DialogTitle>
-          <DialogDescription className="sr-only">Real navigation and business data only — nothing here is fabricated.</DialogDescription>
-
-          {/* Header — reference: .ch (orb + "Connected" status + icon
-              controls). */}
+      {/* Header — reference: .ch (orb + "Connected" status + icon
+          controls). */}
           <div className="flex shrink-0 items-center gap-3 border-b border-border px-4 py-3">
             <AiOrb ref={orbRef} size="sm" state={orbState} onActivate={conversation.startConversation} />
             <div className="min-w-0 flex-1">
@@ -228,7 +253,7 @@ export function VoiceAssistant() {
             <button
               type="button"
               aria-label="Close"
-              onClick={() => handleOpenChange(false)}
+              onClick={closePanel}
               className="flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-surface-muted hover:text-foreground"
             >
               <X className="size-4" />
@@ -539,6 +564,46 @@ export function VoiceAssistant() {
               </details>
             </div>
           </ScrollArea>
+    </>
+  );
+
+  return (
+    <>
+      {/* Reference: .fab is display:none while .chat is open — the
+          floating trigger is redundant once the panel itself is visible
+          (the Dialog, OR the docked-on-dashboard panel below — either way
+          the conversation is already on screen). */}
+      {!open && !isDockedContext && (
+        <VoiceCommandButton state={conversation.recognitionState} onClick={() => setOpen(true)} wakeWordListening={wakeWord.isListening} />
+      )}
+
+      {/* MASTER TASK v2, Part B — docked on /dashboard at >=1440px: the
+          exact same panel, in a fixed-position aside instead of a Dialog
+          overlay (reference: .chat, position:sticky within its own grid
+          column at this width — approximated here with fixed positioning
+          since this component is mounted once at the layout root, not
+          inside the dashboard page's own grid; the dashboard page reserves
+          the matching gutter via its own min-[1440px]:pr-[404px]). Never
+          rendered at the same time as the Dialog below (isDockedContext
+          already implies the Dialog is left closed). */}
+      {isDockedContext && (
+        <aside
+          className="ai-workspace fixed right-6 top-[108px] z-30 flex w-[380px] flex-col overflow-hidden rounded-[26px] border border-border bg-surface shadow-[0_30px_60px_-24px_rgba(20,20,60,0.25),0_4px_14px_rgba(0,0,0,0.05)]"
+          style={{ bottom: "24px" }}
+          aria-label="Permaweld AI"
+        >
+          {panelBody}
+        </aside>
+      )}
+
+      <Dialog open={open && !isDockedContext} onOpenChange={handleOpenChange}>
+        <DialogContent variant="panel" className="ai-workspace bg-surface" onOpenAutoFocus={handleOpenAutoFocus}>
+          {/* Visually replaced by the header below, but Radix requires a
+              real title/description for the dialog's own accessible
+              contract — kept, not removed. */}
+          <DialogTitle className="sr-only">Ask Permaweld</DialogTitle>
+          <DialogDescription className="sr-only">Real navigation and business data only — nothing here is fabricated.</DialogDescription>
+          {panelBody}
         </DialogContent>
       </Dialog>
     </>

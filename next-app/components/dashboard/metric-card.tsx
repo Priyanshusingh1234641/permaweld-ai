@@ -1,4 +1,5 @@
 import type { LucideIcon } from "lucide-react";
+import type { ReactNode } from "react";
 import { Card, CardContent, type CardHoverVariant } from "@/components/ui/card";
 import { DataNotAvailable } from "@/components/shared/state-views";
 import { CountUp } from "@/components/motion/count-up";
@@ -18,10 +19,16 @@ export function MetricCard({
   hoverLift,
   highlight = false,
   className,
+  chart,
 }: {
   label: string;
   value: string | number | null | undefined;
   icon?: LucideIcon;
+  /** MASTER TASK v2, Part B — a small real mini-chart (MiniSparkline/
+   * MiniTrendLine/MiniRing), rendered in the same top-right slot `icon`
+   * normally occupies, instead of it. Never both at once — a KPI tile
+   * either has an icon or a chart, matching the reference's own tiles. */
+  chart?: ReactNode;
   tone?: "neutral" | "success" | "warning" | "danger";
   hint?: string;
   /** Legacy MetricCard's "delta" — a short comparison string, e.g. "+12% vs 2024-25". */
@@ -74,12 +81,16 @@ export function MetricCard({
       )}
     >
       <CardContent className="p-5">
-        <div className="flex items-start justify-between">
+        <div className="flex items-start justify-between gap-2">
           {/* MASTER TASK v2, Part A.4 — the reference's KPI labels are
               sentence case (reference: .lab, no text-transform), not ALL
               CAPS. */}
           <p className={cn("text-xs font-medium", highlight ? "text-white/75" : "text-muted-foreground")}>{label}</p>
-          {Icon && <Icon className={cn("size-4", highlight ? "text-white/75" : "text-muted-foreground")} />}
+          {chart ? (
+            <div className={highlight ? "text-white/80" : "text-[var(--data-accent)]"}>{chart}</div>
+          ) : (
+            Icon && <Icon className={cn("size-4", highlight ? "text-white/75" : "text-muted-foreground")} />
+          )}
         </div>
         <p className={cn("font-display tabular-nums mt-2 text-2xl font-semibold", highlight ? "text-white" : toneClass)}>
           {value === null || value === undefined ? (

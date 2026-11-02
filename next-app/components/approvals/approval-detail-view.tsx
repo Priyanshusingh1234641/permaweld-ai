@@ -48,8 +48,10 @@ export function ApprovalDetailView({ id }: { id: string }) {
 
           <dl className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">
             <div>
-              <dt className="text-xs uppercase tracking-wide text-muted-foreground">Supporting agents</dt>
-              <dd className="mt-1 text-foreground">{approval.context.supporting_agents.join(", ") || "—"}</dd>
+              {/* MASTER TASK v2, Part A.5 — was raw internal agent/service
+                  names; a real count instead. */}
+              <dt className="text-xs uppercase tracking-wide text-muted-foreground">Supporting sources</dt>
+              <dd className="mt-1 text-foreground">{approval.context.supporting_agents.length || "—"}</dd>
             </div>
             <div>
               <dt className="text-xs uppercase tracking-wide text-muted-foreground">Event ID</dt>

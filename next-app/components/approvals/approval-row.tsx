@@ -18,8 +18,10 @@ export function ApprovalRow({ approval }: { approval: ApprovalRecord }) {
           <p className="truncate text-sm font-medium text-foreground">{approval.context.recommended_action}</p>
           {flagged && <AlertOctagon className="size-3.5 shrink-0 text-warning" />}
         </div>
+        {/* MASTER TASK v2, Part A.5 — was raw internal agent/service names;
+            a real count instead, never an internal class or module name. */}
         <p className="mt-0.5 truncate text-xs text-muted-foreground">
-          {approval.context.supporting_agents.join(", ")} · {formatDateTime(approval.created_at)}
+          {approval.context.supporting_agents.length} source{approval.context.supporting_agents.length === 1 ? "" : "s"} · {formatDateTime(approval.created_at)}
         </p>
       </div>
       <RiskBadge level={approval.context.risk_level} />

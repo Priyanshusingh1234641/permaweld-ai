@@ -15,10 +15,7 @@ import type { RiskCategory } from "@/types/approvals";
 const RISK_ORDER: RiskCategory[] = ["critical", "high", "medium", "low"];
 
 function InsightsContent() {
-  usePageHeader(
-    "Insights Center",
-    "Every insight here is an approval candidate the Agent Core actually generated — not a separate, fabricated feed"
-  );
+  usePageHeader("Insights Center", "Every insight here is a real automated finding — not a separate, fabricated feed");
   const { data, isLoading, isError, refetch } = useApprovals();
 
   if (isLoading) return <SectionSkeleton rows={5} variant="shimmer" />;
@@ -45,9 +42,11 @@ function InsightsContent() {
     // the risk-grouping logic and discrepancy-flagging below are
     // untouched.
     <div className="ai-workspace space-y-8">
+      {/* MASTER TASK v2, Part A.5 — was a raw "/agent-core/approvals ...
+          ApprovalCandidate" developer-plumbing banner; this is the same
+          real explanation in plain business language. */}
       <p className="rounded-[var(--radius-control)] border border-border bg-surface-muted px-3 py-2 text-xs text-muted-foreground">
-        Source: <code>/agent-core/approvals</code> — each card below is one workflow-generated{" "}
-        <code>ApprovalCandidate</code>, grouped by risk level.
+        Every card below is a real automated finding, grouped by risk level.
       </p>
       {byRisk.map(({ risk, items }) => (
         <section key={risk} className="space-y-3">
@@ -77,8 +76,13 @@ function InsightsContent() {
                           <DataQualityBadge quality={a.context.data_quality} />
                           <ApprovalStateBadge state={a.state} />
                         </div>
+                        {/* MASTER TASK v2, Part A.5 — was raw internal agent/
+                            service names (e.g. "InventoryAgent,
+                            stock_intelligence_service"); a real finding's
+                            own real count/timestamp instead, never an
+                            internal class or module name. */}
                         <p className="text-xs text-muted-foreground">
-                          {a.context.supporting_agents.join(", ")} · {formatDateTime(a.created_at)}
+                          {a.context.supporting_agents.length} source{a.context.supporting_agents.length === 1 ? "" : "s"} · {formatDateTime(a.created_at)}
                         </p>
                         {flagged && <DiscrepancyNotice />}
                       </CardContent>

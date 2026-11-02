@@ -63,7 +63,7 @@ export function StockIntelligenceContent() {
           <Card>
             <CardHeader>
               <CardTitle>Alerts</CardTitle>
-              <CardDescription>Read-only — reused from InventoryAgent&rsquo;s existing findings and this package&rsquo;s own reconciliation check.</CardDescription>
+              <CardDescription>Read-only — reused from existing findings and this page&rsquo;s own reconciliation check.</CardDescription>
             </CardHeader>
             <CardContent>
               <StockAlertsList alerts={data.alerts} />

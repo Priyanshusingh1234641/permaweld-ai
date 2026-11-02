@@ -68,10 +68,10 @@ export function RecommendationsContent() {
     <Card>
       <CardHeader>
         <CardTitle>Recommendation Feed</CardTitle>
-        <CardDescription>
-          {summary.data.briefing.generated_by} Reuses OutstandingAgent&rsquo;s collection priority, InventoryAgent&rsquo;s
-          reorder candidates, and every agent&rsquo;s own existing recommendations — nothing here is invented.
-        </CardDescription>
+        {/* MASTER TASK v2, Part A.5 — was raw internal agent names
+            (OutstandingAgent, InventoryAgent); a plain description of
+            what the feed draws from instead. */}
+        <CardDescription>Collection priority, reorder candidates, and every other existing recommendation — nothing here is invented.</CardDescription>
       </CardHeader>
       <CardContent>
         {feed.length === 0 ? (
