@@ -31,9 +31,9 @@ import { sortedAgingEntries } from "@/lib/domain/accounts";
 import { formatCompactInr, formatInr, formatLongDate } from "@/lib/utils/format";
 import { ClipboardList, RefreshCw } from "lucide-react";
 import { HeroStackCard } from "@/components/dashboard/hero-stack-card";
+import { AttentionList, sortByUrgency, type AttentionItem } from "@/components/dashboard/attention-list";
 import { Reveal } from "@/components/motion/stagger";
 import { AnimatedGauge } from "@/components/motion/animated-gauge";
-import { AiOrb } from "@/components/voice/ai-orb";
 
 // Phase 59 — Payment Collection Intelligence & Cash Flow Monitoring.
 function CollectionTaskRow({ task }: { task: CollectionTask }) {
@@ -145,6 +145,20 @@ export function OutstandingContent() {
 
   const aging = sortedAgingEntries(data.aging);
   const topOutstanding = data.top_outstanding.map((r) => ({ Client: r.client, Amount: formatInr(r.amount) }));
+  const attentionItems: AttentionItem[] = [
+    {
+      id: "overdue-risk",
+      severity: data.critical_amount > 0 ? "high" : data.overdue_count > 0 ? "medium" : "low",
+      text:
+        data.critical_amount > 0
+          ? `${formatCompactInr(data.critical_amount)} across ${data.critical_count} bill(s) is overdue more than 360 days — the highest-risk collection priority.`
+          : data.overdue_count > 0
+            ? `${data.overdue_count} bill(s) are currently overdue, but none in the critical (>360 day) bracket.`
+            : "No bills are currently overdue.",
+      actionLabel: "Review",
+      href: "#top-outstanding-clients",
+    },
+  ];
 
   return (
     // UI-match pass (app-wide rollout, batch 7) — same `.ai-workspace`
@@ -225,20 +239,17 @@ export function OutstandingContent() {
         </Reveal>
       </div>
 
+      {/* MASTER TASK v2, Part C — same real "needs attention" visual
+          language as /dashboard, built from this page's own
+          already-computed overdue-risk insight. */}
       <Reveal index={5}>
         <Card>
-          <CardContent className="flex flex-wrap items-center gap-4 p-5">
-            <AiOrb state="stopped" size="sm" />
-            <div className="min-w-[220px] flex-1">
-              <p className="text-sm font-semibold text-foreground">AI insight</p>
-              <p className="mt-0.5 text-sm text-muted-foreground">
-                {data.critical_amount > 0
-                  ? `${formatCompactInr(data.critical_amount)} across ${data.critical_count} bill(s) is overdue more than 360 days — the highest-risk collection priority.`
-                  : data.overdue_count > 0
-                    ? `${data.overdue_count} bill(s) are currently overdue, but none in the critical (>360 day) bracket.`
-                    : "No bills are currently overdue."}
-              </p>
-            </div>
+          <CardHeader>
+            <CardTitle className="text-sm">Needs attention</CardTitle>
+            <CardDescription>Real, computed from real overdue bills.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <AttentionList items={sortByUrgency(attentionItems)} />
           </CardContent>
         </Card>
       </Reveal>

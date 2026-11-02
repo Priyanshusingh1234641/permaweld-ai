@@ -2,8 +2,9 @@
 import { usePageHeader } from "@/hooks/use-page-header";
 import { RequireRole } from "@/components/shared/auth-guard";
 import { CardSkeleton, ErrorState } from "@/components/shared/state-views";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { MetricCard } from "@/components/dashboard/metric-card";
+import { AttentionList, sortByUrgency, type AttentionItem } from "@/components/dashboard/attention-list";
 import { Badge, SourceBadge } from "@/components/ui/badge";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { STOCK_ROLES, SALES_ROLES } from "@/lib/domain/roles";
@@ -16,7 +17,6 @@ import { SalesImportPanel } from "@/components/stock/sales-import-panel";
 import { DispatchLedgerPanel } from "@/components/stock/dispatch-ledger-panel";
 import { HeroStackCard } from "@/components/dashboard/hero-stack-card";
 import { Reveal } from "@/components/motion/stagger";
-import { AiOrb } from "@/components/voice/ai-orb";
 
 // Port of web/src/pages/StockIntelligence.tsx — same 3 headline cards
 // (Total Products, Low Stock, Out of Stock) and per-category balance
@@ -37,6 +37,22 @@ function StockOverview() {
     (p) => p.stock_status === "LOW STOCK" || p.stock_status === "CRITICAL STOCK"
   );
   const topLowStock = lowStockProducts[0];
+  const attentionItems: AttentionItem[] = data
+    ? [
+        {
+          id: "stock-risk",
+          severity: data.out_of_stock > 0 ? "high" : lowStockProducts.length > 0 ? "medium" : "low",
+          text:
+            data.out_of_stock > 0
+              ? `${data.out_of_stock} product(s) are completely out of stock — review the categories below for which ones.`
+              : lowStockProducts.length > 0
+                ? `${lowStockProducts.length} product(s) are low or critical, led by ${topLowStock?.product}.`
+                : "No products are low or out of stock right now.",
+          actionLabel: "Review",
+          href: "/stock-intelligence",
+        },
+      ]
+    : [];
 
   if (isLoading) {
     return (
@@ -98,20 +114,17 @@ function StockOverview() {
         </Card>
       </Reveal>
 
+      {/* MASTER TASK v2, Part C — same real "needs attention" visual
+          language as /dashboard, built from this page's own
+          already-computed stock-risk insight. */}
       <Reveal index={4}>
         <Card>
-          <CardContent className="flex flex-wrap items-center gap-4 p-5">
-            <AiOrb state="stopped" size="sm" />
-            <div className="min-w-[220px] flex-1">
-              <p className="text-sm font-semibold text-foreground">AI insight</p>
-              <p className="mt-0.5 text-sm text-muted-foreground">
-                {data.out_of_stock > 0
-                  ? `${data.out_of_stock} product(s) are completely out of stock — review the categories below for which ones.`
-                  : lowStockProducts.length > 0
-                    ? `${lowStockProducts.length} product(s) are low or critical, led by ${topLowStock?.product}.`
-                    : "No products are low or out of stock right now."}
-              </p>
-            </div>
+          <CardHeader>
+            <CardTitle className="text-sm">Needs attention</CardTitle>
+            <CardDescription>Real, computed from real stock levels.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <AttentionList items={sortByUrgency(attentionItems)} />
           </CardContent>
         </Card>
       </Reveal>

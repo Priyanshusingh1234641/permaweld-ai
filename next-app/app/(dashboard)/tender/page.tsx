@@ -2,7 +2,8 @@
 import { usePageHeader } from "@/hooks/use-page-header";
 import { RequireRole } from "@/components/shared/auth-guard";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { AttentionList, sortByUrgency, type AttentionItem } from "@/components/dashboard/attention-list";
 import { TENDER_ROLES } from "@/lib/domain/roles";
 import { TenderOverviewTab } from "@/components/tender/tender-overview-tab";
 import { TenderDataTab } from "@/components/tender/tender-data-tab";
@@ -13,7 +14,6 @@ import { useTenderOverview } from "@/hooks/use-tender";
 import { MetricCard } from "@/components/dashboard/metric-card";
 import { HeroStackCard } from "@/components/dashboard/hero-stack-card";
 import { Reveal } from "@/components/motion/stagger";
-import { AiOrb } from "@/components/voice/ai-orb";
 import { Target, TrendingUp, FileCheck } from "lucide-react";
 import { formatCompactInr, formatNumber } from "@/lib/utils/format";
 
@@ -32,6 +32,18 @@ function TenderContent() {
   // below and the existing Overview tab always show the identical figures.
   const overview = useTenderOverview();
   const topTenderClient = overview.data?.top_clients?.[0];
+  const pendingTenders = overview.data ? Math.max(0, overview.data.total_tenders - overview.data.po_received) : 0;
+  const attentionItems: AttentionItem[] = overview.data
+    ? [
+        {
+          id: "po-conversion",
+          severity: pendingTenders > 0 ? "medium" : "low",
+          text: `${overview.data.po_received} of ${formatNumber(overview.data.total_tenders)} real tenders have converted to a received PO (${overview.data.win_rate}%), with ${formatNumber(pendingTenders)} still pending/undecided.`,
+          actionLabel: "Review",
+          href: "/tender",
+        },
+      ]
+    : [];
 
   return (
     // UI-match pass (app-wide rollout, batch 2) — same `.ai-workspace`
@@ -112,19 +124,17 @@ function TenderContent() {
               </Card>
             </Reveal>
 
+            {/* MASTER TASK v2, Part C — same real "needs attention" visual
+                language as /dashboard, built from this page's own
+                already-computed PO-conversion insight. */}
             <Reveal index={4}>
               <Card>
-                <CardContent className="flex flex-wrap items-center gap-4 p-5">
-                  <AiOrb state="stopped" size="sm" />
-                  <div className="min-w-[220px] flex-1">
-                    <p className="text-sm font-semibold text-foreground">AI insight</p>
-                    <p className="mt-0.5 text-sm text-muted-foreground">
-                      {(() => {
-                        const pending = Math.max(0, overview.data.total_tenders - overview.data.po_received);
-                        return `${overview.data.po_received} of ${formatNumber(overview.data.total_tenders)} real tenders have converted to a received PO (${overview.data.win_rate}%), with ${formatNumber(pending)} still pending/undecided.`;
-                      })()}
-                    </p>
-                  </div>
+                <CardHeader>
+                  <CardTitle className="text-sm">Needs attention</CardTitle>
+                  <CardDescription>Real, computed from the tender pipeline.</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <AttentionList items={sortByUrgency(attentionItems)} />
                 </CardContent>
               </Card>
             </Reveal>

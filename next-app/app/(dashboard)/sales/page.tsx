@@ -11,8 +11,9 @@ import { SalesCharts } from "@/components/sales/sales-charts";
 import { MetricCard } from "@/components/dashboard/metric-card";
 import { HeroStackCard } from "@/components/dashboard/hero-stack-card";
 import { Reveal } from "@/components/motion/stagger";
-import { Card, CardContent } from "@/components/ui/card";
-import { AiOrb } from "@/components/voice/ai-orb";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { AttentionList, sortByUrgency, type AttentionItem } from "@/components/dashboard/attention-list";
+import { MiniSparkline } from "@/components/dashboard/mini-sparkline";
 import { formatCompactInr, formatNumber } from "@/lib/utils/format";
 
 // Port of web/src/pages/Sales.tsx — Desk1's primary domain page. Backend
@@ -35,6 +36,26 @@ function SalesContent() {
   // a fabricated insight. Null when there isn't enough real data to say
   // anything (no top client, or zero total revenue).
   const topClientSharePct = data && topClient && data.total_revenue > 0 ? (topClient.revenue / data.total_revenue) * 100 : null;
+  // MASTER TASK v2, Part C — real monthly revenue (already fetched, no
+  // extra request) for the Total Revenue tile's mini-chart.
+  const monthlyRevenue = (data?.monthly ?? []).map((m) => m.revenue);
+
+  const attentionItems: AttentionItem[] = data
+    ? [
+        {
+          id: "client-concentration",
+          severity: topClientSharePct !== null && topClientSharePct >= 30 ? "medium" : "low",
+          text:
+            topClientSharePct === null
+              ? "Not enough client-level revenue data yet to compute a concentration insight."
+              : topClientSharePct >= 30
+                ? `${topClient!.client} accounts for ${topClientSharePct.toFixed(0)}% of this year's revenue — a concentrated client base worth monitoring.`
+                : `No single client dominates this year's revenue — the largest, ${topClient!.client}, accounts for ${topClientSharePct.toFixed(0)}%.`,
+          actionLabel: "Review",
+          href: "/sales-intelligence",
+        },
+      ]
+    : [];
 
   return (
     // Master task Part 2 — same reusable header/KPI/hero-stack/AI-insight
@@ -64,6 +85,7 @@ function SalesContent() {
                   formatValue={formatCompactInr}
                   icon={IndianRupee}
                   highlight
+                  chart={monthlyRevenue.length >= 2 ? <MiniSparkline data={monthlyRevenue} color="#fff" /> : undefined}
                 />
               </Reveal>
               <Reveal index={1}>
@@ -126,20 +148,18 @@ function SalesContent() {
           <>
             <SalesCharts data={data} />
 
+            {/* MASTER TASK v2, Part C — same real "needs attention" visual
+                language as /dashboard, built from this page's own
+                already-computed concentration insight (unchanged logic,
+                just reshaped into an AttentionItem). */}
             <Reveal index={4}>
               <Card>
-                <CardContent className="flex flex-wrap items-center gap-4 p-5">
-                  <AiOrb state="stopped" size="sm" />
-                  <div className="min-w-[220px] flex-1">
-                    <p className="text-sm font-semibold text-foreground">AI insight</p>
-                    <p className="mt-0.5 text-sm text-muted-foreground">
-                      {topClientSharePct === null
-                        ? "Not enough client-level revenue data yet to compute a concentration insight."
-                        : topClientSharePct >= 30
-                          ? `${topClient!.client} accounts for ${topClientSharePct.toFixed(0)}% of this year's revenue — a concentrated client base worth monitoring.`
-                          : `No single client dominates this year's revenue — the largest, ${topClient!.client}, accounts for ${topClientSharePct.toFixed(0)}%.`}
-                    </p>
-                  </div>
+                <CardHeader>
+                  <CardTitle className="text-sm">Needs attention</CardTitle>
+                  <CardDescription>Real, computed from this year&rsquo;s sales data.</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <AttentionList items={sortByUrgency(attentionItems)} />
                 </CardContent>
               </Card>
             </Reveal>
