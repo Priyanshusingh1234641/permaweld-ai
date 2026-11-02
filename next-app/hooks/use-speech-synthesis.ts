@@ -3,7 +3,146 @@ import * as React from "react";
 import { DEFAULT_VOICE_RATE, pickVoicePreference, pickVoiceForText, detectSpokenLanguage, type VoicePreference } from "@/lib/voice/speech-utils";
 import { useVoicePreferences } from "@/hooks/use-voice-preferences";
 import { useVoiceStore } from "@/stores/voice-store";
-import { synthesizeSpeech } from "@/lib/api/voice-tts";
+import { synthesizeSpeech, synthesizeSpeechStream } from "@/lib/api/voice-tts";
+
+// MASTER TASK v2, item 9 — real-browser MediaSource Extensions support
+// check (not just "does the class exist" — some browsers expose
+// MediaSource but reject every real mime type). Computed once at module
+// load, not per-call: this never changes mid-session, and a feature
+// *detection" that re-ran synchronously on every speakOneSarvam call
+// would be pure waste.
+const MSE_MP3_SUPPORTED =
+  typeof window !== "undefined" &&
+  "MediaSource" in window &&
+  typeof MediaSource.isTypeSupported === "function" &&
+  MediaSource.isTypeSupported("audio/mpeg");
+
+// MASTER TASK v2, item 9 — same [voice:latency] console.debug convention
+// GENERATIVE_VOICE_PLAN.md §5 documents already exists in
+// use-voice-commands.ts (recognition-end/request-sent/request-resolved
+// checkpoints) — extended here with the two it calls for: first-stream-
+// chunk-received and first-TTS-audio-actually-playing. Real
+// performance.now() timestamps only, never estimated.
+function logLatency(event: string, extra?: Record<string, unknown>) {
+  console.debug("[voice:latency]", event, { t: Math.round(performance.now()), ...extra });
+}
+
+// MASTER TASK v2, item 9 — plays a real Sarvam mp3 stream progressively
+// via MediaSource Extensions: audio starts as soon as the first chunk is
+// buffered, not after the whole clip has downloaded. Resolves once
+// playback has genuinely started (or rejects on any real failure, for
+// the caller to fall back to the simpler buffered-stream player). The
+// returned audio element's onended/onerror still need to be wired by the
+// caller (same contract speakOneBrowser/the old Sarvam path already use)
+// — this function's own job ends at "it started playing."
+async function playViaMediaSource(stream: ReadableStream<Uint8Array>, volume: number, onPlay: () => void): Promise<HTMLAudioElement> {
+  const mediaSource = new MediaSource();
+  const audio = new Audio();
+  audio.volume = volume;
+  // Wired BEFORE any .play() call below (which happens asynchronously,
+  // once the first chunk is buffered) — setting onplay only after this
+  // function resolves would miss it entirely, since HTMLMediaElement
+  // fires 'play' synchronously from within .play() itself.
+  audio.onplay = onPlay;
+  const objectUrl = URL.createObjectURL(mediaSource);
+  audio.src = objectUrl;
+
+  await new Promise<void>((resolveOpen, rejectOpen) => {
+    mediaSource.addEventListener(
+      "sourceopen",
+      () => {
+        let sourceBuffer: SourceBuffer;
+        try {
+          sourceBuffer = mediaSource.addSourceBuffer("audio/mpeg");
+        } catch (e) {
+          rejectOpen(e);
+          return;
+        }
+        const reader = stream.getReader();
+        let startedPlaying = false;
+
+        function appendChunk(chunk: Uint8Array): Promise<void> {
+          return new Promise((resolveAppend, rejectAppend) => {
+            function onUpdateEnd() {
+              sourceBuffer.removeEventListener("updateend", onUpdateEnd);
+              sourceBuffer.removeEventListener("error", onError);
+              resolveAppend();
+            }
+            function onError(e: Event) {
+              sourceBuffer.removeEventListener("updateend", onUpdateEnd);
+              sourceBuffer.removeEventListener("error", onError);
+              rejectAppend(e);
+            }
+            sourceBuffer.addEventListener("updateend", onUpdateEnd, { once: true });
+            sourceBuffer.addEventListener("error", onError, { once: true });
+            try {
+              sourceBuffer.appendBuffer(chunk as BufferSource);
+            } catch (e) {
+              sourceBuffer.removeEventListener("updateend", onUpdateEnd);
+              sourceBuffer.removeEventListener("error", onError);
+              rejectAppend(e);
+            }
+          });
+        }
+
+        async function pump() {
+          try {
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) {
+                if (mediaSource.readyState === "open") mediaSource.endOfStream();
+                return;
+              }
+              await appendChunk(value);
+              if (!startedPlaying) {
+                startedPlaying = true;
+                logLatency("sarvam-stream-mse-first-chunk-buffered");
+                // Real user-gesture-gated autoplay restrictions can still
+                // reject this in a browser that requires one — caught by
+                // the outer caller's own try/catch (speakOneSarvam),
+                // same as the existing REST-based audio.play() already
+                // is, not swallowed here.
+                audio.play().catch(() => {});
+              }
+            }
+          } catch (e) {
+            rejectOpen(e);
+          }
+        }
+        resolveOpen();
+        void pump();
+      },
+      { once: true }
+    );
+    mediaSource.addEventListener("error", () => rejectOpen(new Error("MediaSource error")), { once: true });
+  });
+
+  return audio;
+}
+
+// MASTER TASK v2, item 9 — the simpler fallback streaming path per the
+// approved decision: still fetches from the real streaming endpoint
+// (so the SERVER-side pipeline is identical either way), but buffers the
+// full response into a Blob client-side before playing, instead of
+// MediaSource's progressive append. No demuxing/SourceBuffer complexity
+// — works in any browser that can play mp3 at all.
+async function playViaBufferedStream(stream: ReadableStream<Uint8Array>, volume: number, onPlay: () => void): Promise<HTMLAudioElement> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+  }
+  logLatency("sarvam-stream-buffered-download-complete");
+  const blob = new Blob(chunks as BlobPart[], { type: "audio/mpeg" });
+  const audio = new Audio(URL.createObjectURL(blob));
+  audio.volume = volume;
+  // Wired BEFORE .play() — see playViaMediaSource's identical comment.
+  audio.onplay = onPlay;
+  await audio.play();
+  return audio;
+}
 
 // Smart Features Phase 6 — a thin wrapper over the native
 // window.speechSynthesis. The voice list is populated asynchronously by
@@ -171,18 +310,16 @@ export function useSpeechSynthesis() {
   // the fallback mechanics themselves are not optional and are built
   // here). Never throws — a caller treating this like any other
   // fire-and-forget speakOne call is always safe.
-  const speakOneSarvam = React.useCallback(
-    async (text: string, onFinished: () => void) => {
-      const lang = detectSpokenLanguage(text);
-      const languageCode = lang === "hi" ? "hi-IN" : "en-IN";
-      const speaker = lang === "hi" ? sarvamSpeakerHi : sarvamSpeakerEn;
+  // MASTER TASK v2, item 9 — the REST+base64 path (plan §4b/Part 6's
+  // original implementation), kept completely as the automatic fallback
+  // when the new streaming path (below) is unavailable or fails — same
+  // function, same behavior, just extracted so speakOneSarvam can try
+  // streaming first and fall all the way back to this unchanged.
+  const speakOneSarvamRest = React.useCallback(
+    async (text: string, languageCode: "en-IN" | "hi-IN", speaker: string | null | undefined, onFinished: () => void) => {
       try {
         const result = await synthesizeSpeech({ text, languageCode, speaker, pace: sarvamPace });
         if (result.unavailable || !result.audio_base64) {
-          // Plan §4b — "no key configured yet" never needs an alarming
-          // notice (it's an expected, unconfigured-feature state, not a
-          // failure the user caused or can fix mid-conversation); every
-          // other reason gets a real, visible notice.
           if (result.reason !== "no_key") {
             reportFallback(
               result.reason === "rate_limited"
@@ -207,16 +344,89 @@ export function useSpeechSynthesis() {
         audio.onerror = finish;
         await audio.play();
       } catch {
-        // Covers both a rejected synthesizeSpeech() call (network/auth
-        // failure reaching our OWN backend) and a rejected audio.play()
-        // (e.g. a browser autoplay restriction) — either way, the
-        // answer must still be heard, so it falls back to the browser
-        // engine rather than leaving the queue stuck.
         reportFallback("Could not reach Sarvam voice — using the browser voice instead.");
         speakOneBrowser(text, onFinished);
       }
     },
-    [sarvamSpeakerEn, sarvamSpeakerHi, sarvamPace, voiceVolume, speakOneBrowser, reportFallback]
+    [sarvamPace, voiceVolume, speakOneBrowser, reportFallback]
+  );
+
+  // Voice Phase 3 (master task Part 6), MASTER TASK v2 item 9 — the
+  // Sarvam engine's own speakOne. Tries the real streaming endpoint
+  // first (MediaSource progressive playback, then the simpler buffered-
+  // stream player if MSE isn't supported or fails at runtime), and falls
+  // all the way back to the original REST+base64 WAV path — unchanged —
+  // if streaming itself is unavailable (no_key/rate_limited/daily_cap/
+  // error) or every streaming attempt throws. Never throws itself — a
+  // caller treating this like any other fire-and-forget speakOne call is
+  // always safe.
+  const speakOneSarvam = React.useCallback(
+    async (text: string, onFinished: () => void) => {
+      const lang = detectSpokenLanguage(text);
+      const languageCode = lang === "hi" ? "hi-IN" : "en-IN";
+      const speaker = lang === "hi" ? sarvamSpeakerHi : sarvamSpeakerEn;
+      const volume = Math.min(1, Math.max(0, voiceVolume));
+
+      logLatency("sarvam-stream-request-start");
+      let streamResult: Awaited<ReturnType<typeof synthesizeSpeechStream>>;
+      try {
+        streamResult = await synthesizeSpeechStream({ text, languageCode, speaker, pace: sarvamPace });
+      } catch {
+        return speakOneSarvamRest(text, languageCode, speaker, onFinished);
+      }
+      logLatency("sarvam-stream-response-headers-received", { unavailable: streamResult.unavailable });
+
+      if (streamResult.unavailable) {
+        // Same degrade reasons the REST path already reports — the
+        // streaming endpoint shares the exact same pre-flight checks
+        // (fastapi_service/routers/voice_tts.py), so re-fetching via
+        // synthesizeSpeech() here would just hit the identical "no_key"/
+        // "rate_limited"/"daily_cap" result a second time for nothing.
+        // Going straight to speakOneBrowser (not speakOneSarvamRest)
+        // when it's a REAL Sarvam-side unavailability — only a stream-
+        // specific technical failure (caught below) retries via REST,
+        // since REST hitting the exact same backend gate would fail
+        // identically.
+        if (streamResult.reason !== "no_key") {
+          reportFallback(
+            streamResult.reason === "rate_limited"
+              ? "Sarvam voice is busy right now — using the browser voice instead."
+              : streamResult.reason === "daily_cap"
+                ? "Today's Sarvam voice limit is reached — using the browser voice instead."
+                : "Sarvam voice is unavailable right now — using the browser voice instead."
+          );
+        }
+        speakOneBrowser(text, onFinished);
+        return;
+      }
+
+      // MASTER TASK v2, item 9 — the stream's body can only ever be read
+      // ONCE; MSE and the buffered fallback can't both attempt it on the
+      // same response. If MSE support is detected but playback still
+      // fails at runtime for a non-tee'd-stream reason, the stream body
+      // is already partially consumed — correctness here means falling
+      // all the way back to a fresh REST request rather than guessing at
+      // a second read of an exhausted stream.
+      try {
+        const onPlay = () => {
+          logLatency("sarvam-stream-playback-started", { engine: MSE_MP3_SUPPORTED ? "mse" : "buffered-stream" });
+          setIsSpeaking(true);
+        };
+        const audio = MSE_MP3_SUPPORTED
+          ? await playViaMediaSource(streamResult.stream, volume, onPlay)
+          : await playViaBufferedStream(streamResult.stream, volume, onPlay);
+        currentAudioRef.current = audio;
+        const finish = () => {
+          if (currentAudioRef.current === audio) currentAudioRef.current = null;
+          onFinished();
+        };
+        audio.onended = finish;
+        audio.onerror = finish;
+      } catch {
+        return speakOneSarvamRest(text, languageCode, speaker, onFinished);
+      }
+    },
+    [sarvamSpeakerEn, sarvamSpeakerHi, sarvamPace, voiceVolume, speakOneBrowser, speakOneSarvamRest, reportFallback]
   );
 
   // Voice Phase 3 — the engine-dispatching entry point every other

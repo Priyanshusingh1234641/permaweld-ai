@@ -20,6 +20,18 @@ const ttsSchema = z.object({
   pace: z.number().min(0.1).max(5).optional(),
 });
 
+// MASTER TASK v2, item 11 — "make Sarvam the default engine when
+// SARVAM_API_KEY is set." Any authenticated role may check this (same
+// gate as every other route in this file) — it reveals only a boolean,
+// never the key.
+router.get("/tts/status", async (req, res, next) => {
+  try {
+    res.json(await pyClient.get("/voice/tts/status"));
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.post("/tts", validate(ttsSchema), async (req, res, next) => {
   try {
     res.json(
@@ -32,6 +44,45 @@ router.post("/tts", validate(ttsSchema), async (req, res, next) => {
         username: req.user!.username,
       })
     );
+  } catch (err) {
+    next(err);
+  }
+});
+
+// MASTER TASK v2, item 9 — the TRUE Sarvam streaming endpoint, piped
+// straight through to the browser as bytes arrive, same real-streaming
+// pattern aiChat.routes.ts's own POST /chat/stream already established
+// (pyClient.postStream + upstream.data.pipe(res)) — just audio/mpeg
+// instead of text/event-stream. FastAPI's own /voice/tts/stream still
+// degrades every pre-flight failure (no key, rate limited, daily cap) to
+// a 200 JSON {"unavailable": true, ...} body, same shape POST /tts
+// already returns — this route passes that straight through too (the
+// upstream Content-Type decides whether the frontend gets JSON or a real
+// audio/mpeg stream, so no special-casing is needed here).
+router.post("/tts/stream", validate(ttsSchema), async (req, res, next) => {
+  try {
+    const upstream = await pyClient.postStream("/voice/tts/stream", {
+      text: req.body.text,
+      language_code: req.body.language_code,
+      speaker: req.body.speaker,
+      pace: req.body.pace,
+      role: req.user!.role,
+      username: req.user!.username,
+    });
+    const upstreamContentType = String(upstream.headers["content-type"] ?? "application/octet-stream");
+    res.setHeader("Content-Type", upstreamContentType);
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    upstream.data.on("error", (err: Error) => {
+      // Same reasoning as /chat/stream's identical handler — a genuine
+      // transport failure after headers (and possibly some audio bytes)
+      // already went out can no longer go through next(err)'s normal
+      // JSON error path.
+      res.end();
+    });
+    req.on("close", () => {
+      upstream.data.destroy();
+    });
+    upstream.data.pipe(res);
   } catch (err) {
     next(err);
   }

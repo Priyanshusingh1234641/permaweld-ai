@@ -198,6 +198,18 @@ interface VoiceState {
   // Voice Phase 3 (master task Part 6) — see TtsEngine's own comment above.
   ttsEngine: TtsEngine;
   setTtsEngine: (engine: TtsEngine) => void;
+  // MASTER TASK v2, item 11 — "make Sarvam the default engine when
+  // SARVAM_API_KEY is set (browser stays the automatic fallback)." Only
+  // ever moves ttsEngine to "sarvam" when the user has NEVER explicitly
+  // chosen an engine (no TTS_ENGINE_KEY in localStorage at all — distinct
+  // from an explicit "browser" choice, which this never overrides) and
+  // the backend reports a key is actually configured. Re-derives from
+  // the LIVE availability check every call rather than freezing a past
+  // session's result, so if the key is later removed, a still-unset user
+  // simply goes back to seeing "browser" next time this runs — never
+  // writes to localStorage itself (that would make this indistinguishable
+  // from a real explicit choice on the next load).
+  applySarvamAvailability: (available: boolean) => void;
   sarvamSpeakerEn: string | null;
   sarvamSpeakerHi: string | null;
   setSarvamSpeaker: (lang: "en" | "hi", speaker: string | null) => void;
@@ -278,6 +290,25 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
       // follows; the in-session choice still works, it just won't
       // survive a reload.
     }
+  },
+  applySarvamAvailability: (available) => {
+    if (!available) return;
+    let hasExplicitChoice = true;
+    try {
+      hasExplicitChoice = window.localStorage.getItem(TTS_ENGINE_KEY) !== null;
+    } catch {
+      // Private browsing / storage disabled — can't tell "never chosen"
+      // from "chose browser" here, so the safe, conservative read is to
+      // assume a choice exists and leave the current engine alone rather
+      // than risk silently overriding a real one.
+      hasExplicitChoice = true;
+    }
+    if (hasExplicitChoice) return;
+    // Only ever moves away from the untouched "browser" default — never
+    // fights a choice already applied earlier this same session (e.g. by
+    // a second call to this action, or by the user flipping the toggle
+    // themselves after this ran once).
+    if (get().ttsEngine === "browser") set({ ttsEngine: "sarvam" });
   },
   sarvamSpeakerEn: readStoredSarvamSpeaker(SARVAM_SPEAKER_EN_KEY),
   sarvamSpeakerHi: readStoredSarvamSpeaker(SARVAM_SPEAKER_HI_KEY),

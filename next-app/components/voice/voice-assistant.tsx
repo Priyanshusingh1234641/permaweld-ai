@@ -22,7 +22,7 @@ import { VoiceCommandButton } from "./voice-command-button";
 import { VoiceFeedback } from "./voice-feedback";
 import { VoiceHelp } from "./voice-help";
 import { cn } from "@/lib/utils/cn";
-import { synthesizeSpeech } from "@/lib/api/voice-tts";
+import { getSarvamStatus, synthesizeSpeech } from "@/lib/api/voice-tts";
 
 // Smart Features Phase 6 (original dialog), Phase 89 (wake word), Global
 // JARVIS-style Voice Assistant phase (lifted single useVoiceConversation()
@@ -106,6 +106,31 @@ export function VoiceAssistant() {
   // documents. The single disable below covers this effect's one
   // unconditional setState call; the linter only flags the first per
   // effect.
+  // MASTER TASK v2, item 11 — "make Sarvam the default engine when
+  // SARVAM_API_KEY is set." Runs once per page load from this
+  // single globally-mounted instance (layout.tsx) — never from
+  // useVoicePreferences(), which this file's own comment documents as
+  // having multiple simultaneous instances in the same render tree,
+  // which would otherwise fire this redundantly. applySarvamAvailability
+  // itself is a no-op unless the user has never explicitly chosen an
+  // engine, so this can never silently override a real choice.
+  React.useEffect(() => {
+    let cancelled = false;
+    getSarvamStatus()
+      .then((status) => {
+        if (!cancelled) useVoiceStore.getState().applySarvamAvailability(status.available);
+      })
+      .catch(() => {
+        // Honest no-op on failure (network error, not authenticated yet,
+        // etc.) — the engine simply stays at its already-correct default
+        // ("browser", or whatever the user already explicitly chose)
+        // rather than guessing.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   React.useEffect(() => {
     if (!waking) return;
     if (conversation.recognitionState === "listening" || conversation.errorMessage) {

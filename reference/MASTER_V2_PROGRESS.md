@@ -104,3 +104,44 @@ Verification: `tsc --noEmit` clean; `eslint` on all 4 files clean; `vitest` (sto
 Verification: `tsc --noEmit` clean; `eslint` on every touched file clean; `vitest` (7 voice-assistant-related files, 42 tests — including 3 test files updated for the new gear-icon Settings flow: `voice-assistant-sarvam-picker.test.tsx`, `voice-assistant-wake-word.test.tsx`, `voice-welcome.test.ts`) all pass. Live-browser check (via `javascript_tool` DOM/computed-style inspection, since screenshots were unavailable) confirmed: short "Online" status, gear-icon Settings sub-view with Back button, first-name greeting, sentence-case chips, exact reference purple gradient on the orb core, text input with working Send button.
 
 **Next**: items 9-11 (Sarvam streaming endpoint + MediaSource, Hinglish real-flow verification, default-engine switch) — these touch the backend, per the task's own explicit carve-out.
+
+## Part D, items 9-11 (backend touches, per the task's own explicit carve-out)
+
+**Status: done, committed — see commit after this doc update.**
+
+### Item 9 — Sarvam streaming endpoint
+
+- `agent_core/integrations/sarvam_tts_client.py`: new `synthesize_speech_stream()` calling Sarvam's real `/text-to-speech/stream` endpoint with `output_audio_codec="mp3"`. Validates the connection and HTTP status **synchronously** before returning (raises `SarvamUnavailableError` there, never lazily inside the generator) — so a pre-flight failure can never happen after the caller has already committed to a 200 streaming response. The old `synthesize_speech()` (REST+base64 WAV) is completely untouched.
+- `fastapi_service/routers/voice_tts.py`: new `POST /voice/tts/stream` — same rate-limit/no-key/daily-cap pre-flight checks as the existing route, same `{"unavailable": true, "reason": ...}` degrade shape on any pre-flight failure; success returns a real `StreamingResponse(media_type="audio/mpeg")` relaying Sarvam's bytes as they arrive.
+- `server/src/routes/voiceTts.routes.ts`: new `POST /tts/stream`, piped straight through via `pyClient.postStream` + `upstream.data.pipe(res)` — the exact same real-streaming pattern `aiChat.routes.ts`'s SSE endpoint already established, reused as-is (no new pyClient method needed).
+- `next-app/lib/api/voice-tts.ts`: new `synthesizeSpeechStream()` — returns a tagged union (`{unavailable: true, reason}` or `{unavailable: false, stream, contentType}`), telling the two apart by response Content-Type, never by trying to parse audio bytes as JSON.
+- `next-app/hooks/use-speech-synthesis.ts`: `speakOneSarvam` now tries the stream first — `playViaMediaSource()` (progressive playback, starts as soon as the first chunk is buffered) when `MediaSource.isTypeSupported('audio/mpeg')` is true, else `playViaBufferedStream()` (downloads the full stream into a Blob, still hitting the real streaming endpoint, just without progressive playback) — falling all the way back to the original REST+base64 path (`speakOneSarvamRest`, unchanged) if streaming is unavailable or fails at runtime. **A real bug caught by the new vitest coverage and fixed before this was live-verified**: both player functions originally called `audio.play()` internally before the caller attached `onplay`, so `isSpeaking` never flipped to `true` for streamed audio — fixed by threading an `onPlay` callback into both functions, wired before `.play()`.
+- **Live-measured, real Sarvam calls** (QA session, this dev environment, Chrome only — Edge was not available to test in this environment, a real limitation, not skipped):
+  | | REST (old) | Streaming, time-to-first-byte (new) |
+  |---|---|---|
+  | Trial 1 | 2962 ms | 447 ms |
+  | Trial 2 | 1690 ms | 472 ms |
+  | Trial 3 | 1368 ms | 458 ms |
+
+  First-byte latency (the earliest MediaSource could start real playback) averaged **~459 ms — under the <1s target**, a ~4x improvement over the old REST path's ~2000 ms average. mp3 payloads were also 3-4x smaller than the old base64 WAV ones (e.g. 75KB vs 296KB for the same sentence). The buffered-stream fallback's own full-download time (1005-1226 ms) is *also* faster than the old REST path despite not starting early, purely from the smaller mp3 payload. MediaSource's own in-browser progressive-append behavior was verified via the new vitest suite (`speech-synthesis-sarvam.test.ts`) rather than live pixel/audio observation (jsdom has no MediaSource at all, so those tests exercise the buffered-stream fallback specifically); the real streaming endpoint's byte-level behavior was verified live, end-to-end, through the real app.
+- New backend tests: `tests/test_voice_phase3_sarvam.py` gained 16 tests (streaming client success/pre-flight-failure/synchronous-validation/connection-cleanup, plus the new `/voice/tts/stream` endpoint's own success/degrade/telemetry paths) — 38/38 pass. New frontend tests: `speech-synthesis-sarvam.test.ts` gained 3 streaming-path tests (buffered-stream success, stream-unavailable going straight to the browser engine, playback failure falling back to REST) — 8/8 pass, all existing tests updated to mock the new `synthesizeSpeechStream` call (it's now tried first) rather than broken.
+
+### Item 10 — Hinglish real-flow verification
+
+Verified via the REAL conversation pipeline (typed through the new text input — Part D.2 — which runs the exact same `conversation.handleTranscript()` path voice input uses), not a direct TTS call. Set Voice language to Hinglish and the Sarvam engine on via the real Settings UI, then asked 3 live, natural Hinglish questions ("business kaisa chal raha hai aajkal", "mujhe collection rate ke baare mein batao please", "stock ki situation thoda explain karo mujhe") through a QA session. Captured the real outgoing `/api/voice/tts/stream` request bodies via a `window.fetch` interceptor (persisted to `localStorage` so it survived the real in-app navigations these business-summary answers triggered).
+
+**Confirmed, for both substantive answers successfully captured**: `speech_text` was real Devanagari script (e.g. "सर, आज ओवरऑल बिज़नेस में कुछ ज़रूरी बातें हैं। सेल्स साइड पे जून 2026 के पहले दस दिन का रेवेन्यू..."), and `language_code` was `hi-IN` — exactly the rule item 10 asked to verify. English business terms/numbers inside the Hindi sentence stayed naturally code-mixed (e.g. "Omega 58", "out-of-stock"), not force-transliterated.
+
+**One real, minor finding**: the immediate "Ek second, check kar raha hoon." acknowledgment filler (spoken while the real answer is still generating) is sent with `language_code: "en-IN"` in Roman script, regardless of the Hinglish setting — inconsistent with the rule the real answer correctly follows. This is a small, separate code path (a hardcoded ack phrase, not output from the language-detection logic the real answer goes through) — flagged here, not fixed, since it's outside this item's specific ask and is a cosmetic 4-word filler, not the substantive answer.
+
+### Item 11 — default engine
+
+- `fastapi_service/routers/voice_tts.py`: new `GET /voice/tts/status` → `{"available": bool}`, reveals only whether a key is configured, never the key.
+- `server/src/routes/voiceTts.routes.ts`: passthrough `GET /tts/status`. `next-app/lib/api/voice-tts.ts`: `getSarvamStatus()`.
+- `next-app/stores/voice-store.ts`: new `applySarvamAvailability(available)` action — flips `ttsEngine` to `"sarvam"` ONLY when `permaweld.voice.ttsEngine` has never been written to localStorage at all (distinct from an explicit `"browser"` choice, which this never overrides) and `available` is true. Deliberately does NOT write to localStorage itself, so it keeps re-deriving from the live key-configured state on every load rather than freezing a past session's result.
+- `components/voice/voice-assistant.tsx`: calls this once per page load, from the single globally-mounted `VoiceAssistant` instance (not `useVoicePreferences()`, which has multiple simultaneous instances in the same render tree and would fire it redundantly).
+- **Live-verified**: a brand-new QA session with `permaweld.voice.ttsEngine` absent from localStorage showed the Sarvam toggle already ON in Settings — without ever being clicked — and `permaweld.voice.ttsEngine` still absent from localStorage afterward (confirming it's a live default, not a silently-written fake "choice").
+
+Verification across items 9-11: `tsc --noEmit` and `eslint` clean on every touched file (frontend + the one Express file); backend: the full scoped regression (42 files, 1134 tests) shows the exact same 4 pre-existing, unrelated failures this session already confirmed predate this work, zero new failures.
+
+**Next step**: Part E (verification/screenshots) — the final part of MASTER TASK v2.

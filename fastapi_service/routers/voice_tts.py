@@ -22,6 +22,7 @@ from typing import Any
 
 from core import config  # noqa: F401 — sets sys.path to C:\Users\rajpu\Desktop\permaweld_ai
 from fastapi import APIRouter
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 router = APIRouter()
@@ -46,6 +47,18 @@ class VoiceTtsRequest(BaseModel):
 
 def _unavailable(reason: str) -> dict[str, Any]:
     return {"unavailable": True, "reason": reason, "audio_base64": None, "content_type": None}
+
+
+# MASTER TASK v2, item 11 — "make Sarvam the default engine when
+# SARVAM_API_KEY is set." The frontend needs to know THAT a key is
+# configured before it can default to it, but must never learn the key
+# itself — this returns only a boolean, never the key or any part of it.
+@router.get("/status")
+@router.get("/status/")
+def status() -> dict[str, Any]:
+    from agent_core.integrations.sarvam_tts_client import get_sarvam_config
+
+    return {"available": bool(get_sarvam_config().api_key)}
 
 
 @router.post("")
@@ -89,3 +102,56 @@ def synthesize(body: VoiceTtsRequest) -> dict[str, Any]:
 
     telemetry.record(len(body.text))
     return {"unavailable": False, "reason": None, "audio_base64": audio_base64, "content_type": "audio/wav"}
+
+
+# MASTER TASK v2, item 9 — the TRUE Sarvam streaming endpoint, additive
+# alongside POST /voice/tts above (which stays completely untouched —
+# the existing REST+base64 path remains the automatic fallback if
+# MediaSource Extensions aren't supported, or measure worse, in a given
+# browser; see next-app/hooks/use-speech-synthesis.ts). Same request
+# shape, same rate-limit/no-key/daily-cap pre-flight checks, same
+# `{"unavailable": true, "reason": ...}` degrade shape on any pre-flight
+# failure (still a 200 JSON response then, never a broken audio stream) —
+# only the success path differs: real mp3 bytes relayed to the caller as
+# Sarvam sends them, instead of one base64-encoded WAV string.
+@router.post("/stream")
+def synthesize_stream(body: VoiceTtsRequest):
+    from agent_core.integrations.sarvam_telemetry import get_sarvam_telemetry
+    from agent_core.integrations.sarvam_tts_client import SarvamUnavailableError, get_sarvam_config, synthesize_speech_stream
+    from agent_core.operations.rate_limiter import get_rate_limiter_registry
+
+    limit_check = get_rate_limiter_registry().check("voice_tts", body.username)
+    if not limit_check.allowed:
+        return JSONResponse(_unavailable("rate_limited"))
+
+    sarvam_config = get_sarvam_config()
+    if not sarvam_config.api_key:
+        return JSONResponse(_unavailable("no_key"))
+
+    import os
+
+    daily_limit = int(os.getenv("TTS_DAILY_CHAR_LIMIT", "50000") or "50000")
+    telemetry = get_sarvam_telemetry()
+    if telemetry.would_exceed(len(body.text), daily_limit):
+        return JSONResponse(_unavailable("daily_cap"))
+
+    try:
+        chunks = synthesize_speech_stream(
+            body.text,
+            language_code=body.language_code,
+            speaker=body.speaker,
+            pace=body.pace,
+            config=sarvam_config,
+        )
+    except SarvamUnavailableError as exc:
+        return JSONResponse(_unavailable(exc.reason))
+    except Exception:  # noqa: BLE001 — final safety net; must never crash the caller
+        return JSONResponse(_unavailable("error"))
+
+    # The connection is already open and Sarvam already returned a real
+    # 200 at this point (synthesize_speech_stream() validates that
+    # synchronously before returning) — every char counted here was
+    # genuinely sent to Sarvam, same telemetry contract the non-streaming
+    # route already follows.
+    telemetry.record(len(body.text))
+    return StreamingResponse(chunks, media_type="audio/mpeg")
