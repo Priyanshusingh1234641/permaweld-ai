@@ -44,8 +44,16 @@ export function StockReorderRecommendationsCard({ data }: { data: StockReorderRe
           <p className="text-sm italic text-muted-foreground">None right now.</p>
         ) : (
           <ul className="flex flex-wrap gap-2">
-            {strong.map((p) => (
-              <li key={p} className="rounded-[var(--radius-control)] border border-danger/40 bg-danger-soft px-2.5 py-1 text-sm text-foreground">
+            {/* Live-review fix — these are plain product-name strings, and
+                the same name can legitimately repeat (distinct pack-size
+                SKUs both out of stock — see product-stock-table.tsx's own
+                comment for the confirmed real root cause); keying by the
+                string alone collided and triggered React's duplicate-key
+                warning. No pack/category info exists on this plain
+                string[] to disambiguate visually, so the index is the
+                only available tiebreaker here. */}
+            {strong.map((p, i) => (
+              <li key={`${p}-${i}`} className="rounded-[var(--radius-control)] border border-danger/40 bg-danger-soft px-2.5 py-1 text-sm text-foreground">
                 {p}
               </li>
             ))}
@@ -61,8 +69,10 @@ export function StockReorderRecommendationsCard({ data }: { data: StockReorderRe
           <p className="text-sm italic text-muted-foreground">None right now.</p>
         ) : (
           <ul className="flex flex-wrap gap-2">
-            {weak.map((p) => (
-              <li key={p} className="rounded-[var(--radius-control)] border border-border bg-surface-muted px-2.5 py-1 text-sm text-muted-foreground">
+            {/* Live-review fix — same reasoning as the strong-candidates
+                list above. */}
+            {weak.map((p, i) => (
+              <li key={`${p}-${i}`} className="rounded-[var(--radius-control)] border border-border bg-surface-muted px-2.5 py-1 text-sm text-muted-foreground">
                 {p}
               </li>
             ))}

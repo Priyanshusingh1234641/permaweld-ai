@@ -78,6 +78,7 @@ export function ProductStockTable({ products }: { products: StockProductRow[] })
           <thead className="sticky top-0 bg-surface">
             <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-muted-foreground">
               <th className="py-2 pr-3">Product</th>
+              <th className="py-2 pr-3">Pack</th>
               <th className="py-2 pr-3">Category</th>
               <th className="py-2 pr-3">Current Stock</th>
               <th className="py-2 pr-3">Opening</th>
@@ -87,12 +88,24 @@ export function ProductStockTable({ products }: { products: StockProductRow[] })
             </tr>
           </thead>
           <tbody>
-            {sorted.map((p) => (
-              <tr key={p.product} className="border-b border-border/60 last:border-0">
+            {/* Live-review fix — the same product name can legitimately
+                appear more than once here (distinct pack-size SKUs, e.g.
+                "Magna 405" at 4 KGS vs 2 KGS — confirmed real, not a data
+                bug: see the Dev Overlay fix report). Keying by product
+                name alone collided and triggered React's duplicate-key
+                warning on every such pack-size pair; this key is now the
+                full identity Tally itself uses to distinguish them
+                (product + category + pack), with the row's own position
+                as a last-resort tiebreaker only a true identical-row
+                duplicate would ever need. The new Pack column makes the
+                same distinction visible to the user, not just React. */}
+            {sorted.map((p, i) => (
+              <tr key={`${p.product}-${p.category ?? ""}-${p.unit ?? ""}-${i}`} className="border-b border-border/60 last:border-0">
                 <td className="py-2 pr-3 font-medium text-foreground">{p.product}</td>
+                <td className="py-2 pr-3 text-muted-foreground">{p.unit ?? "—"}</td>
                 <td className="py-2 pr-3 text-muted-foreground">{p.category ?? "—"}</td>
                 <td className={cn("py-2 pr-3 tabular-nums", p.current_stock === null && "italic text-muted-foreground")}>
-                  {p.current_stock === null ? "Data Not Available" : `${formatNumber(p.current_stock)}${p.unit ? ` ${p.unit}` : ""}`}
+                  {p.current_stock === null ? "Data Not Available" : formatNumber(p.current_stock)}
                 </td>
                 <td className="py-2 pr-3 tabular-nums text-muted-foreground">{p.opening_stock === null ? "—" : formatNumber(p.opening_stock)}</td>
                 <td className="py-2 pr-3 tabular-nums text-muted-foreground">{p.verified_dispatched_qty === null ? "—" : formatNumber(p.verified_dispatched_qty)}</td>

@@ -321,11 +321,20 @@ function DashboardContent() {
                   <p className="text-sm text-muted-foreground">No products are low or critical right now.</p>
                 )}
                 <ul className="space-y-2.5">
-                  {lowStockProducts.map((p) => (
-                    <li key={p.product} className="flex items-center justify-between gap-2 text-sm">
+                  {/* Live-review fix — the same product name can
+                      legitimately repeat here (distinct pack-size SKUs
+                      both low/critical at once — see
+                      product-stock-table.tsx's own comment for the
+                      confirmed real root cause); keying by product name
+                      alone risked React's duplicate-key warning, and
+                      without the pack size shown, two "Magna 405" rows
+                      would also be indistinguishable to the user. */}
+                  {lowStockProducts.map((p, i) => (
+                    <li key={`${p.product}-${p.category ?? ""}-${p.unit ?? ""}-${i}`} className="flex items-center justify-between gap-2 text-sm">
                       <span className="flex min-w-0 items-center gap-1.5 truncate text-foreground">
                         <Boxes className="size-3.5 shrink-0 text-muted-foreground" />
                         {p.product}
+                        {p.unit && <span className="shrink-0 text-xs text-muted-foreground">({p.unit})</span>}
                       </span>
                       <Badge variant={p.stock_status === "CRITICAL STOCK" ? "danger" : "warning"}>{p.stock_status}</Badge>
                     </li>

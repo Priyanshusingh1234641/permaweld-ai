@@ -36,8 +36,15 @@ export function StockReconciliationTable({ reconciliation }: { reconciliation: S
               </tr>
             </thead>
             <tbody>
-              {reconciliation.discrepancies.map((row) => (
-                <tr key={row.product} className="border-b border-border/60 last:border-0">
+              {/* Live-review fix — the same product name can legitimately
+                  repeat here too (distinct pack-size SKUs — see
+                  product-stock-table.tsx's own comment for the confirmed
+                  real root cause); StockReconciliationRow carries no
+                  pack/category field to disambiguate visually (a backend
+                  type change, out of scope here), so the index is the
+                  safe tiebreaker for the key specifically. */}
+              {reconciliation.discrepancies.map((row, i) => (
+                <tr key={`${row.product}-${i}`} className="border-b border-border/60 last:border-0">
                   <td className="py-2 pr-3 font-medium text-foreground">{row.product}</td>
                   <td className="py-2 pr-3 tabular-nums text-muted-foreground">{formatNumber(row.expected_stock)}</td>
                   <td className="py-2 pr-3 tabular-nums text-foreground">{formatNumber(row.actual_current_stock)}</td>
