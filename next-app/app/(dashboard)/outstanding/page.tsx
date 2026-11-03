@@ -210,7 +210,7 @@ export function OutstandingContent() {
                 href="#top-outstanding-clients"
                 hrefLabel="See all top outstanding clients"
                 emptyTitle="No outstanding balances"
-                emptyDescription="No real outstanding balances are currently on record."
+                emptyDescription="No outstanding balances are currently on record."
               />
             </CardContent>
           </Card>
@@ -220,10 +220,11 @@ export function OutstandingContent() {
           <Card className="h-full">
             <CardHeader>
               <CardTitle>Credit Limit Used</CardTitle>
-              <CardDescription>
-                Real OD utilization — outstanding against the sanctioned OD limit. No desk-level collected/billed figure exists yet to show a
-                true collection-rate gauge here; this is the real ratio this page already computes.
-              </CardDescription>
+              {/* Live-review fix — was "Real OD utilization... this is
+                  the real ratio this page already computes" (developer-
+                  facing wording explaining its own data provenance); the
+                  plain business meaning in one line. */}
+              <CardDescription>Outstanding against the sanctioned OD limit.</CardDescription>
             </CardHeader>
             <CardContent>
               <AnimatedGauge
@@ -246,7 +247,13 @@ export function OutstandingContent() {
         <Card>
           <CardHeader>
             <CardTitle className="text-sm">Needs attention</CardTitle>
-            <CardDescription>Real, computed from real overdue bills.</CardDescription>
+            {/* Live-review fix — was "Real, computed from real overdue
+                bills" (developer-facing wording); a plain, concrete
+                number says the same thing honestly. */}
+            <CardDescription>
+              {data.overdue_count} bill{data.overdue_count === 1 ? "" : "s"} overdue
+              {data.critical_count > 0 ? ` · ${data.critical_count} critical (>360 days)` : ""}
+            </CardDescription>
           </CardHeader>
           <CardContent>
             <AttentionList items={sortByUrgency(attentionItems)} />

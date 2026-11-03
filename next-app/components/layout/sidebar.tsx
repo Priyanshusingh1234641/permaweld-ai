@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils/cn";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { ROLE_LABEL } from "@/components/dashboard/desk-page-header";
+import { ROLE_LABEL, fullNameTitleCase } from "@/components/dashboard/desk-page-header";
 
 function sidebarInitials(name: string) {
   return name
@@ -115,14 +115,17 @@ export function Sidebar() {
           effectiveCollapsed ? "w-[68px]" : "w-56"
         )}
       >
-        <div className="flex items-center gap-3 px-4 py-5">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground">
-            <span className="font-display text-sm font-bold">PW</span>
+        <div className="flex items-center gap-2.5 px-4 py-4">
+          {/* Live-review fix — the rail's own logo block read oversized
+              next to the 68px icon rail; shrunk to match the nav icons'
+              own visual weight instead of dominating the header. */}
+          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+            <span className="font-display text-xs font-bold">PW</span>
           </div>
           {!effectiveCollapsed && (
             <div className="min-w-0 flex-1">
-              <p className="font-display truncate text-sm font-semibold text-foreground">Permaweld AI</p>
-              <p className="truncate text-[0.65rem] tracking-wider text-muted-foreground">Command Center</p>
+              <p className="font-display truncate text-xs font-semibold text-foreground">Permaweld AI</p>
+              <p className="truncate text-[0.6rem] tracking-wider text-muted-foreground">Command Center</p>
             </div>
           )}
           {isMobile && (
@@ -227,13 +230,13 @@ export function Sidebar() {
                 </div>
               </TooltipTrigger>
               <TooltipContent side="right">
-                {user.name} — {ROLE_LABEL[user.role] ?? user.role}
+                {fullNameTitleCase(user.name)} — {ROLE_LABEL[user.role] ?? user.role}
               </TooltipContent>
             </Tooltip>
           )}
           {!effectiveCollapsed && user && (
             <div className="mb-2 px-2">
-              <p className="truncate text-xs font-medium text-foreground">{user.name}</p>
+              <p className="truncate text-xs font-medium text-foreground">{fullNameTitleCase(user.name)}</p>
               <p className="truncate text-[0.65rem] tracking-wide text-muted-foreground">{ROLE_LABEL[user.role] ?? user.role}</p>
             </div>
           )}

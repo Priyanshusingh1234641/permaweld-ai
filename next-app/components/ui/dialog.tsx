@@ -28,7 +28,14 @@ export function DialogContent({
       <DialogPrimitive.Overlay
         className={cn(
           "dialog-overlay fixed inset-0 z-50",
-          variant === "panel" ? "bg-black/30 lg:bg-black/0" : "bg-black/40"
+          // Live-review fix — this Dialog only ever renders the panel
+          // variant now when the real docked mode (hooks/use-voice-dock-
+          // state.ts) is NOT active (voice-assistant.tsx gates its own
+          // <Dialog open> on `!isDocked`), so "panel" here always means
+          // "overlaying, not reflowing" — it must show a real, visible
+          // backdrop at every width, never the old lg:bg-black/0 that
+          // made a non-reflowing overlay look deceptively seamless.
+          variant === "panel" ? "bg-black/30" : "bg-black/40"
         )}
       />
       <DialogPrimitive.Content

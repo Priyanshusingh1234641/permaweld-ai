@@ -162,6 +162,13 @@ function readStoredSarvamPace(): number {
 interface VoiceState {
   assistantOpen: boolean;
   setAssistantOpen: (open: boolean) => void;
+  // Live-review fix — lifted out of voice-assistant.tsx's own local
+  // per-mount state so hooks/use-voice-dock-state.ts (the single shared
+  // "is the JARVIS panel currently docked, reflowing the page" signal)
+  // can read it from any component, not just the panel itself. Still
+  // ephemeral/session-only, same as assistantOpen — never persisted.
+  dockClosed: boolean;
+  setDockClosed: (closed: boolean) => void;
   history: VoiceHistoryEntry[];
   addHistoryEntry: (entry: VoiceHistoryEntry) => void;
   clearHistory: () => void;
@@ -220,6 +227,8 @@ interface VoiceState {
 export const useVoiceStore = create<VoiceState>((set, get) => ({
   assistantOpen: false,
   setAssistantOpen: (open) => set({ assistantOpen: open }),
+  dockClosed: false,
+  setDockClosed: (closed) => set({ dockClosed: closed }),
   history: [],
   addHistoryEntry: (entry) => set((s) => ({ history: [entry, ...s.history].slice(0, MAX_HISTORY) })),
   clearHistory: () => set({ history: [] }),

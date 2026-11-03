@@ -22,6 +22,20 @@ export function firstNameTitleCase(name: string): string {
   return first[0].toUpperCase() + first.slice(1).toLowerCase();
 }
 
+// Live-review fix — the sidebar's own full-name display showed the raw
+// record verbatim (e.g. an all-caps "Demo Person 02" straight from
+// the source data). Title-cases every word, same per-word rule
+// firstNameTitleCase already applies to the first one — never invents or
+// drops a word, just normalizes casing.
+export function fullNameTitleCase(name: string): string {
+  return name
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => w[0].toUpperCase() + w.slice(1).toLowerCase())
+    .join(" ");
+}
+
 export const ROLE_LABEL: Record<string, string> = {
   md: "Managing Director",
   desk1: "Sales Desk",

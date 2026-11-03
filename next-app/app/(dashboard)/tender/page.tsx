@@ -38,7 +38,7 @@ function TenderContent() {
         {
           id: "po-conversion",
           severity: pendingTenders > 0 ? "medium" : "low",
-          text: `${overview.data.po_received} of ${formatNumber(overview.data.total_tenders)} real tenders have converted to a received PO (${overview.data.win_rate}%), with ${formatNumber(pendingTenders)} still pending/undecided.`,
+          text: `${overview.data.po_received} of ${formatNumber(overview.data.total_tenders)} tenders have converted to a received PO (${overview.data.win_rate}%), with ${formatNumber(pendingTenders)} still pending/undecided.`,
           actionLabel: "Review",
           href: "/tender",
         },
@@ -131,7 +131,13 @@ function TenderContent() {
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">Needs attention</CardTitle>
-                  <CardDescription>Real, computed from the tender pipeline.</CardDescription>
+                  {/* Live-review fix — was "Real, computed from the tender
+                      pipeline" (developer-facing wording); a plain,
+                      concrete number says the same thing honestly. */}
+                  <CardDescription>
+                    {overview.data.po_received} of {formatNumber(overview.data.total_tenders)} tenders converted to PO ({overview.data.win_rate}%) ·{" "}
+                    {formatNumber(pendingTenders)} pending
+                  </CardDescription>
                 </CardHeader>
                 <CardContent>
                   <AttentionList items={sortByUrgency(attentionItems)} />

@@ -99,7 +99,7 @@ function StockOverview() {
         <Card>
           <CardContent className="p-5">
             <HeroStackCard
-              eyebrow="Lowest real stock level"
+              eyebrow="Lowest stock level"
               title={topLowStock?.product ?? null}
               subtitle={topLowStock?.category ?? undefined}
               value={topLowStock ? `${formatNumber(topLowStock.current_stock ?? 0)} ${topLowStock.unit ?? "units"}` : undefined}
@@ -108,7 +108,7 @@ function StockOverview() {
               href="/stock-intelligence"
               hrefLabel="Open Stock Intelligence"
               emptyTitle="No low or critical stock"
-              emptyDescription="Every real product is at a healthy stock level right now."
+              emptyDescription="Every product is at a healthy stock level right now."
             />
           </CardContent>
         </Card>
@@ -121,7 +121,12 @@ function StockOverview() {
         <Card>
           <CardHeader>
             <CardTitle className="text-sm">Needs attention</CardTitle>
-            <CardDescription>Real, computed from real stock levels.</CardDescription>
+            {/* Live-review fix — was "Real, computed from real stock
+                levels" (developer-facing wording); a plain, concrete
+                number says the same thing honestly. */}
+            <CardDescription>
+              {data.low_stock} low · {data.out_of_stock} out of stock, of {formatNumber(data.total_products)} products
+            </CardDescription>
           </CardHeader>
           <CardContent>
             <AttentionList items={sortByUrgency(attentionItems)} />

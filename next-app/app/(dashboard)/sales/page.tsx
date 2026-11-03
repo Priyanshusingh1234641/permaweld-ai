@@ -114,7 +114,7 @@ function SalesContent() {
                     href="/sales-intelligence"
                     hrefLabel="Open Sales Intelligence"
                     emptyTitle="No client revenue yet"
-                    emptyDescription="Real sales data for this year has no client-level revenue to show."
+                    emptyDescription="Sales data for this year has no client-level revenue to show."
                   />
                 </CardContent>
               </Card>
@@ -156,7 +156,14 @@ function SalesContent() {
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">Needs attention</CardTitle>
-                  <CardDescription>Real, computed from this year&rsquo;s sales data.</CardDescription>
+                  {/* Live-review fix — was "Real, computed from this
+                      year's sales data" (developer-facing wording); a
+                      plain, concrete number says the same thing honestly. */}
+                  <CardDescription>
+                    {topClientSharePct !== null
+                      ? `${topClient!.client} is ${topClientSharePct.toFixed(0)}% of this year's revenue`
+                      : "No client-level revenue yet this year"}
+                  </CardDescription>
                 </CardHeader>
                 <CardContent>
                   <AttentionList items={sortByUrgency(attentionItems)} />

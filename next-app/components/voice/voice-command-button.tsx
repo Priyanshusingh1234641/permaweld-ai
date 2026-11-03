@@ -1,7 +1,7 @@
 "use client";
-import { Mic, Volume2 } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
 import type { VoiceRecognitionState } from "@/types/voice";
+import { AiOrb, type AiOrbState } from "./ai-orb";
 
 // Smart Features Phase 6 — the floating trigger. Purely presentational:
 // state comes entirely from useVoiceCommands(), nothing is decided here.
@@ -14,6 +14,22 @@ import type { VoiceRecognitionState } from "@/types/voice";
 // microphone status this phase requires. Only ever rendered when the
 // user has themselves turned wake-word listening on (see
 // voice-assistant.tsx) — this component still decides nothing on its own.
+//
+// Live-review fix — the button's own glyph used to be a plain Mic/Volume2
+// icon on a flat colored circle, never the reference's actual orb. Now
+// renders the real AiOrb (purple gradient sphere, blinking eyes, idle
+// float) so every place the assistant shows itself — header, message
+// avatars, this floating trigger, Command Deck — is visually the same
+// orb. AiOrb itself stays non-interactive here (no onActivate): this
+// component's own <button> wrapper keeps the pre-existing "Ask
+// Permaweld…" accessible name and onClick contract unchanged.
+function mapRecognitionStateToOrbState(state: VoiceRecognitionState): AiOrbState {
+  if (state === "listening") return "listening";
+  if (state === "processing") return "processing";
+  if (state === "speaking") return "speaking";
+  return "stopped";
+}
+
 export function VoiceCommandButton({
   state,
   onClick,
@@ -23,26 +39,17 @@ export function VoiceCommandButton({
   onClick: () => void;
   wakeWordListening?: boolean;
 }) {
-  const listening = state === "listening";
-  // Phase 27 — a third at-a-glance state so the button itself (visible even
-  // while the dialog is closed) shows the assistant is talking, not just
-  // listening.
-  const speaking = state === "speaking";
+  const orbState = mapRecognitionStateToOrbState(state);
   return (
     <button
       onClick={onClick}
       aria-label={wakeWordListening ? "Ask Permaweld — voice command (listening for wake word)" : "Ask Permaweld — voice command"}
       className={cn(
-        "fixed bottom-6 right-6 z-50 flex h-14 w-14 items-center justify-center rounded-full shadow-card transition-colors",
-        listening
-          ? "animate-pulse bg-danger text-white"
-          : speaking
-            ? "animate-pulse bg-success text-white"
-            : "bg-[radial-gradient(circle_at_35%_30%,#ffffff_0%,var(--ai-accent)_55%,var(--ai-accent)_100%)] text-white hover:opacity-90",
-        wakeWordListening && !listening && !speaking ? "ring-2 ring-offset-2 ring-success animate-pulse" : ""
+        "fixed bottom-6 right-6 z-50 rounded-full shadow-card",
+        wakeWordListening && orbState === "stopped" ? "ring-2 ring-offset-2 ring-success animate-pulse" : ""
       )}
     >
-      {speaking ? <Volume2 className="size-6" /> : <Mic className="size-6" />}
+      <AiOrb state={orbState} size="sm" />
     </button>
   );
 }

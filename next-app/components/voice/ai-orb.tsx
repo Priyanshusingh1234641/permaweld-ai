@@ -77,7 +77,12 @@ const STATE_META: Record<
 
 export interface AiOrbProps {
   state: AiOrbState;
-  size?: "sm" | "lg";
+  // Live-review fix — "xs" added so the chat message avatar (a 24px inline
+  // bubble icon, see components/chat/assistant-avatar.tsx) can use the
+  // same real orb instead of a plain icon-on-a-circle. The eyes/ring/core
+  // are all already percentage-sized, so this is purely a new dimension
+  // entry, no new visual logic.
+  size?: "xs" | "sm" | "lg";
   /** Optional. When provided, the orb becomes a real, keyboard-accessible
    * button that calls this while idle ("stopped"). Omitted = unchanged,
    * non-interactive `role="status"` display (see file header comment). */
@@ -93,8 +98,8 @@ export interface AiOrbProps {
 export const AiOrb = React.forwardRef<HTMLButtonElement, AiOrbProps>(function AiOrb({ state, size = "lg", onActivate }, ref) {
   const meta = STATE_META[state];
   const Icon = meta.icon;
-  const dimension = size === "sm" ? "size-12" : "size-28";
-  const iconSize = size === "sm" ? "size-5" : "size-10";
+  const dimension = size === "xs" ? "size-6" : size === "sm" ? "size-12" : "size-28";
+  const iconSize = size === "xs" ? "size-3" : size === "sm" ? "size-5" : "size-10";
   const isActive = meta.pulse; // governs whether the richer holographic layers render at all
   const interactive = Boolean(onActivate);
   // "error" is a recoverable, stopped-in-practice state (see
@@ -123,8 +128,19 @@ export const AiOrb = React.forwardRef<HTMLButtonElement, AiOrbProps>(function Ai
         dimension,
         meta.glow,
         "transition-shadow duration-700",
-        isIdle && "motion-safe:animate-orb-idle-float",
-        isThinking && "motion-safe:animate-orb-think-pulse"
+        // Live-review fix — these custom orb-* animations are plain,
+        // hand-written CSS classes (see app/globals.css), not Tailwind-
+        // registered utilities, so Tailwind's `motion-safe:` variant has
+        // no base declaration to wrap and was silently generating no CSS
+        // at all for them (confirmed via the compiled stylesheet — the
+        // idle float, think-pulse, breathe glow, and blink never
+        // animated, in any state, this whole time). Each of these plain
+        // classes already has its own `@media (prefers-reduced-motion:
+        // reduce)` override in globals.css, so dropping the redundant
+        // `motion-safe:` prefix here is the actual fix, not a regression
+        // in reduced-motion support.
+        isIdle && "animate-orb-idle-float",
+        isThinking && "animate-orb-think-pulse"
       )}
     >
       {/* MASTER TASK v2, Part D.5 — the reference's orb is a plain glossy
@@ -173,7 +189,7 @@ export const AiOrb = React.forwardRef<HTMLButtonElement, AiOrbProps>(function Ai
       <div
         className={cn(
           "absolute inset-[15%] rounded-full",
-          !isActive && state !== "offline" && state !== "error" && "motion-safe:animate-orb-breathe"
+          !isActive && state !== "offline" && state !== "error" && "animate-orb-breathe"
         )}
         style={{
           background: "radial-gradient(circle at 32% 28%, #b1aeff 0%, #6c64ff 38%, #3b2fd6 75%, #281ca5 100%)",
@@ -190,11 +206,11 @@ export const AiOrb = React.forwardRef<HTMLButtonElement, AiOrbProps>(function Ai
       {showFace && (
         <>
           <span
-            className="absolute left-[33%] top-[36%] z-[5] h-[28%] w-[13%] rounded-md bg-primary-foreground shadow-[0_0_6px_var(--primary-foreground)] motion-safe:animate-orb-blink"
+            className="absolute left-[33%] top-[36%] z-[5] h-[28%] w-[13%] rounded-md bg-primary-foreground shadow-[0_0_6px_var(--primary-foreground)] animate-orb-blink"
             aria-hidden="true"
           />
           <span
-            className="absolute right-[33%] top-[36%] z-[5] h-[28%] w-[13%] rounded-md bg-primary-foreground shadow-[0_0_6px_var(--primary-foreground)] motion-safe:animate-orb-blink"
+            className="absolute right-[33%] top-[36%] z-[5] h-[28%] w-[13%] rounded-md bg-primary-foreground shadow-[0_0_6px_var(--primary-foreground)] animate-orb-blink"
             aria-hidden="true"
           />
         </>

@@ -49,7 +49,13 @@ export function HeroStackCard({
     // usually short (a name + one figure).
     <div className="flex flex-wrap items-center gap-4">
       <div className="min-w-0 flex-1 basis-[200px]">
-        <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{eyebrow}</p>
+        {/* Live-review fix — was forced ALL CAPS via `uppercase` on this
+            shared component (used by every desk page's hero card, not
+            just /tender) regardless of what case the caller's own
+            `eyebrow` string used; every caller already passes real
+            sentence-case text (see each desk page), so this only ever
+            fought that, never added real information. */}
+        <p className="text-xs font-medium tracking-wide text-muted-foreground">{eyebrow}</p>
         <p className="mt-2 truncate font-display text-lg font-semibold text-foreground">{title}</p>
         {subtitle && <p className="mt-0.5 text-sm text-muted-foreground">{subtitle}</p>}
         {value !== undefined && <p className="mt-3 font-display text-2xl font-semibold tabular-nums text-foreground">{value}</p>}

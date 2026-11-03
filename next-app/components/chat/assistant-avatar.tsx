@@ -1,21 +1,20 @@
-import { Sparkles } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
+import { AiOrb } from "@/components/voice/ai-orb";
 
 // Dashboard 3D/motion redesign (Step 4) — extracted out of
 // business-ai-chat-panel.tsx so the same avatar/bubble/typing-dots look is
 // shared with the restyled VoiceAssistant chat panel, instead of two
-// components each defining their own near-identical version. Purely a
-// dedup move: AssistantAvatar's own markup/classes are unchanged from the
-// original UI-match pass that first introduced it.
+// components each defining their own near-identical version.
+//
+// Live-review fix — was a plain Sparkles icon on a flat gradient circle;
+// now the real AiOrb (purple gradient sphere, blinking eyes), always in
+// its idle "stopped" state here since a message avatar never reflects
+// live conversation state of its own — same visual identity used by the
+// header orb, the floating trigger, and Command Deck.
 export function AssistantAvatar({ className }: { className?: string } = {}) {
   return (
-    <span
-      className={cn(
-        "relative mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-[radial-gradient(circle_at_35%_30%,var(--primary-foreground)_0%,var(--primary)_60%)]",
-        className
-      )}
-    >
-      <Sparkles className="size-3 text-primary-foreground" />
+    <span className={cn("relative mt-0.5 shrink-0", className)}>
+      <AiOrb state="stopped" size="xs" />
     </span>
   );
 }
@@ -32,7 +31,13 @@ export function TypingDotsBubble() {
         {[0, 1, 2].map((i) => (
           <span
             key={i}
-            className="size-1.5 rounded-full bg-muted-foreground motion-safe:animate-typing-dot"
+            // Live-review fix — `.animate-typing-dot` is a plain hand-
+            // written CSS class (app/globals.css), not a Tailwind-
+            // registered utility, so the `motion-safe:` variant had no
+            // base declaration to wrap and silently produced no
+            // animation at all; the plain class already has its own
+            // reduced-motion override there.
+            className="size-1.5 rounded-full bg-muted-foreground animate-typing-dot"
             style={{ animationDelay: `${i * 0.15}s` }}
           />
         ))}

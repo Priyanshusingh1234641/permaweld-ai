@@ -202,3 +202,99 @@ Removed `uppercase` from `ai-orb.tsx`'s state label (e.g. "IDLE"→"Idle"), Comm
 - Backend: the scoped regression (42 files) — same 4 pre-existing, unrelated failures confirmed at the start of Part A, zero new ones.
 
 **MASTER TASK v2 — all parts (A through E, including items 9-11) are now done and committed.**
+
+## Live-review fix pass (post-v2)
+
+A real screenshot of `/tender` at 1920px (md login) surfaced 7 issues the
+earlier parts missed or regressed. Fixed all 7, verified live where this
+environment's real screen allows (1280px wide — same constraint as every
+prior part; the host display here is only 1280×720, so 1920px could not be
+produced even via `resize_window`, consistent with that tool's
+already-documented non-functionality in this environment), and documented
+honestly where a fix could only be verified by code/architecture instead
+of a live screenshot.
+
+1. **Sidebar default** — `stores/ui-store.ts`'s persisted key renamed
+   `permaweld-ui-store` → `permaweld-ui-store-v2`, so an old
+   `sidebarCollapsed:false` value from before Part A.2 changed the default
+   can never win again. Verified live: simulated the exact old-key/old-value
+   state, reloaded, confirmed the sidebar still starts collapsed. Bottom
+   user name now runs through a new `fullNameTitleCase()` helper
+   (`components/dashboard/desk-page-header.tsx`) — verified live
+   ("Demo Person 02", not the raw source-data casing). Logo block
+   shrunk (`h-9 w-9`→`h-7 w-7`, text sizes down one step).
+2. **JARVIS mic button** — real mic button added to the input bar
+   (`voice-assistant.tsx`), calling the same `startConversation`/
+   `endConversation` the orb already used. Wave bars + "Listening…" now
+   show above the input bar while `recognitionState === "listening"`
+   (unchanged condition, carried over from the old mic-status-strip this
+   replaced). The "Tap the orb above to talk" hint is removed. Verified
+   live that the mic button toggles the real conversation session (header
+   status flips to "Listening", Mute/End Conversation controls appear);
+   could NOT verify the wave bars specifically, because this sandboxed
+   CDP browser's `SpeechRecognition` never reaches its own `onstart` event
+   here (no real mic), so `recognitionState` stays `"idle"` even once the
+   higher-level `conversationState` optimistically reports "listening" —
+   an environment limitation, not new code (the exact same field drove
+   the pre-existing mic strip before this fix).
+3. **Orb everywhere** — `voice-command-button.tsx` (floating trigger) and
+   `components/chat/assistant-avatar.tsx` (message avatar) now render the
+   real `AiOrb` instead of a plain icon-on-a-circle (a new `"xs"` size
+   added to `AiOrb` for the 24px avatar case). Found and fixed a real,
+   separate, pre-existing bug while verifying the blink: `motion-safe:`
+   on every custom `animate-orb-*`/`animate-mic-wave`/`animate-typing-dot`
+   class produced **zero** CSS (confirmed via the compiled stylesheet —
+   these are hand-written plain CSS classes, not Tailwind-registered
+   utilities, so Tailwind had no base declaration to wrap for the
+   variant), meaning the idle float, think-pulse, breathe glow, and blink
+   never animated in any state, in any part of the app, since Part D.5.
+   Fixed by dropping the redundant `motion-safe:` prefix on all of them —
+   each already has its own hand-written `@media (prefers-reduced-motion:
+   reduce)` override in `globals.css`, so this is the actual fix, not a
+   reduced-motion regression. Verified live: `getAnimations()` confirmed
+   `orb-blink` now actually running, and two zoomed screenshots ~0.1s
+   apart (`reference/screenshots/v2-fix/orb-blink-1-open.png` /
+   `orb-blink-2-closed.png`) caught the eyes open vs. mid-blink.
+4. **Panel reflow** — the docked-panel decision
+   (`hooks/use-voice-dock-state.ts`, a new shared hook) is now generalized
+   to every route, not just `/dashboard`: once the JARVIS panel is open at
+   ≥1440px, it docks and reflows on any page. The content gutter itself
+   moved from `/dashboard`'s own hand-rolled, width-only check (which
+   never looked at whether the panel had actually been closed — a real,
+   separate bug this fix also closes) to the shared layout's own `<main>`
+   (`components/layout/dashboard-main.tsx`), driven by the identical hook
+   the panel itself uses, so the two can never disagree. Below 1440px the
+   panel still overlays (as a Dialog), but `components/ui/dialog.tsx`'s
+   backdrop is now a real, visible `bg-black/30` at every width (the old
+   `lg:bg-black/0` made an overlay that doesn't reflow look deceptively
+   seamless) — verified live at 1280px: opening JARVIS visibly dims the
+   page behind it, and clicking the backdrop closes it. The ≥1440px
+   reflow itself could not be captured live in this 1280-wide environment
+   — verified by code/shared-constant instead (`VOICE_DOCK_GUTTER_PX`,
+   used by both the hook's gutter and the panel's own `w-[380px]` + `right-6`).
+5. **Panel layout** — the message log now has its own `flex-1 min-h-0`
+   `ScrollArea`; chips + the input bar are pinned `shrink-0` outside it, at
+   the true bottom of the panel. The empty state is a small `AiOrb` +
+   one line, centered in the middle of the message area
+   (`flex-1 items-center justify-center`), not stacked at the top.
+   Verified live (`reference/screenshots/v2-fix/jarvis-panel.jpg`).
+6. **Wording** — `components/dashboard/hero-stack-card.tsx`'s eyebrow lost
+   its forced `uppercase` (affected every desk page's hero card, not just
+   `/tender` — the actual cause of "TOP CLIENT BY TENDER VALUE"). Every
+   "Real, computed from X" / "real tenders" / "real stock level" /
+   developer-facing `CardDescription` across `/tender`, `/sales`,
+   `/outstanding` (two instances), `/stock`, and `/dashboard`'s own
+   "Needs attention today" replaced with a plain, concrete, data-driven
+   line (e.g. "6 of 194 tenders converted to PO (3.1%) · 188 pending").
+   Verified live on all 5 pages.
+7. **Re-check** — all of the above re-verified live at **1280px** (the
+   real, honestly-stated width this environment produces); 1920px was not
+   achievable here (see the note at the top of this section). Final
+   `tsc --noEmit`: clean. `eslint` on every touched file: clean. Final
+   `next-app` vitest full suite: **1 failed | 99 passed (100 files)**,
+   565.23s — the one failure is the same pre-existing, unrelated
+   `voice-transcript-suggestions.test.tsx` case as every prior part; zero
+   new regressions from this fix pass.
+
+Screenshots: `reference/screenshots/v2-fix/{dashboard,tender,jarvis-panel,
+sidebar-expanded}.jpg`, `orb-blink-1-open.png`, `orb-blink-2-closed.png`.

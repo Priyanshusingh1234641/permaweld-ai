@@ -2,6 +2,7 @@ import { AuthGuard } from "@/components/shared/auth-guard";
 import { Sidebar } from "@/components/layout/sidebar";
 import { TopBar } from "@/components/layout/topbar";
 import { CommandBar } from "@/components/layout/command-bar";
+import { DashboardMain } from "@/components/layout/dashboard-main";
 import { VoiceAssistant } from "@/components/voice/voice-assistant";
 import { VoiceWelcome } from "@/components/voice/voice-welcome";
 
@@ -22,10 +23,12 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               canvas (--dashboard-canvas), now painted here directly so it
               fills the whole content area edge-to-edge on every route
               regardless of a given page's own content height — not a
-              per-page opt-in class any more (see globals.css). */}
-          <main className="flex-1 overflow-y-auto bg-[var(--dashboard-canvas)] p-6 pb-24">
-            <div className="mx-auto max-w-[1600px] animate-page-in">{children}</div>
-          </main>
+              per-page opt-in class any more (see globals.css). Live-
+              review fix — also reserves the docked JARVIS panel's own
+              gutter here (see DashboardMain), so every route reflows
+              correctly, not just the one page that used to do this
+              itself. */}
+          <DashboardMain>{children}</DashboardMain>
         </div>
       </div>
       <CommandBar />

@@ -3,7 +3,7 @@ import * as React from "react";
 import { usePathname } from "next/navigation";
 import { Mic, MicOff, RotateCw, Send, Settings, Square, Volume2, VolumeX, X } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
-import { useMediaQuery } from "@/hooks/use-media-query";
+import { useVoiceDockState } from "@/hooks/use-voice-dock-state";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -52,18 +52,17 @@ export function VoiceAssistant() {
 
   // MASTER TASK v2, Part B — "the JARVIS chat panel docked open on the
   // right of /dashboard by default on >=1440px screens; closing it
-  // reverts to the floating orb." dashboardDockClosed is per-mount
-  // session state (not persisted) — reopening the dashboard (or growing
-  // the window past 1440px again later in the same visit) goes back to
-  // docked-open, matching "by default." Gated to the exact route (not
-  // just "any page >=1440px") since only /dashboard reserves the matching
-  // content gutter (app/(dashboard)/dashboard/page.tsx's own
-  // min-[1440px]:pr-[404px]) — docking anywhere else would overlap real
-  // content with nothing making room for it.
+  // reverts to the floating orb." Live-review fix — generalized to EVERY
+  // page (not just /dashboard): once the panel is open and the viewport
+  // is wide enough, it docks and reflows the page's own content
+  // (app/(dashboard)/layout.tsx's <main>, via this exact same hook) on
+  // any route, not just the one that originally shipped with its own
+  // hand-rolled gutter. See hooks/use-voice-dock-state.ts for why this is
+  // one shared hook instead of each caller re-deriving a slightly
+  // different signal.
   const pathname = usePathname();
-  const isDockWidth = useMediaQuery("(min-width: 1440px)");
-  const [dashboardDockClosed, setDashboardDockClosed] = React.useState(false);
-  const isDockedContext = pathname === "/dashboard" && isDockWidth && !dashboardDockClosed;
+  const { isDocked: isDockedContext } = useVoiceDockState();
+  const setDockClosed = useVoiceStore((s) => s.setDockClosed);
 
   const conversation = useVoiceConversation();
   const {
@@ -238,6 +237,21 @@ export function VoiceAssistant() {
     }
   }
 
+  // Live-review fix — a real, visible mic button in the input bar itself
+  // (reference: input · wave · mic · send), additive to the existing orb
+  // activation control, not a replacement: same real startConversation/
+  // endConversation calls the orb already used, so there is still only
+  // ever one conversation session regardless of which control the user
+  // taps.
+  const isListening = conversation.recognitionState === "listening";
+  function toggleMic() {
+    if (conversation.isActive) {
+      conversation.endConversation();
+    } else {
+      conversation.startConversation();
+    }
+  }
+
   // MASTER TASK v2, Part D.3 — Settings is now a gear-icon sub-view
   // (collapsed by default) instead of an always-open inline disclosure.
   // Mic errors/mute/stop-replay (the status strip below) stay visible
@@ -265,9 +279,14 @@ export function VoiceAssistant() {
   // showing the panel: the Dialog overlay everywhere else, or just the
   // docked-on-dashboard preference when that's what's actually visible
   // (never both — isDockedContext already means the Dialog isn't open).
+  // Live-review fix — only /dashboard has a separate "docked by default"
+  // preference distinct from assistantOpen (dockClosed); on every other
+  // page, docked is just a wide-viewport rendering of the same open
+  // state, so closing it there means actually closing the panel, exactly
+  // like closing the Dialog overlay does.
   function closePanel() {
-    if (isDockedContext) {
-      setDashboardDockClosed(true);
+    if (isDockedContext && pathname === "/dashboard") {
+      setDockClosed(true);
     } else {
       handleOpenChange(false);
     }
@@ -343,12 +362,21 @@ export function VoiceAssistant() {
             </button>
           </div>
 
-          <ScrollArea className="min-h-0 flex-1">
-            <div className="flex flex-col gap-3 p-4">
-              {/* Step 4 (adjustment 2) — always visible, never behind the
-                  Settings disclosure below: mic/"voice unavailable"
-                  errors, mute state, and stop/replay while speaking. */}
-              <div className="flex flex-col gap-2">
+          {/* Live-review fix — Part D.2's status strip (mic errors/mute/
+              stop-replay) now lives OUTSIDE the scrollable message area,
+              shrink-0 like the header above, so it never scrolls out of
+              view with the message log and never competes with the
+              messages area for the panel's real estate. Still rendered
+              in both the conversation and Settings views, unchanged. */}
+          {(!conversation.isSupported ||
+            orbState === "waking" ||
+            (orbState === "error" && conversation.errorMessage) ||
+            conversation.isActive ||
+            conversation.isSpeaking ||
+            conversation.lastResult ||
+            conversation.conversationState === "reconnecting" ||
+            conversation.ttsFallbackNotice) && (
+            <div className="flex shrink-0 flex-col gap-2 px-4 pt-3">
                 {!conversation.isSupported && (
                   <p className="text-xs text-warning">Voice recognition isn&apos;t available in this browser — you can still tap a suggestion below.</p>
                 )}
@@ -407,147 +435,184 @@ export function VoiceAssistant() {
                     <Volume2 className="size-3.5" /> {conversation.ttsFallbackNotice}
                   </p>
                 )}
-              </div>
+            </div>
+          )}
 
-              {/* MASTER TASK v2, Part D.3 — conversation view: message
-                  log, chips, mic status strip, and the text input all
-                  swap out for the Settings sub-view below, never shown
-                  together. The status strip above (errors/mute/stop-
-                  replay) stays visible in BOTH views. */}
-              {!showSettings && (
-              <>
-              {/* Message log — reference: .msgs. Real session history
-                  (useVoiceStore, Phase 6) as user/AI bubble pairs, plus
-                  the live in-flight turn appended at the end. */}
-              <div className="flex flex-col gap-3">
-                {reversedHistory.length === 0 && !isTurnInFlight && (
-                  <p className="py-6 text-center text-xs text-muted-foreground">
-                    Ask about outstanding, stock, tenders or sales — by voice, or tap a suggestion below.
-                  </p>
-                )}
-                {reversedHistory.map((entry, i) => {
-                  const isLast = i === reversedHistory.length - 1;
-                  const lastResult = isLast && !isTurnInFlight ? conversation.lastResult : null;
-                  const lastResultActions = lastResult ? (lastResult.aiChatResult?.ui_actions ?? []).filter(isValidUiAction) : [];
-                  return (
-                    <React.Fragment key={entry.id}>
-                      <UserBubble text={entry.transcript} />
-                      <AssistantBubble text={entry.resultSummary}>
-                        {lastResult && (
-                          <>
-                            {lastResultActions.length > 0 && (
-                              <div className="flex flex-wrap gap-2 pt-1">
-                                {lastResultActions.map((action, j) => (
-                                  <UiActionCard key={j} action={action} />
-                                ))}
-                              </div>
-                            )}
-                            <VoiceFeedback result={lastResult} />
-                          </>
-                        )}
-                      </AssistantBubble>
-                    </React.Fragment>
-                  );
-                })}
-                {isTurnInFlight && (
-                  <>
-                    {liveUserText && <UserBubble text={liveUserText} />}
-                    {conversation.recognitionState === "processing" &&
-                      (conversation.liveDisplayText ? (
-                        // Voice Phase 4 (master task Part 7) — the
-                        // streamed answer's DISPLAY text typing in live
-                        // (Voice Phase 2's display_delta events),
-                        // replacing the generic typing-dots placeholder
-                        // the instant real text starts arriving. The
-                        // final, authoritative version replaces this
-                        // same spot once finish() records it into
-                        // history (reversedHistory above) — this bubble
-                        // only ever shows the IN-FLIGHT turn.
-                        <AssistantBubble text={conversation.liveDisplayText} />
-                      ) : (
-                        <TypingDotsBubble />
-                      ))}
-                  </>
-                )}
-              </div>
-
-              {/* Suggestion chips — reference: .sug. Step 4 (adjustment 1):
-                  tapping one runs the EXACT SAME handleTranscript()
-                  pipeline a spoken command uses, via conversation's
-                  additive passthrough — never a fake text input.
-                  MASTER TASK v2, Part D.6 — sentence case (not Title
-                  Case), max 4 visible. */}
-              {chips.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {chips.slice(0, 4).map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      disabled={isTurnInFlight}
-                      onClick={() => sendChip(c.phrase)}
-                      className="rounded-full border border-border px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:border-accent hover:bg-accent-soft hover:text-accent disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {sentenceCase(c.phrase)}
-                    </button>
-                  ))}
+          {/* MASTER TASK v2, Part D.3; live-review fix D-5 — the message
+              log now fills the panel's remaining height on its own
+              (flex-1 min-h-0), with the suggestion chips + input bar
+              pinned OUTSIDE it, shrink-0, at the true bottom of the
+              panel — reference: .msgs fills, .sug/.inp sit below it,
+              never inside the same scroll region. The Settings sub-view
+              still swaps out the whole conversation view, unchanged. */}
+          {!showSettings && (
+            <>
+              <ScrollArea className="min-h-0 flex-1">
+                <div className="flex min-h-full flex-col p-4">
+                  {reversedHistory.length === 0 && !isTurnInFlight ? (
+                    // Live-review fix — centered in the middle of the
+                    // messages area (small orb + one short line), not
+                    // stacked at the top like a leftover list item.
+                    <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
+                      <AiOrb state="stopped" size="sm" />
+                      <p className="text-xs text-muted-foreground">
+                        Ask about outstanding, stock, tenders or sales — by voice, or tap a suggestion below.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-3">
+                      {reversedHistory.map((entry, i) => {
+                        const isLast = i === reversedHistory.length - 1;
+                        const lastResult = isLast && !isTurnInFlight ? conversation.lastResult : null;
+                        const lastResultActions = lastResult ? (lastResult.aiChatResult?.ui_actions ?? []).filter(isValidUiAction) : [];
+                        return (
+                          <React.Fragment key={entry.id}>
+                            <UserBubble text={entry.transcript} />
+                            <AssistantBubble text={entry.resultSummary}>
+                              {lastResult && (
+                                <>
+                                  {lastResultActions.length > 0 && (
+                                    <div className="flex flex-wrap gap-2 pt-1">
+                                      {lastResultActions.map((action, j) => (
+                                        <UiActionCard key={j} action={action} />
+                                      ))}
+                                    </div>
+                                  )}
+                                  <VoiceFeedback result={lastResult} />
+                                </>
+                              )}
+                            </AssistantBubble>
+                          </React.Fragment>
+                        );
+                      })}
+                      {isTurnInFlight && (
+                        <>
+                          {liveUserText && <UserBubble text={liveUserText} />}
+                          {conversation.recognitionState === "processing" &&
+                            (conversation.liveDisplayText ? (
+                              // Voice Phase 4 (master task Part 7) — the
+                              // streamed answer's DISPLAY text typing in live
+                              // (Voice Phase 2's display_delta events),
+                              // replacing the generic typing-dots placeholder
+                              // the instant real text starts arriving. The
+                              // final, authoritative version replaces this
+                              // same spot once finish() records it into
+                              // history (reversedHistory above) — this bubble
+                              // only ever shows the IN-FLIGHT turn.
+                              <AssistantBubble text={conversation.liveDisplayText} />
+                            ) : (
+                              <TypingDotsBubble />
+                            ))}
+                        </>
+                      )}
+                    </div>
+                  )}
                 </div>
-              )}
+              </ScrollArea>
 
-              {/* Mic status strip — reference: .inp's wave bars, adapted:
-                  the orb above is the real activation control (unchanged
-                  from the mic-activation fix), this strip only reflects
-                  live status/transcript, never a second way to start. */}
-              <div className="flex min-h-8 items-center gap-3 rounded-[var(--radius-control)] bg-surface-muted/50 px-3 py-2">
-                {conversation.recognitionState === "listening" ? (
-                  <>
+              {/* Live-review fix — chips + listening status + input bar,
+                  pinned to the bottom of the panel (shrink-0, outside the
+                  scrollable message area above), reference: .sug/.inp. */}
+              <div className="shrink-0 space-y-2 border-t border-border p-3">
+                {/* Suggestion chips — reference: .sug. Step 4 (adjustment 1):
+                    tapping one runs the EXACT SAME handleTranscript()
+                    pipeline a spoken command uses, via conversation's
+                    additive passthrough — never a fake text input.
+                    MASTER TASK v2, Part D.6 — sentence case (not Title
+                    Case), max 4 visible. */}
+                {chips.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {chips.slice(0, 4).map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        disabled={isTurnInFlight}
+                        onClick={() => sendChip(c.phrase)}
+                        className="rounded-full border border-border px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:border-accent hover:bg-accent-soft hover:text-accent disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {sentenceCase(c.phrase)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* Live-review fix — real, visible status while listening
+                    (wave bars + "Listening…"), shown ABOVE the input bar
+                    instead of replacing it, so the mic button below stays
+                    in the same place whether or not it's currently active. */}
+                {isListening && (
+                  <div className="flex min-h-8 items-center gap-3 rounded-[var(--radius-control)] bg-surface-muted/50 px-3 py-2">
                     <div className="flex items-center gap-0.5" aria-hidden="true">
                       {[0, 1, 2, 3, 4].map((i) => (
                         <span
                           key={i}
-                          className="h-3.5 w-[3px] rounded-sm bg-[var(--ai-accent)] motion-safe:animate-mic-wave"
+                          // Live-review fix — `.animate-mic-wave` is a
+                          // plain hand-written CSS class (app/globals.css),
+                          // not a Tailwind-registered utility, so the
+                          // `motion-safe:` variant had no base declaration
+                          // to wrap and silently produced no animation at
+                          // all; the plain class already has its own
+                          // reduced-motion override there.
+                          className="h-3.5 w-[3px] rounded-sm bg-[var(--ai-accent)] animate-mic-wave"
                           style={{ animationDelay: `${i * -0.18}s` }}
                         />
                       ))}
                     </div>
                     <p className="truncate text-xs text-foreground">{conversation.transcript || "Listening…"}</p>
-                  </>
-                ) : (
-                  <p className="truncate text-xs text-muted-foreground">Tap the orb above to talk, or try a suggestion.</p>
+                  </div>
                 )}
+
+                {/* MASTER TASK v2, Part D.2; live-review fix adds a real mic
+                    button (reference: input · wave · mic · send) — tapping
+                    it calls the exact same startConversation/
+                    endConversation the orb above already uses, so there is
+                    still only ever one conversation session regardless of
+                    which control starts it. Reference: .inp. min-w-0 on the
+                    input keeps this row from overflowing at the 380px panel
+                    width. */}
+                <form onSubmit={sendTyped} className="flex items-center gap-2 rounded-full bg-surface-muted px-1 py-1 pl-4">
+                  <input
+                    value={typedText}
+                    onChange={(e) => setTypedText(e.target.value)}
+                    disabled={isTurnInFlight}
+                    placeholder={isListening ? "Listening…" : "Ask anything about your business…"}
+                    aria-label="Message Permaweld AI"
+                    autoComplete="off"
+                    className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
+                  />
+                  <button
+                    type="button"
+                    onClick={toggleMic}
+                    disabled={!conversation.isSupported}
+                    aria-label={isListening ? "Stop voice input" : "Start voice input"}
+                    title={isListening ? "Stop voice input" : "Start voice input"}
+                    className={cn(
+                      "flex size-8 shrink-0 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+                      isListening ? "bg-danger text-white" : "text-muted-foreground hover:bg-surface hover:text-foreground"
+                    )}
+                  >
+                    {isListening ? <MicOff className="size-3.5" /> : <Mic className="size-3.5" />}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isTurnInFlight || !typedText.trim()}
+                    aria-label="Send"
+                    className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--ai-accent)] text-white transition-opacity disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <Send className="size-3.5" />
+                  </button>
+                </form>
               </div>
+            </>
+          )}
 
-              {/* MASTER TASK v2, Part D.2 — text input, runs through the
-                  exact same real pipeline sendChip() already uses
-                  (sendTyped -> conversation.handleTranscript). Reference:
-                  .inp. min-w-0 on the input keeps this row from
-                  overflowing at the 380px panel width. */}
-              <form onSubmit={sendTyped} className="flex items-center gap-2 rounded-full bg-surface-muted px-1 py-1 pl-4">
-                <input
-                  value={typedText}
-                  onChange={(e) => setTypedText(e.target.value)}
-                  disabled={isTurnInFlight}
-                  placeholder="Ask anything about your business…"
-                  aria-label="Message Permaweld AI"
-                  autoComplete="off"
-                  className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
-                />
-                <button
-                  type="submit"
-                  disabled={isTurnInFlight || !typedText.trim()}
-                  aria-label="Send"
-                  className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--ai-accent)] text-white transition-opacity disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <Send className="size-3.5" />
-                </button>
-              </form>
-              </>
-              )}
-
-              {/* MASTER TASK v2, Part D.3 — Settings sub-view: same
-                  controls the old always-open inline disclosure had,
-                  collapsed by default now and reached only via the gear
-                  icon in the header. */}
-              {showSettings && (
+          {/* MASTER TASK v2, Part D.3 — Settings sub-view: same
+              controls the old always-open inline disclosure had,
+              collapsed by default now and reached only via the gear
+              icon in the header. */}
+          {showSettings && (
+            <ScrollArea className="min-h-0 flex-1">
+              <div className="p-4">
                 <div className="space-y-2 rounded-[var(--radius-control)] border border-border bg-surface-muted/30 p-3">
                   <div className="flex items-center justify-between border-b border-border pb-2">
                     <p className="text-xs font-semibold text-muted-foreground">Settings</p>
@@ -689,9 +754,9 @@ export function VoiceAssistant() {
                   <VoiceHelp />
                   </div>
                 </div>
-              )}
-            </div>
-          </ScrollArea>
+              </div>
+            </ScrollArea>
+          )}
     </>
   );
 

@@ -21,9 +21,6 @@ import { formatCompactInr, formatLongDate, daysSince } from "@/lib/utils/format"
 import { Reveal } from "@/components/motion/stagger";
 import { TenderStackCard } from "@/components/dashboard/tender-stack-card";
 import { AttentionList, sortByUrgency, type AttentionItem } from "@/components/dashboard/attention-list";
-import { useMediaQuery } from "@/hooks/use-media-query";
-
-const DOCKED_PANEL_QUERY = "(min-width: 1440px)";
 
 function DashboardContent() {
   const years = useOverviewYears();
@@ -41,12 +38,6 @@ function DashboardContent() {
   const outstandingIntel = useOutstandingIntelligence();
   const stockIntel = useStockIntelligence();
   const snapshotHistory = useSnapshotHistory();
-  // MASTER TASK v2, Part B — JARVIS docks open on the right at >=1440px
-  // (components/voice/voice-assistant.tsx reads this same query + route to
-  // decide whether to render docked instead of as a dialog); this page
-  // only needs to know whether to reserve the matching gutter so its own
-  // content never renders underneath the fixed docked panel.
-  const isDockWidth = useMediaQuery(DOCKED_PANEL_QUERY);
 
   if (years.isLoading || overview.isLoading) {
     return (
@@ -182,11 +173,11 @@ function DashboardContent() {
   ];
 
   return (
-    // MASTER TASK v2, Part B — reserves the docked JARVIS panel's own
-    // gutter (380px + 24px gap) at >=1440px so dashboard content never
-    // renders underneath the fixed panel voice-assistant.tsx renders at
-    // that width (see that file's own isDockedContext).
-    <div className={`dashboard-canvas ai-workspace ${isDockWidth ? "min-[1440px]:pr-[404px]" : ""}`}>
+    // MASTER TASK v2, Part B — the docked JARVIS panel's own gutter is now
+    // reserved by the shared layout's <main> itself (see
+    // components/layout/dashboard-main.tsx), not this page — so every
+    // route gets the same correct reflow, not just this one.
+    <div className="dashboard-canvas ai-workspace">
       <div className="space-y-6">
         {/* Row 2 — exactly 4 KPI tiles, each with a real mini-chart where
             real history exists. */}
@@ -251,7 +242,15 @@ function DashboardContent() {
             <Card className="h-full">
               <CardHeader>
                 <CardTitle className="text-sm">Needs attention today</CardTitle>
-                <CardDescription>Merged alerts, approvals, and automation — real, ranked by urgency.</CardDescription>
+                {/* Live-review fix — was "Merged alerts, approvals, and
+                    automation — real, ranked by urgency" (developer-
+                    facing wording); a plain, concrete count says the
+                    same thing honestly. */}
+                <CardDescription>
+                  {attentionItems.length === 0
+                    ? "Nothing needs attention right now"
+                    : `${attentionItems.length} item${attentionItems.length === 1 ? "" : "s"}, ranked by urgency`}
+                </CardDescription>
               </CardHeader>
               <CardContent>
                 <AttentionList items={sortByUrgency(attentionItems)} />

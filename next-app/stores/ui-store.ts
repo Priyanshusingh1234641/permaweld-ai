@@ -54,7 +54,13 @@ export const useUiStore = create<UiState>()(
       setPageHeader: (title, subtitle, greeting = false) => set({ pageTitle: title, pageSubtitle: subtitle, pageHeaderGreeting: greeting }),
     }),
     {
-      name: "permaweld-ui-store",
+      // Visual-review fix — versioned ("-v2") because the old key's
+      // already-persisted `sidebarCollapsed: false` (from before Part A.2
+      // changed the default to collapsed) would otherwise keep winning
+      // over the new default forever. A new key means every existing user
+      // starts collapsed once more; their toggle from then on is respected
+      // and persists under this key normally.
+      name: "permaweld-ui-store-v2",
       // MASTER TASK v2, Part A.2 — "remember the user's choice": only the
       // desktop collapse preference persists. Every other field here is
       // transient per-session/per-page UI state that must never survive a
