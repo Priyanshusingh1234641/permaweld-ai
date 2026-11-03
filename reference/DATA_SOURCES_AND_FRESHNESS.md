@@ -76,6 +76,24 @@ clearly a one-off manual/test invocation outside the normal recurring job, not a
 2. Add `sales`/`sales_detail` to the pipeline's own recurring entity list — right now even the
    "live" pipeline doesn't keep sales current on its own.
 
+> **Correction (Part 2 prep, re-verified against the live store before writing any code)**: fix
+> #2 above needs a small but real adjustment. `sales` (header-level) IS already coded into the
+> daily recurring job — `run_ingestion()` fetches it explicitly as its own first step, separate
+> from (not part of) the `_VOUCHER_ENTITY_FETCHERS` six-item tuple this file originally pointed
+> to. So the job fires daily and does attempt sales every time — but a fresh check of the full
+> `run_log` still shows only that ONE successful `sales` completion (2026-10-15), meaning the
+> daily attempt is silently failing on every other day (most likely inside
+> `_attach_canonical_identity()`'s per-party customer-resolution step for a ~60-record batch,
+> whose exception is caught by `run_ingestion()`'s own try/except and recorded only as a string
+> in `errors[]` — never reaching `run_log`, so there is no visible trace of the failure anywhere
+> today). `sales_detail` (line-item level, `run_detail_ingestion()` in
+> `voucher_detail_ingestion.py`) is correctly identified above as never wired to any scheduler or
+> router at all — its 812 existing records are from manual/one-off invocation, not an ongoing
+> process; that finding stands unchanged. Part 2 treats this as: (a) make the daily job genuinely
+> reliable for `sales` and loud about any real failure instead of a silent swallowed exception,
+> and (b) wire `sales_detail` into the same (or a complementary) recurring job for the first
+> time.
+
 ## 3. The newer Tally historical layer in detail (already exists — Part 2 starting point)
 
 `agent_core/tally_history/` (ingestion.py, store.py, keys.py, normalize.py, master_sync.py,

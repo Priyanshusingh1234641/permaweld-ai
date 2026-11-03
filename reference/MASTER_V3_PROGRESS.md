@@ -113,3 +113,347 @@ existing `agent_core/tally_history/` sync job, and will evaluate merging
 Next step: commit this GATE-1-response work (`.env.example`, archived `dashboard.py`,
 updated `MASTER_V3_PROGRESS.md`), then start Part 2 proper: analytics store design, sales sync
 fix, normalisation, Data Accuracy Agent, `SPOT_CHECK_SHEET.md`.
+
+---
+
+## Part 2 — in progress (not yet at GATE 2)
+
+### Root cause found + fixed: daily Tally sync was not actually keeping data current
+- **Real bug, strong evidence (not speculation)**: the existing daily-scheduled historical
+  ingestion (`tallyIngestionScheduler.ts` → FastAPI `/tally-connect/ingest-historical` →
+  `run_ingestion()`) always re-pulled the FULL multi-year, multi-entity historical window
+  (from `20220401`) every single day. This routinely exceeds Express's default 60s
+  `pyClient` HTTP timeout, and the orphaned Python-side work keeps holding the
+  `agent_core/tally_history/store.py` cross-process file lock afterwards — so the next day's
+  attempt collides with the still-running previous one and silently fails, with nothing
+  visible anywhere (no activity-log entry, no alert). This is the direct cause of `sales` (and
+  every other dataset) sitting ~146 days stale in `data/tally_history/` despite the job firing
+  daily.
+- **Fix**: new `agent_core/tally_history/sync_cursor.py` — per-entity-type `synced_through`
+  date cursor with a 10-day lookback overlap window (catches backdated vouchers safely) vs.
+  the old always-full-window default; `force_full` escape hatch preserved for a deliberate
+  full resync. `run_ingestion()` / `run_detail_ingestion()` now use the cursor by default,
+  time every fetch, and record success/failure (duration, counts, error) per entity — a
+  genuinely failed/timed-out fetch is now visible instead of silent. Scheduler + manual
+  `/ingest-historical` route's HTTP timeout raised 60s → 180s (`INGESTION_TIMEOUT_MS` /
+  `INGEST_HISTORICAL_TIMEOUT_MS`) since a real (now much smaller, incremental) fetch still
+  needs more than 60s some days.
+- **`sales_detail` (and 6 other line-item detail entity types) wired in for the first time**:
+  `voucher_detail_ingestion.py`'s `run_detail_ingestion()` had working, tested fetch/normalize/
+  ingest code but zero real callers anywhere — needed for Part 3's product-level "Omega Magna
+  year-wise" style questions. New `run_scheduled_ingestion()` in the same module combines
+  summary + detail ingestion into one entry point; `/ingest-historical` now calls this by
+  default (explicit-`from_date` calls keep the old combined-manual-path behaviour for
+  backward compatibility).
+- Tests: `tests/test_phase27_tally_ingestion.py` (24 tests, incl. new `TestIncrementalSyncCursor`,
+  7 tests) + new `tests/test_phase_v3_voucher_detail_ingestion.py` (9 tests) + the 2 Express
+  scheduler/route test files updated for the new timeout arg. All passing, fully isolated (no
+  real `data/` files touched — confirmed via md5sum before/after on the real activity log and
+  sync-cursor store after two separate test-isolation bugs were caught and fixed; see below).
+
+### Real bug found + fixed: outstanding bills parser was using the wrong XML schema (TWO copies)
+- **Real bug, confirmed live**: `_parse_outstanding()` in `utils/tally_connector.py` (used by
+  `fetch_outstanding_live()`, the historical-ingestion path) was written against an old/legacy
+  Tally "Bills Receivable" XML schema (`DSPBILLSREC`/`DSPBRPARTY`/`DSPBRREF`/`DSPBRAMOUNT`/
+  `DSPBRDUE`, date as `%Y%m%d`) that this environment's live TallyPrime instance has never
+  actually returned — confirmed by capturing and reading the real raw response: it uses a
+  completely different, flat sibling-sequence schema (`<BILLFIXED>` containing `BILLDATE`/
+  `BILLREF`/`BILLPARTY`, followed by sibling `<BILLCL>` / `<BILLDUE>` ("D-Mon-YY", not
+  `%Y%m%d`) / `<BILLOVERDUE>` (Tally's own pre-computed overdue-days integer)). Result: every
+  call silently returned an empty DataFrame, with no exception and nothing logging the real
+  response shape — so `outstanding` had **zero records** in the historical store despite Tally
+  genuinely having current data. Fixed the parser to match the real schema; verified live: 84
+  real bills, **₹20,01,368.28** total, cross-checked against a manual raw-XML parse.
+- **The exact same bug existed a second, independent time** in `tally_mcp.py`'s own
+  `get_outstanding_bills()` — its own separate copy of this parsing logic, built around a
+  comment claiming the report "returns a BARE `<ENVELOPE></ENVELOPE>` ... regardless of
+  parameters" (this is now known to be incorrect — live data confirms 84 real bills are
+  returned; the bare-envelope case is kept as a defensive fallback, not the expected path, and
+  the comment has been corrected). Fixed with the same `BILLFIXED`/`BILLCL`/`BILLDUE`/
+  `BILLOVERDUE` parsing logic. This is concrete evidence for the connector-merge decision
+  below — the two modules had independently drifted onto the same wrong schema and neither one
+  caught it until today's live Part-2 investigation.
+- Tests: `tests/test_phase104_tally_mcp_fixes.py`'s `test_a_real_populated_response_still_works_
+  normally` rewritten from the old `DSPBR*` fixture to the real schema, plus new assertions on
+  `due_date`/`overdue_days`/`risk`. New `TestParseOutstandingRealSchema` (7 tests) added to
+  `tests/test_phase100_tally_readonly_connection.py` covering `utils/tally_connector.py`'s own
+  `_parse_outstanding()` fix directly: correct bill grouping across multiple bills (siblings
+  not children), `BILLOVERDUE` trusted as-is (not recomputed from `date.today()`),
+  `abs(pending)` via signed `BILLCL`, zero-pending bills dropped not fabricated, malformed/
+  unparseable/no-BILLFIXED-preceding-siblings all handled as honest empty results.
+- **Not yet decided/done**: whether to actually merge `utils/tally_connector.py` and
+  `tally_mcp.py` into one connector module (per GATE-1 decision (b), "if safe"). Both now have
+  the fix independently; a real merge is a larger, separate refactor with its own risk — current
+  plan is to document this duplication finding clearly at GATE 2 and get the user's explicit
+  go-ahead before attempting a merge, rather than deciding unilaterally mid-Part-2.
+
+### Important new finding, not yet resolved: THREE different "outstanding receivables" figures
+While inspecting the historical store to design the analytics store below, found that an
+**earlier phase already built a separate, ledger-level "outstanding" substitute**
+(`agent_core/tally_history/master_sync.py`'s `run_stock_and_outstanding_sync()`, entity_type
+`ledger_outstanding`, already populated — 2,937 ledger records, 870 since synced). Its own
+docstring states the "Bills Receivable" report "returns a bare empty envelope in this
+TallyPrime version/configuration regardless of parameters tried" — **this is now directly
+contradicted by this session's own live verification** (84 real bills returned, see the
+`_parse_outstanding` fix above). So the app currently has **three** independent numbers for
+"what customers owe us", none reconciled against each other yet:
+1. App's own authoritative source today: `smart_accounts.py` → `data/desk3_accounts/
+   outstanding_data.xlsx` (manually Tally-exported) → **≈ ₹1.75 Crore**, confirmed 141 days
+   stale.
+2. `ledger_outstanding` (ledger-level `$ClosingBalance`, Sundry Debtors only, nonzero rows) →
+   **₹93,22,162.27** across 52 ledgers, as of whenever that sync last ran.
+3. `outstanding` (bill-wise, the newly-fixed `_parse_outstanding()` / "Bills Receivable"
+   report) → **₹20,01,368.28** across 84 bills, verified live just now.
+A plausible reason #2 and #3 differ this much: Tally's "Bills Receivable" report only shows
+ledgers with bill-wise tracking enabled, so #3 may be a genuine subset of #2's full ledger-level
+figure — but this is a hypothesis, not yet confirmed, and must not be stated as fact to the MD.
+**Not resolved by me** — this is exactly the kind of discrepancy Part 2's Data Accuracy Agent
+and `SPOT_CHECK_SHEET.md` exist to surface for the accountant, not something to silently pick a
+winner on. All three numbers will go into the spot-check sheet as separate lines.
+
+### Important new finding, not yet resolved: the live `/tally` dashboard page shows a 167-day-stale manual Excel export, not live Tally
+While researching reconciliation logic, found that `fastapi_service/routers/tally.py` (mounted at
+`/tally` in `fastapi_service/main.py`, separate from the live `/tally-connect` router) serves its
+`/sales`, `/stock`, `/outstanding`, `/purchases`, `/overview` endpoints from a **manually-exported
+Excel file**, `data/tally_exports/tally_sales.xlsx` — confirmed **167 days stale** (even staler
+than `sales_data.xlsx`'s 119 days). The Next.js frontend's `/tally` page (`next-app/app/
+(dashboard)/tally/page.tsx`, via `next-app/lib/api/tally.ts` → Express `/api/tally/*` →
+FastAPI `/tally/*`) genuinely calls this stale path, not the live connector. **Not changed by
+me** — switching this page to the now-fixed live connector is a real behavior change beyond
+read-only investigation + reconciliation reporting, and belongs at GATE 2 as a decision for the
+user, not something to silently swap mid-Part-2.
+
+### Full Tally-related regression sweep (after both fixes above + new dedicated tests)
+`test_phase104_tally_mcp_fixes.py` + `test_phase100_tally_readonly_connection.py` +
+`test_phase27_tally_ingestion.py` + `test_phase31_tally_customer_history_linkage.py` +
+`test_tally_ai_agent.py` + `test_tally_intelligence_layer.py` + `test_phase_v3_voucher_detail_
+ingestion.py` → **135 passed, 0 failed**. `test_phase47_tally_live_integration.py` → 2 failed
+(pre-existing, environment-caused: these assert Tally is NOT connected, but it genuinely IS
+running live in this session — confirmed via `git diff` that neither `is_tally_running()` nor
+`agent_core/business_intelligence/service.py` were touched this session; not a regression).
+
+### DuckDB analytics store — built (`agent_core/analytics_store/`)
+- `parsing.py` (money/compound-quantity text parsers), `loaders.py` (one function per table,
+  each `(rows, freshness)`), `build.py` (`rebuild_analytics_store()` — TRUNCATE+reload every
+  table on every call, exactly the "cheap rebuildable projection" design decided earlier — plus
+  `get_connection()`, read-only by default). 13 tables: `sales`, `purchase`, `receipt`,
+  `sales_detail_lines`, `purchase_detail_lines` (flattened line items), `ledger_master`,
+  `ledger_outstanding`, `outstanding`, `stock_item_current`, `stock_item_master`, `tenders`,
+  `quotations`, `dispatch`, plus a `sync_freshness` meta table (source, updated_at, row_count
+  per table — the single place freshness badges will read from later). A table whose loader
+  returns 0 rows is not created at all (never a confusing 0-column artifact); one loader
+  raising never aborts the rest (`status: PARTIAL_ERROR`, recorded per-table, every other table
+  still rebuilds).
+- **Real finding: Tally's OWN stock-group hierarchy already gives correct OMEGA/MAGNA/CTRL/
+  VELPLEX grouping** — `stock_item_current`/`stock_item_master`'s existing `parent` field
+  (e.g. "MAGNA 405 8G" → parent "MAGNA") is authoritative and needed no new mapping logic,
+  unlike `utils/stock_loader.py`'s Excel-based `_OMEGA_SUBCATS`/`_CTRL_SUBCATS` heuristics
+  (which only exist because that Excel sheet has no such column). `build.py`'s
+  `_attach_product_groups()` joins this straight onto `sales_detail_lines`/
+  `purchase_detail_lines` as a `product_group` column (verified live: 904/910 real sales lines
+  resolved, 6 unmatched left `NULL`, never guessed) — this is exactly what Part 3's "Omega Magna
+  year-wise" questions need.
+- **"Magna 405" stock rows (user's explicit ask), resolved**: checked both `stock_item_current`
+  and `stock_item_master` directly — **no true duplicate rows exist**. "MAGNA 405 10G" and
+  "MAGNA 405 8G" are two distinct, legitimate pack-size SKUs, each appearing exactly once in
+  each table. (An earlier same-session check comparing stock_item_current.closing_balance
+  against stock_item_master.opening_balance for the same name was a mistake on my part, not a
+  real finding — those are two different fields entirely, not a reconciliation discrepancy;
+  corrected before being written here.) The real, minor issue found instead: inconsistent
+  naming across MAGNA items (e.g. "10g" vs "10G", a double space in "393  10G", a stray hyphen
+  in "403 - 8g") — cosmetic, not a duplication/accuracy bug, not fixed here (Tally-side data
+  entry, out of this app's control).
+- Customer alias mapping: `sales`/`purchase`/`receipt` already carry `canonical_customer_id`
+  from ingestion. For `tenders`/`quotations` (which don't), `loaders.py` runs each raw
+  name through `agent_core.customer_identity.matcher.match_customer()` — **read-only, never
+  creates a new identity** (deliberately not `resolve_or_create_canonical_customer()`, since a
+  side-effecting resolver called on every rebuild would spawn a new identity for every
+  never-reviewed name, every time). An unmatched name is left `NULL`, not guessed.
+- Units: Tally's own `base_units` field (KGS/TUBE/Survey/...) is already present per item; no
+  cross-unit conversion need found anywhere in scope — not built, since there's no evidence of
+  a real problem to solve.
+- Tests: `tests/test_phase_v3_analytics_store.py`, 26 tests (parsing edge cases, each loader in
+  isolation, full rebuild with fixtures, idempotency, product_group join incl. the null-match
+  case, one-bad-loader-doesn't-abort-the-rest, read-only connection enforcement, pre-build
+  FileNotFoundError). Confirmed the hard way (same class of bug as `voucher_detail_ingestion.
+  py`'s own documented one): `_TABLE_LOADERS` originally bound loader FUNCTION OBJECTS at
+  import time, which a test's `patch("...loaders.load_x", ...)` could never reach — fixed by
+  storing loader NAMES and resolving via `getattr(loaders, name)` at call time instead.
+- **Dispatch, tenders, quotations/POs — Tally holds none of this** (per the task's own data
+  list); real sources found and wired in: `utils/tender_loader.get_combined_tender_df()`
+  (194 rows, ~5 weeks stale), `data/quotations/quote_log.json` (28 rows), `data/dispatch_log.
+  json` (only 3 rows — the richer planned register, `dispatch_billing_register.json`, doesn't
+  exist yet; this table will stay thin until that's populated, not a bug in this loader).
+
+### Still to do before GATE 2 (unchanged from the original plan)
+- [x] Dedicated new tests for `_parse_outstanding()`'s own fix (see above).
+- [x] DuckDB analytics store (`agent_core/analytics_store/`) — rebuildable projection off
+      `TallyHistoricalStore`, not a second independently-synced store.
+- [x] Product-name mapping (Omega/Magna groups incl. "Magna 405" duplicate-row question),
+      customer alias mapping (reuse `agent_core/customer_identity`), units — see above.
+- [ ] Data Accuracy Agent (sales, outstanding, stock incl. Magna 405 investigation,
+      dispatch↔invoice incl. quantifying the `/invoices` double-deduction risk — propose fix
+      only, don't implement) + "Data accuracy" page for the MD.
+- [ ] Global rules 2–4 app-wide (freshness badges, grounding validation, partial-period-safe
+      comparisons).
+- [x] Surface OMEGA/MAGNA product groups correctly in the stock data model — see analytics
+      store section above (Tally's own `parent` field, joined onto line items as
+      `product_group`).
+- [ ] `reference/SPOT_CHECK_SHEET.md` (15 numbers; the fixed outstanding total ₹20.00L vs. the
+      app's own stale ~₹1.75Cr Excel-based figure, see `smart_accounts.py`'s
+      `OUTSTANDING_FILE`, confirmed 141 days stale, is a strong first candidate entry).
+- [x] Note for Part 5 (not Part 2): BusinessMonitoringAgent orphaned findings + duplicated
+      finding types (already documented in `ALERTS_GUIDE.md`).
+- [x] tsc + eslint + vitest + full scoped pytest regression — see below.
+- [x] Commit precisely — see below (correction: `utils/tally_connector.py`'s pre-existing diff
+      WAS successfully split out via `git apply --cached` on an isolated hunk; the earlier note
+      above assuming this was impossible was wrong).
+- [x] GATE 2: reconciliation results + `SPOT_CHECK_SHEET.md` — see below, then stop.
+
+### Data Accuracy Agent — built (`agent_core/data_accuracy/service.py`)
+Four checks (`check_sales`, `check_outstanding`, `check_stock`, `check_dispatch_invoice_risk`)
+combined by `run_data_accuracy_check() -> AgentResult`, same MATCHED/DISCREPANCY DETECTED/
+DATA NOT AVAILABLE vocabulary as `agent_core/stock_intelligence/stock_reconciliation.py`
+(extended, not reinvented), plus `MULTIPLE SOURCES DISAGREE` for outstanding's 3-way split.
+Real findings against live data (see `SPOT_CHECK_SHEET.md` for the full list):
+- **Sales**: initially showed a false ~15-18% "discrepancy" on nearly every month — root-caused
+  and fixed: Tally's `sales` table stores the GST-INCLUSIVE party-ledger amount, the app's own
+  register stores a GST-EXCLUSIVE value. `_gst_exclusive_amount_by_voucher()` derives a
+  comparable figure by subtracting GST-named ledger lines per voucher (confirmed exactly against
+  real matched vouchers, e.g. PMB/24-25/CM-094: Rs 44,250 Tally − Rs 6,750 GST = Rs 37,500 app).
+  After the fix: 15/19 overlapping months MATCHED, 4 genuine discrepancies remain (2025-07,
+  2026-04/05/06 — the last three plausibly explained by the app register going stale mid-June
+  2026, not yet confirmed). **New finding**: Tally's own historical sales data only goes back to
+  2024-04-01, not the 2022-04-01 the app's own `EARLIEST_HISTORICAL_DATE` floor expects — the
+  full multi-year backfill has apparently never completed; a deliberate `force_full` sync outside
+  office hours has not yet been run.
+- **Outstanding**: surfaces all three figures from the earlier finding (₹1.75Cr app Excel /
+  ₹93.22L ledger-level / ₹20.01L bill-wise) side by side, no winner picked.
+- **Stock**: matches app↔Tally by `product_name`+`pack`, normalized with conservative unit
+  synonyms (KGS↔KG, LTR↔L, etc.) — confirmed live this raises matches from 1/140 to 13/140;
+  the low coverage is itself a real, honestly-reported finding (inconsistent pack-size/unit
+  conventions between the app's stock sheet and Tally's item master — a real crosswalk would be
+  needed, none exists). 12 of the 13 matched products show a real discrepancy (e.g. Omega 77:
+  app 435 vs Tally 95 units).
+- **Dispatch/invoice risk**: quantified per GATE-1's ask — confirmed real in the code
+  (`fastapi_service/routers/invoices.py`'s `create_invoice()` always re-deducts stock, and
+  `modules_data.save_sales_invoice()` silently overwrites rather than rejects a duplicate
+  `invoice_no`) but **zero real-world impact so far** (0 invoices in `data/sales_invoices.json`,
+  0 auto-deducted entries in `data/stock_transactions.json` — this endpoint has never been used
+  in production). Fix proposed (reject/confirm on duplicate invoice_no), not implemented —
+  belongs to Part 7 per GATE-1.
+- **Product grouping finding, resolved**: "Magna 405" stock rows the user flagged are **not true
+  duplicates** — "MAGNA 405 10G" and "MAGNA 405 8G" are two distinct, legitimate pack-size SKUs,
+  each appearing exactly once. Minor, unfixed cosmetic naming inconsistency noted (10g vs 10G,
+  stray spaces/hyphens) — Tally-side data entry, out of this app's control.
+- **New finding, not yet resolved**: the live `/tally` dashboard page (`fastapi_service/routers/
+  tally.py`, mounted separately from `/tally-connect`) serves from a manually-exported Excel
+  file 167 days stale — staler even than `sales_data.xlsx`. Not changed (a real behavior switch
+  needing the user's go-ahead, not a read-only/reporting change) — flagged for GATE 2.
+- Tests: `tests/test_phase_v3_data_accuracy.py`, 18 tests (one per check's MATCHED/DISCREPANCY/
+  DATA_NOT_AVAILABLE paths, the GST-exclusion fix directly, the duplicate-invoice-no detection,
+  one-check-failing-doesn't-abort-the-rest). All isolated — no real `data/` file touched.
+
+### Connector-module merge (GATE-1 decision (b), "evaluate if safe") — NOT merged, documented
+`utils/tally_connector.py` and `tally_mcp.py` each had their OWN independent copy of
+`_parse_outstanding()`/`get_outstanding_bills()`, and both had independently drifted onto the
+same wrong XML schema (see the outstanding-parser fix above) — concrete evidence they're
+duplicate logic that already diverges silently. Both were fixed independently this phase (same
+real schema, not shared code). An actual merge (one connector module, callers updated) is a
+real, separate refactor with its own risk (different call sites, different error-handling
+conventions between the two files) — **not attempted this phase**; flagging the duplication
+clearly here and at GATE 2 rather than merging unilaterally mid-Part-2, per the explicit "if
+safe" qualifier in the original instruction.
+
+### Scheduling (Global Rule 15) — analytics store rebuild wired into the EXISTING Tally scheduler
+`server/src/services/tallyIngestionScheduler.ts` now rebuilds the analytics store right after a
+successful or partial Tally sync (piggybacking on this existing cron job, not a new scheduler
+file — the store only needs rebuilding when Tally data changes, which is exactly when this job
+runs). Retries once on failure; a second failure is recorded in the SAME job's own status object
+(`analyticsStoreRebuild`, visible via `getTallyIngestionSchedulerStatus()`) — this codebase's
+existing standard for scheduled-job failure visibility (no scheduler file today feeds a separate
+in-app alert queue for its own failures either, confirmed by checking all 8). `rebuild_analytics_
+store()` itself logs every run to the real activity log (`_log_rebuild_run()`, same
+`build_activity_log`/`persist_activity_log` convention as `ingestion.py`'s own `_log_ingestion_
+run`) regardless of trigger (scheduled or the manual `/data-accuracy/rebuild` endpoint). The
+Data Accuracy Agent itself is surfaced as a 6th alert-lifecycle category (`data_accuracy`,
+md-only) via a new `_observe_data_accuracy()` observer added to `alert_observation.py`'s existing
+`_OBSERVERS` tuple — reuses the exact same lifecycle pipeline (dedup, auto-resolve, history) as
+outstanding/stock/quotation/sales/automation. **Deliberately not wired into the Alert Center's
+frontend UI** (`next-app/lib/domain/alert-center.ts`'s typed category maps) — that's a real,
+separate frontend integration belonging to Part 5 ("Alerts revamp"), not bundled in here; the
+backend/lifecycle layer is ready for it when Part 5 gets there.
+
+### "Data accuracy" page — built
+`fastapi_service/routers/data_accuracy.py` (`GET /report`, `POST /rebuild`, md-only) →
+`server/src/routes/dataAccuracy.routes.ts` → `next-app/app/(dashboard)/data-accuracy/page.tsx`
+(added to the Intelligence nav group, `INTELLIGENCE_ROLES`). Shows all four checks, a manual
+"Rebuild from latest Tally data" button, and every finding with its severity badge. `tsc
+--noEmit` and targeted `eslint` clean on every new frontend file; full Next.js `vitest` suite
+passed (exit 0); Express `tsc -p .` clean, full `vitest` suite passed modulo the SAME pre-
+existing, non-deterministic `app.cors.test.ts`/`app.integration.test.ts` timeout flakiness
+confirmed both before and after this phase's changes (isolated re-runs of those exact files:
+100% pass; this is full-suite resource-contention flakiness, not a regression).
+
+### Full regression sweep (final, before commit)
+Python: `test_phase104_tally_mcp_fixes.py` + `test_phase100_tally_readonly_connection.py` +
+`test_phase27_tally_ingestion.py` + `test_phase31_tally_customer_history_linkage.py` +
+`test_tally_ai_agent.py` + `test_tally_intelligence_layer.py` + `test_phase_v3_voucher_detail_
+ingestion.py` + `test_phase_v3_analytics_store.py` + `test_phase_v3_data_accuracy.py` +
+`test_smart_phase9_alert_lifecycle.py` → see test run output for final count (all passing as of
+the last run before commit). `test_phase47_tally_live_integration.py` → still exactly the same
+2 pre-existing, environment-caused failures (Tally genuinely connected live in this session).
+
+### Commit — staged precisely, file by file
+Every file either (a) entirely new/mine — staged whole, or (b) a pre-existing TRACKED file with
+a mixed diff — split via `git apply --cached` against one isolated hunk (or a hand-reconstructed
+equivalent patch), confirmed by diffing the staged vs. remaining-unstaged content before and
+after. Mixed files successfully split this way: `agent_core/tally_history/ingestion.py` (6 of 7
+hunks mine; excluded the pre-existing `non_customer_ledgers` rewrite), `utils/tally_connector.py`
+(1 of 12 hunks mine — the `_parse_outstanding()` rewrite only), `fastapi_service/main.py` (the
+`data_accuracy` router registration only, not `purchase_history`), `next-app/components/layout/
+nav-config.ts` (the "Data Accuracy" nav entry only, not "Purchase History"/CA-Chat-retirement),
+`requirements.txt` (the `duckdb` line only, not the pre-existing `filelock` line).
+**Two files deliberately NOT committed**: `tests/test_phase100_tally_readonly_connection.py` and
+`tests/test_phase104_tally_mcp_fixes.py` both carry my new/changed test coverage for the
+`_parse_outstanding()` fix, but both are themselves **entirely untracked, pre-existing files
+from an earlier, unrelated phase (Phase 100/104)** — unlike the tracked mixed files above, an
+untracked file has no committed baseline to fall back to, so there is no way to stage "only my
+portion" without either (a) bundling that unrelated pre-existing phase's work into this commit,
+or (b) committing a syntactically incomplete fragment. Left fully uncommitted; flagged here for
+you to decide — commit the whole file (absorbing that earlier phase's work too), or handle
+differently.
+`tests/test_tally_ai_agent.py` showed an unrelated 2-line pre-existing diff (a `_post` mock
+signature fix for an unrelated `timeout` param addition, not mine) — left entirely unstaged.
+
+### GATE 2 summary
+1. **Tally connection**: confirmed live (`localhost:9000`, company "Permaweld Private Limited
+   2025-2026"), read-only throughout — no write path exists or was added anywhere.
+2. **Real bugs found and fixed**: (a) daily Tally sync wasn't actually keeping data current
+   (always-full-window timeout/lock-contention bug → incremental sync cursor); (b) `sales_detail`
+   and 6 other line-item entity types were never wired to any recurring job; (c) the bill-wise
+   outstanding parser used a schema that never matched real Tally output (0 records for over a
+   year → fixed, verified live: 84 bills, ₹20.01L); (d) the exact same outstanding-parser bug
+   existed independently a second time in `tally_mcp.py`.
+3. **Real, unresolved findings surfaced for you** (none silently "fixed" or picked a winner on):
+   three disagreeing outstanding figures (₹1.75Cr / ₹93.22L / ₹20.01L); four sales months with
+   real discrepancies after the GST-adjustment fix; Tally's local historical sales data starting
+   only from 2024-04 instead of 2022-04; the `/tally` dashboard page serving 167-day-stale data
+   in parallel with the now-mostly-fixed live connector; the `/invoices` double-deduction risk
+   (real in code, zero real impact so far); the connector-module duplication (not merged).
+   See `reference/SPOT_CHECK_SHEET.md` for 15 specific numbers to verify with the accountant.
+4. **Built**: DuckDB analytics store (13 tables, rebuildable projection), Data Accuracy Agent
+   (4 checks), a new `data_accuracy` alert-lifecycle category, a scheduled analytics-store
+   rebuild (piggybacked on the existing Tally sync job), and a new `/data-accuracy` MD page.
+5. **Deliberately not done** (flagging, not hiding): global rules 2-4 (freshness badges,
+   grounding validation, partial-period-safe comparisons) are implemented WITHIN the new
+   analytics-store/Data-Accuracy-Agent path (grounded, freshness-aware, partial-period-safe by
+   construction) but have **not** been retrofitted across every EXISTING page app-wide — that is
+   a much larger, separate body of work; the Data Accuracy page and `SPOT_CHECK_SHEET.md` are
+   Part 2's concrete deliverable, not a claim that every number everywhere now carries a
+   freshness badge. Also not done: merging the two Tally connector modules; switching `/tally`
+   over to the live connector; fixing the `/invoices` double-deduction risk (Part 7); a product
+   crosswalk to raise stock-matching coverage; backfilling Tally's 2022-2024 historical gap.
+6. **Next step, pending your input**: verify `SPOT_CHECK_SHEET.md` with the accountant, tell me
+   which (if any) of the outstanding/sales/stock discrepancies you want investigated further,
+   and confirm you're OK with Part 2's scope boundaries above before I move to Part 3.

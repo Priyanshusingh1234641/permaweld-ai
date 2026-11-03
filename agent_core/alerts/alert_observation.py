@@ -50,7 +50,7 @@ from typing import Any
 # real cwd during this phase's own testing, see PHASE9_KNOWN_LIMITATIONS.md).
 QUOTE_LOG_PATH = Path(r"C:\Users\rajpu\Desktop\permaweld_ai\data\quotations\quote_log.json")
 
-APPROVED_LIFECYCLE_CATEGORIES = ("outstanding", "stock", "quotation", "sales", "automation")
+APPROVED_LIFECYCLE_CATEGORIES = ("outstanding", "stock", "quotation", "sales", "automation", "data_accuracy")
 
 
 def _slug(value: str) -> str:
@@ -217,12 +217,42 @@ def _observe_automation() -> list[dict[str, Any]]:
     return observed
 
 
+def _observe_data_accuracy() -> list[dict[str, Any]]:
+    """MASTER TASK v3, Part 2 — the Data Accuracy Agent's own findings
+    (app-vs-Tally reconciliation: sales, outstanding, stock, the
+    dispatch/invoice double-deduction risk), surfaced through the SAME
+    lifecycle pipeline every other category already uses. Each finding's
+    own `type` (e.g. "sales_month_mismatch") becomes this category's
+    `type`; `source` is the finding's own id so two different findings of
+    the same type (e.g. two different stale months) never collide."""
+    from agent_core.data_accuracy.service import run_data_accuracy_check
+
+    result = run_data_accuracy_check()
+    observed: list[dict[str, Any]] = []
+    for f in result.findings:
+        severity = str(f.get("severity", "")).upper()
+        if severity not in ("CRITICAL", "HIGH", "MEDIUM", "LOW"):
+            severity = "MEDIUM"
+        finding_type = f.get("type", "finding")
+        source = f.get("id", finding_type)
+        observed.append({
+            "id": f"data_accuracy:{_slug(finding_type)}:{_slug(source)}",
+            "category": "data_accuracy",
+            "type": finding_type,
+            "source": source,
+            "severity": severity,
+            "explanation": f.get("message") or f"{finding_type} detected.",
+        })
+    return observed
+
+
 _OBSERVERS = (
     _observe_outstanding,
     _observe_stock,
     _observe_quotation,
     _observe_sales,
     _observe_automation,
+    _observe_data_accuracy,
 )
 
 

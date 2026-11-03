@@ -23,6 +23,14 @@ ALERT_CATEGORY_ROLES: dict[str, frozenset[str]] = {
     "automation": frozenset({"md"}),                    # agent-core/operations gate
     "data_quality": frozenset({"md"}),                  # agent-core/approvals gate
     "sales": frozenset({"md"}),                         # daily-summary's own md-only gate
+    # MASTER TASK v3, Part 2 — the Data Accuracy Agent (agent_core/
+    # data_accuracy/service.py). Deliberately a DIFFERENT category from
+    # "data_quality" above (the Approval Engine's own, pre-existing,
+    # in-memory-only discrepancy flags) — these are two unrelated things
+    # that happen to sound similar; see alert_observation.py's own
+    # docstring for why "data_quality" is excluded from the persisted
+    # lifecycle categories while "data_accuracy" is not.
+    "data_accuracy": frozenset({"md"}),
 }
 
 KNOWN_ROLES = frozenset({"md", "desk1", "desk2", "desk3", "desk4"})

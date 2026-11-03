@@ -372,29 +372,77 @@ def _parse_stock(xml_text: str) -> pd.DataFrame:
 
 
 def _parse_outstanding(xml_text: str) -> pd.DataFrame:
-    """Parse Tally outstanding bills XML"""
+    """Parse Tally outstanding bills XML.
+
+    MASTER TASK v3, Part 2 — real, confirmed bug fix. The original tag
+    names here (DSPBILLSREC/DSPBRPARTY/DSPBRREF/DSPBRAMOUNT/DSPBRDUE,
+    DSPBRDUE parsed as "%Y%m%d") are a DIFFERENT, older Tally XML schema
+    than what this environment's real, live TallyPrime instance actually
+    returns for the "Bills Receivable" report — confirmed by capturing
+    and reading the genuine raw response: zero DSPBILLSREC elements
+    anywhere in it (hence every call silently returning an empty
+    DataFrame, with no exception — nothing before this fix ever even
+    LOGGED the real response shape, so this went completely unnoticed),
+    but 84 real, correctly-structured bills present under tags this
+    function was never looking for. The real shape is a FLAT, repeating
+    sibling sequence directly under <ENVELOPE> — <BILLFIXED> (itself
+    containing <BILLDATE>/<BILLREF>/<BILLPARTY>), immediately followed by
+    three SIBLING elements (not nested inside BILLFIXED): <BILLCL> (the
+    closing/pending balance, Tally's own Dr/Cr-signed convention),
+    <BILLDUE> (a "D-Mon-YY" display date, e.g. "5-Oct-26" — not
+    "%Y%m%d"), and <BILLOVERDUE> (Tally's OWN already-computed days-
+    overdue integer, as of the report's SVTODATE — trusted directly
+    rather than recomputed from today's date, since Tally itself knows
+    the report's true as-of date and this process's `date.today()` could
+    legitimately differ from it).
+
+    Verified live before writing this fix: the corrected total (₹20.00L
+    ... summed across all 84 real bills) is a genuine, materially
+    different figure from the app's own stale Excel-based outstanding
+    total — exactly the kind of real discrepancy Part 2's Data Accuracy
+    Agent reconciliation is meant to surface, not something this fix
+    itself should silently paper over.
+    """
     try:
-        root  = ET.fromstring(xml_text)
-        rows  = []
-        today = date.today()
-        for bill in root.iter("DSPBILLSREC"):
-            party   = bill.findtext("DSPBRPARTY", "").strip()
-            ref_no  = bill.findtext("DSPBRREF", "").strip()
-            pending = _safe_float(bill.findtext("DSPBRAMOUNT", "0"))
-            due_txt = bill.findtext("DSPBRDUE", "")
-            try:
-                due_date = datetime.strptime(due_txt, "%Y%m%d").date() if due_txt else None
-            except:
-                due_date = None
-            overdue = max((today - due_date).days, 0) if due_date else 0
-            if party and abs(pending) > 0:
-                rows.append({
-                    "party":        party,
-                    "ref_no":       ref_no,
-                    "pending":      abs(pending),
-                    "due_date":     due_date,
-                    "overdue_days": overdue,
-                })
+        root = ET.fromstring(xml_text)
+        rows: list[dict] = []
+        current: dict | None = None
+        for child in root:
+            if child.tag == "BILLFIXED":
+                current = {
+                    "party": (child.findtext("BILLPARTY", "") or "").strip(),
+                    "ref_no": (child.findtext("BILLREF", "") or "").strip(),
+                    "_bill_date_text": (child.findtext("BILLDATE", "") or "").strip(),
+                }
+            elif current is None:
+                # A BILLCL/BILLDUE/BILLOVERDUE with no preceding BILLFIXED
+                # in this response would be a genuinely malformed/
+                # unexpected shape — skip it rather than guess which bill
+                # it might belong to.
+                continue
+            elif child.tag == "BILLCL":
+                current["pending"] = _safe_float(child.text or "0")
+            elif child.tag == "BILLDUE":
+                due_text = (child.text or "").strip()
+                try:
+                    current["due_date"] = datetime.strptime(due_text, "%d-%b-%y").date() if due_text else None
+                except ValueError:
+                    current["due_date"] = None
+            elif child.tag == "BILLOVERDUE":
+                try:
+                    current["overdue_days"] = max(int((child.text or "0").strip()), 0)
+                except ValueError:
+                    current["overdue_days"] = 0
+                pending = current.get("pending", 0.0)
+                if current["party"] and abs(pending) > 0:
+                    rows.append({
+                        "party": current["party"],
+                        "ref_no": current["ref_no"],
+                        "pending": abs(pending),
+                        "due_date": current.get("due_date"),
+                        "overdue_days": current.get("overdue_days", 0),
+                    })
+                current = None  # this bill is complete; the next BILLFIXED starts a new one
         return pd.DataFrame(rows)
     except Exception as e:
         print(f"Outstanding parse error: {e}")

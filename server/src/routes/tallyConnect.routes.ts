@@ -55,11 +55,21 @@ router.post("/sync-all", async (req, res, next) => {
 const ingestHistoricalSchema = z.object({
   from_date: z.string().min(1).optional(),
   to_date: z.string().min(1).optional(),
+  // MASTER TASK v3, Part 2 — lets an MD explicitly request the real full
+  // historical resync (bypassing the incremental cursor) from this same
+  // manual endpoint, instead of needing a separate route.
+  force_full: z.boolean().optional(),
 });
+
+// MASTER TASK v3, Part 2 — same reasoning as tallyIngestionScheduler.ts's
+// own INGESTION_TIMEOUT_MS: this endpoint now runs the combined summary +
+// previously-unwired detail ingestion in one FastAPI call, real work the
+// shared 60s pyClient default was never sized for.
+const INGEST_HISTORICAL_TIMEOUT_MS = 180_000;
 
 router.post("/ingest-historical", validate(ingestHistoricalSchema), async (req, res, next) => {
   try {
-    res.json(await pyClient.post("/tally-connect/ingest-historical", req.body));
+    res.json(await pyClient.post("/tally-connect/ingest-historical", req.body, INGEST_HISTORICAL_TIMEOUT_MS));
   } catch (err) {
     next(err);
   }

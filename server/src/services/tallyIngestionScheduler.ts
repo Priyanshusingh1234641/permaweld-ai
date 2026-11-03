@@ -48,6 +48,19 @@ interface RunHistoryEntry {
   error?: string;
 }
 
+// MASTER TASK v3, Part 2 — the analytics-store rebuild's own status,
+// tracked the SAME way this file already tracks the Tally ingestion
+// itself (lastRun/lastSuccess/lastFailure/lastError) — the existing,
+// established pattern for making a scheduled job's failures visible in
+// this codebase, reused rather than inventing a new one.
+interface AnalyticsStoreRebuildStatus {
+  lastRun: string | null;
+  lastSuccess: string | null;
+  lastFailure: string | null;
+  lastResult: "success" | "partial_error" | "error" | "skipped" | null;
+  lastError?: string;
+}
+
 interface TallyIngestionStatus {
   lastRun: string | null;
   lastSuccess: string | null;
@@ -59,6 +72,7 @@ interface TallyIngestionStatus {
   recordsAdded?: number;
   duplicatesSkipped?: number;
   history: RunHistoryEntry[];
+  analyticsStoreRebuild: AnalyticsStoreRebuildStatus;
 }
 
 const status: TallyIngestionStatus = {
@@ -67,6 +81,7 @@ const status: TallyIngestionStatus = {
   lastFailure: null,
   lastResult: null,
   history: [],
+  analyticsStoreRebuild: { lastRun: null, lastSuccess: null, lastFailure: null, lastResult: null },
 };
 const overlapGuard = new OverlapGuard();
 
@@ -76,6 +91,67 @@ interface IngestionResponse {
   records_added: number;
   duplicates_skipped: number;
   errors: string[];
+  // MASTER TASK v3, Part 2 — present when the request omits an explicit
+  // from_date (the daily schedule's own real call): /ingest-historical
+  // now runs BOTH the summary-level ingestion and the previously-
+  // unwired line-item detail ingestion (sales_detail included, for the
+  // first time ever on an ongoing basis) in one request and returns
+  // both sub-results alongside the combined totals above. Optional
+  // because an explicit-from_date caller still gets the older,
+  // summary+detail-but-not-nested shape (see the FastAPI router).
+  summary?: unknown;
+  detail?: unknown;
+}
+
+// MASTER TASK v3, Part 2 — this job now does meaningfully more real work
+// per run (summary + previously-unwired detail ingestion together) than
+// the shared 60s pyClient default was sized for, even with the
+// incremental-window fix keeping each individual Tally fetch small. A
+// generous but still bounded ceiling — if a single run genuinely needs
+// longer than this, that itself is worth surfacing as a real failure
+// rather than silently waiting indefinitely.
+const INGESTION_TIMEOUT_MS = 180_000;
+
+// MASTER TASK v3, Part 2 — rebuilds the DuckDB analytics store (agent_
+// core/analytics_store/) right after a Tally sync, so the Data Accuracy
+// Agent (and the /data-accuracy page) are never comparing against a
+// stale projection. Piggybacks on this EXISTING scheduled job rather than
+// a new scheduler file, per Global Rule 15 ("every scheduled job uses
+// EXISTING scheduler") — the analytics store only needs rebuilding when
+// the data it's built from (Tally's historical store) actually changed,
+// which is exactly when this job runs. Retries once on failure; a second
+// failure is recorded in this job's own status (analyticsStoreRebuild),
+// visible via getTallyIngestionSchedulerStatus() the same way the Tally
+// ingestion's own failures already are — this codebase's existing
+// standard for scheduled-job failure visibility (no scheduler file today
+// feeds a separate in-app alert queue for its own failures either).
+interface RebuildResponse {
+  status: "OK" | "PARTIAL_ERROR";
+  errors: string[];
+}
+
+async function rebuildAnalyticsStoreWithRetry(): Promise<void> {
+  const now = new Date().toISOString();
+  status.analyticsStoreRebuild.lastRun = now;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const data = await pyClient.post<RebuildResponse>("/data-accuracy/rebuild?role=md", {}, INGESTION_TIMEOUT_MS);
+      status.analyticsStoreRebuild.lastResult = data?.status === "OK" ? "success" : "partial_error";
+      status.analyticsStoreRebuild.lastSuccess = now;
+      delete status.analyticsStoreRebuild.lastError;
+      if (data?.status !== "OK") {
+        status.analyticsStoreRebuild.lastError = data?.errors?.join("; ");
+      }
+      return;
+    } catch (err: any) {
+      if (attempt === 2) {
+        status.analyticsStoreRebuild.lastResult = "error";
+        status.analyticsStoreRebuild.lastFailure = now;
+        status.analyticsStoreRebuild.lastError = err.message;
+        console.warn("[tallyIngestionScheduler] analytics store rebuild failed after retry (isolated, non-fatal):", err.message);
+      }
+    }
+  }
 }
 
 async function runTallyIngestionJob(): Promise<void> {
@@ -94,10 +170,11 @@ async function runTallyIngestionJob(): Promise<void> {
       return;
     }
     delete status.lastReason;
-    const data = await pyClient.post<IngestionResponse>("/tally-connect/ingest-historical", {
-      role: "md",
-      triggered_by: "scheduler",
-    });
+    const data = await pyClient.post<IngestionResponse>(
+      "/tally-connect/ingest-historical",
+      { role: "md", triggered_by: "scheduler" },
+      INGESTION_TIMEOUT_MS
+    );
 
     status.recordsFetched = data?.records_fetched ?? 0;
     status.recordsAdded = data?.records_added ?? 0;
@@ -108,6 +185,7 @@ async function runTallyIngestionJob(): Promise<void> {
       status.lastSuccess = now;
       delete status.lastError;
       pushRunHistory(status.history, { startedAt: now, result: "success", recordsAdded: status.recordsAdded });
+      await rebuildAnalyticsStoreWithRetry();
     } else if (data?.status === "TALLY_UNAVAILABLE") {
       status.lastResult = "unavailable";
       status.lastError = data?.errors?.[0];
@@ -116,6 +194,7 @@ async function runTallyIngestionJob(): Promise<void> {
       status.lastResult = "partial_error";
       status.lastError = data?.errors?.join("; ");
       pushRunHistory(status.history, { startedAt: now, result: "partial_error", recordsAdded: status.recordsAdded, error: status.lastError });
+      await rebuildAnalyticsStoreWithRetry();
     }
   } catch (err: any) {
     status.lastResult = "error";

@@ -24,8 +24,16 @@ async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
 export const pyClient = {
   get: <T = any>(url: string, params?: Record<string, unknown>) =>
     withRetry(() => client.get<T>(url, { params }).then((r) => r.data)),
-  post: <T = any>(url: string, body?: unknown) =>
-    withRetry(() => client.post<T>(url, body).then((r) => r.data)),
+  // MASTER TASK v3, Part 2 — optional per-call timeout override, additive
+  // (every existing caller that omits it keeps the exact same 60s
+  // default). Added for tallyIngestionScheduler.ts's own call, which now
+  // runs both the summary AND line-item-detail Tally ingestion passes in
+  // one request — more real entity fetches than the 60s default was ever
+  // sized for, even with Part 2's own incremental-window fix keeping each
+  // individual fetch small. A generic knob, not a one-off special case,
+  // so any future caller with a similarly long real job can use it too.
+  post: <T = any>(url: string, body?: unknown, timeoutMs?: number) =>
+    withRetry(() => client.post<T>(url, body, timeoutMs ? { timeout: timeoutMs } : undefined).then((r) => r.data)),
   getBinary: (url: string, params?: Record<string, unknown>) =>
     withRetry(() => client.get(url, { params, responseType: "arraybuffer" })),
   postBinary: (url: string, body?: unknown) =>

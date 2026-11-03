@@ -31,6 +31,8 @@ resolves it), never a silent guess.
 """
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -41,6 +43,7 @@ from agent_core.tally_history.normalize import (
     normalize_voucher_rows,
 )
 from agent_core.tally_history.store import get_tally_historical_store
+from agent_core.tally_history.sync_cursor import get_sync_cursor_store
 
 TALLY_HISTORY_SOURCE_SYSTEM = "tally_history"
 
@@ -97,13 +100,68 @@ def _ingest_batch(entity_type: str, normalized: list[dict[str, Any]]) -> dict[st
     return result.to_dict()
 
 
-def run_ingestion(from_date: str = "20220401", to_date: str | None = None) -> dict[str, Any]:
-    """Runs one full ingestion pass across sales, purchases, stock, and
-    outstanding, using ONLY the existing live connector
-    (utils.tally_connector — no Excel-export path is touched by this
-    phase). Returns exact aggregate + per-entity statistics; never raises
-    for a normal "Tally not running" condition, and never fabricates
-    records for any entity whose fetch fails."""
+def _run_dated_entity(
+    entity_type: str,
+    fetch_and_normalize: Callable[[str, str], list[dict[str, Any]]],
+    to_date: str,
+    from_date_override: str | None,
+    force_full: bool,
+    by_entity: list[dict[str, Any]],
+    errors: list[str],
+) -> None:
+    """One entity's full fetch -> normalize -> ingest -> cursor-record
+    cycle, uniform across every date-ranged entity type (sales, purchase,
+    and every voucher-shaped type) — this is what replaced Part 2's own
+    found reliability bug (see this module's header): every attempt,
+    success OR failure, is now timed and recorded in the sync cursor, so a
+    silent failure is no longer possible (it previously vanished into an
+    in-memory `errors` list nothing persisted). `fetch_and_normalize`
+    receives (from_date, to_date) and must return the already-normalized
+    record list (never a raw DataFrame) so this helper stays entity-shape
+    agnostic."""
+    cursor_store = get_sync_cursor_store()
+    from_date = from_date_override if from_date_override is not None else cursor_store.next_from_date(entity_type, force_full)
+    t0 = time.monotonic()
+    try:
+        normalized = fetch_and_normalize(from_date, to_date)
+        result = _ingest_batch(entity_type, normalized)
+        duration = time.monotonic() - t0
+        cursor_store.record_attempt(
+            entity_type,
+            status="success",
+            to_date=to_date,
+            duration_seconds=duration,
+            records_fetched=result["records_fetched"],
+            records_added=result["records_added"],
+        )
+        result["from_date_used"] = from_date
+        result["duration_seconds"] = round(duration, 2)
+        by_entity.append(result)
+    except Exception as e:  # noqa: BLE001 — one entity's failure must not abort the others
+        duration = time.monotonic() - t0
+        cursor_store.record_attempt(entity_type, status="error", to_date=None, duration_seconds=duration, error=str(e))
+        errors.append(f"{entity_type}: {type(e).__name__}: {e}")
+
+
+def run_ingestion(from_date: str | None = None, to_date: str | None = None, force_full: bool = False) -> dict[str, Any]:
+    """Runs one ingestion pass across sales, purchases, stock, outstanding,
+    and every voucher-shaped entity type, using ONLY the existing live
+    connector (utils.tally_connector — no Excel-export path is touched by
+    this phase). Returns exact aggregate + per-entity statistics; never
+    raises for a normal "Tally not running" condition, and never
+    fabricates records for any entity whose fetch fails.
+
+    MASTER TASK v3, Part 2 — `from_date` now defaults to None (was a
+    hardcoded "20220401"): leaving it unset makes EVERY date-ranged entity
+    use its own independent incremental window from the sync cursor store
+    (agent_core.tally_history.sync_cursor) — a small, bounded fetch, not
+    the entire multi-year history, every single call. Passing an explicit
+    `from_date` still works exactly as before (every entity uses that
+    exact date, no cursor lookup) for a caller that genuinely wants a
+    specific window. `force_full=True` is the explicit "I want the real
+    full historical resync" escape hatch (same floor date every entity
+    would have used before this phase) — intended for a deliberate manual
+    action outside office hours, never the daily schedule's own default."""
     import utils.tally_connector as tally_connector
     from utils.tally_connector import (
         fetch_outstanding_live,
@@ -116,6 +174,16 @@ def run_ingestion(from_date: str = "20220401", to_date: str | None = None) -> di
     started_at = datetime.now(timezone.utc).isoformat()
 
     if not is_tally_running():
+        # Deliberately NOT sent to the activity log — Tally is expected to
+        # be genuinely offline outside business hours on a shared laptop
+        # (confirmed real deployment per MASTER_V3_PROGRESS.md's GATE 1
+        # answers), so this is a routine, frequent, not-independently-
+        # actionable occurrence; logging it every single time would bury
+        # real failures in noise. The honest "last successful sync" time
+        # (unaffected by this early return, since it only updates on a
+        # real attempt) is what the Data Accuracy page should surface —
+        # an in-app alert belongs there, gated on genuine sustained
+        # staleness, not on any one offline moment.
         return {
             "status": "TALLY_UNAVAILABLE",
             "started_at": started_at,
@@ -133,48 +201,62 @@ def run_ingestion(from_date: str = "20220401", to_date: str | None = None) -> di
     by_entity: list[dict[str, Any]] = []
     errors: list[str] = []
 
-    try:
-        sales_df = fetch_sales_live(from_date, to_date)
-        by_entity.append(_ingest_batch("sales", normalize_voucher_rows(sales_df, "Sales")))
-    except Exception as e:  # noqa: BLE001 — one entity's failure must not abort the others
-        errors.append(f"sales: {e}")
+    _run_dated_entity(
+        "sales",
+        lambda f, t: normalize_voucher_rows(fetch_sales_live(f, t), "Sales"),
+        to_date, from_date, force_full, by_entity, errors,
+    )
+    _run_dated_entity(
+        "purchase",
+        lambda f, t: normalize_voucher_rows(fetch_purchases_live(f, t), "Purchase"),
+        to_date, from_date, force_full, by_entity, errors,
+    )
 
-    try:
-        purchase_df = fetch_purchases_live(from_date, to_date)
-        by_entity.append(_ingest_batch("purchase", normalize_voucher_rows(purchase_df, "Purchase")))
-    except Exception as e:  # noqa: BLE001
-        errors.append(f"purchase: {e}")
-
-    try:
-        stock_df = fetch_stock_live(to_date)
-        by_entity.append(_ingest_batch("stock", normalize_stock_rows(stock_df, to_date)))
-    except Exception as e:  # noqa: BLE001
-        errors.append(f"stock: {e}")
-
-    try:
-        outstanding_df = fetch_outstanding_live(to_date)
-        by_entity.append(_ingest_batch("outstanding", normalize_outstanding_rows(outstanding_df)))
-    except Exception as e:  # noqa: BLE001
-        errors.append(f"outstanding: {e}")
+    # Stock/outstanding are "as of" snapshots, not date-ranged registers —
+    # there is no real "from_date" for either (fetch_stock_live/
+    # fetch_outstanding_live take only an as_on_date), so these two are
+    # deliberately NOT routed through _run_dated_entity's cursor-window
+    # logic; every call already was, and still is, a full current-state
+    # fetch (cheap — current balances only, never historical). Still
+    # timed and cursor-recorded for the same visibility guarantee.
+    cursor_store = get_sync_cursor_store()
+    for entity_type, fetch_fn, normalize_fn in (
+        ("stock", lambda: fetch_stock_live(to_date), lambda df: normalize_stock_rows(df, to_date)),
+        ("outstanding", lambda: fetch_outstanding_live(to_date), normalize_outstanding_rows),
+    ):
+        t0 = time.monotonic()
+        try:
+            result = _ingest_batch(entity_type, normalize_fn(fetch_fn()))
+            duration = time.monotonic() - t0
+            cursor_store.record_attempt(
+                entity_type, status="success", to_date=to_date, duration_seconds=duration,
+                records_fetched=result["records_fetched"], records_added=result["records_added"],
+            )
+            result["duration_seconds"] = round(duration, 2)
+            by_entity.append(result)
+        except Exception as e:  # noqa: BLE001
+            duration = time.monotonic() - t0
+            cursor_store.record_attempt(entity_type, status="error", to_date=None, duration_seconds=duration, error=str(e))
+            errors.append(f"{entity_type}: {type(e).__name__}: {e}")
 
     # Tally AI Agent phase — receipts/payments/journal/contra/returns, all
     # voucher-shaped (same normalize_voucher_rows() as sales/purchase
-    # above), each independently try/excepted so one entity's failure can
-    # never abort the others, exactly matching the pattern above.
+    # above), each independently incremental + cursor-recorded via the
+    # same _run_dated_entity helper, matching the pattern above.
     for entity_type, fetch_fn_name in _VOUCHER_ENTITY_FETCHERS:
-        try:
-            fetch_fn = getattr(tally_connector, fetch_fn_name)
-            df = fetch_fn(from_date, to_date)
-            by_entity.append(_ingest_batch(entity_type, normalize_voucher_rows(df, entity_type)))
-        except Exception as e:  # noqa: BLE001
-            errors.append(f"{entity_type}: {e}")
+        fetch_fn = getattr(tally_connector, fetch_fn_name)
+        _run_dated_entity(
+            entity_type,
+            lambda f, t, _fn=fetch_fn, _et=entity_type: normalize_voucher_rows(_fn(f, t), _et),
+            to_date, from_date, force_full, by_entity, errors,
+        )
 
     completed_at = datetime.now(timezone.utc).isoformat()
     total_fetched = sum(e["records_fetched"] for e in by_entity)
     total_added = sum(e["records_added"] for e in by_entity)
     total_dupes = sum(e["duplicates_skipped"] for e in by_entity)
 
-    return {
+    result_payload = {
         "status": "OK" if not errors else "PARTIAL_ERROR",
         "started_at": started_at,
         "completed_at": completed_at,
@@ -184,3 +266,57 @@ def run_ingestion(from_date: str = "20220401", to_date: str | None = None) -> di
         "errors": errors,
         "by_entity": by_entity,
     }
+    _log_ingestion_run("TallyIngestion", result_payload)
+    return result_payload
+
+
+def _log_ingestion_run(agent_name: str, result_payload: dict[str, Any]) -> None:
+    """Global rule 15 — "every scheduled job... logs each run (duration,
+    status, counts) to the activity log." Reuses the existing
+    build_activity_log()/persist_activity_log() convention (agent_core.
+    integrations.activity_logging) every other agent run already uses —
+    this was previously the one piece of run_ingestion()'s own output that
+    went nowhere durable (the FastAPI response was returned to whichever
+    caller made the request and otherwise discarded). Logging failure must
+    never fail the real ingestion result it's describing."""
+    try:
+        from agent_core.base.agent_result import AgentResult, AgentStatus, RiskLevel
+        from agent_core.integrations.activity_logging import build_activity_log, persist_activity_log
+
+        status_map = {"OK": AgentStatus.SUCCESS, "PARTIAL_ERROR": AgentStatus.PARTIAL, "TALLY_UNAVAILABLE": AgentStatus.SKIPPED}
+        agent_status = status_map.get(result_payload["status"], AgentStatus.FAILED)
+        duration = None
+        try:
+            started = datetime.fromisoformat(result_payload["started_at"])
+            completed = datetime.fromisoformat(result_payload["completed_at"])
+            duration = (completed - started).total_seconds()
+        except (KeyError, ValueError):
+            pass
+
+        result = AgentResult(
+            status=agent_status,
+            summary=(
+                f"{agent_name}: {result_payload['records_added']} new of {result_payload['records_fetched']} "
+                f"fetched across {len(result_payload['by_entity'])} entity type(s)"
+                + (f" in {duration:.1f}s" if duration is not None else "")
+            ),
+            data={
+                "records_fetched": result_payload["records_fetched"],
+                "records_added": result_payload["records_added"],
+                "duplicates_skipped": result_payload["duplicates_skipped"],
+                "by_entity": result_payload["by_entity"],
+                "duration_seconds": duration,
+            },
+            risk_level=RiskLevel.LOW,
+            errors=result_payload.get("errors", []),
+        )
+        log = build_activity_log(
+            agent_name=agent_name,
+            trigger="scheduled",
+            context_summary=f"started_at={result_payload.get('started_at')}",
+            result=result,
+        )
+        persist_activity_log(log)
+    except Exception:
+        # Activity logging must never fail the real ingestion result.
+        pass

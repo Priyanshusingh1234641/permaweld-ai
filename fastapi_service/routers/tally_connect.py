@@ -72,8 +72,17 @@ def sync_all(from_date: str = "20220401"):
 
 
 class IngestHistoricalRequest(BaseModel):
-    from_date: str = "20220401"
+    # MASTER TASK v3, Part 2 — defaults changed from "20220401"/explicit-
+    # full-history to None/incremental. See agent_core.tally_history.
+    # ingestion.run_ingestion()'s own docstring for the full reasoning
+    # (the hardcoded full-history default was the real cause of a
+    # reliability bug: an unbounded multi-year, multi-entity fetch on
+    # every single scheduled call, routinely exceeding the Express HTTP
+    # client's own 60s timeout). An explicit from_date here still works
+    # exactly as before for a caller that wants one.
+    from_date: str | None = None
     to_date: str | None = None
+    force_full: bool = False
 
 
 @router.post("/ingest-historical")
@@ -82,9 +91,41 @@ def ingest_historical(body: IngestHistoricalRequest):
     from the live connector (same source as /sync-all) and appends only
     genuinely new records to the isolated historical store; never touches
     /sync-all's own existing behavior or any authoritative business file.
-    Returns statistics only — never the raw ingested payload."""
-    from agent_core.tally_history.ingestion import run_ingestion
-    return run_ingestion(body.from_date, body.to_date)
+    Returns statistics only — never the raw ingested payload.
+
+    MASTER TASK v3, Part 2 — now calls run_scheduled_ingestion(), which
+    combines this (summary-level) ingestion with the line-item detail
+    ingestion (including `sales_detail` for the first time on an ongoing
+    automated basis — see voucher_detail_ingestion.py's own docstring)
+    that nothing previously called at all. This is the one endpoint the
+    daily scheduler (server/src/services/tallyIngestionScheduler.ts)
+    hits, so wiring detail ingestion in here is what actually makes it
+    run on a schedule rather than needing a second, separate cron entry."""
+    from agent_core.tally_history.voucher_detail_ingestion import run_scheduled_ingestion
+
+    if body.from_date is not None:
+        # An explicit from_date is a deliberate, specific-window request
+        # (e.g. a manual admin resync) — honor it exactly, bypassing the
+        # cursor for both legs, same as run_ingestion()'s own contract.
+        from agent_core.tally_history.ingestion import run_ingestion
+        from agent_core.tally_history.voucher_detail_ingestion import run_detail_ingestion
+
+        summary_result = run_ingestion(body.from_date, body.to_date)
+        detail_result = run_detail_ingestion(body.from_date, body.to_date)
+        combined_errors = list(summary_result.get("errors", [])) + list(detail_result.get("errors", []))
+        return {
+            "status": "OK" if not combined_errors else "PARTIAL_ERROR",
+            "started_at": summary_result["started_at"],
+            "completed_at": detail_result["completed_at"],
+            "records_fetched": summary_result["records_fetched"] + detail_result["records_fetched"],
+            "records_added": summary_result["records_added"] + detail_result["records_added"],
+            "duplicates_skipped": summary_result["duplicates_skipped"] + detail_result["duplicates_skipped"],
+            "errors": combined_errors,
+            "summary": summary_result,
+            "detail": detail_result,
+        }
+
+    return run_scheduled_ingestion(force_full=body.force_full)
 
 
 # ════════════════════════════════════════════════════════════

@@ -11,6 +11,7 @@ from __future__ import annotations
 import sys
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -178,6 +179,31 @@ class TestRunIngestion(unittest.TestCase):
         self._identity_store = CustomerIdentityStore(store_dir=self._tmp.name, store_file="identity.json")
         mock_get_identity_store.return_value = self._identity_store
 
+        # MASTER TASK v3, Part 2 — run_ingestion() now also reads/writes a
+        # per-entity sync cursor (agent_core.tally_history.sync_cursor) to
+        # compute each entity's incremental from_date and record every
+        # attempt's outcome. Isolated the exact same way as the two stores
+        # above — this test must NEVER touch the real
+        # data/tally_history/sync_cursors.json file.
+        from agent_core.tally_history.sync_cursor import SyncCursorStore
+
+        cursor_patcher = patch("agent_core.tally_history.ingestion.get_sync_cursor_store")
+        mock_get_cursor_store = cursor_patcher.start()
+        self.addCleanup(cursor_patcher.stop)
+        self._cursor_store = SyncCursorStore(store_dir=self._tmp.name, store_file="sync_cursors.json")
+        mock_get_cursor_store.return_value = self._cursor_store
+
+        # MASTER TASK v3, Part 2 — run_ingestion() now also writes one
+        # activity-log entry per run (agent_core.integrations.
+        # activity_logging), the SAME existing convention
+        # sales_excel_import.py's own test suite already isolates by
+        # patching the wrapper function itself to a no-op (its log_dir is
+        # not caller-injectable, unlike the two stores above) — this test
+        # must never touch the real data/agent_reports/agent_activity_log.json.
+        log_patcher = patch("agent_core.tally_history.ingestion._log_ingestion_run")
+        log_patcher.start()
+        self.addCleanup(log_patcher.stop)
+
     def test_reports_tally_unavailable_without_fabricating_data(self):
         with patch("utils.tally_connector.is_tally_running", return_value=False):
             from agent_core.tally_history.ingestion import run_ingestion
@@ -262,6 +288,178 @@ class TestRunIngestion(unittest.TestCase):
         self.assertEqual(result["status"], "PARTIAL_ERROR")
         self.assertIn("outstanding", result["errors"][0])
         self.assertEqual(self._store.count(), 1)  # unchanged, not erased
+
+
+# MASTER TASK v3, Part 2 — incremental sync cursor tests. Reproduces and
+# verifies the fix for the real reliability bug documented in
+# agent_core/tally_history/sync_cursor.py's own header and
+# reference/DATA_SOURCES_AND_FRESHNESS.md's correction note: the
+# pre-existing code always re-requested the full "20220401" historical
+# window for every entity, every single scheduled run — these tests prove
+# the new default instead uses each entity's own small, bounded,
+# incremental window, and that a sync failure is no longer silently lost
+# (it is now always recorded, success or failure, in the sync cursor).
+class TestIncrementalSyncCursor(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        patcher = patch("agent_core.tally_history.ingestion.get_tally_historical_store")
+        mock_get_store = patcher.start()
+        self.addCleanup(patcher.stop)
+        self._store = TallyHistoricalStore(store_dir=self._tmp.name)
+        mock_get_store.return_value = self._store
+
+        from agent_core.customer_identity.store import CustomerIdentityStore
+
+        identity_patcher = patch("agent_core.customer_identity.service.get_customer_identity_store")
+        mock_get_identity_store = identity_patcher.start()
+        self.addCleanup(identity_patcher.stop)
+        self._identity_store = CustomerIdentityStore(store_dir=self._tmp.name, store_file="identity.json")
+        mock_get_identity_store.return_value = self._identity_store
+
+        from agent_core.tally_history.sync_cursor import SyncCursorStore
+
+        cursor_patcher = patch("agent_core.tally_history.ingestion.get_sync_cursor_store")
+        mock_get_cursor_store = cursor_patcher.start()
+        self.addCleanup(cursor_patcher.stop)
+        self._cursor_store = SyncCursorStore(store_dir=self._tmp.name, store_file="sync_cursors.json")
+        mock_get_cursor_store.return_value = self._cursor_store
+
+        log_patcher = patch("agent_core.tally_history.ingestion._log_ingestion_run")
+        log_patcher.start()
+        self.addCleanup(log_patcher.stop)
+
+        self._empty = pd.DataFrame()
+
+    def _run_ingestion(self, *, sales=None, **kwargs):
+        """Runs the real run_ingestion() with is_tally_running mocked True,
+        all nine non-sales fetchers mocked to return empty, and
+        fetch_sales_live mocked to `sales` (a return_value, a side_effect
+        callable, or an exception instance/class — passed straight through
+        to unittest.mock as whichever kwarg fits; default: return empty).
+        Uses contextlib.ExitStack instead of a parenthesized `with (...)`
+        tuple: PEP 617's parenthesized-context-manager grammar does NOT
+        support `*unpacking` a dynamic list inside it — confirmed live
+        while writing this (`with (a, *patches):` parses as ONE tuple
+        expression, not multiple context managers, and raises
+        "'tuple' object does not support the context manager protocol" —
+        not a hypothetical, a real error hit here)."""
+        names = [
+            "fetch_purchases_live", "fetch_stock_live", "fetch_outstanding_live",
+            "fetch_receipts_live", "fetch_payments_live", "fetch_journal_live",
+            "fetch_contra_live", "fetch_sales_returns_live", "fetch_purchase_returns_live",
+        ]
+        with ExitStack() as stack:
+            stack.enter_context(patch("utils.tally_connector.is_tally_running", return_value=True))
+            if sales is None:
+                stack.enter_context(patch("utils.tally_connector.fetch_sales_live", return_value=self._empty))
+            elif isinstance(sales, BaseException) or (isinstance(sales, type) and issubclass(sales, BaseException)):
+                stack.enter_context(patch("utils.tally_connector.fetch_sales_live", side_effect=sales))
+            elif callable(sales):
+                stack.enter_context(patch("utils.tally_connector.fetch_sales_live", side_effect=sales))
+            else:
+                stack.enter_context(patch("utils.tally_connector.fetch_sales_live", return_value=sales))
+            for name in names:
+                stack.enter_context(patch(f"utils.tally_connector.{name}", return_value=self._empty))
+
+            from agent_core.tally_history.ingestion import run_ingestion
+            return run_ingestion(**kwargs)
+
+    def test_first_ever_run_with_no_explicit_from_date_uses_the_historical_floor(self):
+        """No cursor exists yet -> every entity must still get the real
+        historical floor (never an accidentally-narrow window that would
+        silently skip genuine pre-existing history on day one)."""
+        from agent_core.tally_history.sync_cursor import EARLIEST_HISTORICAL_DATE
+
+        captured_from_dates: list[str] = []
+
+        def capturing_fetch_sales(from_date, to_date):
+            captured_from_dates.append(from_date)
+            return self._empty
+
+        self._run_ingestion(sales=capturing_fetch_sales, to_date="20260401")
+
+        self.assertEqual(captured_from_dates, [EARLIEST_HISTORICAL_DATE])
+
+    def test_second_run_uses_a_small_window_from_the_recorded_cursor_not_the_full_history(self):
+        """This is the actual fix: after one successful sync, the NEXT
+        run's from_date must be derived from the cursor (recent, bounded),
+        never the original hardcoded multi-year floor — the real cause of
+        the reliability bug this phase fixes (an unbounded full-history
+        re-fetch on every single scheduled run)."""
+        from agent_core.tally_history.sync_cursor import EARLIEST_HISTORICAL_DATE, LOOKBACK_DAYS
+        from datetime import datetime, timedelta
+
+        self._run_ingestion(to_date="20260401")  # first run: records a cursor
+
+        captured_from_dates: list[str] = []
+
+        def capturing_fetch_sales(from_date, to_date):
+            captured_from_dates.append(from_date)
+            return self._empty
+
+        self._run_ingestion(sales=capturing_fetch_sales, to_date="20260410")
+
+        expected = (datetime(2026, 4, 1) - timedelta(days=LOOKBACK_DAYS)).strftime("%Y%m%d")
+        self.assertEqual(captured_from_dates, [expected])
+        self.assertNotEqual(captured_from_dates[0], EARLIEST_HISTORICAL_DATE)
+
+    def test_force_full_bypasses_the_cursor_and_uses_the_historical_floor_again(self):
+        from agent_core.tally_history.sync_cursor import EARLIEST_HISTORICAL_DATE
+
+        self._run_ingestion(to_date="20260401")  # first run: records a cursor
+
+        captured_from_dates: list[str] = []
+
+        def capturing_fetch_sales(from_date, to_date):
+            captured_from_dates.append(from_date)
+            return self._empty
+
+        self._run_ingestion(sales=capturing_fetch_sales, to_date="20260410", force_full=True)
+
+        self.assertEqual(captured_from_dates, [EARLIEST_HISTORICAL_DATE])
+
+    def test_explicit_from_date_still_overrides_every_entity_exactly_as_before(self):
+        """Backward compatibility: a caller that passes a real from_date
+        explicitly (e.g. an existing test, or a deliberate admin request
+        for a specific window) must see that EXACT date used, with no
+        cursor lookup at all — unchanged from the pre-Part-2 contract."""
+        captured_from_dates: list[str] = []
+
+        def capturing_fetch_sales(from_date, to_date):
+            captured_from_dates.append(from_date)
+            return self._empty
+
+        self._run_ingestion(sales=capturing_fetch_sales, from_date="20250101", to_date="20260401")
+
+        self.assertEqual(captured_from_dates, ["20250101"])
+
+    def test_a_real_failure_is_recorded_in_the_sync_cursor_not_silently_lost(self):
+        """This is the other half of the fix: the pre-existing code's
+        per-entity try/except caught a failure into an in-memory `errors`
+        list that nothing ever persisted — this test proves the failure
+        is now always visible afterward, via the cursor store, which is
+        what the Data Accuracy page (Part 2) and any future "sync has been
+        failing" alert will read."""
+        result = self._run_ingestion(sales=RuntimeError("simulated Tally timeout"), to_date="20260401")
+
+        self.assertEqual(result["status"], "PARTIAL_ERROR")
+        sales_cursor = self._cursor_store.get("sales")
+        self.assertEqual(sales_cursor.last_status, "error")
+        self.assertIn("simulated Tally timeout", sales_cursor.last_error)
+        self.assertEqual(sales_cursor.consecutive_failures, 1)
+        self.assertIsNone(sales_cursor.synced_through)  # a failed attempt must never advance the cursor
+
+    def test_consecutive_failures_resets_on_the_next_success(self):
+        self._run_ingestion(sales=RuntimeError("down"), to_date="20260401")
+        self.assertEqual(self._cursor_store.get("sales").consecutive_failures, 1)
+
+        self._run_ingestion(to_date="20260402")
+
+        cursor = self._cursor_store.get("sales")
+        self.assertEqual(cursor.consecutive_failures, 0)
+        self.assertEqual(cursor.last_status, "success")
+        self.assertEqual(cursor.synced_through, "20260402")
 
 
 if __name__ == "__main__":

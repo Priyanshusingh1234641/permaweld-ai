@@ -1,0 +1,283 @@
+"""MASTER TASK v3, Part 2 — the Data Accuracy Agent.
+
+Every test uses an isolated analytics-store DuckDB file and an isolated
+TallyHistoricalStore (tmp_path, never the real data/ files), and patches
+every app-side source (sales_loader, stock_loader, smart_accounts,
+dispatch/stock-transactions paths) to fixtures. No test touches real
+data/sales_invoices.json, data/stock_transactions.json, data/desk1_sales/,
+data/desk3_accounts/, or data/analytics_store/.
+"""
+from __future__ import annotations
+
+import json
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import pandas as pd
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from agent_core.analytics_store import build as analytics_build
+from agent_core.data_accuracy import service as data_accuracy
+from agent_core.tally_history.keys import compute_stable_key
+from agent_core.tally_history.store import TallyHistoricalStore
+
+
+def _append(store: TallyHistoricalStore, entity_type: str, records: list[dict]) -> None:
+    keys = [compute_stable_key(entity_type, r) for r in records]
+    store.append_records(entity_type, records, keys)
+
+
+class DataAccuracyTestBase(unittest.TestCase):
+    """Builds a small, isolated analytics store from an isolated
+    TallyHistoricalStore, then points every app-side loader this agent
+    calls at a fixture instead of the real app data."""
+
+    def setUp(self):
+        import tempfile
+        self._store_tmp = tempfile.TemporaryDirectory()
+        self._db_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._store_tmp.cleanup)
+        self.addCleanup(self._db_tmp.cleanup)
+        self._tally_store = TallyHistoricalStore(store_dir=self._store_tmp.name)
+        self._db_path = Path(self._db_tmp.name) / "analytics.duckdb"
+
+        p1 = patch("agent_core.analytics_store.loaders.get_tally_historical_store", return_value=self._tally_store)
+        p1.start(); self.addCleanup(p1.stop)
+        for attr in ("QUOTE_LOG_PATH", "DISPATCH_LOG_PATH"):
+            p = patch(f"agent_core.analytics_store.loaders.{attr}", r"C:\does\not\exist.json")
+            p.start(); self.addCleanup(p.stop)
+        p2 = patch("utils.tender_loader.get_combined_tender_df", return_value=pd.DataFrame())
+        p2.start(); self.addCleanup(p2.stop)
+
+        # agent_core.data_accuracy.service calls get_connection()/
+        # rebuild_analytics_store() with no db_path, relying on the
+        # DEFAULT_DB_PATH module constant — patching that constant here
+        # redirects every such call to this test's isolated DB file.
+        p3 = patch("agent_core.analytics_store.build.DEFAULT_DB_PATH", self._db_path)
+        p3.start(); self.addCleanup(p3.stop)
+
+        # rebuild_analytics_store() logs every run to the real activity
+        # log by default — see test_phase_v3_analytics_store.py's own
+        # comment on this exact isolation requirement.
+        p6 = patch("agent_core.analytics_store.build._log_rebuild_run")
+        p6.start(); self.addCleanup(p6.stop)
+
+        p4 = patch("agent_core.tally_history.store.get_tally_historical_store", return_value=self._tally_store)
+        p4.start(); self.addCleanup(p4.stop)
+
+    def _rebuild(self):
+        return analytics_build.rebuild_analytics_store(db_path=self._db_path)
+
+    def _append(self, entity_type: str, records: list[dict]) -> None:
+        _append(self._tally_store, entity_type, records)
+
+
+class TestCheckSales(DataAccuracyTestBase):
+    def test_matched_month_within_threshold(self):
+        self._append("sales", [{"date": "2026-04-01", "voucher_no": "S-1", "party": "Acme", "vch_type": "Sales", "amount": 10000.0}])
+        self._rebuild()
+        app_df = pd.DataFrame({"date": [pd.Timestamp("2026-04-01")], "gross_total": [9999.5]})
+        with patch("utils.sales_loader.load_all_years", return_value=app_df):
+            result = data_accuracy.check_sales()
+        self.assertEqual(result["months"][0]["status"], data_accuracy.MATCHED)
+
+    def test_discrepancy_month_beyond_threshold(self):
+        self._append("sales", [{"date": "2026-04-01", "voucher_no": "S-1", "party": "Acme", "vch_type": "Sales", "amount": 10000.0}])
+        self._rebuild()
+        app_df = pd.DataFrame({"date": [pd.Timestamp("2026-04-01")], "gross_total": [5000.0]})
+        with patch("utils.sales_loader.load_all_years", return_value=app_df):
+            result = data_accuracy.check_sales()
+        self.assertEqual(result["months"][0]["status"], data_accuracy.DISCREPANCY_DETECTED)
+
+    def test_gst_lines_are_excluded_from_tally_comparable_total(self):
+        """The core fix: Tally's party-ledger amount is GST-inclusive;
+        the comparable figure must subtract GST lines so it matches the
+        app's GST-exclusive gross_total, confirmed live against real
+        matched vouchers (see _gst_exclusive_amount_by_voucher's own
+        docstring)."""
+        self._append("sales", [{"date": "2026-04-01", "voucher_no": "S-1", "party": "Acme", "vch_type": "Sales", "amount": 11800.0}])
+        self._append("sales_detail", [{
+            "date": "2026-04-01", "voucher_no": "S-1", "vch_type": "Sales", "party": "Acme",
+            "ledger_entries": [
+                {"ledger_name": "Acme", "amount": -11800.0, "is_party_ledger": "Yes"},
+                {"ledger_name": "CGST PAYABLE", "amount": 900.0, "is_party_ledger": "No"},
+                {"ledger_name": "SGST PAYABLE", "amount": 900.0, "is_party_ledger": "No"},
+            ],
+        }])
+        self._rebuild()
+        app_df = pd.DataFrame({"date": [pd.Timestamp("2026-04-01")], "gross_total": [10000.0]})
+        with patch("utils.sales_loader.load_all_years", return_value=app_df):
+            result = data_accuracy.check_sales()
+        row = result["months"][0]
+        self.assertEqual(row["tally_total"], 10000.0)  # 11800 - 900 - 900
+        self.assertEqual(row["status"], data_accuracy.MATCHED)
+        self.assertEqual(result["gst_fallback_voucher_count"], 0)
+
+    def test_voucher_with_no_sales_detail_falls_back_to_gst_inclusive_amount(self):
+        self._append("sales", [{"date": "2026-04-01", "voucher_no": "S-NO-DETAIL", "party": "Acme", "vch_type": "Sales", "amount": 11800.0}])
+        self._rebuild()
+        app_df = pd.DataFrame({"date": [pd.Timestamp("2026-04-01")], "gross_total": [11800.0]})
+        with patch("utils.sales_loader.load_all_years", return_value=app_df):
+            result = data_accuracy.check_sales()
+        self.assertEqual(result["gst_fallback_voucher_count"], 1)
+        self.assertEqual(result["months"][0]["tally_total"], 11800.0)
+
+    def test_month_present_in_only_one_source_is_data_not_available_not_zero(self):
+        self._append("sales", [{"date": "2026-04-01", "voucher_no": "S-1", "party": "Acme", "vch_type": "Sales", "amount": 1000.0}])
+        self._rebuild()
+        app_df = pd.DataFrame({"date": [pd.Timestamp("2026-05-01")], "gross_total": [500.0]})
+        with patch("utils.sales_loader.load_all_years", return_value=app_df):
+            result = data_accuracy.check_sales()
+        statuses = {row["month"]: row["status"] for row in result["months"]}
+        self.assertEqual(statuses["2026-04"], data_accuracy.DATA_NOT_AVAILABLE)
+        self.assertEqual(statuses["2026-05"], data_accuracy.DATA_NOT_AVAILABLE)
+
+    def test_analytics_store_not_built_yet_is_data_not_available(self):
+        app_df = pd.DataFrame({"date": [pd.Timestamp("2026-04-01")], "gross_total": [500.0]})
+        with patch("utils.sales_loader.load_all_years", return_value=app_df):
+            result = data_accuracy.check_sales()
+        self.assertEqual(result["status"], data_accuracy.DATA_NOT_AVAILABLE)
+
+    def test_app_source_unavailable_is_data_not_available_not_an_exception(self):
+        with patch("utils.sales_loader.load_all_years", side_effect=RuntimeError("boom")):
+            result = data_accuracy.check_sales()
+        self.assertEqual(result["status"], data_accuracy.DATA_NOT_AVAILABLE)
+
+
+class TestCheckOutstanding(DataAccuracyTestBase):
+    def test_three_figures_all_shown_none_treated_as_authoritative(self):
+        self._append("ledger_outstanding", [
+            {"name": "Acme", "parent": "Sundry Debtors", "opening_balance": "0.00", "closing_balance": "50,000.00", "gstin": None, "state": "KA"},
+        ])
+        self._append("outstanding", [{"party": "Acme", "ref_no": "INV-1", "pending": 20000.0, "due_date": "2026-05-01", "overdue_days": 5}])
+        self._rebuild()
+        app_df = pd.DataFrame({"pending_amount": [75000.0]})
+        with patch("smart_accounts.load_outstanding", return_value=app_df):
+            result = data_accuracy.check_outstanding()
+        self.assertEqual(result["status"], data_accuracy.MULTIPLE_SOURCES_DISAGREE)
+        self.assertEqual(result["figures"]["app_excel"]["total"], 75000.0)
+        self.assertEqual(result["figures"]["ledger_outstanding"]["total"], 50000.0)
+        self.assertEqual(result["figures"]["bill_wise_outstanding"]["total"], 20000.0)
+
+    def test_missing_app_source_reports_error_not_zero(self):
+        with patch("smart_accounts.load_outstanding", side_effect=RuntimeError("boom")):
+            result = data_accuracy.check_outstanding()
+        self.assertIsNone(result["figures"]["app_excel"]["total"])
+        self.assertIn("error", result["figures"]["app_excel"])
+
+
+class TestCheckStock(DataAccuracyTestBase):
+    def test_matched_within_epsilon(self):
+        self._append("stock_item_current", [
+            {"name": "OMEGA 22 5KG", "parent": "OMEGA", "base_units": "KGS", "closing_balance": "20.00 KGS", "closing_value": "0.00", "closing_rate": None},
+        ])
+        self._rebuild()
+        app_df = pd.DataFrame([{"product_name": "Omega 22", "pack": "5 KGS", "current_stock": 20.0}])
+        with patch("utils.stock_loader.get_combined_stock_df", return_value=app_df):
+            result = data_accuracy.check_stock()
+        self.assertEqual(result["matched_count"], 1)
+        self.assertEqual(result["discrepancy_count"], 0)
+
+    def test_unit_synonym_kgs_vs_kg_is_treated_as_the_same_product(self):
+        """Confirmed live this phase: without unit-synonym folding, "5
+        KGS" (app) vs "5KG" (Tally) never match at all despite being the
+        same real product."""
+        self._append("stock_item_current", [
+            {"name": "OMEGA 85 5KG", "parent": "OMEGA", "base_units": "KGS", "closing_balance": "10.00 KGS", "closing_value": "0.00", "closing_rate": None},
+        ])
+        self._rebuild()
+        app_df = pd.DataFrame([{"product_name": "Omega 85", "pack": "5 KGS", "current_stock": 50.0}])
+        with patch("utils.stock_loader.get_combined_stock_df", return_value=app_df):
+            result = data_accuracy.check_stock()
+        self.assertEqual(result["products_checked"], 1)
+        self.assertEqual(result["discrepancy_count"], 1)  # 50 vs 10 — a real, matched discrepancy
+
+    def test_unmatched_product_is_reported_not_force_matched(self):
+        self._append("stock_item_current", [
+            {"name": "SOME OTHER ITEM", "parent": "OMEGA", "base_units": "KGS", "closing_balance": "1.00 KGS", "closing_value": "0.00", "closing_rate": None},
+        ])
+        self._rebuild()
+        app_df = pd.DataFrame([{"product_name": "Totally Different Product", "pack": "", "current_stock": 5.0}])
+        with patch("utils.stock_loader.get_combined_stock_df", return_value=app_df):
+            result = data_accuracy.check_stock()
+        self.assertEqual(result["products_checked"], 0)
+        self.assertEqual(result["unmatched_count"], 1)
+
+    def test_no_stock_table_is_data_not_available(self):
+        self._rebuild()  # no stock_item_current rows appended — table never created
+        app_df = pd.DataFrame([{"product_name": "X", "pack": "", "current_stock": 1.0}])
+        with patch("utils.stock_loader.get_combined_stock_df", return_value=app_df):
+            result = data_accuracy.check_stock()
+        self.assertEqual(result["status"], data_accuracy.DATA_NOT_AVAILABLE)
+
+
+class TestCheckDispatchInvoiceRisk(unittest.TestCase):
+    def test_zero_real_invoices_reports_zero_impact(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            invoices_path = Path(tmp) / "sales_invoices.json"
+            tx_path = Path(tmp) / "stock_transactions.json"
+            invoices_path.write_text("[]", encoding="utf-8")
+            tx_path.write_text("[]", encoding="utf-8")
+            with patch("agent_core.data_accuracy.service.SALES_INVOICES_PATH", str(invoices_path)), \
+                 patch("agent_core.data_accuracy.service.STOCK_TRANSACTIONS_PATH", str(tx_path)):
+                result = data_accuracy.check_dispatch_invoice_risk()
+        self.assertEqual(result["invoice_count"], 0)
+        self.assertEqual(result["auto_deducted_stock_entries"], 0)
+        self.assertEqual(result["duplicate_invoice_nos_found"], [])
+
+    def test_duplicate_invoice_no_is_detected(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            invoices_path = Path(tmp) / "sales_invoices.json"
+            tx_path = Path(tmp) / "stock_transactions.json"
+            invoices_path.write_text(json.dumps([
+                {"invoice_no": "INV-1"}, {"invoice_no": "INV-1"}, {"invoice_no": "INV-2"},
+            ]), encoding="utf-8")
+            tx_path.write_text("[]", encoding="utf-8")
+            with patch("agent_core.data_accuracy.service.SALES_INVOICES_PATH", str(invoices_path)), \
+                 patch("agent_core.data_accuracy.service.STOCK_TRANSACTIONS_PATH", str(tx_path)):
+                result = data_accuracy.check_dispatch_invoice_risk()
+        self.assertEqual(result["invoice_count"], 3)
+        self.assertEqual(result["duplicate_invoice_nos_found"], ["INV-1"])
+
+    def test_missing_files_do_not_raise(self):
+        with patch("agent_core.data_accuracy.service.SALES_INVOICES_PATH", r"C:\does\not\exist.json"), \
+             patch("agent_core.data_accuracy.service.STOCK_TRANSACTIONS_PATH", r"C:\does\not\exist2.json"):
+            result = data_accuracy.check_dispatch_invoice_risk()
+        self.assertEqual(result["invoice_count"], 0)
+
+
+class TestRunDataAccuracyCheck(DataAccuracyTestBase):
+    def test_combines_all_checks_into_one_agent_result(self):
+        self._append("sales", [{"date": "2026-04-01", "voucher_no": "S-1", "party": "Acme", "vch_type": "Sales", "amount": 100000.0}])
+        self._rebuild()
+        app_sales_df = pd.DataFrame({"date": [pd.Timestamp("2026-04-01")], "gross_total": [5000.0]})  # forces a real discrepancy, well beyond the Rs 1000 floor
+        with patch("utils.sales_loader.load_all_years", return_value=app_sales_df), \
+             patch("smart_accounts.load_outstanding", return_value=pd.DataFrame()), \
+             patch("utils.stock_loader.get_combined_stock_df", return_value=pd.DataFrame()), \
+             patch("agent_core.data_accuracy.service.SALES_INVOICES_PATH", r"C:\does\not\exist.json"), \
+             patch("agent_core.data_accuracy.service.STOCK_TRANSACTIONS_PATH", r"C:\does\not\exist2.json"):
+            result = data_accuracy.run_data_accuracy_check()
+        self.assertTrue(any(f["type"] == "sales_month_mismatch" for f in result.findings))
+        self.assertTrue(any(f["type"] == "dispatch_invoice_double_deduction_risk" for f in result.findings))
+        self.assertGreaterEqual(len(result.data["sales"]["months"]), 1)
+
+    def test_a_failed_check_is_recorded_as_an_error_not_silently_dropped(self):
+        with patch("utils.sales_loader.load_all_years", side_effect=RuntimeError("boom")), \
+             patch("smart_accounts.load_outstanding", return_value=pd.DataFrame()), \
+             patch("utils.stock_loader.get_combined_stock_df", side_effect=RuntimeError("boom2")), \
+             patch("agent_core.data_accuracy.service.SALES_INVOICES_PATH", r"C:\does\not\exist.json"), \
+             patch("agent_core.data_accuracy.service.STOCK_TRANSACTIONS_PATH", r"C:\does\not\exist2.json"):
+            result = data_accuracy.run_data_accuracy_check()
+        self.assertTrue(any("sales" in e for e in result.errors))
+        self.assertTrue(any("stock" in e for e in result.errors))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -76,7 +76,10 @@ describe("POST /api/tally-connect/ingest-historical — md-only", () => {
 
     expect(res.status).toBe(200);
     expect(res.body.records_added).toBe(4);
-    expect(pyClientPost).toHaveBeenCalledWith("/tally-connect/ingest-historical", {});
+    // MASTER TASK v3, Part 2 — now passes an explicit, longer timeout
+    // (see routes/tallyConnect.routes.ts's own INGEST_HISTORICAL_TIMEOUT_MS
+    // comment — this endpoint does meaningfully more real work per call now).
+    expect(pyClientPost).toHaveBeenCalledWith("/tally-connect/ingest-historical", {}, 180_000);
   });
 
   it("never exposes raw Tally rows — only the statistics FastAPI itself returns are forwarded", async () => {

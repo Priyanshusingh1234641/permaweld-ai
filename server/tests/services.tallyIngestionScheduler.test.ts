@@ -32,10 +32,15 @@ describe("tallyIngestionScheduler", () => {
 
     await runTallyIngestionJobNow();
 
-    expect(pyClientPost).toHaveBeenCalledWith("/tally-connect/ingest-historical", {
-      role: "md",
-      triggered_by: "scheduler",
-    });
+    // MASTER TASK v3, Part 2 — now passes an explicit, longer timeout
+    // (the job does meaningfully more real work per run than the shared
+    // 60s pyClient default was sized for — see tallyIngestionScheduler.ts's
+    // own INGESTION_TIMEOUT_MS comment).
+    expect(pyClientPost).toHaveBeenCalledWith(
+      "/tally-connect/ingest-historical",
+      { role: "md", triggered_by: "scheduler" },
+      180_000
+    );
     const { status } = getTallyIngestionSchedulerStatus();
     expect(status.lastResult).toBe("success");
     expect(status.recordsAdded).toBe(3);
@@ -109,6 +114,12 @@ describe("tallyIngestionScheduler", () => {
     let resolveFirst!: (v: unknown) => void;
     pyClientPost.mockImplementation((path: string) => {
       if (path === "/agent-core/operations/automation-config") return Promise.resolve({ jobs: {} });
+      // MASTER TASK v3, Part 2 — the ingest-historical call is held open
+      // via resolveFirst (as before); the analytics-store rebuild call
+      // that now follows a successful ingestion resolves immediately,
+      // since this test is only exercising overlap protection on the
+      // INGESTION call, not the rebuild step.
+      if (path.startsWith("/data-accuracy/rebuild")) return Promise.resolve({ status: "OK", errors: [] });
       return new Promise((resolve) => (resolveFirst = resolve));
     });
     const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
@@ -133,5 +144,89 @@ describe("tallyIngestionScheduler", () => {
     const { status } = getTallyIngestionSchedulerStatus();
     expect(status.history.length).toBeGreaterThanOrEqual(2);
     expect(status.history[0].result).toBe("success");
+  });
+
+  // MASTER TASK v3, Part 2 — the analytics-store rebuild step added to
+  // this job after a successful (or partial) Tally sync.
+  describe("analytics store rebuild", () => {
+    it("triggers a rebuild after a successful ingestion, with role=md on the URL", async () => {
+      pyClientPost.mockImplementation((path: string) => {
+        if (path === "/tally-connect/ingest-historical") {
+          return Promise.resolve({ status: "OK", records_fetched: 1, records_added: 1, duplicates_skipped: 0, errors: [] });
+        }
+        if (path === "/data-accuracy/rebuild?role=md") return Promise.resolve({ status: "OK", errors: [] });
+        throw new Error(`unexpected post to ${path}`);
+      });
+      const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
+
+      await runTallyIngestionJobNow();
+
+      const { status } = getTallyIngestionSchedulerStatus();
+      expect(status.analyticsStoreRebuild.lastResult).toBe("success");
+      expect(status.analyticsStoreRebuild.lastSuccess).not.toBeNull();
+    });
+
+    it("retries once before recording a rebuild failure", async () => {
+      let rebuildCalls = 0;
+      pyClientPost.mockImplementation((path: string) => {
+        if (path === "/tally-connect/ingest-historical") {
+          return Promise.resolve({ status: "OK", records_fetched: 1, records_added: 1, duplicates_skipped: 0, errors: [] });
+        }
+        if (path === "/data-accuracy/rebuild?role=md") {
+          rebuildCalls += 1;
+          return Promise.reject(new Error("duckdb locked"));
+        }
+        throw new Error(`unexpected post to ${path}`);
+      });
+      const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
+
+      await runTallyIngestionJobNow();
+
+      expect(rebuildCalls).toBe(2); // one retry, not left unbounded
+      const { status } = getTallyIngestionSchedulerStatus();
+      expect(status.analyticsStoreRebuild.lastResult).toBe("error");
+      expect(status.analyticsStoreRebuild.lastError).toBe("duckdb locked");
+      expect(status.analyticsStoreRebuild.lastFailure).not.toBeNull();
+      // The Tally ingestion itself still succeeded — a rebuild failure
+      // must never be reported as an ingestion failure.
+      expect(status.lastResult).toBe("success");
+    });
+
+    it("a retry that succeeds on the second attempt is recorded as success, not error", async () => {
+      let rebuildCalls = 0;
+      pyClientPost.mockImplementation((path: string) => {
+        if (path === "/tally-connect/ingest-historical") {
+          return Promise.resolve({ status: "OK", records_fetched: 1, records_added: 1, duplicates_skipped: 0, errors: [] });
+        }
+        if (path === "/data-accuracy/rebuild?role=md") {
+          rebuildCalls += 1;
+          if (rebuildCalls === 1) return Promise.reject(new Error("transient"));
+          return Promise.resolve({ status: "OK", errors: [] });
+        }
+        throw new Error(`unexpected post to ${path}`);
+      });
+      const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
+
+      await runTallyIngestionJobNow();
+
+      expect(rebuildCalls).toBe(2);
+      const { status } = getTallyIngestionSchedulerStatus();
+      expect(status.analyticsStoreRebuild.lastResult).toBe("success");
+    });
+
+    it("does not attempt a rebuild when Tally itself is unavailable", async () => {
+      pyClientPost.mockImplementation((path: string) => {
+        if (path === "/tally-connect/ingest-historical") {
+          return Promise.resolve({ status: "TALLY_UNAVAILABLE", records_fetched: 0, records_added: 0, duplicates_skipped: 0, errors: ["unavailable"] });
+        }
+        throw new Error(`unexpected post to ${path}`);
+      });
+      const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
+
+      await runTallyIngestionJobNow();
+
+      const { status } = getTallyIngestionSchedulerStatus();
+      expect(status.analyticsStoreRebuild.lastRun).toBeNull();
+    });
   });
 });

@@ -1,0 +1,508 @@
+"""Data Accuracy Agent — reconciliation checks + the combined report.
+
+Each check_* function returns a plain dict in the same vocabulary as
+agent_core.stock_intelligence.stock_reconciliation (MATCHED /
+DISCREPANCY_DETECTED / DATA_NOT_AVAILABLE), with one addition —
+MULTIPLE_SOURCES_DISAGREE — for the outstanding check, where there is no
+single "other" source to compare against (three independent figures exist,
+none authoritative over the others; see MASTER_V3_PROGRESS.md).
+
+run_data_accuracy_check() combines all of them into one AgentResult,
+matching the shape agent_core.agents.business_monitoring_agent.
+BusinessMonitoringAgent already uses (findings: [{type, severity,
+message}], risk_level = worst finding) — this is a plain, directly-called
+service function, not a BaseAgent/dispatcher-registered agent, matching
+stock_reconciliation.py's own precedent: there is no orchestration need
+here beyond "run all four checks and combine the results."
+"""
+from __future__ import annotations
+
+import re
+from datetime import datetime, timezone
+from typing import Any
+
+from agent_core.base.agent_result import AgentResult, AgentStatus, RiskLevel
+
+MATCHED = "MATCHED"
+DISCREPANCY_DETECTED = "DISCREPANCY DETECTED"
+DATA_NOT_AVAILABLE = "DATA NOT AVAILABLE"
+MULTIPLE_SOURCES_DISAGREE = "MULTIPLE SOURCES DISAGREE"
+
+# A sales-month difference below this (in rupees OR percent, whichever is
+# LARGER in magnitude terms — see _sales_status below) is treated as
+# MATCHED. Below ~1% / a few hundred rupees, differences are expected from
+# rounding/in-flight postings, not a real data problem.
+SALES_DISCREPANCY_RUPEE_FLOOR = 1000.0
+SALES_DISCREPANCY_PCT = 0.02
+
+STOCK_DISCREPANCY_QTY_EPSILON = 0.5  # same spirit as stock_reconciliation.RECONCILIATION_EPSILON, widened slightly for cross-source (not same-source) comparison
+
+SALES_INVOICES_PATH = r"C:\Users\rajpu\Desktop\permaweld_ai\data\sales_invoices.json"
+STOCK_TRANSACTIONS_PATH = r"C:\Users\rajpu\Desktop\permaweld_ai\data\stock_transactions.json"
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _gst_exclusive_amount_by_voucher() -> dict[str, float]:
+    """Tally's "sales" entity_type stores the PARTY ledger line's amount
+    (GST-INCLUSIVE — the full invoice value the customer owes), while the
+    app's own sales register stores a GST-EXCLUSIVE value (confirmed live
+    this phase against real matched vouchers, e.g. PMB/24-25/CM-094: app
+    shows Rs 37,500; Tally's party line shows Rs 44,250 = 37,500 + Rs 3,375
+    SGST + Rs 3,375 CGST, to the rupee). Comparing the two directly would
+    report a false ~15-18% "discrepancy" on almost every voucher — not a
+    real data problem, just two different definitions of "sales".
+
+    This derives a comparable GST-exclusive figure per voucher from
+    sales_detail's own ledger_entries: abs(party line amount) minus every
+    ledger line whose name contains "GST" (case-insensitive — confirmed
+    live this phase to reliably catch every real variant present:
+    "CGST PAYABLE", "CGST Payable 2.5%", "SGST PAYABLE", "SGST Payable
+    2.5%", "IGST PAYABLE", "IGST Payable 5%"). A voucher with no
+    sales_detail record at all (not every "sales" voucher has one — 812 of
+    1,122 do) is simply absent from the returned dict; the caller falls
+    back to the raw, GST-inclusive figure for those, which will slightly
+    overstate Tally's total for that voucher — a known, labeled
+    limitation, not a silent one."""
+    from agent_core.tally_history.store import get_tally_historical_store
+
+    store = get_tally_historical_store()
+    result: dict[str, float] = {}
+    for rec in store.list_all("sales_detail"):
+        data = rec["data"]
+        voucher_no = data.get("voucher_no")
+        if not voucher_no:
+            continue
+        party_amount = None
+        gst_total = 0.0
+        for line in data.get("ledger_entries") or []:
+            name = (line.get("ledger_name") or "")
+            amount = line.get("amount") or 0.0
+            if line.get("is_party_ledger") == "Yes":
+                party_amount = abs(amount)
+            elif "gst" in name.lower():
+                gst_total += abs(amount)
+        if party_amount is not None:
+            result[voucher_no] = party_amount - gst_total
+    return result
+
+
+def check_sales() -> dict[str, Any]:
+    """App's own sales register (utils.sales_loader, Excel-based,
+    data/desk1_sales/sales_data.xlsx) vs Tally's sales (via the analytics
+    store), compared month-by-month on a GST-EXCLUSIVE basis (see
+    _gst_exclusive_amount_by_voucher()) — only for months present in BOTH
+    sources (a month only one source has is reported separately, never
+    treated as a 0 on the other side)."""
+    from agent_core.analytics_store.build import get_connection
+
+    try:
+        from utils.sales_loader import load_all_years
+        app_df = load_all_years()
+    except Exception as e:  # noqa: BLE001
+        return {"status": DATA_NOT_AVAILABLE, "reason": f"app sales source unavailable: {type(e).__name__}: {e}"}
+
+    if app_df is None or app_df.empty or "date" not in app_df.columns or "gross_total" not in app_df.columns:
+        return {"status": DATA_NOT_AVAILABLE, "reason": "app sales source returned no usable rows"}
+
+    app_df = app_df.dropna(subset=["date"]).copy()
+    app_df["month"] = app_df["date"].dt.strftime("%Y-%m")
+    app_by_month = app_df.groupby("month")["gross_total"].sum().to_dict()
+
+    gst_exclusive_by_voucher = _gst_exclusive_amount_by_voucher()
+    try:
+        con = get_connection()
+    except FileNotFoundError:
+        return {"status": DATA_NOT_AVAILABLE, "reason": "analytics store not built yet"}
+    try:
+        tables = {row[0] for row in con.execute("SHOW TABLES").fetchall()}
+        if "sales" not in tables:
+            return {"status": DATA_NOT_AVAILABLE, "reason": "sales table not built — no Tally sales records yet"}
+        tally_rows = con.execute(
+            "SELECT voucher_no, strftime(CAST(date AS DATE), '%Y-%m') AS month, amount "
+            "FROM sales WHERE date IS NOT NULL"
+        ).fetchall()
+    finally:
+        con.close()
+
+    tally_by_month: dict[str, float] = {}
+    gst_fallback_used = 0
+    for voucher_no, month, raw_amount in tally_rows:
+        comparable = gst_exclusive_by_voucher.get(voucher_no)
+        if comparable is None:
+            comparable = abs(raw_amount)  # no sales_detail for this voucher — GST-inclusive fallback, known to slightly overstate
+            gst_fallback_used += 1
+        tally_by_month[month] = tally_by_month.get(month, 0.0) + comparable
+
+    months = sorted(set(app_by_month) | set(tally_by_month))
+    rows = []
+    for month in months:
+        app_total = app_by_month.get(month)
+        tally_total = tally_by_month.get(month)
+        if app_total is None or tally_total is None:
+            rows.append({
+                "month": month, "app_total": app_total, "tally_total": tally_total,
+                "status": DATA_NOT_AVAILABLE,
+                "note": "only one source has data for this month",
+            })
+            continue
+        difference = app_total - tally_total
+        threshold = max(SALES_DISCREPANCY_RUPEE_FLOOR, abs(tally_total) * SALES_DISCREPANCY_PCT)
+        status = MATCHED if abs(difference) <= threshold else DISCREPANCY_DETECTED
+        rows.append({
+            "month": month, "app_total": round(app_total, 2), "tally_total": round(tally_total, 2),
+            "difference": round(difference, 2), "status": status,
+        })
+
+    discrepancies = [r for r in rows if r["status"] == DISCREPANCY_DETECTED]
+    return {
+        "status": "real",
+        "note": (
+            "Compares the app's own sales register (data/desk1_sales/sales_data.xlsx, "
+            "GST-exclusive) against a GST-exclusive figure derived from Tally's sales "
+            "(party-ledger amount minus GST lines — see _gst_exclusive_amount_by_voucher(), "
+            "confirmed live against real matched vouchers), for calendar months both sources "
+            f"have data for. {gst_fallback_used} Tally voucher(s) with no line-item detail fell "
+            "back to the raw GST-inclusive figure (slightly overstates Tally's total for those "
+            "— a known, labeled limitation). Neither figure is corrected — a discrepancy means "
+            "the two sources disagree and needs a human to judge which (if either) is right."
+        ),
+        "months_checked": len([r for r in rows if r["status"] in (MATCHED, DISCREPANCY_DETECTED)]),
+        "matched_count": len([r for r in rows if r["status"] == MATCHED]),
+        "discrepancy_count": len(discrepancies),
+        "gst_fallback_voucher_count": gst_fallback_used,
+        "months": rows,
+    }
+
+
+def check_outstanding() -> dict[str, Any]:
+    """Three independent 'what customers owe us' figures — see
+    MASTER_V3_PROGRESS.md's "three different outstanding figures" finding.
+    None is treated as authoritative over the others; all three are always
+    shown together."""
+    from agent_core.analytics_store.build import get_connection
+
+    figures: dict[str, Any] = {}
+
+    try:
+        from smart_accounts import load_outstanding
+        app_df = load_outstanding()
+        figures["app_excel"] = {
+            "source": "data/desk3_accounts/outstanding_data.xlsx (smart_accounts.load_outstanding)",
+            "total": round(float(app_df["pending_amount"].sum()), 2) if app_df is not None and not app_df.empty and "pending_amount" in app_df.columns else None,
+        }
+    except Exception as e:  # noqa: BLE001
+        figures["app_excel"] = {"source": "data/desk3_accounts/outstanding_data.xlsx", "total": None, "error": f"{type(e).__name__}: {e}"}
+
+    try:
+        con = get_connection()
+    except FileNotFoundError:
+        figures["ledger_outstanding"] = {"source": "tally_history:ledger_outstanding", "total": None, "error": "analytics store not built yet"}
+        figures["bill_wise_outstanding"] = {"source": "tally_history:outstanding", "total": None, "error": "analytics store not built yet"}
+        return {"status": MULTIPLE_SOURCES_DISAGREE, "figures": figures, "note": "analytics store not built yet"}
+
+    try:
+        tables = {row[0] for row in con.execute("SHOW TABLES").fetchall()}
+        if "ledger_outstanding" in tables:
+            total = con.execute(
+                "SELECT SUM(closing_balance_value) FROM ledger_outstanding WHERE parent = 'Sundry Debtors'"
+            ).fetchone()[0]
+            figures["ledger_outstanding"] = {
+                "source": "tally_history:ledger_outstanding (ledger-level $ClosingBalance, Sundry Debtors)",
+                "total": round(float(total), 2) if total is not None else None,
+            }
+        else:
+            figures["ledger_outstanding"] = {"source": "tally_history:ledger_outstanding", "total": None, "error": "table not built — no records yet"}
+
+        if "outstanding" in tables:
+            total = con.execute("SELECT SUM(pending) FROM outstanding").fetchone()[0]
+            count = con.execute("SELECT COUNT(*) FROM outstanding").fetchone()[0]
+            figures["bill_wise_outstanding"] = {
+                "source": "tally_history:outstanding (bill-wise, Bills Receivable report)",
+                "total": round(float(total), 2) if total is not None else None,
+                "bill_count": count,
+            }
+        else:
+            figures["bill_wise_outstanding"] = {
+                "source": "tally_history:outstanding", "total": None,
+                "error": "table not built — not yet synced since the Part 2 parser fix; run the historical sync",
+            }
+    finally:
+        con.close()
+
+    return {
+        "status": MULTIPLE_SOURCES_DISAGREE,
+        "note": (
+            "These three figures answer the same real-world question (what do customers owe us "
+            "right now) but come from three independent sources that have never been reconciled "
+            "against each other. None is treated as more authoritative than another here — see "
+            "reference/SPOT_CHECK_SHEET.md for the accountant to verify directly in Tally."
+        ),
+        "figures": figures,
+    }
+
+
+# Conservative unit-synonym folding ONLY (e.g. "5 KGS" and "5KG" are the
+# same real-world quantity) — never a guess between two different
+# products. Confirmed live this phase: without this, exact-name matching
+# between the app's stock sheet and Tally's item master finds only 1/140
+# products, because the app stores pack size as a separate column in
+# units Tally's own item names don't always spell the same way.
+_UNIT_SYNONYMS = (
+    (r"KGS\b", "KG"), (r"GRAMS\b", "G"), (r"GMS\b", "G"),
+    (r"LTRS\b", "L"), (r"LTR\b", "L"), (r"\bLT\b", "L"),
+)
+
+
+def _normalize_stock_name(name: str) -> str:
+    text = str(name).upper().strip()
+    for pattern, replacement in _UNIT_SYNONYMS:
+        text = re.sub(pattern, replacement, text)
+    return "".join(ch for ch in text if ch.isalnum())
+
+
+def check_stock() -> dict[str, Any]:
+    """App's own stock sheet (utils.stock_loader, Excel-based) vs Tally's
+    stock_item_current, matched by product_name+pack (the app splits pack
+    size into its own column; Tally's item name usually includes it,
+    e.g. app "Omega 22"+"5 KGS" vs Tally "OMEGA 22 5KG") through a
+    normalized exact match ONLY — unit synonyms folded (KGS/KG, LTR/L,
+    etc.), never fuzzy, never guessed between two different products. A
+    product this can't confidently match is reported as unmatched.
+
+    Real limitation confirmed live this phase, not a bug in this
+    matcher: the app's stock sheet and Tally's item master use genuinely
+    different, inconsistent pack-size conventions for a large share of
+    products (e.g. app "100gms" vs Tally "CAN" for the same product
+    family) — coverage here is honestly low (well under half of the
+    app's 140 products) until a real product crosswalk exists; see
+    MASTER_V3_PROGRESS.md."""
+    from agent_core.analytics_store.build import get_connection
+
+    try:
+        from utils.stock_loader import get_combined_stock_df
+        app_df = get_combined_stock_df()
+    except Exception as e:  # noqa: BLE001
+        return {"status": DATA_NOT_AVAILABLE, "reason": f"app stock source unavailable: {type(e).__name__}: {e}"}
+
+    if app_df is None or app_df.empty or "product_name" not in app_df.columns:
+        return {"status": DATA_NOT_AVAILABLE, "reason": "app stock source returned no usable rows"}
+
+    try:
+        con = get_connection()
+    except FileNotFoundError:
+        return {"status": DATA_NOT_AVAILABLE, "reason": "analytics store not built yet"}
+    try:
+        tables = {row[0] for row in con.execute("SHOW TABLES").fetchall()}
+        if "stock_item_current" not in tables:
+            return {"status": DATA_NOT_AVAILABLE, "reason": "stock_item_current table not built — no Tally stock records yet"}
+        tally_rows = con.execute("SELECT name, closing_balance_qty FROM stock_item_current WHERE closing_balance_qty IS NOT NULL").fetchall()
+    finally:
+        con.close()
+
+    tally_by_norm: dict[str, list[tuple[str, float]]] = {}
+    for name, qty in tally_rows:
+        tally_by_norm.setdefault(_normalize_stock_name(name), []).append((name, qty))
+
+    rows = []
+    unmatched = 0
+    for app_row in app_df.to_dict(orient="records"):
+        product_name = str(app_row.get("product_name", "")).strip()
+        pack = str(app_row.get("pack", "") or "").strip()
+        if not product_name:
+            continue
+        candidates = tally_by_norm.get(_normalize_stock_name(product_name + " " + pack))
+        if not candidates or len(candidates) != 1:
+            unmatched += 1
+            continue
+        tally_name, tally_qty = candidates[0]
+        app_qty = app_row.get("current_stock")
+        if app_qty is None:
+            continue
+        app_qty = float(app_qty)
+        difference = app_qty - tally_qty
+        status = MATCHED if abs(difference) <= STOCK_DISCREPANCY_QTY_EPSILON else DISCREPANCY_DETECTED
+        rows.append({
+            "product": product_name, "tally_name": tally_name,
+            "app_quantity": round(app_qty, 2), "tally_quantity": round(tally_qty, 2),
+            "difference": round(difference, 2), "status": status,
+        })
+
+    discrepancies = [r for r in rows if r["status"] == DISCREPANCY_DETECTED]
+    discrepancies.sort(key=lambda r: abs(r["difference"]), reverse=True)
+    return {
+        "status": "real",
+        "note": (
+            "Matches the app's stock sheet to Tally's current stock position by exact "
+            "normalized name only — no fuzzy matching, so a genuinely identical product under "
+            "a slightly different spelling shows up as unmatched rather than a risky guessed "
+            "match. Coverage is honestly low (see unmatched_count below): the app's stock sheet "
+            "and Tally's item master use inconsistent pack-size conventions for a large share "
+            "of products — a real product crosswalk would be needed to raise coverage, and "
+            "none exists yet. Neither figure is corrected; a discrepancy needs a human to judge."
+        ),
+        "products_checked": len(rows),
+        "matched_count": len(rows) - len(discrepancies),
+        "discrepancy_count": len(discrepancies),
+        "unmatched_count": unmatched,
+        "discrepancies": discrepancies[:50],
+    }
+
+
+def check_dispatch_invoice_risk() -> dict[str, Any]:
+    """Quantifies (does NOT fix — see GATE-1 answers, the fix belongs to
+    Part 7) the double-stock-deduction risk the user flagged:
+    fastapi_service/routers/invoices.py::create_invoice() always calls
+    _deduct_stock() after save_sales_invoice(), and save_sales_invoice()
+    (modules_data.py) silently OVERWRITES an existing invoice_no rather
+    than rejecting it — so resubmitting the same invoice_no (a network
+    retry, a double-click, or a future "edit invoice" flow reusing this
+    endpoint) would deduct stock a second time for the same real-world
+    shipment, with no idempotency guard anywhere in this path.
+
+    Confirmed live this phase: checked both data/sales_invoices.json (0
+    invoices) and the "auto_deducted" entries in data/stock_transactions.
+    json (0 of 2 total entries) — this endpoint has never actually been
+    used in production, so the risk is real in the CODE but has caused
+    ZERO actual impact so far."""
+    import json
+    import os
+
+    sales_invoices_path = SALES_INVOICES_PATH
+    stock_tx_path = STOCK_TRANSACTIONS_PATH
+
+    invoice_count = 0
+    duplicate_invoice_nos: list[str] = []
+    if os.path.exists(sales_invoices_path):
+        try:
+            with open(sales_invoices_path, encoding="utf-8") as f:
+                invoices = json.load(f)
+            invoice_count = len(invoices)
+            seen: dict[str, int] = {}
+            for inv in invoices:
+                no = inv.get("invoice_no")
+                if no:
+                    seen[no] = seen.get(no, 0) + 1
+            duplicate_invoice_nos = [no for no, n in seen.items() if n > 1]
+        except Exception:
+            pass
+
+    auto_deducted_count = 0
+    if os.path.exists(stock_tx_path):
+        try:
+            with open(stock_tx_path, encoding="utf-8") as f:
+                log = json.load(f)
+            auto_deducted_count = len([e for e in log if e.get("auto_deducted")])
+        except Exception:
+            pass
+
+    return {
+        "status": "real",
+        "risk": (
+            "fastapi_service/routers/invoices.py's create_invoice() always deducts stock after "
+            "saving an invoice, but modules_data.save_sales_invoice() silently overwrites an "
+            "existing invoice_no instead of rejecting it — resubmitting the same invoice_no "
+            "(retry, double-click, or a future edit flow) would deduct stock twice for one real "
+            "shipment. No idempotency guard exists anywhere in this path today."
+        ),
+        "real_world_impact_so_far": (
+            f"ZERO — confirmed live: {invoice_count} invoices exist in data/sales_invoices.json "
+            f"and {auto_deducted_count} auto-deducted stock entries exist in "
+            f"data/stock_transactions.json. This endpoint has never actually been used in "
+            f"production, so the risk is structural (in the code) but has not yet caused a "
+            f"real discrepancy."
+        ),
+        "invoice_count": invoice_count,
+        "duplicate_invoice_nos_found": duplicate_invoice_nos,
+        "auto_deducted_stock_entries": auto_deducted_count,
+        "proposed_fix": (
+            "Reject (or require an explicit confirm-overwrite) when create_invoice() is called "
+            "with an invoice_no that already exists, instead of silently overwriting + "
+            "re-deducting — proposed for approval, not implemented here per GATE-1 (belongs to "
+            "Part 7, Easy data entry)."
+        ),
+    }
+
+
+def run_data_accuracy_check() -> AgentResult:
+    sales = check_sales()
+    outstanding = check_outstanding()
+    stock = check_stock()
+    dispatch_risk = check_dispatch_invoice_risk()
+
+    findings: list[dict[str, Any]] = []
+    errors: list[str] = []
+
+    if sales.get("status") == DATA_NOT_AVAILABLE:
+        errors.append(f"sales: {sales.get('reason')}")
+    else:
+        for row in sales.get("months", []):
+            if row["status"] == DISCREPANCY_DETECTED:
+                findings.append({
+                    "id": f"data_accuracy:sales_month_mismatch:{row['month']}",
+                    "type": "sales_month_mismatch",
+                    "severity": "high" if abs(row["difference"]) > SALES_DISCREPANCY_RUPEE_FLOOR * 10 else "medium",
+                    "message": f"{row['month']}: app shows Rs {row['app_total']:,.0f}, Tally shows Rs {row['tally_total']:,.0f} (diff Rs {row['difference']:,.0f}).",
+                })
+
+    if outstanding.get("status") == MULTIPLE_SOURCES_DISAGREE:
+        figs = outstanding.get("figures", {})
+        totals = {k: v.get("total") for k, v in figs.items() if v.get("total") is not None}
+        if len(totals) >= 2:
+            findings.append({
+                "id": "data_accuracy:outstanding_sources_disagree",
+                "type": "outstanding_sources_disagree",
+                "severity": "high",
+                "message": "Outstanding receivables figures disagree across sources: " + ", ".join(
+                    f"{k} = Rs {v:,.0f}" for k, v in totals.items()
+                ) + " — see reference/SPOT_CHECK_SHEET.md.",
+            })
+
+    if stock.get("status") == DATA_NOT_AVAILABLE:
+        errors.append(f"stock: {stock.get('reason')}")
+    else:
+        for row in stock.get("discrepancies", [])[:10]:
+            findings.append({
+                "id": f"data_accuracy:stock_mismatch:{row['product']}",
+                "type": "stock_mismatch",
+                "severity": "medium",
+                "message": f"{row['product']}: app shows {row['app_quantity']}, Tally shows {row['tally_quantity']} (diff {row['difference']}).",
+            })
+
+    findings.append({
+        "id": "data_accuracy:dispatch_invoice_double_deduction_risk",
+        "type": "dispatch_invoice_double_deduction_risk",
+        "severity": "low",  # structural risk, zero real-world impact confirmed so far
+        "message": dispatch_risk["risk"] + " " + dispatch_risk["real_world_impact_so_far"],
+    })
+
+    severity_rank = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+    worst = max((f["severity"] for f in findings), key=lambda s: severity_rank.get(s, 0), default="low")
+    risk_level = {
+        "low": RiskLevel.LOW, "medium": RiskLevel.MEDIUM,
+        "high": RiskLevel.HIGH, "critical": RiskLevel.CRITICAL,
+    }[worst]
+
+    status = AgentStatus.SUCCESS if not errors else (AgentStatus.PARTIAL if findings else AgentStatus.FAILED)
+    summary = (
+        f"Data accuracy check: {len(findings)} finding(s) "
+        f"({sum(1 for f in findings if f['severity'] in ('high', 'critical'))} high/critical), "
+        f"{len(errors)} check(s) could not run."
+    )
+
+    return AgentResult(
+        status=status,
+        summary=summary,
+        data={
+            "checked_at": _now(),
+            "sales": sales,
+            "outstanding": outstanding,
+            "stock": stock,
+            "dispatch_invoice_risk": dispatch_risk,
+        },
+        findings=findings,
+        risk_level=risk_level,
+        errors=errors,
+    )

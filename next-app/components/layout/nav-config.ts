@@ -172,6 +172,9 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     label: "Intelligence",
     items: [
+      // MASTER TASK v3, Part 2 — same page gate (RequireRole
+      // allow={INTELLIGENCE_ROLES}) as every other entry in this group.
+      { label: "Data Accuracy", href: "/data-accuracy", icon: ShieldCheck, roles: INTELLIGENCE_ROLES },
       { label: "Historical Intelligence", href: "/historical-intelligence", icon: History, roles: INTELLIGENCE_ROLES },
       { label: "Analytics", href: "/analytics", icon: BarChart3, roles: INTELLIGENCE_ROLES },
       { label: "Quarter Validation", href: "/quarter-validation", icon: CalendarCheck, roles: INTELLIGENCE_ROLES },
