@@ -20,6 +20,12 @@ export function MetricCard({
   highlight = false,
   className,
   chart,
+  /** Live-review fix — custom text for the `value === null` fallback
+   * (default "Data Not Available"), e.g. "Not set" for a real field that
+   * genuinely has no configured value (an OD limit of 0 meaning "never
+   * entered," not "zero") — distinct from the generic "couldn't load
+   * this" meaning the default wording carries. */
+  unavailableLabel,
 }: {
   label: string;
   value: string | number | null | undefined;
@@ -44,6 +50,7 @@ export function MetricCard({
    * formatCompactInr for lakh/crore-aware currency tiles. */
   formatValue?: (n: number) => string;
   hoverLift?: CardHoverVariant;
+  unavailableLabel?: string;
   /** Dashboard 3D/motion redesign — the reference's one sage "Activity ·
    * Live" tile among otherwise-white cards (reference: .card.act). Used
    * for exactly one KPI (Total Revenue) on the redesigned dashboard. */
@@ -94,7 +101,7 @@ export function MetricCard({
         </div>
         <p className={cn("font-display tabular-nums mt-2 text-2xl font-semibold", highlight ? "text-white" : toneClass)}>
           {value === null || value === undefined ? (
-            <DataNotAvailable />
+            <DataNotAvailable label={unavailableLabel} />
           ) : typeof numericValue === "number" ? (
             <CountUp value={numericValue} format={formatValue} />
           ) : (

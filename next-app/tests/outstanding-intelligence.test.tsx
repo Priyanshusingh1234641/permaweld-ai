@@ -79,12 +79,16 @@ describe("CustomerIntelligenceTable", () => {
     ];
     renderWithQueryClient(<CustomerIntelligenceTable customers={customers} />);
 
+    // Live-review fix — the table now displays the client name title-cased
+    // (fullNameTitleCase), not the raw record casing, so a fixture written
+    // as "HIGH-PRIORITY" renders as "High-priority" — same name, honest
+    // display casing.
     const rows = () => screen.getAllByRole("row").slice(1); // skip header row
-    expect(within(rows()[0]).getByText("HIGH-PRIORITY")).toBeInTheDocument();
+    expect(within(rows()[0]).getByText("High-priority")).toBeInTheDocument();
 
     const user = userEvent.setup();
     await user.selectOptions(screen.getByLabelText(/sort by/i), "Highest Outstanding");
-    expect(within(rows()[0]).getByText("HIGH-PRIORITY")).toBeInTheDocument(); // still highest (also highest outstanding here)
+    expect(within(rows()[0]).getByText("High-priority")).toBeInTheDocument(); // still highest (also highest outstanding here)
   });
 
   it("sorts by Most Overdue, placing null (Data Not Available) last", async () => {
@@ -96,7 +100,8 @@ describe("CustomerIntelligenceTable", () => {
     const user = userEvent.setup();
     await user.selectOptions(screen.getByLabelText(/sort by/i), "Most Overdue");
     const rows = screen.getAllByRole("row").slice(1);
-    expect(within(rows[0]).getByText("OVERDUE-90")).toBeInTheDocument();
+    // Live-review fix — title-cased display, see comment above.
+    expect(within(rows[0]).getByText("Overdue-90")).toBeInTheDocument();
   });
 });
 
@@ -183,7 +188,9 @@ describe("OutstandingContent", () => {
     useAuthStore.getState().setSession("t", { username: "u", role: "md", name: "MD" });
     vi.spyOn(outstandingIntelligenceApi, "getOutstandingIntelligence").mockResolvedValue(makeIntelligence());
     renderWithQueryClient(<OutstandingContent />);
-    expect(await screen.findByText("KARNATAKA POWER CORPN")).toBeInTheDocument();
+    // Live-review fix — title-cased display (fullNameTitleCase), not the
+    // raw record casing — see CustomerIntelligenceTable's own tests above.
+    expect(await screen.findByText("Karnataka Power Corpn")).toBeInTheDocument();
   });
 
   it("shows the historical comparison section for an md user", async () => {

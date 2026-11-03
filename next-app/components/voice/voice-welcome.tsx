@@ -3,6 +3,7 @@ import * as React from "react";
 import { Sparkles, X } from "lucide-react";
 import { useAuthStore } from "@/stores/auth-store";
 import { useUiStore } from "@/stores/ui-store";
+import { ensureSarvamAvailabilityChecked } from "@/stores/voice-store";
 import { useVoiceWelcome } from "@/hooks/use-voice-welcome";
 import { cn } from "@/lib/utils/cn";
 
@@ -59,7 +60,20 @@ export function VoiceWelcome() {
     hasRunSideEffectsRef.current = true;
 
     markWelcomedThisSession();
-    if (autoGreetingEnabled) speakWelcome();
+    // Live-review fix — item 11's "Sarvam is the default engine once a
+    // key is configured" check is a real network round-trip
+    // (voice-assistant.tsx kicks it off, but this effect fires in the
+    // same mount pass and used to call speakWelcome() synchronously,
+    // well before that check could possibly resolve — so the welcome
+    // greeting always spoke via the stale pre-check "browser" engine
+    // regardless of how fast the check itself ran). Awaiting the exact
+    // same shared, deduped promise here means the greeting now always
+    // reflects the real resolved engine — Sarvam once configured, unless
+    // the user has explicitly chosen browser. The banner itself still
+    // appears and auto-dismisses on its own timer below, unaffected.
+    if (autoGreetingEnabled) {
+      void ensureSarvamAvailabilityChecked().then(() => speakWelcome());
+    }
 
     const timer = setTimeout(() => setVisible(false), AUTO_DISMISS_MS);
     return () => clearTimeout(timer);

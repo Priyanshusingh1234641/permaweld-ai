@@ -7,7 +7,7 @@ import { useVoiceDockState } from "@/hooks/use-voice-dock-state";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { useVoiceStore, type VoiceLanguageMode } from "@/stores/voice-store";
+import { useVoiceStore, ensureSarvamAvailabilityChecked, type VoiceLanguageMode } from "@/stores/voice-store";
 import { useAuthStore } from "@/stores/auth-store";
 import { useVoiceConversation } from "@/hooks/use-voice-conversation";
 import { useVoicePreferences } from "@/hooks/use-voice-preferences";
@@ -22,7 +22,7 @@ import { VoiceCommandButton } from "./voice-command-button";
 import { VoiceFeedback } from "./voice-feedback";
 import { VoiceHelp } from "./voice-help";
 import { cn } from "@/lib/utils/cn";
-import { getSarvamStatus, synthesizeSpeech } from "@/lib/api/voice-tts";
+import { synthesizeSpeech } from "@/lib/api/voice-tts";
 
 // Smart Features Phase 6 (original dialog), Phase 89 (wake word), Global
 // JARVIS-style Voice Assistant phase (lifted single useVoiceConversation()
@@ -113,21 +113,15 @@ export function VoiceAssistant() {
   // which would otherwise fire this redundantly. applySarvamAvailability
   // itself is a no-op unless the user has never explicitly chosen an
   // engine, so this can never silently override a real choice.
+  // Live-review fix — now calls the shared, deduped
+  // ensureSarvamAvailabilityChecked() (stores/voice-store.ts) instead of
+  // running its own separate fetch: VoiceWelcome's own mount effect
+  // awaits that exact same promise before speaking the welcome greeting
+  // (the race this fix closes — see that function's own comment), and
+  // this effect still only needs to kick it off / let it resolve
+  // eventually for whichever answer comes after, unchanged.
   React.useEffect(() => {
-    let cancelled = false;
-    getSarvamStatus()
-      .then((status) => {
-        if (!cancelled) useVoiceStore.getState().applySarvamAvailability(status.available);
-      })
-      .catch(() => {
-        // Honest no-op on failure (network error, not authenticated yet,
-        // etc.) — the engine simply stays at its already-correct default
-        // ("browser", or whatever the user already explicitly chose)
-        // rather than guessing.
-      });
-    return () => {
-      cancelled = true;
-    };
+    void ensureSarvamAvailabilityChecked();
   }, []);
 
   React.useEffect(() => {
@@ -624,36 +618,49 @@ export function VoiceAssistant() {
                       Back
                     </button>
                   </div>
-                  <div className="space-y-2 pt-2">
-                  <div className="flex items-center justify-between">
-                    <div>
+                  {/* Live-review fix — every row below used to be a bare
+                      `flex items-center justify-between` with no min-w-0
+                      and no wrap allowance: a flex child's default
+                      min-width is `auto` (its own unwrapped content
+                      width), so long label text pushed the Switch/Button
+                      on its right straight out of the 380px panel instead
+                      of wrapping. Every text label here now gets
+                      `min-w-0 flex-1` (lets it shrink and wrap instead of
+                      forcing the row wider) and every row gets
+                      `flex-wrap`/`items-start` so a control that still
+                      doesn't fit drops to its own line instead of being
+                      clipped — never horizontal scroll, never a cut-off
+                      control. */}
+                  <div className="space-y-3 pt-2">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
                       <p className="text-sm font-medium text-foreground">{welcome.message}</p>
                       <p className="text-xs text-muted-foreground">
                         {welcome.speechSupported ? welcome.voicePreferenceLabel : "Text-to-speech is not available in this browser."}
                       </p>
                     </div>
-                    <Button size="sm" variant="outline" onClick={welcome.speakWelcome} disabled={!welcome.speechSupported}>
+                    <Button size="sm" variant="outline" onClick={welcome.speakWelcome} disabled={!welcome.speechSupported} className="shrink-0">
                       Play Welcome
                     </Button>
                   </div>
 
-                  <label className="flex items-center justify-between text-xs text-muted-foreground">
-                    <span>Auto-play greeting on login</span>
-                    <Switch checked={welcome.autoGreetingEnabled} onCheckedChange={welcome.setAutoGreetingEnabled} disabled={!welcome.speechSupported} />
+                  <label className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                    <span className="min-w-0 flex-1">Auto-play greeting on login</span>
+                    <Switch checked={welcome.autoGreetingEnabled} onCheckedChange={welcome.setAutoGreetingEnabled} disabled={!welcome.speechSupported} className="shrink-0" />
                   </label>
-                  <label className="flex items-center justify-between text-xs text-muted-foreground">
-                    <span className="flex items-center gap-1.5">
-                      {voiceResponseEnabled ? <Volume2 className="size-3.5" /> : <VolumeX className="size-3.5" />}
+                  <label className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                    <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                      {voiceResponseEnabled ? <Volume2 className="size-3.5 shrink-0" /> : <VolumeX className="size-3.5 shrink-0" />}
                       Voice Response (speak answers aloud)
                     </span>
-                    <Switch checked={voiceResponseEnabled} onCheckedChange={setVoiceResponseEnabled} disabled={!welcome.speechSupported} />
+                    <Switch checked={voiceResponseEnabled} onCheckedChange={setVoiceResponseEnabled} disabled={!welcome.speechSupported} className="shrink-0" />
                   </label>
                   {/* JARVIS Workspace upgrade (carried forward) — real control:
                       SpeechSynthesisUtterance.volume is a genuine native
                       property (hooks/use-speech-synthesis.ts applies it on
                       every utterance), so this is not decorative. */}
-                  <label className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
-                    <span>Volume</span>
+                  <label className="flex flex-wrap items-center justify-between gap-3 text-xs text-muted-foreground">
+                    <span className="shrink-0">Volume</span>
                     <input
                       type="range"
                       min={0}
@@ -663,7 +670,7 @@ export function VoiceAssistant() {
                       onChange={(e) => setVoiceVolume(Number(e.target.value))}
                       disabled={!welcome.speechSupported || !voiceResponseEnabled}
                       aria-label="Voice response volume"
-                      className="h-1.5 w-28 cursor-pointer accent-accent disabled:cursor-not-allowed disabled:opacity-50"
+                      className="h-1.5 w-28 shrink-0 cursor-pointer accent-accent disabled:cursor-not-allowed disabled:opacity-50"
                     />
                   </label>
                   {/* Generative JARVIS Voice (plan §3) — replaces the old
@@ -681,21 +688,26 @@ export function VoiceAssistant() {
                       the wake-word listener deliberately stays
                       English-only, unchanged, since its phrases ("Hey
                       Permaweld") are English. */}
-                  <label className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
-                    <span>Voice language</span>
+                  {/* Live-review fix — label on its own line, select
+                      full-width on the next, instead of cramming both
+                      into one row (a select's own intrinsic width was
+                      part of what overflowed the 380px panel). */}
+                  <div className="space-y-1 text-xs text-muted-foreground">
+                    <label htmlFor="voice-language-select">Voice language</label>
                     <select
+                      id="voice-language-select"
                       value={voiceLanguageMode}
                       onChange={(e) => setVoiceLanguageMode(e.target.value as VoiceLanguageMode)}
                       disabled={!conversation.isSupported}
                       aria-label="Voice language"
-                      className="h-7 rounded-[var(--radius-control)] border border-border bg-surface px-2 text-xs text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                      className="h-7 w-full rounded-[var(--radius-control)] border border-border bg-surface px-2 text-xs text-foreground disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <option value="auto">Auto</option>
                       <option value="english">English</option>
                       <option value="hindi">Hindi</option>
                       <option value="hinglish">Hinglish</option>
                     </select>
-                  </label>
+                  </div>
                   <p className="text-xs text-muted-foreground">
                     Auto picks up both languages naturally. English/Hindi/Hinglish fix the reply language and (for Hindi) switch the microphone to
                     listen in Hindi specifically.
@@ -715,12 +727,13 @@ export function VoiceAssistant() {
                       first, never a hard requirement. A visible fallback
                       notice (plan §4b) is built below (near the Stop
                       Speaking/Replay controls, Part 7). */}
-                  <label className="flex items-center justify-between text-xs text-muted-foreground">
-                    <span>Use Sarvam AI voices (sends spoken text to a second provider)</span>
+                  <label className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                    <span className="min-w-0 flex-1">Use Sarvam AI voices (sends spoken text to a second provider)</span>
                     <Switch
                       checked={ttsEngine === "sarvam"}
                       onCheckedChange={(checked) => setTtsEngine(checked ? "sarvam" : "browser")}
                       disabled={!welcome.speechSupported}
+                      className="shrink-0"
                     />
                   </label>
                   {ttsEngine === "sarvam" && <SarvamVoicePicker />}
@@ -732,12 +745,12 @@ export function VoiceAssistant() {
                       the panel being open (or anything else) has it
                       suspended. Two phrases supported: "Hey Permaweld" and
                       "Wake up Permaweld" (use-wake-word.ts). */}
-                  <label className="flex items-center justify-between text-xs text-muted-foreground">
-                    <span className="flex items-center gap-1.5">
-                      {wakeWord.isListening ? <Mic className="size-3.5 animate-pulse text-success" /> : <MicOff className="size-3.5" />}
+                  <label className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                    <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                      {wakeWord.isListening ? <Mic className="size-3.5 shrink-0 animate-pulse text-success" /> : <MicOff className="size-3.5 shrink-0" />}
                       Wake word (&ldquo;Hey Permaweld&rdquo; / &ldquo;Wake up Permaweld&rdquo;)
                     </span>
-                    <Switch checked={wakeWordEnabled} onCheckedChange={setWakeWordEnabled} disabled={!conversation.isSupported} />
+                    <Switch checked={wakeWordEnabled} onCheckedChange={setWakeWordEnabled} disabled={!conversation.isSupported} className="shrink-0" />
                   </label>
                   {wakeWordEnabled && (
                     <p className="text-xs text-muted-foreground">
@@ -852,10 +865,16 @@ function VoiceLanguagePicker({ lang, label, sampleText, voices }: { lang: "en" |
     return <p className="text-xs text-muted-foreground">{label}: no {lang === "hi" ? "Hindi" : "English"} voice installed in this browser.</p>;
   }
 
+  // Live-review fix — stacked (label, then select+button on their own
+  // row) instead of one crammed row: a real voice name from the
+  // browser's own speechSynthesis.getVoices() (e.g. "Microsoft Ravi -
+  // English (India)") plus the label and the "Play sample" button never
+  // reliably fit on one line at the 380px panel width, even with the
+  // select able to shrink — flex-wrap is still kept as a safety net.
   return (
-    <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-      <span className="shrink-0">{label}</span>
-      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+    <div className="space-y-1 text-xs text-muted-foreground">
+      <span>{label}</span>
+      <div className="flex flex-wrap items-center gap-1.5">
         <select
           value={selected ?? ""}
           onChange={(e) => setPreferredVoiceUri(lang, e.target.value || null)}
@@ -955,11 +974,14 @@ function SarvamLanguagePicker({ lang, label, sampleText }: { lang: "en" | "hi"; 
     }
   }
 
+  // Live-review fix — same stacked layout as VoiceLanguagePicker above,
+  // and for the same reason (label + select + "Play sample"/"Playing…"
+  // never reliably fit on one row at 380px).
   return (
     <div className="space-y-1">
-      <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-        <span className="shrink-0">{label}</span>
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+      <div className="space-y-1 text-xs text-muted-foreground">
+        <span>{label}</span>
+        <div className="flex flex-wrap items-center gap-1.5">
           <select
             value={selected ?? ""}
             onChange={(e) => setSarvamSpeaker(lang, e.target.value || null)}
@@ -991,8 +1013,8 @@ function SarvamVoicePicker() {
       <p className="text-xs font-medium text-foreground">Sarvam voices</p>
       <SarvamLanguagePicker lang="en" label="English" sampleText={EN_SAMPLE_TEXT} />
       <SarvamLanguagePicker lang="hi" label="Hindi" sampleText={HI_SAMPLE_TEXT} />
-      <label className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
-        <span>Speaking pace</span>
+      <label className="flex flex-wrap items-center justify-between gap-3 text-xs text-muted-foreground">
+        <span className="shrink-0">Speaking pace</span>
         <input
           type="range"
           min={0.5}
@@ -1001,7 +1023,7 @@ function SarvamVoicePicker() {
           value={sarvamPace}
           onChange={(e) => setSarvamPace(Number(e.target.value))}
           aria-label="Sarvam speaking pace"
-          className="h-1.5 w-28 cursor-pointer accent-accent"
+          className="h-1.5 w-28 shrink-0 cursor-pointer accent-accent"
         />
       </label>
     </div>

@@ -56,7 +56,14 @@ export function HeroStackCard({
             sentence-case text (see each desk page), so this only ever
             fought that, never added real information. */}
         <p className="text-xs font-medium tracking-wide text-muted-foreground">{eyebrow}</p>
-        <p className="mt-2 truncate font-display text-lg font-semibold text-foreground">{title}</p>
+        {/* Live-review fix — `truncate` cut long real customer/product
+            names off mid-word with no way to read the rest (this is the
+            ONE place on the page that shows the full name — the 3D
+            card's own copy below is explicitly a shorter decorative
+            echo). Wraps to 2 lines instead; a name that still overflows
+            that gets an ellipsis at a word boundary (line-clamp), never
+            mid-word. */}
+        <p className="mt-2 line-clamp-2 font-display text-lg font-semibold text-foreground">{title}</p>
         {subtitle && <p className="mt-0.5 text-sm text-muted-foreground">{subtitle}</p>}
         {value !== undefined && <p className="mt-3 font-display text-2xl font-semibold tabular-nums text-foreground">{value}</p>}
         {(badge || moreLabel) && (
@@ -98,8 +105,16 @@ export function HeroStackCard({
               </span>
               {/* Visual review pass — was text-xs under a 52deg/-32deg
                   skew (barely legible); now text-sm under the shallower
-                  30deg/-16deg rest skew (app/globals.css's .tilt-layer). */}
-              <span className="absolute bottom-3.5 left-3.5 max-w-[75%] truncate text-sm font-semibold text-[#454b46]">{title}</span>
+                  30deg/-16deg rest skew (app/globals.css's .tilt-layer).
+                  Live-review fix — this small decorative card is not the
+                  primary readable copy of the name (the text column to
+                  the left shows the full name, unclipped); `truncate`
+                  here cut even short real names mid-word at this card's
+                  ~142px width. line-clamp-2 at a smaller size wraps on
+                  word boundaries instead — a name that still overflows
+                  2 lines gets an ellipsis at a word boundary, never
+                  mid-word. */}
+              <span className="absolute bottom-3.5 left-3.5 line-clamp-2 max-w-[75%] text-xs font-semibold leading-tight text-[#454b46]">{title}</span>
             </div>
           </div>
         </div>

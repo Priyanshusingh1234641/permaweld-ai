@@ -28,14 +28,20 @@ export function DialogContent({
       <DialogPrimitive.Overlay
         className={cn(
           "dialog-overlay fixed inset-0 z-50",
-          // Live-review fix — this Dialog only ever renders the panel
-          // variant now when the real docked mode (hooks/use-voice-dock-
-          // state.ts) is NOT active (voice-assistant.tsx gates its own
-          // <Dialog open> on `!isDocked`), so "panel" here always means
-          // "overlaying, not reflowing" — it must show a real, visible
-          // backdrop at every width, never the old lg:bg-black/0 that
-          // made a non-reflowing overlay look deceptively seamless.
-          variant === "panel" ? "bg-black/30" : "bg-black/40"
+          // Live-review fix — bg-black/30 (the previous fix, replacing
+          // the old fully-invisible lg:bg-black/0) read as "the page goes
+          // dark/unreadable," the opposite problem: this Dialog only ever
+          // renders the panel variant when the real docked mode (hooks/
+          // use-voice-dock-state.ts) is NOT active (voice-assistant.tsx
+          // gates its own <Dialog open> on `!isDocked`), so "panel" here
+          // always means "overlaying, not reflowing" at a narrow (<1440px)
+          // viewport — it still needs a faint cue that something is
+          // covering the page, just not a dark one; the reference itself
+          // never dims the page at all. bg-black/10 is barely perceptible
+          // while still being closable by clicking it (Radix's own
+          // default overlay-click-to-close), keeping the page genuinely
+          // readable underneath.
+          variant === "panel" ? "bg-black/10" : "bg-black/40"
         )}
       />
       <DialogPrimitive.Content

@@ -21,7 +21,7 @@ export function MetricComparisonTile({
   if (comparison.status !== "AVAILABLE" || comparison.absolute_change === undefined) {
     return (
       <div className="rounded-[var(--radius-control)] border border-border bg-surface-muted/40 p-3">
-        <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</p>
+        <p className="text-xs font-medium tracking-wide text-muted-foreground">{label}</p>
         <p className="mt-1 text-sm italic text-muted-foreground">Data Not Available</p>
         {comparison.reason && <p className="mt-0.5 text-xs text-muted-foreground">{comparison.reason}</p>}
       </div>

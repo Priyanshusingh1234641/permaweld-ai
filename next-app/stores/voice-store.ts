@@ -10,6 +10,7 @@
 // storage" instruction.
 import { create } from "zustand";
 import type { VoiceHistoryEntry } from "@/types/voice";
+import { getSarvamStatus } from "@/lib/api/voice-tts";
 
 const MAX_HISTORY = 20;
 
@@ -119,7 +120,17 @@ function readStoredVoiceUri(key: string): string | null {
 // external vendor. Lives in this shared store for the same multi-
 // instance reason recognitionLanguage/voiceLanguageMode do.
 export type TtsEngine = "browser" | "sarvam";
-const TTS_ENGINE_KEY = "permaweld.voice.ttsEngine";
+// Live-review fix — versioned ("-v2"). A real session had a stale
+// "browser" value already sitting under the old key from testing that
+// predates item 11's "default to Sarvam once a key is configured" rule —
+// applySarvamAvailability's own "only when never explicitly chosen" check
+// (below) correctly treated that old value as a real, deliberate choice
+// and could never override it, so every welcome/answer kept using the
+// browser voice regardless of SARVAM_API_KEY being set. A new key means
+// every existing browser starts with no stored choice again — the normal
+// "pick Sarvam once a key is configured, respect the user's own choice
+// from then on" behavior gets a genuinely clean slate, once.
+const TTS_ENGINE_KEY = "permaweld.voice.ttsEngine.v2";
 const DEFAULT_TTS_ENGINE: TtsEngine = "browser";
 
 function readStoredTtsEngine(): TtsEngine {
@@ -349,3 +360,37 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
     }
   },
 }));
+
+// Live-review fix — item 11's own check ("make Sarvam the default engine
+// when SARVAM_API_KEY is set") was being started by voice-assistant.tsx's
+// mount effect but never AWAITED by anything: VoiceWelcome's own mount
+// effect (components/voice/voice-welcome.tsx) calls speakWelcome()
+// synchronously in the same effect-firing pass, well before this real
+// network round-trip could possibly resolve — so the very first thing a
+// session ever speaks (the welcome greeting) always read the stale
+// pre-check `ttsEngine` ("browser") regardless of how fast the check
+// itself ran. Pulled out here as one shared, deduped (module-scoped
+// promise, not per-caller) async function so VoiceWelcome can actually
+// `await` it before speaking, while voice-assistant.tsx's own existing
+// effect (which only needs the result applied eventually, for whichever
+// answer comes after) keeps firing it the same fire-and-forget way as
+// before — both calls share the same single in-flight request.
+let sarvamAvailabilityCheck: Promise<void> | null = null;
+export function ensureSarvamAvailabilityChecked(): Promise<void> {
+  if (!sarvamAvailabilityCheck) {
+    sarvamAvailabilityCheck = getSarvamStatus()
+      .then((status) => {
+        useVoiceStore.getState().applySarvamAvailability(status.available);
+      })
+      .catch(() => {
+        // Honest no-op on failure (network error, not authenticated yet,
+        // etc.) — the engine simply stays at its already-correct default
+        // ("browser", or whatever the user already explicitly chose)
+        // rather than guessing. Cleared so a later retry (e.g. the next
+        // page load) gets a fresh attempt instead of being stuck on a
+        // cached failure forever.
+        sarvamAvailabilityCheck = null;
+      });
+  }
+  return sarvamAvailabilityCheck;
+}

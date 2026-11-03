@@ -15,6 +15,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { AttentionList, sortByUrgency, type AttentionItem } from "@/components/dashboard/attention-list";
 import { MiniSparkline } from "@/components/dashboard/mini-sparkline";
 import { formatCompactInr, formatNumber } from "@/lib/utils/format";
+import { fullNameTitleCase } from "@/components/dashboard/desk-page-header";
 
 // Port of web/src/pages/Sales.tsx — Desk1's primary domain page. Backend
 // gate is requireRole("md","desk1") (server/src/routes/sales.routes.ts).
@@ -49,8 +50,8 @@ function SalesContent() {
             topClientSharePct === null
               ? "Not enough client-level revenue data yet to compute a concentration insight."
               : topClientSharePct >= 30
-                ? `${topClient!.client} accounts for ${topClientSharePct.toFixed(0)}% of this year's revenue — a concentrated client base worth monitoring.`
-                : `No single client dominates this year's revenue — the largest, ${topClient!.client}, accounts for ${topClientSharePct.toFixed(0)}%.`,
+                ? `${fullNameTitleCase(topClient!.client)} accounts for ${topClientSharePct.toFixed(0)}% of this year's revenue — a concentrated client base worth monitoring.`
+                : `No single client dominates this year's revenue — the largest, ${fullNameTitleCase(topClient!.client)}, accounts for ${topClientSharePct.toFixed(0)}%.`,
           actionLabel: "Review",
           href: "/sales-intelligence",
         },
@@ -108,7 +109,7 @@ function SalesContent() {
                 <CardContent className="p-5">
                   <HeroStackCard
                     eyebrow="Top customer by revenue"
-                    title={topClient?.client ?? null}
+                    title={topClient ? fullNameTitleCase(topClient.client) : null}
                     value={topClient ? formatCompactInr(topClient.revenue) : undefined}
                     moreLabel={data.top_clients.length > 1 ? `+${data.top_clients.length - 1} more in Top Clients` : null}
                     href="/sales-intelligence"
@@ -161,7 +162,7 @@ function SalesContent() {
                       plain, concrete number says the same thing honestly. */}
                   <CardDescription>
                     {topClientSharePct !== null
-                      ? `${topClient!.client} is ${topClientSharePct.toFixed(0)}% of this year's revenue`
+                      ? `${fullNameTitleCase(topClient!.client)} is ${topClientSharePct.toFixed(0)}% of this year's revenue`
                       : "No client-level revenue yet this year"}
                   </CardDescription>
                 </CardHeader>

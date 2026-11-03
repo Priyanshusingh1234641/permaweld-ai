@@ -5,6 +5,7 @@ import { Tilt3D } from "@/components/motion/tilt-3d";
 import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/shared/state-views";
 import { formatCompactInr } from "@/lib/utils/format";
+import { fullNameTitleCase } from "@/components/dashboard/desk-page-header";
 import type { TenderRecord } from "@/types/tender";
 
 // Dashboard 3D/motion redesign — reference: reference/tally-ai-dashboard.html's
@@ -23,15 +24,19 @@ export function TenderStackCard({ tenders }: { tenders: TenderRecord[] }) {
 
   if (!top) {
     return (
-      <EmptyState title="No pending tenders" description="All real tenders are either awarded or closed — nothing is currently Pending." />
+      <EmptyState title="No pending tenders" description="All tenders are either awarded or closed — nothing is currently Pending." />
     );
   }
 
   return (
     <div className="flex flex-wrap items-center gap-4">
       <div className="min-w-0 flex-1 basis-[200px]">
-        <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Highest-value pending tender</p>
-        <p className="mt-2 font-display text-lg font-semibold text-foreground">{top.client_name}</p>
+        {/* Live-review fix — forced ALL CAPS removed (same pattern as
+            hero-stack-card.tsx's own eyebrow); client name title-cased
+            instead of the raw Tally record casing, wraps to 2 lines
+            instead of overflowing. */}
+        <p className="text-xs font-medium tracking-wide text-muted-foreground">Highest-value pending tender</p>
+        <p className="mt-2 line-clamp-2 font-display text-lg font-semibold text-foreground">{fullNameTitleCase(top.client_name)}</p>
         <p className="mt-0.5 text-sm text-muted-foreground">{top.service_type || top.category || "Tender"}</p>
         <p className="mt-3 font-display text-2xl font-semibold tabular-nums text-foreground">{formatCompactInr(top.tender_value)}</p>
         <div className="mt-2 flex items-center gap-2">
@@ -71,8 +76,15 @@ export function TenderStackCard({ tenders }: { tenders: TenderRecord[] }) {
               </span>
               {/* Visual review pass — was text-xs under a 52deg/-32deg
                   skew (barely legible); now text-sm under the shallower
-                  30deg/-16deg rest skew (app/globals.css's .tilt-layer). */}
-              <span className="absolute bottom-3.5 left-3.5 max-w-[75%] truncate text-sm font-semibold text-[#454b46]">{top.client_name}</span>
+                  30deg/-16deg rest skew (app/globals.css's .tilt-layer).
+                  Live-review fix — same reasoning as hero-stack-card.tsx's
+                  identical badge: this decorative card is not the primary
+                  readable copy (the text column to the left shows the
+                  full title-cased name); line-clamp-2 at a smaller size
+                  wraps on word boundaries instead of cutting mid-word. */}
+              <span className="absolute bottom-3.5 left-3.5 line-clamp-2 max-w-[75%] text-xs font-semibold leading-tight text-[#454b46]">
+                {fullNameTitleCase(top.client_name)}
+              </span>
             </div>
           </div>
         </div>

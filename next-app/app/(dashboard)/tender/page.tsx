@@ -16,6 +16,7 @@ import { HeroStackCard } from "@/components/dashboard/hero-stack-card";
 import { Reveal } from "@/components/motion/stagger";
 import { Target, TrendingUp, FileCheck } from "lucide-react";
 import { formatCompactInr, formatNumber } from "@/lib/utils/format";
+import { fullNameTitleCase } from "@/components/dashboard/desk-page-header";
 
 // Port of web/src/pages/Tender.tsx — Desk2's primary domain page. Backend
 // gate is requireRole("md","desk2") on every /api/tender/* route
@@ -112,13 +113,13 @@ function TenderContent() {
                 <CardContent className="p-5">
                   <HeroStackCard
                     eyebrow="Top client by tender value"
-                    title={topTenderClient?.client ?? overview.data.top_client ?? null}
+                    title={topTenderClient ? fullNameTitleCase(topTenderClient.client) : overview.data.top_client ? fullNameTitleCase(overview.data.top_client) : null}
                     value={topTenderClient ? formatCompactInr(topTenderClient.value) : undefined}
                     moreLabel={overview.data.top_clients.length > 1 ? `+${overview.data.top_clients.length - 1} more in Top Clients` : null}
                     href="/tender"
                     hrefLabel="Open full tender pipeline"
                     emptyTitle="No tender client value yet"
-                    emptyDescription="Real tender data has no client-level value to show."
+                    emptyDescription="Tender data has no client-level value to show."
                   />
                 </CardContent>
               </Card>

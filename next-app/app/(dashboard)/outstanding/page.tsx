@@ -34,6 +34,7 @@ import { HeroStackCard } from "@/components/dashboard/hero-stack-card";
 import { AttentionList, sortByUrgency, type AttentionItem } from "@/components/dashboard/attention-list";
 import { Reveal } from "@/components/motion/stagger";
 import { AnimatedGauge } from "@/components/motion/animated-gauge";
+import { fullNameTitleCase } from "@/components/dashboard/desk-page-header";
 
 // Phase 59 — Payment Collection Intelligence & Cash Flow Monitoring.
 function CollectionTaskRow({ task }: { task: CollectionTask }) {
@@ -144,7 +145,18 @@ export function OutstandingContent() {
   if (isError || !data) return <ErrorState description="Could not load outstanding data." onRetry={() => refetch()} />;
 
   const aging = sortedAgingEntries(data.aging);
-  const topOutstanding = data.top_outstanding.map((r) => ({ Client: r.client, Amount: formatInr(r.amount) }));
+  // Live-review fix — od_free/od_limit/od_pct are genuinely 0 in the real
+  // data (no OD limit has ever been entered for this account, confirmed
+  // via the live API — not a rendering bug), so the highlighted green
+  // tile and the Credit Limit Used gauge were both showing a fabricated-
+  // looking "₹0" / "0%" as if that were a real measured value. The most
+  // important real number this page actually has when no limit is
+  // configured is how much is overdue beyond the normal 30-day window —
+  // already present in the real aging buckets, just summed here rather
+  // than only shown bucket-by-bucket further down the page.
+  const hasOdLimit = data.od_limit > 0;
+  const overdue30Plus = aging.filter((e) => e.label !== "0-30").reduce((sum, e) => sum + e.value, 0);
+  const topOutstanding = data.top_outstanding.map((r) => ({ Client: fullNameTitleCase(r.client), Amount: formatInr(r.amount) }));
   const attentionItems: AttentionItem[] = [
     {
       id: "overdue-risk",
@@ -173,19 +185,45 @@ export function OutstandingContent() {
     // adding a second rounded/padded wrapper read as a card nested inside
     // a bigger card.
     <div className="ai-workspace dashboard-canvas space-y-6">
+      {/* Live-review fix — was "The sole authoritative outstanding
+          figure system-wide" (developer-facing data-provenance wording);
+          the plain business meaning instead. */}
       <HeadlineMetric
         label="Total Outstanding"
         value={formatCompactInr(data.total_outstanding)}
         tone={data.od_pct > 80 ? "danger" : data.od_pct > 60 ? "warning" : "neutral"}
-        caption="The sole authoritative outstanding figure system-wide."
+        caption="Total receivable from all customers."
       />
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {/* Live-review fix — the highlighted tile used to be "OD Free",
+            which is ₹0 here because no OD limit has ever been entered
+            for this account (confirmed via the live API — not a bug);
+            showing a real ₹0 as the ONE highlighted figure read as a
+            fabricated/broken number. "Overdue > 30 days" is the most
+            important real figure available without an OD limit — already
+            computed above from the real aging buckets. */}
         <Reveal index={0}>
-          <MetricCard label="OD Free" value={data.od_free} numericValue={data.od_free} formatValue={formatCompactInr} tone="success" highlight />
+          <MetricCard
+            label="Overdue (30+ days)"
+            value={overdue30Plus}
+            numericValue={overdue30Plus}
+            formatValue={formatCompactInr}
+            tone={overdue30Plus > 0 ? "danger" : "success"}
+            highlight
+          />
         </Reveal>
         <Reveal index={1}>
-          <MetricCard label="OD Limit" value={data.od_limit} numericValue={data.od_limit} formatValue={formatCompactInr} />
+          {/* Live-review fix — od_limit is genuinely unset (0), not a
+              real ₹0 limit; shown honestly instead of as if it were a
+              real measured value. */}
+          <MetricCard
+            label="OD Limit"
+            value={hasOdLimit ? data.od_limit : null}
+            numericValue={hasOdLimit ? data.od_limit : undefined}
+            formatValue={formatCompactInr}
+            unavailableLabel="Not set"
+          />
         </Reveal>
         <Reveal index={2}>
           <MetricCard
@@ -204,7 +242,7 @@ export function OutstandingContent() {
             <CardContent className="p-5">
               <HeroStackCard
                 eyebrow="Top overdue customer"
-                title={data.top_outstanding[0]?.client ?? null}
+                title={data.top_outstanding[0] ? fullNameTitleCase(data.top_outstanding[0].client) : null}
                 value={data.top_outstanding[0] ? formatInr(data.top_outstanding[0].amount) : undefined}
                 moreLabel={data.top_outstanding.length > 1 ? `+${data.top_outstanding.length - 1} more in Top Outstanding` : null}
                 href="#top-outstanding-clients"
@@ -227,14 +265,25 @@ export function OutstandingContent() {
               <CardDescription>Outstanding against the sanctioned OD limit.</CardDescription>
             </CardHeader>
             <CardContent>
-              <AnimatedGauge
-                value={Math.min(100, data.od_pct)}
-                label={<span className="font-display text-xl font-semibold text-foreground">{data.od_pct.toFixed(0)}%</span>}
-              />
-              <div className="mt-2 flex items-center justify-between text-xs text-muted-foreground">
-                <span>Limit {formatCompactInr(data.od_limit)}</span>
-                <span>Free {formatCompactInr(data.od_free)}</span>
-              </div>
+              {/* Live-review fix — a 0% gauge reads as "fully free credit,"
+                  the opposite of the truth (no limit has ever been set,
+                  so this ratio cannot be computed at all); an honest
+                  empty state replaces the gauge instead of a fabricated
+                  0%. */}
+              {hasOdLimit ? (
+                <>
+                  <AnimatedGauge
+                    value={Math.min(100, data.od_pct)}
+                    label={<span className="font-display text-xl font-semibold text-foreground">{data.od_pct.toFixed(0)}%</span>}
+                  />
+                  <div className="mt-2 flex items-center justify-between text-xs text-muted-foreground">
+                    <span>Limit {formatCompactInr(data.od_limit)}</span>
+                    <span>Free {formatCompactInr(data.od_free)}</span>
+                  </div>
+                </>
+              ) : (
+                <p className="py-6 text-center text-sm italic text-muted-foreground">No OD limit is set for this account.</p>
+              )}
             </CardContent>
           </Card>
         </Reveal>

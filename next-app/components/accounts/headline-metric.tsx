@@ -25,7 +25,11 @@ export function HeadlineMetric({
   return (
     <Card>
       <CardContent className="p-6">
-        <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</p>
+        {/* Live-review fix — forced ALL CAPS via `uppercase` regardless
+            of the caller's own label casing (the actual cause of "TOTAL
+            OUTSTANDING" on /outstanding); every caller already passes
+            real sentence-case text. */}
+        <p className="text-xs font-medium tracking-wide text-muted-foreground">{label}</p>
         <p className={cn("font-display tabular-nums mt-2 text-4xl font-bold", toneClass)}>{value}</p>
         {caption && <p className="mt-2 text-xs text-muted-foreground">{caption}</p>}
       </CardContent>

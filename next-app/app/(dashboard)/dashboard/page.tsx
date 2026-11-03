@@ -21,6 +21,7 @@ import { formatCompactInr, formatLongDate, daysSince } from "@/lib/utils/format"
 import { Reveal } from "@/components/motion/stagger";
 import { TenderStackCard } from "@/components/dashboard/tender-stack-card";
 import { AttentionList, sortByUrgency, type AttentionItem } from "@/components/dashboard/attention-list";
+import { fullNameTitleCase } from "@/components/dashboard/desk-page-header";
 
 function DashboardContent() {
   const years = useOverviewYears();
@@ -230,7 +231,11 @@ function DashboardContent() {
             <Card className="h-full">
               <CardHeader>
                 <CardTitle>Revenue trend</CardTitle>
-                <CardDescription>Real per-year totals from the Overview API — not a fabricated trend.</CardDescription>
+                {/* Live-review fix — was "Real per-year totals from the
+                    Overview API — not a fabricated trend" (developer-
+                    facing data-provenance wording); the plain business
+                    meaning instead. */}
+                <CardDescription>Year-over-year revenue.</CardDescription>
               </CardHeader>
               <CardContent>
                 <RevenueTrendChart data={(years.data?.years ?? []).map((year, i) => ({ year, overview: history[i]?.data ?? null }))} />
@@ -266,7 +271,9 @@ function DashboardContent() {
             <Card className="h-full">
               <CardHeader>
                 <CardTitle className="text-sm">Top pending tender</CardTitle>
-                <CardDescription>From the real saved-tenders store.</CardDescription>
+                {/* Live-review fix — was "From the real saved-tenders
+                    store" (developer-facing wording). */}
+                <CardDescription>Highest-value tender still pending.</CardDescription>
               </CardHeader>
               <CardContent>
                 {tenders.isLoading && <CardSkeleton variant="shimmer" />}
@@ -283,7 +290,9 @@ function DashboardContent() {
             <Card className="h-full">
               <CardHeader>
                 <CardTitle className="text-sm">Top outstanding customers</CardTitle>
-                <CardDescription>By real collection-priority value.</CardDescription>
+                {/* Live-review fix — was "By real collection-priority
+                    value" (developer-facing wording). */}
+                <CardDescription>Highest collection priority.</CardDescription>
               </CardHeader>
               <CardContent>
                 {outstandingIntel.isLoading && <CardSkeleton variant="shimmer" />}
@@ -293,10 +302,13 @@ function DashboardContent() {
                 {outstandingIntel.data && topOutstandingCustomers.length === 0 && (
                   <p className="text-sm text-muted-foreground">No outstanding customers right now.</p>
                 )}
+                {/* Live-review fix — real customer names (title-cased,
+                    not the raw ALL CAPS Tally record) wrap to 2 lines
+                    instead of being cut off mid-word by `truncate`. */}
                 <ul className="space-y-2.5">
                   {topOutstandingCustomers.map((c) => (
-                    <li key={c.client} className="flex items-center justify-between gap-2 text-sm">
-                      <span className="truncate text-foreground">{c.client}</span>
+                    <li key={c.client} className="flex items-start justify-between gap-2 text-sm">
+                      <span className="line-clamp-2 min-w-0 flex-1 text-foreground">{fullNameTitleCase(c.client)}</span>
                       <span className="shrink-0 font-medium tabular-nums text-foreground">{formatCompactInr(c.total_outstanding)}</span>
                     </li>
                   ))}
@@ -312,7 +324,9 @@ function DashboardContent() {
             <Card className="h-full">
               <CardHeader>
                 <CardTitle className="text-sm">Low stock</CardTitle>
-                <CardDescription>Real product-level stock status.</CardDescription>
+                {/* Live-review fix — was "Real product-level stock
+                    status" (developer-facing wording). */}
+                <CardDescription>Products running low or critical.</CardDescription>
               </CardHeader>
               <CardContent>
                 {stockIntel.isLoading && <CardSkeleton variant="shimmer" />}

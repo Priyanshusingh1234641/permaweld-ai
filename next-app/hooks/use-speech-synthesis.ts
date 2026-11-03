@@ -169,11 +169,11 @@ export function useSpeechSynthesis() {
   // point in the tree than the settings UI that sets it.
   const preferredVoiceUriEn = useVoiceStore((s) => s.preferredVoiceUriEn);
   const preferredVoiceUriHi = useVoiceStore((s) => s.preferredVoiceUriHi);
-  // Voice Phase 3 (master task Part 6) — plan §4b/decision 3. "browser"
-  // (the default) is byte-identical to every pre-Part-6 call; "sarvam"
-  // is read directly from the shared store for the same multi-instance
-  // reason preferredVoiceUriEn/Hi are above.
-  const ttsEngine = useVoiceStore((s) => s.ttsEngine);
+  // Voice Phase 3 (master task Part 6) — plan §4b/decision 3. Live-review
+  // fix — no longer subscribed reactively here; speakOne (below) now
+  // reads useVoiceStore.getState().ttsEngine directly at call time
+  // instead (see that function's own comment for why), so this
+  // component doesn't need to re-render on every engine change either.
   const sarvamSpeakerEn = useVoiceStore((s) => s.sarvamSpeakerEn);
   const sarvamSpeakerHi = useVoiceStore((s) => s.sarvamSpeakerHi);
   const sarvamPace = useVoiceStore((s) => s.sarvamPace);
@@ -436,6 +436,23 @@ export function useSpeechSynthesis() {
   // but this function's own callers never await it, matching
   // speakOneBrowser's already-synchronous, event-driven contract).
   //
+  // Live-review fix — reads the engine via useVoiceStore.getState() at
+  // the moment this actually runs, not the `ttsEngine` subscribed at
+  // render time. A caller whose own effect intentionally only fires once
+  // (VoiceWelcome's auto-greeting — see that file's own comment on why
+  // its effect excludes autoGreetingEnabled/speakWelcome from its deps)
+  // closes over whatever function reference existed at that one render;
+  // if that render happened before item 11's async Sarvam-availability
+  // check resolved, the closed-over `speak` would keep reading the
+  // pre-check "browser" value forever, no matter how long the caller
+  // waits before actually invoking it (confirmed live: VoiceWelcome was
+  // correctly awaiting the check before calling speakWelcome(), but the
+  // welcome still spoke via the browser engine, because the ttsEngine
+  // value itself was already frozen into this callback's closure before
+  // the await). Reading the store directly here means every real call
+  // — however long after mount — uses whichever engine is actually
+  // current at that moment.
+  //
   // Sets busyRef SYNCHRONOUSLY, before either engine actually starts —
   // enqueue()'s own "is something already playing" check (below) reads
   // this instead of window.speechSynthesis.speaking, which Sarvam never
@@ -451,13 +468,13 @@ export function useSpeechSynthesis() {
         busyRef.current = false;
         onFinished();
       };
-      if (ttsEngine === "sarvam") {
+      if (useVoiceStore.getState().ttsEngine === "sarvam") {
         void speakOneSarvam(text, wrappedFinished);
         return;
       }
       speakOneBrowser(text, wrappedFinished);
     },
-    [ttsEngine, speakOneSarvam, speakOneBrowser]
+    [speakOneSarvam, speakOneBrowser]
   );
 
   const drainQueue = React.useCallback(() => {

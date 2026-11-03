@@ -21,6 +21,7 @@ import { useDailySummary } from "@/hooks/use-daily-intelligence";
 import { useSnapshotHistory, useDailyComparison } from "@/hooks/use-daily-snapshot";
 import { useAuthStore } from "@/stores/auth-store";
 import { formatCompactInr, formatNumber, formatRelativeTime } from "@/lib/utils/format";
+import { fullNameTitleCase } from "@/components/dashboard/desk-page-header";
 import type { CollectionPriorityClient, DailySummary, RecommendationFeedItem } from "@/types/daily-summary";
 import type { DailyComparison, DailySnapshot } from "@/types/daily-snapshot";
 
@@ -230,7 +231,7 @@ function CollectionPriorityCard({ priority }: { priority: CollectionPriorityClie
     <Card>
       <CardContent className="p-4">
         <div className="mb-2 flex items-center justify-between">
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">Collection Priority</p>
+          <p className="text-xs tracking-wide text-muted-foreground">Collection Priority</p>
           <Link href="/outstanding" className="text-accent">
             <ArrowUpRight className="size-3.5" />
           </Link>
@@ -240,8 +241,8 @@ function CollectionPriorityCard({ priority }: { priority: CollectionPriorityClie
         ) : (
           <ul className="space-y-2">
             {priority.slice(0, 3).map((c) => (
-              <li key={c.client} className="flex items-center justify-between gap-2 text-sm">
-                <span className="truncate text-foreground">{c.client}</span>
+              <li key={c.client} className="flex items-start justify-between gap-2 text-sm">
+                <span className="line-clamp-2 min-w-0 flex-1 text-foreground">{fullNameTitleCase(c.client)}</span>
                 <span className="flex items-center gap-1.5 shrink-0">
                   <RiskBadge level={c.risk.toLowerCase() as "low" | "medium" | "high" | "critical"} />
                   <span className="font-medium text-foreground">

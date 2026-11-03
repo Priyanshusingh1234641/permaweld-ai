@@ -203,7 +203,21 @@ export const AiOrb = React.forwardRef<HTMLButtonElement, AiOrbProps>(function Ai
           which stays rendered on top for its own state-specific meaning
           (mic/muted/error/etc.) — the eyes add identity/liveliness, they
           don't replace the existing semantic icon. */}
-      {showFace && (
+      {/* Live-review fix — the reference orb (reference/tally-ai-dashboard.
+          html's .orb) is ALWAYS just the gradient sphere + two eye bars,
+          in every one of its own states — it never swaps in a semantic
+          icon. Our own Icon used to render unconditionally, on top of the
+          eyes (z-10 vs the eyes' z-5), in every state — so "Speaking"
+          showed a white Volume2 glyph, "Muted" a MicOff glyph, etc.,
+          reading as exactly the bug report's "white icon glyph instead
+          of the reference orb." State is now conveyed the same way the
+          reference conveys it: ring color + glow + pulse only. The Icon
+          is kept ONLY for offline/error — the two states that already
+          have no face (showFace is false there) because they are
+          structural/error conditions the reference itself never depicts,
+          so there is no eyes-only reference look to match in the first
+          place, and some visual signal is still needed. */}
+      {showFace ? (
         <>
           <span
             className="absolute left-[33%] top-[36%] z-[5] h-[28%] w-[13%] rounded-md bg-primary-foreground shadow-[0_0_6px_var(--primary-foreground)] animate-orb-blink"
@@ -214,8 +228,9 @@ export const AiOrb = React.forwardRef<HTMLButtonElement, AiOrbProps>(function Ai
             aria-hidden="true"
           />
         </>
+      ) : (
+        <Icon className={cn("relative z-10 text-primary-foreground", iconSize, meta.spin && "motion-safe:animate-spin")} />
       )}
-      <Icon className={cn("relative z-10 text-primary-foreground", iconSize, meta.spin && "motion-safe:animate-spin")} />
     </div>
   );
 

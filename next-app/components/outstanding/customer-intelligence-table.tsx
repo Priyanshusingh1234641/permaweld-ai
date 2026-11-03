@@ -5,6 +5,7 @@ import { RiskBadge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/shared/state-views";
 import { nativeSelectClass } from "@/components/shared/form-field";
 import { formatInr, formatNumber } from "@/lib/utils/format";
+import { fullNameTitleCase } from "@/components/dashboard/desk-page-header";
 import { Users } from "lucide-react";
 
 type SortKey = "priority" | "outstanding" | "risk" | "overdue";
@@ -72,7 +73,11 @@ export function CustomerIntelligenceTable({
             {sorted.map((c) => (
               <tr key={c.client} className="border-b border-border/60 last:border-0">
                 <td className="py-2 pr-3 tabular-nums text-muted-foreground">#{c.collection_priority_rank}</td>
-                <td className="py-2 pr-3 font-medium text-foreground">{c.client}</td>
+                {/* Live-review fix — display only; onSelectCustomer below
+                    still gets c.client's real, untouched value (used as a
+                    lookup key), never this display-only title-cased
+                    copy. */}
+                <td className="py-2 pr-3 font-medium text-foreground">{fullNameTitleCase(c.client)}</td>
                 <td className="py-2 pr-3 tabular-nums text-foreground">{formatInr(c.total_outstanding)}</td>
                 <td className="py-2 pr-3">
                   <RiskBadge level={c.risk.toLowerCase() as "low" | "medium" | "high" | "critical"} />
