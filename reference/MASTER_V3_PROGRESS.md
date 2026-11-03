@@ -426,6 +426,18 @@ differently.
 `tests/test_tally_ai_agent.py` showed an unrelated 2-line pre-existing diff (a `_post` mock
 signature fix for an unrelated `timeout` param addition, not mine) — left entirely unstaged.
 
+**Correction, caught right after the commit**: `agent_core/tally_history/voucher_detail_
+ingestion.py` was ALSO untracked pre-existing content (same "Complete TallyPrime Data
+Extraction phase") with my own edits interleaved inside `run_detail_ingestion()`'s body — but
+unlike the two test files above, `fastapi_service/routers/tally_connect.py` and the Tally
+scheduler (both already committed) call `run_scheduled_ingestion()` from this exact module, so
+leaving it uncommitted would have left the commit history functionally broken (an ImportError on
+a fresh checkout). Committed in a small follow-up commit (`0d39d01`) instead, with the same
+disclosure in its own commit message — this one real exception to "don't bundle unrelated
+pre-existing work" was made because the alternative was shipping broken code, not out of
+convenience. Verified both commits together import cleanly end-to-end before considering Part 2
+done.
+
 ### GATE 2 summary
 1. **Tally connection**: confirmed live (`localhost:9000`, company "Permaweld Private Limited
    2025-2026"), read-only throughout — no write path exists or was added anywhere.
