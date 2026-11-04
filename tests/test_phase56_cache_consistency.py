@@ -314,7 +314,14 @@ class TestPLGstSalaryFreshness:
         assert second["salary_pct_revenue"] != first["salary_pct_revenue"]
         assert set(first.keys()) == set(second.keys())
 
-    def test_outstanding_analysis_reflects_a_real_change_after_reset(self, outstanding_fixture):
+    def test_outstanding_analysis_reflects_a_real_change_after_reset(self, outstanding_fixture, monkeypatch):
+        # MASTER TASK v3 — calculate_outstanding_analysis() now tries
+        # Tally ledger-level data FIRST; this test is specifically about
+        # the Excel cache-busting behavior of the fallback path, so Tally
+        # is forced empty here to actually exercise that path (same
+        # technique test_phase_v3_ledger_outstanding_switch.py uses to
+        # verify the opposite case).
+        monkeypatch.setattr(sa, "_tally_ledger_level_outstanding", lambda: [])
         first = sa.calculate_outstanding_analysis()
         assert first["total_outstanding"] == 5000
         _write_outstanding(outstanding_fixture, ["Acme Ltd", "Beta Traders"], [5000, 15000])

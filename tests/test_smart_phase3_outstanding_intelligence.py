@@ -76,13 +76,17 @@ class TestCurrentIntelligence(unittest.TestCase):
         self.assertGreater(total["total_outstanding"], 0)
 
     def test_aging_present(self):
+        # MASTER TASK v3 — ledger-level Tally data is now the PRIMARY
+        # outstanding source; bill-wise ageing is honestly NOT_AVAILABLE
+        # from Tally in this environment (never a fabricated "real" 0),
+        # see agent_core/agents/outstanding_agent.py's own comment.
         aging = self.result["outstanding_agent_result"]["data"]["aging_analysis"]
-        self.assertEqual(aging["data_quality"], "real")
-        self.assertIn("buckets", aging)
+        self.assertEqual(aging["status"], "DATA_NOT_AVAILABLE")
+        self.assertIn("reason", aging)
 
     def test_overdue_analysis_present(self):
         overdue = self.result["outstanding_agent_result"]["data"]["overdue_analysis"]
-        self.assertEqual(overdue["data_quality"], "real")
+        self.assertEqual(overdue["status"], "DATA_NOT_AVAILABLE")
 
     def test_customer_analysis_present_via_customer_table(self):
         self.assertGreater(len(self.result["customers"]), 0)
@@ -110,10 +114,13 @@ class TestCurrentIntelligence(unittest.TestCase):
 class TestAgingReconciliation(unittest.TestCase):
     @unittest.skipUnless(_real_data_available(), "real outstanding data not present in this environment")
     def test_real_aging_reconciles_with_total(self):
+        """MASTER TASK v3 — ageing is honestly NOT_AVAILABLE from Tally
+        (ledger-level is now the primary source); aging_reconciled must
+        be None ("don't know"), never a fabricated True or False."""
         from agent_core.outstanding_intelligence.outstanding_intelligence_service import get_current_outstanding_intelligence
 
         result = get_current_outstanding_intelligence(role="md")
-        self.assertTrue(result["aging_reconciled"])
+        self.assertIsNone(result["aging_reconciled"])
 
     def test_reconciliation_failure_surfaces_as_an_alert_not_hidden(self):
         from agent_core.outstanding_intelligence.outstanding_alerts import build_intelligence_alerts

@@ -530,10 +530,55 @@ def calculate_salary_analysis() -> dict:
     }
 
 
+# MASTER TASK v3 — owner decision (2026-11-04): ledger-level Tally data
+# ("Permaweld Private Limited (from 1-Apr-24)", data up to 2025-07-23) is
+# now the primary outstanding source. Isolated behind this one function
+# so calculate_outstanding_analysis() below never imports agent_core
+# itself at module scope — this file is imported very early by many
+# scripts, before agent_core's own dependencies are guaranteed set up.
+def _tally_ledger_level_outstanding() -> list[dict]:
+    try:
+        from agent_core.tally_history.outstanding_rollup import build_ledger_level_outstanding_from_store
+        return build_ledger_level_outstanding_from_store(parent="Sundry Debtors")
+    except Exception:
+        return []
+
+
 def calculate_outstanding_analysis() -> dict:
-    df     = load_outstanding()
     od_cfg = _get_od_settings()
     od_limit = od_cfg.get("od_limit", 2500000)
+
+    # MASTER TASK v3 — owner decision (2026-11-04): ledger-level Tally
+    # data is now the PRIMARY source for total_outstanding/top_outstanding
+    # — bill-wise ageing (what "aging"/"critical_amount"/"critical_count"
+    # below used to mean) is explicitly NOT available from Tally in this
+    # environment (its "Bills Receivable" report returns a bare empty
+    # envelope, confirmed repeatedly this session) — reported honestly as
+    # unavailable (empty aging dict, same "no data" convention this
+    # function already used when the Excel source was empty) rather than
+    # silently substituted with stale Excel ageing that would no longer
+    # sum to the new total. Falls back to the Excel path below only if
+    # Tally has no ledger_outstanding data at all (e.g. never synced).
+    tally_rows = _tally_ledger_level_outstanding()
+    if tally_rows:
+        total_out = sum(r["closing_balance"] for r in tally_rows)
+        od_pct = min(total_out / od_limit * 100, 100) if od_limit else 0
+        top_out = sorted(tally_rows, key=lambda r: -r["closing_balance"])[:10]
+        return {
+            "total_outstanding": total_out,
+            "od_limit": od_limit,
+            "od_pct": od_pct,
+            "od_free": max(od_limit - total_out, 0),
+            "critical_amount": 0,
+            "critical_count": 0,
+            "overdue_count": len(tally_rows),
+            "top_outstanding": [{"client": r["ledger_name"], "amount": r["closing_balance"]} for r in top_out],
+            "aging": {},
+            "source": "tally_ledger_level",
+            "ageing_available": False,
+        }
+
+    df = load_outstanding()
 
     if df.empty:
         bill_df = load_all_billing()
@@ -549,10 +594,13 @@ def calculate_outstanding_analysis() -> dict:
                 "overdue_count":   len(pending),
                 "top_outstanding": [],
                 "aging":           {},
+                "source": "excel_billing",
+                "ageing_available": False,
             }
         return {"total_outstanding":0,"od_limit":od_limit,"od_pct":0,
                 "od_free":od_limit,"critical_count":0,"overdue_count":0,
-                "top_outstanding":[],"aging":{}}
+                "top_outstanding":[],"aging":{},
+                "source": "none", "ageing_available": False}
 
     total_out = df["pending_amount"].sum() if "pending_amount" in df.columns else 0
     od_pct    = min(total_out / od_limit * 100, 100) if od_limit else 0
@@ -580,6 +628,8 @@ def calculate_outstanding_analysis() -> dict:
         "overdue_count":     len(df),
         "top_outstanding":   top_out,
         "aging":             aging,
+        "source": "excel_outstanding",
+        "ageing_available": True,
     }
 
 
@@ -617,59 +667,17 @@ def get_complete_dashboard() -> dict:
     }
 
 
-# ════════════════════════════════════════════════════════════
-# CA AGENT
-# ════════════════════════════════════════════════════════════
-
-def ask_ca_agent(query: str, history: list = None) -> str:
-    try:
-        from utils.ai_helper import ask_claude
-    except:
-        return "AI helper not available. Check utils/ai_helper.py"
-
-    dashboard = get_complete_dashboard()
-    pl  = dashboard["pl"]
-    out = dashboard["outstanding"]
-    wc  = dashboard["wc"]
-    gst = dashboard["gst"]
-    sal = dashboard["salary"]
-
-    context = f"""
-PERMAWELD PVT LTD — COMPLETE FINANCE DATA
-Generated: {dashboard["generated_at"]}
-Health Score: {dashboard["health_score"]}/100 — {dashboard["health_status"]}
-
-=== P&L ===
-Revenue:      Rs {pl["total_revenue"]:,.0f}
-Gross Profit: Rs {pl["gross_profit"]:,.0f} ({pl["gp_margin"]:.1f}%)
-EBITDA:       Rs {pl["ebitda"]:,.0f} ({pl["ebitda_margin"]:.1f}%)
-Net Profit:   Rs {pl["net_profit"]:,.0f} ({pl["np_margin"]:.1f}%)
-
-=== OUTSTANDING ===
-Total:        Rs {out["total_outstanding"]:,.0f}
-OD Used:         {out["od_pct"]:.1f}% of Rs {out["od_limit"]:,.0f}
-OD Free:      Rs {out["od_free"]:,.0f}
-Critical(360+): Rs {out.get("critical_amount",0):,.0f}
-
-Top Outstanding:
-{chr(10).join([f"  - {x['client']}: Rs {x['amount']:,.0f}" for x in out["top_outstanding"][:5]])}
-
-=== GST ===
-CGST: Rs {gst["cgst"]:,.0f} | SGST: Rs {gst["sgst"]:,.0f} | IGST: Rs {gst["igst"]:,.0f}
-Total GST: Rs {gst["total_gst"]:,.0f}
-
-=== SALARY ===
-Employees: ~{sal["emp_count"]} | Monthly: Rs {sal["monthly_salary"]:,.0f} | Annual: Rs {sal["total_annual_ctc"]:,.0f}
-"""
-
-    prompt = f"""DATA:
-{context}
-
-QUESTION: {query}
-
-Answer with specific numbers. Be concise, actionable, professional."""
-
-    return ask_claude(prompt, system="You are an expert Chartered Accountant for Permaweld Pvt Ltd. Answer finance questions accurately using real data provided.")
+# Phase 82 — ask_ca_agent() (the "CA AGENT" section) was removed here.
+# Its one unique capability (P&L/GST/Salary/Working-Capital/OD Q&A) was
+# migrated to the main /api/ai/chat path in Phase 79
+# (fastapi_service/routers/ai_chat.py::_tool_get_financial_summary,
+# registered as the get_financial_summary tool), and its last real
+# callers (Next.js's /ca-chat, retired Phase 81; the legacy Streamlit app
+# login_dashboard.py and the old Vite/React web/ app, retired this phase)
+# are all gone. get_complete_dashboard() and every calculate_* function
+# below are untouched — they remain the live source for the /pl, /gst,
+# /salary, /working-capital, /outstanding, /cashflow REST endpoints and
+# for get_financial_summary alike.
 
 
 if __name__ == "__main__":

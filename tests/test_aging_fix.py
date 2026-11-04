@@ -50,6 +50,22 @@ def _independent_bucket_sums() -> dict[str, float]:
 
 @unittest.skipUnless(OUTSTANDING_FILE.exists(), "outstanding_data.xlsx not present in this environment")
 class TestAgingBucketFix(unittest.TestCase):
+    """MASTER TASK v3 — calculate_outstanding_analysis() now tries
+    ledger-level Tally data FIRST (owner decision: ledger-level is the
+    primary outstanding figure; bill-wise ageing is NOT_AVAILABLE from
+    Tally in this environment). Every test below forces that Tally path
+    empty (via monkeypatching _tally_ledger_level_outstanding), so the
+    original Phase 3 Excel-aging-bucket regression guard this file
+    exists for is still exercised exactly as before — see
+    TestAgingNotAvailableWhenTallyIsPrimary below for the new, now-
+    default behavior."""
+
+    def setUp(self):
+        import smart_accounts
+        self._original = smart_accounts._tally_ledger_level_outstanding
+        smart_accounts._tally_ledger_level_outstanding = lambda: []
+        self.addCleanup(lambda: setattr(smart_accounts, "_tally_ledger_level_outstanding", self._original))
+
     def test_all_five_buckets_present(self):
         """Regression guard for the exact bug: '0-30' was previously
         missing from the aging dict entirely."""
@@ -89,6 +105,33 @@ class TestAgingBucketFix(unittest.TestCase):
 
         result = OutstandingAgent().execute(AgentContext(input_data={"capabilities": ["AGING_ANALYSIS"]}))
         self.assertTrue(result.data["aging_analysis"]["reconciles_with_total"])
+
+
+class TestAgingNotAvailableWhenTallyIsPrimary(unittest.TestCase):
+    """MASTER TASK v3 — the new default behavior (no monkeypatching):
+    with real Tally ledger_outstanding data present, ageing must be
+    reported honestly as unavailable, never a fabricated 0 or stale
+    Excel value that no longer sums to the new Tally-sourced total."""
+
+    def test_calculate_outstanding_analysis_reports_ageing_unavailable(self):
+        from smart_accounts import calculate_outstanding_analysis
+
+        result = calculate_outstanding_analysis()
+        if result.get("source") != "tally_ledger_level":
+            self.skipTest("Tally ledger_outstanding data not present in this environment")
+        self.assertEqual(result["aging"], {})
+        self.assertFalse(result["ageing_available"])
+
+    def test_outstanding_agent_aging_analysis_is_honestly_not_available(self):
+        from smart_accounts import calculate_outstanding_analysis
+        from agent_core.agents.outstanding_agent import OutstandingAgent
+        from agent_core.base.agent_context import AgentContext
+
+        if calculate_outstanding_analysis().get("source") != "tally_ledger_level":
+            self.skipTest("Tally ledger_outstanding data not present in this environment")
+        result = OutstandingAgent().execute(AgentContext(input_data={"capabilities": ["AGING_ANALYSIS", "OVERDUE_ANALYSIS"]}))
+        self.assertEqual(result.data["aging_analysis"]["status"], "DATA_NOT_AVAILABLE")
+        self.assertEqual(result.data["overdue_analysis"]["status"], "DATA_NOT_AVAILABLE")
 
 
 if __name__ == "__main__":

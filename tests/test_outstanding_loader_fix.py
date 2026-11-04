@@ -70,16 +70,25 @@ class TestOutstandingLoaderSheet1Fix(unittest.TestCase):
         df1 = load_outstanding()["sheet1"]
         self.assertAlmostEqual(df1["total_outstanding"].sum(), expected, delta=0.01)
 
-    def test_sheet1_total_matches_authoritative_smart_accounts_source(self):
-        """The two independently-maintained loaders must agree, to the
-        paisa, now that both are fixed — this is the core data-authority
-        guarantee Phase 9's audit exists to verify."""
-        from smart_accounts import calculate_outstanding_analysis
+    def test_sheet1_total_matches_smart_accounts_excel_fallback_source(self):
+        """MASTER TASK v3 — calculate_outstanding_analysis() now tries
+        ledger-level Tally data FIRST (owner decision: ledger-level is
+        the primary outstanding figure); the two Excel loaders are
+        expected to agree with EACH OTHER still (this test, forcing the
+        Tally path empty to reach smart_accounts.py's own Excel path),
+        but no longer with the Tally-primary production result — see
+        test_outstanding_fix.py's equivalent update for that distinction."""
+        import smart_accounts
         from utils.outstanding_loader import load_outstanding
 
-        authoritative = calculate_outstanding_analysis()["total_outstanding"]
+        original = smart_accounts._tally_ledger_level_outstanding
+        smart_accounts._tally_ledger_level_outstanding = lambda: []
+        try:
+            excel_fallback_total = smart_accounts.calculate_outstanding_analysis()["total_outstanding"]
+        finally:
+            smart_accounts._tally_ledger_level_outstanding = original
         sheet1_total = load_outstanding()["sheet1"]["total_outstanding"].sum()
-        self.assertAlmostEqual(authoritative, sheet1_total, delta=0.01)
+        self.assertAlmostEqual(excel_fallback_total, sheet1_total, delta=0.01)
 
     def test_get_outstanding_summary_is_not_the_old_broken_zero(self):
         from utils.outstanding_loader import get_outstanding_summary

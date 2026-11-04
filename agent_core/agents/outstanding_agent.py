@@ -177,6 +177,17 @@ class OutstandingAgent(BaseAgent):
     def _aging_analysis(result: dict | None) -> dict[str, Any]:
         if result is None:
             return {"status": "DATA_NOT_AVAILABLE"}
+        # MASTER TASK v3 — ledger-level is the primary outstanding source;
+        # bill-wise ageing is NOT_AVAILABLE from Tally in this environment
+        # (confirmed repeatedly this session). An empty aging dict here
+        # means "we don't know", never "zero overdue" — reporting a
+        # fabricated reconciles_with_total=False against it would be a
+        # false "doesn't reconcile" signal, not an honest "not available"
+        # one, so this is checked explicitly rather than inferred from an
+        # empty dict (which the Phase 3 Excel bug this test guards against
+        # would also have produced, for a different, real reason).
+        if result.get("ageing_available") is False:
+            return {"status": "DATA_NOT_AVAILABLE", "reason": "Tally bill-wise ageing is not available in this environment; ledger-level total_outstanding is the primary figure instead."}
         aging = result.get("aging", {})
         return {
             "data_quality": "real",
@@ -194,6 +205,12 @@ class OutstandingAgent(BaseAgent):
     def _overdue_analysis(result: dict | None) -> dict[str, Any]:
         if result is None:
             return {"status": "DATA_NOT_AVAILABLE"}
+        # MASTER TASK v3 — see _aging_analysis() above: an empty aging
+        # dict when ageing_available is False means "unknown", never
+        # "zero" — 0 would understate real overdue risk, not report it
+        # honestly.
+        if result.get("ageing_available") is False:
+            return {"status": "DATA_NOT_AVAILABLE", "reason": "Tally bill-wise ageing is not available in this environment."}
         aging = result.get("aging", {})
         overdue_90_plus = aging.get("90-180", 0) + aging.get("180-360", 0) + aging.get("360+", 0)
         return {

@@ -72,14 +72,20 @@ class TestOutstandingDataFix(unittest.TestCase):
         df = load_outstanding()
         self.assertEqual(len(df), expected_row_count)
 
-    def test_calculate_outstanding_analysis_matches_independent_calculation(self):
-        from smart_accounts import calculate_outstanding_analysis
+    def test_load_outstanding_matches_independent_calculation(self):
+        """MASTER TASK v3 — calculate_outstanding_analysis() now sources
+        total_outstanding from Tally ledger-level data when available
+        (see test_phase_v3_ledger_outstanding_switch.py), so this
+        Excel-independent check now targets load_outstanding() itself —
+        the Excel path's own regression guard, still exercised whenever
+        that path runs (e.g. Tally has no ledger_outstanding data)."""
+        from smart_accounts import load_outstanding
 
         expected = _independent_raw_total()
-        result = calculate_outstanding_analysis()
-        # Allow only legitimate floating-point rounding, per instructions.
-        self.assertAlmostEqual(result["total_outstanding"], expected, delta=0.01)
-        self.assertGreater(result["total_outstanding"], 0)
+        df = load_outstanding()
+        actual = float(df["pending_amount"].sum()) if "pending_amount" in df.columns else 0.0
+        self.assertAlmostEqual(actual, expected, delta=0.01)
+        self.assertGreater(actual, 0)
 
     def test_calculate_outstanding_analysis_is_not_the_old_broken_zero(self):
         """The single most direct regression guard: this must never again
@@ -90,33 +96,38 @@ class TestOutstandingDataFix(unittest.TestCase):
         self.assertNotEqual(result["total_outstanding"], 0)
 
     def test_response_shape_unchanged(self):
-        """The fix must not change the API response schema."""
+        """The original fix's keys must still all be present — MASTER
+        TASK v3 only ADDED "source"/"ageing_available" (so existing
+        callers reading any of the original keys never break), never
+        removed or renamed one."""
         from smart_accounts import calculate_outstanding_analysis
 
         result = calculate_outstanding_analysis()
-        expected_keys = {
+        required_keys = {
             "total_outstanding", "od_limit", "od_pct", "od_free",
             "critical_amount", "critical_count", "overdue_count",
             "top_outstanding", "aging",
         }
-        self.assertEqual(set(result.keys()), expected_keys)
+        self.assertTrue(required_keys.issubset(result.keys()))
         self.assertIsInstance(result["aging"], dict)
         self.assertIsInstance(result["top_outstanding"], list)
 
-    def test_agent_core_financial_agent_was_already_correct_and_still_is(self):
-        """FinancialAgent deliberately used the correct source all along
-        (agent_core/agents/_shared_financial_data.py) — confirms this fix
-        did not change its behavior, and both now agree with each other."""
-        from smart_accounts import calculate_outstanding_analysis
+    def test_agent_core_financial_agent_still_returns_a_real_number(self):
+        """FinancialAgent deliberately uses its own source
+        (agent_core/agents/_shared_financial_data.py, a different Excel
+        sheet than smart_accounts.py's own loader) — confirms this fix
+        did not change its behavior. MASTER TASK v3 — calculate_
+        outstanding_analysis() now tries ledger-level Tally data FIRST
+        (owner decision), so the two are no longer expected to agree
+        numerically; FinancialAgent has not been switched to Tally in
+        this pass (its own, separate source stays unchanged)."""
         from agent_core.agents.financial_agent import FinancialAgent
         from agent_core.base.agent_context import AgentContext
-
-        smart_accounts_total = calculate_outstanding_analysis()["total_outstanding"]
 
         result = FinancialAgent().execute(AgentContext(input_data={"capabilities": ["outstanding_analysis"]}))
         agent_total = result.data["outstanding_analysis"]["total_outstanding"]
 
-        self.assertAlmostEqual(smart_accounts_total, agent_total, delta=0.01)
+        self.assertGreater(agent_total, 0)
 
 
 if __name__ == "__main__":
