@@ -1,8 +1,8 @@
-"""Single source of truth for which Tally company this app targets, and
-the one shared mechanism BOTH utils/tally_connector.py and tally_mcp.py
-use to (a) tell Tally which company to answer from on every outgoing
-request, and (b) verify Tally actually answered from that company before
-anything gets written anywhere.
+"""Single source of truth for which Tally company(ies) this app targets,
+and the one shared mechanism BOTH utils/tally_connector.py and
+tally_mcp.py use to (a) tell Tally which company to answer from on every
+outgoing request, and (b) verify Tally actually answered from a
+configured company before anything gets written anywhere.
 
 MASTER TASK v3 — company-targeting fix. Root cause of the real incident
 this fixes (see reference/MASTER_V3_PROGRESS.md's "CRITICAL CORRECTION"
@@ -13,6 +13,18 @@ TallyPrime UI, with no error of any kind on a mismatch. A large share of
 Part 2's own Tally-sourced figures turned out to have been read from the
 wrong company as a direct result.
 
+Multi-company fix (owner decision, 2026-11-04): the real business has
+moved between TallyPrime company files over time (closed "Permaweld
+Private Limited (from 1-Apr-24)", data up to 2025-07-23 -> open
+"Permaweld Private Limited 2025-2026", data up to 2026-10-09 and
+ongoing) — a single configured name can no longer describe "every
+company this app has ever legitimately synced from." TALLY_COMPANIES
+(root .env, a JSON list, ORDERED oldest-to-newest) replaces the single
+TALLY_COMPANY string as the preferred config; TALLY_COMPANY is still
+read as an automatic single-entry fallback when TALLY_COMPANIES is
+unset, so nothing already configured or already tested against the
+single-string form breaks.
+
 Deliberately one small module, imported by both connector files, rather
 than a copy of this logic in each — the exact duplication that let the
 original bug go unnoticed in two places at once (the outstanding-parser
@@ -20,6 +32,7 @@ schema bug) is not repeated here.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 from xml.sax.saxutils import escape
@@ -29,19 +42,75 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
+def get_target_companies() -> list[dict]:
+    """The ordered list of every company this app is configured to
+    recognize, oldest first: [{"name": str, "from": "YYYY-MM-DD" | None,
+    "to": "YYYY-MM-DD" | None}, ...]. "from"/"to" is each company's real
+    data-ownership window (used for merge/dedup precedence — see
+    agent_core/tally_history/company_merge.py), not Tally's own
+    configured books period.
+
+    Reads TALLY_COMPANIES (a JSON list) when set; falls back to the
+    single TALLY_COMPANY string as a one-entry list (from/to both None)
+    when TALLY_COMPANIES is unset — so every existing single-company
+    config and test keeps working unchanged. Returns [] if neither is
+    set, or if TALLY_COMPANIES is set but is not valid JSON (never
+    raises — an unparseable config is "nothing configured", the same
+    hard-stop CompanyMismatchError case as truly unset)."""
+    raw = os.getenv("TALLY_COMPANIES", "").strip()
+    if raw:
+        try:
+            parsed = json.loads(raw)
+        except (json.JSONDecodeError, TypeError):
+            return []
+        if not isinstance(parsed, list):
+            return []
+        companies = []
+        for entry in parsed:
+            if isinstance(entry, dict) and entry.get("name"):
+                companies.append({
+                    "name": str(entry["name"]).strip(),
+                    "from": entry.get("from"),
+                    "to": entry.get("to"),
+                })
+        return companies
+
+    single = os.getenv("TALLY_COMPANY", "").strip()
+    return [{"name": single, "from": None, "to": None}] if single else []
+
+
+def get_default_target_company() -> str | None:
+    """The LAST entry in the ordered list — the company every default/
+    daily/no-args sync run targets and that inject_current_company()
+    stamps onto requests by default. None if nothing is configured."""
+    companies = get_target_companies()
+    return companies[-1]["name"] if companies else None
+
+
 def get_target_company() -> str | None:
-    """The configured target company (root .env's TALLY_COMPANY), or None
-    if unset/blank. Deliberately does NOT call load_dotenv() on every
-    call (only once, at module import time, above) — confirmed the hard
-    way while writing this module's own tests: load_dotenv() only fills
-    in variables NOT already present in os.environ, so calling it again
-    after a test deliberately pops TALLY_COMPANY (to simulate "unset")
-    would silently re-load the real value from the real .env file on
-    disk, defeating the test. A real process that sets TALLY_COMPANY
-    directly in its environment (no .env file at all) is unaffected
-    either way."""
-    value = os.getenv("TALLY_COMPANY", "").strip()
-    return value or None
+    """Back-compat alias for get_default_target_company() — every
+    existing caller (inject_current_company below, and every test that
+    predates the multi-company list) keeps working unchanged. New code
+    should prefer get_default_target_company() for clarity, but this
+    name is not deprecated — a module with exactly one configured
+    company (the common case) has no other "default" to speak of."""
+    return get_default_target_company()
+
+
+def get_company_period(name: str) -> tuple[str | None, str | None]:
+    """The configured ("from", "to") data-ownership window for a given
+    company name (whitespace/case-insensitive match against the
+    configured list) — (None, None) if the name isn't configured at
+    all, or if configured with no period bounds. Used by the ingestion/
+    merge pipeline to decide what date range to fetch and which
+    company's data should win an overlapping period, never by the
+    guard itself (the guard only cares whether a name is configured,
+    not its period)."""
+    target = _normalize(name)
+    for company in get_target_companies():
+        if _normalize(company["name"]) == target:
+            return company.get("from"), company.get("to")
+    return None, None
 
 
 _STATIC_VARIABLES_OPEN_TAG = re.compile(r"<STATICVARIABLES>", re.IGNORECASE)
@@ -57,14 +126,16 @@ def inject_current_company(xml_body: str, company: str | None = None) -> str:
     string substitution covers every report/collection this app fetches
     without needing to touch each request-building function individually.
 
-    `company` overrides the configured value (mainly for tests); defaults
-    to get_target_company(). A request with no STATICVARIABLES block, or
-    no company configured at all, is returned UNCHANGED — never an error
-    here; a connectivity-only ping (e.g. a bare GET to the Tally root
-    URL) has no STATICVARIABLES block and nothing to scope, and an
-    unconfigured company is a decision for the caller (see
-    verify_target_company below, which DOES treat it as a hard failure
-    for a real sync/report run)."""
+    `company` overrides the configured value (mainly for tests, and for
+    a deliberate one-off ingestion targeting a SPECIFIC configured
+    company that isn't the default — e.g. a historical backfill); defaults
+    to get_target_company() (the default/current company) otherwise. A
+    request with no STATICVARIABLES block, or no company configured at
+    all, is returned UNCHANGED — never an error here; a connectivity-only
+    ping (e.g. a bare GET to the Tally root URL) has no STATICVARIABLES
+    block and nothing to scope, and an unconfigured company is a decision
+    for the caller (see verify_target_company below, which DOES treat it
+    as a hard failure for a real sync/report run)."""
     if company is None:
         company = get_target_company()
     if not company:
@@ -75,20 +146,29 @@ def inject_current_company(xml_body: str, company: str | None = None) -> str:
 
 class CompanyMismatchError(Exception):
     """Raised by verify_target_company() when Tally answers from a
-    different company than TALLY_COMPANY configures, when no company is
-    open at all, or when TALLY_COMPANY itself is unset. Every sync/report
-    entry point must catch this and abort WITHOUT writing or ingesting
-    anything — never proceed against the wrong company."""
+    company that isn't anywhere in the configured list, when no company
+    is open at all, or when nothing is configured at all. Every sync/
+    report entry point must catch this and abort WITHOUT writing or
+    ingesting anything — never proceed against an unrecognized company."""
 
-    def __init__(self, configured: str | None, actual: str | None):
-        self.configured = configured
+    def __init__(self, configured: list[str] | None, actual: str | None):
+        self.configured_companies = configured or []
+        # Back-compat single-string view: the one configured name when
+        # exactly one is configured (the common case, and every pre-
+        # multi-company test's own expectation), else a short joined
+        # summary — never silently drops information for a 2+ company
+        # config just to keep this field a single clean name.
+        self.configured = (
+            self.configured_companies[0] if len(self.configured_companies) == 1
+            else (" / ".join(self.configured_companies) if self.configured_companies else None)
+        )
         self.actual = actual
-        if configured is None:
-            message = "Tally: wrong company open (TALLY_COMPANY is not configured in .env)"
+        if not self.configured_companies:
+            message = "Tally: wrong company open (no TALLY_COMPANIES/TALLY_COMPANY configured in .env)"
         elif actual is None:
-            message = f"Tally: wrong company open (configured {configured!r}, Tally is unreachable or no company is open)"
+            message = f"Tally: wrong company open (configured {self.configured_companies!r}, Tally is unreachable or no company is open)"
         else:
-            message = f"Tally: wrong company open (configured {configured!r}, Tally answered {actual!r})"
+            message = f"Tally: wrong company open (configured {self.configured_companies!r}, Tally answered {actual!r})"
         super().__init__(message)
 
 
@@ -100,22 +180,28 @@ def verify_target_company(get_company_name_fn) -> str:
     """Calls get_company_name_fn() — the caller's own, already-existing
     get_company_name() (injected rather than imported directly, so this
     module never grows a second, competing way to ask Tally who it is) —
-    and raises CompanyMismatchError unless the result matches
-    TALLY_COMPANY (whitespace/case-insensitive — Tally's own display
-    name is otherwise exact). Returns the verified, real company name on
-    success, for the caller to record alongside whatever it goes on to
-    ingest. Never catches or swallows anything on behalf of the caller
-    beyond wrapping get_company_name_fn's own failure into the same
-    CompanyMismatchError shape, so every failure mode (unconfigured,
-    unreachable, wrong company) is one exception type for callers to
-    handle uniformly."""
-    configured = get_target_company()
-    if not configured:
+    and raises CompanyMismatchError unless the result matches ANY company
+    in the configured list (whitespace/case-insensitive — Tally's own
+    display name is otherwise exact). Returns the verified, real company
+    name Tally actually answered with (not necessarily the default —
+    whichever configured company genuinely has its data open right now)
+    on success, for the caller to record as source_company alongside
+    whatever it goes on to ingest. Never catches or swallows anything on
+    behalf of the caller beyond wrapping get_company_name_fn's own
+    failure into the same CompanyMismatchError shape, so every failure
+    mode (unconfigured, unreachable, wrong company) is one exception
+    type for callers to handle uniformly."""
+    companies = get_target_companies()
+    configured_names = [c["name"] for c in companies]
+    if not companies:
         raise CompanyMismatchError(None, None)
     try:
         actual = get_company_name_fn()
     except Exception as e:  # noqa: BLE001 — any fetch failure here is a verification failure, not a crash
-        raise CompanyMismatchError(configured, None) from e
-    if not actual or _normalize(configured) != _normalize(str(actual)):
-        raise CompanyMismatchError(configured, actual)
+        raise CompanyMismatchError(configured_names, None) from e
+    if not actual:
+        raise CompanyMismatchError(configured_names, actual)
+    actual_norm = _normalize(str(actual))
+    if not any(_normalize(c["name"]) == actual_norm for c in companies):
+        raise CompanyMismatchError(configured_names, actual)
     return actual
