@@ -26,6 +26,12 @@ from utils.tally_company import (
     verify_target_company,
 )
 
+# Every test in this file predates TALLY_COMPANIES (MASTER TASK v3,
+# multi-company fix) and patches only TALLY_COMPANY — see tests/
+# conftest.py's autouse fixture, which pops the real TALLY_COMPANIES out
+# of os.environ for the duration of every test in this suite so that
+# assumption still holds.
+
 
 class TestGetTargetCompany(unittest.TestCase):
     def test_reads_configured_value(self):

@@ -49,7 +49,7 @@ _MASTER_ENTITY_FETCHERS = (
 )
 
 
-def _ingest_master_batch(entity_type: str, rows: list[dict[str, Any]], source_company: str) -> dict[str, Any]:
+def _ingest_master_batch(entity_type: str, rows: list[dict[str, Any]], source_company: str, override_existing: bool = False) -> dict[str, Any]:
     # MASTER TASK v3 — company-targeting fix. Same additive, non-key
     # "source_company" stamp as ingestion.py's own _ingest_batch() — see
     # that function's docstring for the full reasoning. This is exactly
@@ -62,8 +62,32 @@ def _ingest_master_batch(entity_type: str, rows: list[dict[str, Any]], source_co
         record["source_company"] = source_company
     store = get_tally_historical_store()
     keys = [compute_stable_key(entity_type, r) for r in normalized]
+
+    # MASTER TASK v3 — multi-company fix. Master data is keyed by name
+    # alone (keys.py's STABLE_FIELDS) — append_records() is append-only,
+    # so a SECOND company's ledger/group/stock-item sharing a name with
+    # one already stored from an EARLIER company is silently DISCARDED,
+    # never even transiently stored (confirmed live: ingesting company 2
+    # right after company 1 skipped 5,368 of 5,574 master rows as
+    # "duplicates" — not because they were truly unchanged, but because
+    # the slot was already taken). override_existing=True means "this
+    # company's view of current master data wins" — removes whatever is
+    # currently stored under each of this batch's keys FIRST (regardless
+    # of which company it came from), so the fresh row always lands.
+    # Never used for voucher-shaped types (a real, distinct transaction
+    # must never silently replace another — see company_merge.py's
+    # resolve_voucher_overlap() for that different, deliberately
+    # post-insert dedup instead).
+    overridden = 0
+    if override_existing:
+        existing_keys = [k for k in keys if store.get_record(k) is not None]
+        if existing_keys:
+            overridden = store.remove_records(existing_keys)
+
     result = store.append_records(entity_type, normalized, keys, source="tally_master")
-    return result.to_dict()
+    result_dict = result.to_dict()
+    result_dict["overridden"] = overridden
+    return result_dict
 
 
 def _company_mismatch_result(started_at: str, error: "CompanyMismatchError") -> dict[str, Any]:
@@ -85,11 +109,19 @@ def _company_mismatch_result(started_at: str, error: "CompanyMismatchError") -> 
     return result_payload
 
 
-def run_master_sync() -> dict[str, Any]:
+def run_master_sync(override_existing: bool = False) -> dict[str, Any]:
     """Runs one full master-data sync across every category in
     _MASTER_ENTITY_FETCHERS. Returns exact aggregate + per-entity
     statistics; never raises for "Tally not running", never fabricates
-    records for a category whose fetch fails."""
+    records for a category whose fetch fails.
+
+    override_existing=True (MASTER TASK v3 — multi-company fix): this
+    sync's company's own current master data wins over whatever is
+    already stored for a given name, even if that came from a different
+    (e.g. older, closed) company — see _ingest_master_batch()'s own
+    comment for the real incident this fixes. False (default) keeps the
+    original append-only behavior for a single-company setup, where a
+    same-named "duplicate" is genuinely just unchanged data."""
     import utils.tally_connector as tally_connector
     from utils.tally_connector import get_company_name, is_tally_running
     from utils.tally_company import CompanyMismatchError, verify_target_company
@@ -124,7 +156,7 @@ def run_master_sync() -> dict[str, Any]:
         try:
             fetch_fn = getattr(tally_connector, fetch_fn_name)
             rows = fetch_fn()
-            result = _ingest_master_batch(entity_type, rows, source_company)
+            result = _ingest_master_batch(entity_type, rows, source_company, override_existing=override_existing)
             result["records_fetched"] = len(rows)
             by_entity.append(result)
         except Exception as e:  # noqa: BLE001 — one entity's failure must not abort the others
@@ -148,8 +180,12 @@ def run_master_sync() -> dict[str, Any]:
     }
 
 
-def run_stock_and_outstanding_sync() -> dict[str, Any]:
+def run_stock_and_outstanding_sync(override_existing: bool = False) -> dict[str, Any]:
     """Complete TallyPrime Data Extraction phase, Tasks 4 & 5.
+
+    override_existing — see run_master_sync()'s own docstring; same
+    multi-company override, same reason (stock_item_current/
+    ledger_outstanding are both name-keyed master-shaped data).
 
     stock_item_current: item-level CURRENT quantity/value via Tally's own
     $ClosingBalance/$ClosingValue/$ClosingRate on the StockItem object —
@@ -191,7 +227,7 @@ def run_stock_and_outstanding_sync() -> dict[str, Any]:
 
     try:
         rows = fetch_stock_item_current_balances_live()
-        result = _ingest_master_batch("stock_item_current", rows, source_company)
+        result = _ingest_master_batch("stock_item_current", rows, source_company, override_existing=override_existing)
         result["records_fetched"] = len(rows)
         by_entity.append(result)
     except Exception as e:  # noqa: BLE001
@@ -200,7 +236,7 @@ def run_stock_and_outstanding_sync() -> dict[str, Any]:
     try:
         all_ledgers = fetch_ledger_masters_live()
         outstanding_ledgers = [r for r in all_ledgers if r.get("parent") in ("Sundry Debtors", "Sundry Creditors")]
-        result = _ingest_master_batch("ledger_outstanding", outstanding_ledgers, source_company)
+        result = _ingest_master_batch("ledger_outstanding", outstanding_ledgers, source_company, override_existing=override_existing)
         result["records_fetched"] = len(outstanding_ledgers)
         by_entity.append(result)
     except Exception as e:  # noqa: BLE001

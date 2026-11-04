@@ -134,5 +134,76 @@ class TestVerifyTargetCompanyAcceptsAnyConfiguredCompany(unittest.TestCase):
         self.assertIn("Permaweld Private Limited 2025-2026", ctx.exception.configured)
 
 
+class TestIngestMasterBatchOverride(unittest.TestCase):
+    """_ingest_master_batch()'s override_existing — master data is
+    name-keyed, so a second company's version of a same-named ledger/
+    group/stock-item would otherwise be silently discarded at insert
+    time (never even transiently stored) rather than left as a
+    resolvable duplicate."""
+
+    def setUp(self):
+        import tempfile
+        from agent_core.tally_history.store import TallyHistoricalStore
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self._store = TallyHistoricalStore(store_dir=self._tmp.name)
+        patcher = patch("agent_core.tally_history.master_sync.get_tally_historical_store", return_value=self._store)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_without_override_a_same_named_row_from_a_new_company_is_discarded(self):
+        from agent_core.tally_history.master_sync import _ingest_master_batch
+
+        _ingest_master_batch("ledger_master", [{"name": "Acme", "parent": "Sundry Debtors", "closing_balance": "100.00"}], "Old Co")
+        _ingest_master_batch("ledger_master", [{"name": "Acme", "parent": "Sundry Debtors", "closing_balance": "999.00"}], "New Co")
+
+        records = self._store.list_all("ledger_master")
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["data"]["source_company"], "Old Co")
+        self.assertEqual(records[0]["data"]["closing_balance"], "100.00")
+
+    def test_with_override_the_new_companys_row_replaces_the_old_one(self):
+        from agent_core.tally_history.master_sync import _ingest_master_batch
+
+        _ingest_master_batch("ledger_master", [{"name": "Acme", "parent": "Sundry Debtors", "closing_balance": "100.00"}], "Old Co")
+        result = _ingest_master_batch(
+            "ledger_master", [{"name": "Acme", "parent": "Sundry Debtors", "closing_balance": "999.00"}], "New Co",
+            override_existing=True,
+        )
+
+        records = self._store.list_all("ledger_master")
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["data"]["source_company"], "New Co")
+        self.assertEqual(records[0]["data"]["closing_balance"], "999.00")
+        self.assertEqual(result["overridden"], 1)
+
+    def test_override_never_touches_a_name_unique_to_the_old_company(self):
+        from agent_core.tally_history.master_sync import _ingest_master_batch
+
+        _ingest_master_batch("ledger_master", [
+            {"name": "Acme", "parent": "Sundry Debtors", "closing_balance": "100.00"},
+            {"name": "OldOnly", "parent": "Sundry Debtors", "closing_balance": "50.00"},
+        ], "Old Co")
+        _ingest_master_batch(
+            "ledger_master", [{"name": "Acme", "parent": "Sundry Debtors", "closing_balance": "999.00"}], "New Co",
+            override_existing=True,
+        )
+
+        records = {r["data"]["name"]: r["data"] for r in self._store.list_all("ledger_master")}
+        self.assertEqual(records["Acme"]["source_company"], "New Co")
+        self.assertEqual(records["OldOnly"]["source_company"], "Old Co")
+
+    def test_override_with_no_prior_conflict_reports_zero_overridden(self):
+        from agent_core.tally_history.master_sync import _ingest_master_batch
+
+        result = _ingest_master_batch(
+            "ledger_master", [{"name": "Brand New", "parent": "Sundry Debtors", "closing_balance": "10.00"}], "New Co",
+            override_existing=True,
+        )
+        self.assertEqual(result["overridden"], 0)
+        self.assertEqual(result["records_added"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
