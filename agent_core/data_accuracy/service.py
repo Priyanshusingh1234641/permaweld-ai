@@ -426,7 +426,42 @@ def check_dispatch_invoice_risk() -> dict[str, Any]:
     }
 
 
+def check_tally_connection() -> dict[str, Any]:
+    """MASTER TASK v3 — company-targeting fix. The one check in this
+    agent that calls Tally LIVE (every other check reads from the
+    already-ingested historical/analytics store) — exists specifically
+    so "Tally: wrong company open" is visible directly on the Data
+    Accuracy page itself, not only buried in a sync job's own status.
+    See MASTER_V3_PROGRESS.md's "CRITICAL CORRECTION" for the real
+    incident this closes: a large share of Part 2's own Tally-sourced
+    figures were silently read from a company other than the one
+    configured, with nothing anywhere surfacing that at the time."""
+    from utils.tally_connector import get_company_name, is_tally_running
+    from utils.tally_company import CompanyMismatchError, get_target_company, verify_target_company
+
+    configured = get_target_company()
+    if not configured:
+        return {"status": "NOT_CONFIGURED", "message": "TALLY_COMPANY is not set in the root .env."}
+    if not is_tally_running():
+        return {
+            "status": "TALLY_UNAVAILABLE",
+            "configured_company": configured,
+            "message": "Tally HTTP server is not reachable.",
+        }
+    try:
+        actual = verify_target_company(get_company_name)
+        return {"status": "OK", "configured_company": configured, "actual_company": actual}
+    except CompanyMismatchError as e:
+        return {
+            "status": "COMPANY_MISMATCH",
+            "configured_company": e.configured,
+            "actual_company": e.actual,
+            "message": str(e),
+        }
+
+
 def run_data_accuracy_check() -> AgentResult:
+    tally_connection = check_tally_connection()
     sales = check_sales()
     outstanding = check_outstanding()
     stock = check_stock()
@@ -434,6 +469,23 @@ def run_data_accuracy_check() -> AgentResult:
 
     findings: list[dict[str, Any]] = []
     errors: list[str] = []
+
+    if tally_connection.get("status") == "COMPANY_MISMATCH":
+        findings.append({
+            "id": "data_accuracy:tally_wrong_company_open",
+            "type": "tally_wrong_company_open",
+            "severity": "critical",
+            "message": (
+                f"Tally: wrong company open — configured "
+                f"\"{tally_connection.get('configured_company')}\", Tally is answering as "
+                f"\"{tally_connection.get('actual_company')}\". Every other figure on this page "
+                f"is read from the historical store, not live, so it may predate this check."
+            ),
+        })
+    elif tally_connection.get("status") == "NOT_CONFIGURED":
+        errors.append("tally_connection: TALLY_COMPANY is not set in the root .env.")
+    elif tally_connection.get("status") == "TALLY_UNAVAILABLE":
+        errors.append("tally_connection: Tally HTTP server is not reachable.")
 
     if sales.get("status") == DATA_NOT_AVAILABLE:
         errors.append(f"sales: {sales.get('reason')}")
@@ -497,6 +549,7 @@ def run_data_accuracy_check() -> AgentResult:
         summary=summary,
         data={
             "checked_at": _now(),
+            "tally_connection": tally_connection,
             "sales": sales,
             "outstanding": outstanding,
             "stock": stock,

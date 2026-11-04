@@ -113,14 +113,26 @@ def ingest_historical(body: IngestHistoricalRequest):
         summary_result = run_ingestion(body.from_date, body.to_date)
         detail_result = run_detail_ingestion(body.from_date, body.to_date)
         combined_errors = list(summary_result.get("errors", [])) + list(detail_result.get("errors", []))
+        # MASTER TASK v3 — company-targeting fix. Same priority as
+        # run_scheduled_ingestion()'s own status combination: a company
+        # mismatch must never be masked as a generic PARTIAL_ERROR.
+        statuses = {summary_result["status"], detail_result["status"]}
+        if "COMPANY_MISMATCH" in statuses:
+            combined_status = "COMPANY_MISMATCH"
+        elif combined_errors:
+            combined_status = "PARTIAL_ERROR"
+        else:
+            combined_status = "OK"
         return {
-            "status": "OK" if not combined_errors else "PARTIAL_ERROR",
+            "status": combined_status,
             "started_at": summary_result["started_at"],
             "completed_at": detail_result["completed_at"],
             "records_fetched": summary_result["records_fetched"] + detail_result["records_fetched"],
             "records_added": summary_result["records_added"] + detail_result["records_added"],
             "duplicates_skipped": summary_result["duplicates_skipped"] + detail_result["duplicates_skipped"],
             "errors": combined_errors,
+            "configured_company": summary_result.get("configured_company") or detail_result.get("configured_company"),
+            "actual_company": summary_result.get("actual_company") or detail_result.get("actual_company"),
             "summary": summary_result,
             "detail": detail_result,
         }

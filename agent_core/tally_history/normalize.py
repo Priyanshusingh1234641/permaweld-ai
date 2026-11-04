@@ -61,6 +61,59 @@ def normalize_stock_rows(df: pd.DataFrame, as_on_date: str) -> list[dict[str, An
     return records
 
 
+def normalize_voucher_detail_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Complete TallyPrime Data Extraction phase — normalizer for
+    utils.tally_connector.fetch_voucher_register_detail_live()'s rich,
+    line-level output (ledger_entries + inventory_entries nested lists,
+    narration, reference, GSTIN, place of supply). Only converts the
+    voucher date to ISO (YYYYMMDD -> YYYY-MM-DD, matching every other
+    entity type's date format in this store) — every other field,
+    including the nested lists, passes through exactly as the connector
+    produced it. Never invents a field; never collapses a line item."""
+    if not rows:
+        return []
+    normalized: list[dict[str, Any]] = []
+    for row in rows:
+        clean = dict(row)
+        raw_date = clean.get("date")
+        if raw_date:
+            try:
+                clean["date"] = datetime.strptime(str(raw_date), "%Y%m%d").date().isoformat()
+            except ValueError:
+                pass  # left as the original raw text — never silently dropped
+        normalized.append(clean)
+    return normalized
+
+
+def normalize_master_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Complete TallyPrime Data Extraction phase — shared normalizer for
+    every master-data category (groups, voucher types, stock groups/
+    categories, units, godowns, cost centres/categories, currencies, tax
+    units, ledger masters, stock item masters). `rows` is already the
+    clean {field_name: value} shape utils.tally_connector._fetch_
+    collection_rows() returns — this only strips whitespace from string
+    values and converts a blank string to None (Tally's XML renders an
+    absent/blank field as an empty element, not omitted) so a genuinely
+    missing value is never confused with a real empty string. Never
+    invents a field, never drops one, never coerces a field to a type
+    that would lose information (e.g. StockItem opening_balance stays
+    the original compound "20 Kgs"-style text — see
+    utils.tally_connector.fetch_stock_item_masters_live()'s own
+    docstring)."""
+    if not rows:
+        return []
+    normalized: list[dict[str, Any]] = []
+    for row in rows:
+        clean: dict[str, Any] = {}
+        for k, v in row.items():
+            if isinstance(v, str):
+                v = v.strip()
+                v = v if v else None
+            clean[k] = v
+        normalized.append(clean)
+    return normalized
+
+
 def normalize_outstanding_rows(df: pd.DataFrame) -> list[dict[str, Any]]:
     """outstanding — matches utils.tally_connector._parse_outstanding output
     columns exactly: party, ref_no, pending, due_date, overdue_days."""

@@ -204,6 +204,19 @@ class TestRunIngestion(unittest.TestCase):
         log_patcher.start()
         self.addCleanup(log_patcher.stop)
 
+        # MASTER TASK v3 — company-targeting fix. run_ingestion() now
+        # verifies the open company before fetching/writing anything —
+        # fixed to a deterministic, matching pair here so this fixture-
+        # based test suite (which predates and is not testing that guard)
+        # is never affected by whatever company a REAL Tally instance
+        # happens to have open, and never makes a real network call.
+        env_patcher = patch.dict("os.environ", {"TALLY_COMPANY": "Fixture Test Co"}, clear=False)
+        env_patcher.start()
+        self.addCleanup(env_patcher.stop)
+        company_patcher = patch("utils.tally_connector.get_company_name", return_value="Fixture Test Co")
+        company_patcher.start()
+        self.addCleanup(company_patcher.stop)
+
     def test_reports_tally_unavailable_without_fabricating_data(self):
         with patch("utils.tally_connector.is_tally_running", return_value=False):
             from agent_core.tally_history.ingestion import run_ingestion
@@ -328,6 +341,15 @@ class TestIncrementalSyncCursor(unittest.TestCase):
         log_patcher = patch("agent_core.tally_history.ingestion._log_ingestion_run")
         log_patcher.start()
         self.addCleanup(log_patcher.stop)
+
+        # MASTER TASK v3 — company-targeting fix. Same reasoning as
+        # TestRunIngestion.setUp() above.
+        env_patcher = patch.dict("os.environ", {"TALLY_COMPANY": "Fixture Test Co"}, clear=False)
+        env_patcher.start()
+        self.addCleanup(env_patcher.stop)
+        company_patcher = patch("utils.tally_connector.get_company_name", return_value="Fixture Test Co")
+        company_patcher.start()
+        self.addCleanup(company_patcher.stop)
 
         self._empty = pd.DataFrame()
 

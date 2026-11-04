@@ -92,7 +92,18 @@ def _attach_canonical_identity(entity_type: str, normalized: list[dict[str, Any]
         record["canonical_customer_id"] = result.get("canonical_customer_id")  # None when MATCH_REVIEW_REQUIRED/UNMATCHED
 
 
-def _ingest_batch(entity_type: str, normalized: list[dict[str, Any]]) -> dict[str, Any]:
+def _ingest_batch(entity_type: str, normalized: list[dict[str, Any]], source_company: str) -> dict[str, Any]:
+    """MASTER TASK v3 — company-targeting fix. `source_company` (the
+    REAL company name verify_target_company() just confirmed Tally
+    answered from, not merely the configured one) is stamped onto every
+    record as purely additive metadata — same convention as
+    canonical_customer_id above, and likewise never part of
+    compute_stable_key()'s hash (keys.py's STABLE_FIELDS doesn't list
+    it), so it cannot affect dedup/append-only behavior. This is what
+    makes "every ingested row records the source company name" true at
+    the record level, not just at the sync-run level."""
+    for record in normalized:
+        record["source_company"] = source_company
     _attach_canonical_identity(entity_type, normalized)
     store = get_tally_historical_store()
     keys = [compute_stable_key(entity_type, r) for r in normalized]
@@ -108,6 +119,7 @@ def _run_dated_entity(
     force_full: bool,
     by_entity: list[dict[str, Any]],
     errors: list[str],
+    source_company: str,
 ) -> None:
     """One entity's full fetch -> normalize -> ingest -> cursor-record
     cycle, uniform across every date-ranged entity type (sales, purchase,
@@ -124,7 +136,7 @@ def _run_dated_entity(
     t0 = time.monotonic()
     try:
         normalized = fetch_and_normalize(from_date, to_date)
-        result = _ingest_batch(entity_type, normalized)
+        result = _ingest_batch(entity_type, normalized, source_company)
         duration = time.monotonic() - t0
         cursor_store.record_attempt(
             entity_type,
@@ -168,8 +180,10 @@ def run_ingestion(from_date: str | None = None, to_date: str | None = None, forc
         fetch_purchases_live,
         fetch_sales_live,
         fetch_stock_live,
+        get_company_name,
         is_tally_running,
     )
+    from utils.tally_company import CompanyMismatchError, verify_target_company
 
     started_at = datetime.now(timezone.utc).isoformat()
 
@@ -195,6 +209,32 @@ def run_ingestion(from_date: str | None = None, to_date: str | None = None, forc
             "by_entity": [],
         }
 
+    # MASTER TASK v3 — company-targeting fix. Verified BEFORE any fetch or
+    # write happens, per the real incident this closes (see MASTER_V3_
+    # PROGRESS.md's "CRITICAL CORRECTION" — a large share of Part 2's own
+    # Tally-sourced numbers turned out to have been silently read from the
+    # wrong company). Unlike TALLY_UNAVAILABLE above, THIS failure mode
+    # IS logged — a wrong company being open is a surprising, actionable
+    # condition, not a routine "Tally closed for the night" occurrence.
+    try:
+        source_company = verify_target_company(get_company_name)
+    except CompanyMismatchError as e:
+        completed_at = datetime.now(timezone.utc).isoformat()
+        result_payload = {
+            "status": "COMPANY_MISMATCH",
+            "started_at": started_at,
+            "completed_at": completed_at,
+            "records_fetched": 0,
+            "records_added": 0,
+            "duplicates_skipped": 0,
+            "errors": [str(e)],
+            "by_entity": [],
+            "configured_company": e.configured,
+            "actual_company": e.actual,
+        }
+        _log_ingestion_run("TallyIngestion", result_payload)
+        return result_payload
+
     if to_date is None:
         to_date = datetime.now().strftime("%Y%m%d")
 
@@ -204,12 +244,12 @@ def run_ingestion(from_date: str | None = None, to_date: str | None = None, forc
     _run_dated_entity(
         "sales",
         lambda f, t: normalize_voucher_rows(fetch_sales_live(f, t), "Sales"),
-        to_date, from_date, force_full, by_entity, errors,
+        to_date, from_date, force_full, by_entity, errors, source_company,
     )
     _run_dated_entity(
         "purchase",
         lambda f, t: normalize_voucher_rows(fetch_purchases_live(f, t), "Purchase"),
-        to_date, from_date, force_full, by_entity, errors,
+        to_date, from_date, force_full, by_entity, errors, source_company,
     )
 
     # Stock/outstanding are "as of" snapshots, not date-ranged registers —
@@ -226,7 +266,7 @@ def run_ingestion(from_date: str | None = None, to_date: str | None = None, forc
     ):
         t0 = time.monotonic()
         try:
-            result = _ingest_batch(entity_type, normalize_fn(fetch_fn()))
+            result = _ingest_batch(entity_type, normalize_fn(fetch_fn()), source_company)
             duration = time.monotonic() - t0
             cursor_store.record_attempt(
                 entity_type, status="success", to_date=to_date, duration_seconds=duration,
@@ -248,7 +288,7 @@ def run_ingestion(from_date: str | None = None, to_date: str | None = None, forc
         _run_dated_entity(
             entity_type,
             lambda f, t, _fn=fetch_fn, _et=entity_type: normalize_voucher_rows(_fn(f, t), _et),
-            to_date, from_date, force_full, by_entity, errors,
+            to_date, from_date, force_full, by_entity, errors, source_company,
         )
 
     completed_at = datetime.now(timezone.utc).isoformat()
@@ -265,6 +305,7 @@ def run_ingestion(from_date: str | None = None, to_date: str | None = None, forc
         "duplicates_skipped": total_dupes,
         "errors": errors,
         "by_entity": by_entity,
+        "source_company": source_company,
     }
     _log_ingestion_run("TallyIngestion", result_payload)
     return result_payload

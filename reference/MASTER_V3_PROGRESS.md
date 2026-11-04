@@ -469,3 +469,200 @@ done.
 6. **Next step, pending your input**: verify `SPOT_CHECK_SHEET.md` with the accountant, tell me
    which (if any) of the outstanding/sales/stock discrepancies you want investigated further,
    and confirm you're OK with Part 2's scope boundaries above before I move to Part 3.
+
+---
+
+## ⚠️ CRITICAL CORRECTION (2026-11-04) — wrong Tally company, Part 2's Tally-sourced numbers unreliable
+
+**Tally on this laptop appears to be an old copy (latest voucher ~Jul 2025 / mid-2026); live
+office Tally not yet connected. Live-switch task PAUSED until owner confirms the real Tally PC
++ current company.**
+
+### What happened
+The connector has **no company-targeting mechanism at all** — confirmed by reading the code:
+`utils/tally_connector.py`'s `_load_config()`/`_get_url()`/`_send_raw()` only ever read
+`host`/`port` from `data/tally_config.json`; there is no `SVCURRENTCOMPANY` tag or equivalent
+anywhere in any outgoing XML request, in this file or `tally_mcp.py`. The `TALLY_COMPANY` env
+var set in `.env` (`Permaweld Private Limited 2025-2026`) is **never read by any code path** —
+grepped the entire Python codebase, zero matches outside `.env`/`.env.example` themselves. Every
+request is silently answered by whatever company happens to be open in the TallyPrime GUI at
+that moment — **confirmed live**: a cheap `get_company_name()` call just now returned
+`"Permaweld Private Limited (from 1-Apr-24)"`, not the configured one, with no error of any kind
+— Tally has no way to know or care what this app expects.
+
+The company **currently open** (and, per the evidence below, open for at least some of Part 2's
+own live reads) is **"Permaweld Private Limited (from 1-Apr-24)"** — last real voucher
+**2025-07-23**, zero vouchers of any type in Oct–Nov 2026. This is a different company from the
+configured `"Permaweld Private Limited 2025-2026"`.
+
+### Which Part 2 numbers are confirmed sourced from the wrong company
+Checked every Tally-sourced entity type's `ingested_at` timestamp against voucher date ranges.
+Everything ingested in the single 2026-10-15 master-data batch exactly matches this wrong
+company's own date range — including the `company` record itself, captured in that same batch,
+which already said `"Permaweld Private Limited (from 1-Apr-24)"` back on 2026-10-15. So this was
+already the open company three weeks ago, not something that changed today.
+
+**Confirmed wrong-company (same-batch evidence):**
+- `ledger_master` (4,262 ledgers) — entire table, ingested 2026-10-15.
+- `ledger_outstanding` → **the ₹93,22,162.27 figure** — entire table, ingested 2026-10-15.
+  **This directly explains the "identical figure in both companies" puzzle from the previous
+  check: it is not two independent confirmations, it is the SAME stale read of the SAME wrong
+  company, done once on 2026-10-15 and never refreshed since.** Re-reading it live just now
+  reproduced the identical number because nothing about that company has changed.
+- `stock_item_current` (233 items) — entire table, ingested 2026-10-15. This is the table behind
+  **every one of the 12 stock-discrepancy rows** (Omega 77/85/71/65/95/73/22/33/64/51/58/35) and
+  the 41 negative-stock items — **all of it is wrong-company data**, not necessarily reflecting
+  the real/current company's stock at all.
+- `stock_item_master` (233 items) — entire table, ingested 2026-10-15.
+- `sales_detail` (812 records, 100%) — entire table, dates 2024-04-01..2025-07-15, ingested
+  2026-10-15 — exactly this company's own range.
+- `sales`: the 806-record sub-batch ingested 2026-10-15 (dates 2024-04-01..2025-07-15) is
+  wrong-company. The 316-record sub-batch ingested 2026-11-03 (dates 2026-04-01..2026-10-05)
+  is NOT — those dates are impossible for a company whose last voucher is 2025-07-15, so that
+  portion came from a different (presumably correct) company.
+- `purchase`: of 61 total records, 46 (the 9 ingested 2026-10-15 plus 37 of the 52 ingested
+  2026-11-03, all dated 2024-04-16..2025-07-14) are wrong-company; only 15 records (dated
+  2026-04-20..2026-09-05) are not. **This means the Nov 3 ingestion run itself hit two different
+  companies within the same day's work** — the sync cursor has no way to detect a company
+  switch mid-session, since nothing anywhere checks company identity.
+
+**Not reproducible against the wrong company (did NOT come from today's "from 1-Apr-24" state),
+but which company was actually open at the moment of capture is not otherwise provable:**
+- Bill-wise `outstanding` (84 bills, ₹20,01,368.28) — re-ran the exact same live call against
+  the currently-open wrong company just now: **0 bills**, not 84. So this figure did not come
+  from this company's current state. It was never persisted to the historical store either
+  (`outstanding` entity_type still shows 0 records there), so every quote of "84 bills,
+  ₹20.01L" throughout Part 2 was a fresh, ad-hoc live read — each one's company identity at that
+  exact moment is unverifiable after the fact.
+- The app's own Excel sources (`sales_data.xlsx`, `outstanding_data.xlsx`, `stock_data.xlsx`)
+  are not Tally reads at all and are unaffected by this issue — their staleness is a separate,
+  already-documented problem.
+
+### Knock-on effect on specific Part 2 findings
+- The **"2025-07 sales discrepancy"** (app higher than Tally) is very plausibly just a
+  partial-month artifact: the wrong company's own books stop mid-July 2025 (last voucher
+  2025-07-15), so "Tally's July 2025" in that comparison was actually half a month, compared
+  against the app's full month. Not necessarily a real business discrepancy.
+- The **"2026-04/05/06 sales discrepancies"** (Tally higher than app) likely used the
+  GST-INCLUSIVE fallback rather than the GST-exclusion fix, because `sales_detail` (needed to
+  look up each voucher's GST lines) is 100% wrong-company data and can never match a real
+  2026 voucher number from a different company. These discrepancies are likely inflated by
+  roughly the GST rate, not fully real.
+- The **12 stock-discrepancy items and the "only 13/140 products matched" coverage finding**
+  are both built on wrong-company `stock_item_current` data end to end.
+- `reference/SPOT_CHECK_SHEET.md`/`.xlsx` rows 2, 10–22, and 24–25 are wrong-company; rows 1
+  (bill-wise outstanding) and the FY2026-27 sales rows are NOT reproducible against the wrong
+  company but are otherwise unverified; row 3 (app Excel) and row 27 (invoice risk) are
+  unaffected (not Tally reads at all). **None of this has been corrected yet — flagging only,
+  per instruction not to fix.**
+
+### Open items recorded here, not fixed
+1. **P&L wrong-schema bug** (found 2026-11-04): `tally_mcp.py`'s `get_profit_loss()` assumes
+   `REVENUE`/`EXPENSE` XML tags that do not exist in this TallyPrime version's real response —
+   confirmed live by capturing the raw "Profit and Loss" response, which is real and non-empty
+   but uses `DSPACCNAME`/`PLAMT`/`PLSUBAMT`/`BSMAINAMT` tags instead (same class of bug as the
+   `_parse_outstanding()` wrong-schema bug Part 2 already fixed). As written, this function
+   would silently return a fabricated-looking `"status": "success", "net_profit": 0` instead of
+   erroring or reporting unavailable — a real accuracy risk if anything ever calls it. Not
+   fixed yet.
+2. **Service items stored as stock items, producing meaningless "negative stock"** (found
+   2026-11-04): several of the 41 negative-stock items found are not physical goods at all —
+   e.g. "Condition Monitoring Servey" (-116 Each), "Thermography Survey" (-66 Days), "Air Leak
+   Survey" (-32 Survey), "PSV Survey" (-22 Each), "Steam Trap Survey" (-11 Survey), "Thermal
+   Inspection Survey" (-14 Survey), "Insulation Survey" (-3 Survey). These are services, tracked
+   in Tally as stock items — "negative stock" for a service likely means something different
+   (qty billed exceeds qty entered) than it does for a real product like Omega/Magna, and may
+   not be a meaningful signal at all the way the Data Accuracy Agent currently treats it. Not
+   investigated further or fixed yet.
+3. **`TALLY_COMPANY` env var is dead configuration** (found 2026-11-04): set in `.env`, never
+   read by any code. Either the connector needs real company-targeting (if Tally's HTTP export
+   interface supports it — not yet confirmed either way) or this variable should be removed/
+   documented as aspirational. Not decided or changed yet.
+4. **No way to detect a mid-session company switch** (found 2026-11-04): confirmed the Nov 3
+   ingestion run itself mixed data from two different companies within one day's purchase sync
+   (see above) with no error, warning, or logged company identity anywhere. The historical
+   store's own `company` entity type is only ever populated once per `master_sync.py` run and
+   is never compared against what a given voucher/master fetch actually returned. Not fixed yet.
+
+### Status (superseded — see "TASK A — Company targeting fix" below)
+~~Paused. No company reconfigured, no code changed, nothing committed this turn. Waiting on
+the owner to confirm which Tally PC/company is the real, current one before any further live
+Tally work (including re-verifying any Part 2 or `SPOT_CHECK_SHEET` figure) continues.~~ — the
+owner has since opened "Permaweld Private Limited 2025-2026" and asked for the guard below to
+be built. This section is kept for the incident record; current status is tracked from here on.
+
+## TASK A — Company targeting fix (2026-11-04)
+
+Built the single source of truth for which company this app targets, and the guard that was
+completely missing before today (see "Does our connector actually target a specific company"
+above — the answer was no, for either connector module).
+
+**`utils/tally_company.py` (new)** — `get_target_company()` reads `TALLY_COMPANY` from the root
+`.env` once at import time; `inject_current_company(xml_body)` inserts
+`<SVCURRENTCOMPANY>...</SVCURRENTCOMPANY>` as the first child of a request's
+`<STATICVARIABLES>` block; `verify_target_company(get_company_name_fn)` calls Tally and raises
+`CompanyMismatchError` unless the live company matches (whitespace/case-insensitive) — never
+silently proceeds on a mismatch, missing company, or unset `TALLY_COMPANY`.
+
+**Both connector modules now stamp every outgoing request.** `utils/tally_connector.py`'s
+`_send_raw()` and `tally_mcp.py`'s `_post_xml()` — the one HTTP-send chokepoint each module
+already had — both call `inject_current_company()` via the same shared helper. No duplicate
+logic in either module.
+
+**Guard wired into every sync entry point**, abort-before-write:
+`agent_core/tally_history/ingestion.py: run_ingestion()`,
+`agent_core/tally_history/voucher_detail_ingestion.py: run_detail_ingestion()` (and
+`run_scheduled_ingestion()`'s status combination), and the two functions in the new
+`agent_core/tally_history/master_sync.py: run_master_sync()` /
+`run_stock_and_outstanding_sync()`. On mismatch: zero records fetched/added, the run is logged
+with `status: "COMPANY_MISMATCH"` + `configured_company`/`actual_company`, nothing is written
+to the historical store. On match: every ingested record is additionally stamped with
+`source_company` (additive, non-key metadata — never affects `compute_stable_key()`'s hash; same
+pattern as the existing `canonical_customer_id` field).
+
+**Surfaced end-to-end, not just logged:** `fastapi_service/routers/tally_connect.py`'s
+`/ingest-historical` now prioritizes `COMPANY_MISMATCH` over `PARTIAL_ERROR` in its combined
+status; `server/src/services/tallyIngestionScheduler.ts` records a `"company_mismatch"` result
+(never triggers an analytics-store rebuild on that branch); `agent_core/data_accuracy/
+service.py` adds `check_tally_connection()` as a new, dedicated LIVE check (every other check in
+that agent reads from the historical store) producing a `"critical"` finding on mismatch; the
+`/data-accuracy` page renders a dedicated `TallyConnectionBanner` at the top, separate from the
+findings list, so "Tally: wrong company open" is never easy to miss.
+
+**Tests:** `tests/test_phase_v3_company_guard.py` (new, 30 tests) covers
+`inject_current_company`/`verify_target_company`/`CompanyMismatchError` directly, plus the
+abort-before-write contract for both ingestion guard and `source_company` stamping, with
+`get_company_name` mocked (no real Tally needed). Full scoped regression — this file plus the 5
+pre-existing test files touched below — 129/129 passing. Express: `server/tests/
+services.tallyIngestionScheduler.test.ts` 12/12 passing (new `company_mismatch` test added).
+
+**Real, pre-existing bug found while fixing this:** three test files
+(`test_phase31_tally_customer_history_linkage.py`, `test_tally_ai_agent.py`,
+`test_tally_intelligence_layer.py`) mock the historical/identity stores but never isolated
+`get_sync_cursor_store`/`_log_ingestion_run` — despite one of them explicitly documenting that
+it does. Every run of those suites was silently writing real entries into
+`data/agent_reports/agent_activity_log.json` and `data/tally_history/sync_cursors.json`. Fixed
+the isolation gap in all three; removed 51 confirmed-contaminating log entries (checksum-verified
+before/after, 2 remaining entries confirmed pre-existing/legitimate); deleted the
+fully-contaminated `sync_cursors.json` (safe — `SyncCursorStore` falls back to
+`EARLIEST_HISTORICAL_DATE` on a missing file, and TASK B requires a full resync regardless).
+
+**Bundled, with disclosure:** `utils/tally_connector.py`, `agent_core/tally_history/{keys,
+normalize,store}.py`, and the new `master_sync.py` also carry substantial **pre-existing,
+already-completed, uncommitted work from earlier in this session** — the "Complete TallyPrime
+Data Extraction phase" (fixed `get_company_name()`'s wrong REPORTNAME, fixed
+`_parse_vouchers()`'s wrong ledger-entry tag name and amount calculation, fixed `_parse_stock()`'s
+wrong response shape, added `fetch_companies_live()`/`fetch_ledger_masters_live()`/etc. master-data
+fetchers, added a cross-process file lock to `store.py`'s `append_records()` fixing a real
+reproduced data-loss bug). This could not be cleanly separated from TASK A: the company-targeting
+guard is written *into* these same new functions (e.g. `get_company_name()` is literally what
+`verify_target_company()` calls — without this phase's fix it always returned "Unknown Company"),
+and `master_sync.py` is a brand-new, never-committed file. Committed together in TASK A's commit,
+disclosed here rather than silently folded in.
+
+### Status
+**TASK A complete and verified** (tests + live service verification, see commit). **TASK B/C
+blocked** — live checks this session show Tally's company state has degraded further, from the
+wrong company open to **no company open at all** (`fetch_companies_live()` → `[]`,
+`get_company_name()` → `"Unknown Company"`). Reported to the owner; no further live Tally work
+attempted until a valid company is confirmed open.

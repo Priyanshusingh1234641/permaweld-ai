@@ -49,9 +49,18 @@ def _get_url() -> str:
 
 
 def _post_xml(xml: str) -> str:
+    """MASTER TASK v3 — company-targeting fix. The single chokepoint every
+    request in this module goes through — stamped with <SVCURRENTCOMPANY>
+    (root .env's TALLY_COMPANY) here, via the SAME shared helper utils/
+    tally_connector.py uses, so this module never grows its own,
+    independently-drifting copy of that logic (exactly the kind of
+    duplication that already let the outstanding-parser schema bug exist
+    twice, unnoticed, in both connector modules)."""
+    from utils.tally_company import inject_current_company
+
     r = requests.post(
         _get_url(),
-        data=xml.encode("utf-8"),
+        data=inject_current_company(xml).encode("utf-8"),
         headers={"Content-Type": "text/xml"},
         timeout=TIMEOUT
     )

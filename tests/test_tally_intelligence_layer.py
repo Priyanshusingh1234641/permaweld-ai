@@ -72,6 +72,32 @@ class _IsolatedStoresMixin:
             p.start()
             self.addCleanup(p.stop)
 
+        # MASTER TASK v3 — same real isolation gap found and fixed in
+        # test_phase31_tally_customer_history_linkage.py and test_tally_
+        # ai_agent.py: run_ingestion() also writes a per-entity sync
+        # cursor and one activity-log entry per run — neither was ever
+        # isolated here.
+        from agent_core.tally_history.sync_cursor import SyncCursorStore
+
+        cursor_patcher = patch("agent_core.tally_history.ingestion.get_sync_cursor_store")
+        mock_get_cursor_store = cursor_patcher.start()
+        self.addCleanup(cursor_patcher.stop)
+        self.cursor_store = SyncCursorStore(store_dir=self._tally_tmp.name, store_file="sync_cursors.json")
+        mock_get_cursor_store.return_value = self.cursor_store
+
+        log_patcher = patch("agent_core.tally_history.ingestion._log_ingestion_run")
+        log_patcher.start()
+        self.addCleanup(log_patcher.stop)
+
+        # MASTER TASK v3 — company-targeting fix. Same deterministic
+        # matching pair as the other fixed files, for the same reason.
+        env_patcher = patch.dict("os.environ", {"TALLY_COMPANY": "Fixture Test Co"}, clear=False)
+        env_patcher.start()
+        self.addCleanup(env_patcher.stop)
+        company_patcher = patch("utils.tally_connector.get_company_name", return_value="Fixture Test Co")
+        company_patcher.start()
+        self.addCleanup(company_patcher.stop)
+
     def _run_ingestion(self, **fixtures):
         empty = pd.DataFrame()
         with (

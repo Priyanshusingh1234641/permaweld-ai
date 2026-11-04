@@ -51,8 +51,13 @@ _DETAIL_ENTITY_TYPES = (
 )
 
 
-def _ingest_detail_batch(entity_type: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
+def _ingest_detail_batch(entity_type: str, rows: list[dict[str, Any]], source_company: str) -> dict[str, Any]:
     normalized = normalize_voucher_detail_rows(rows)
+    # MASTER TASK v3 — company-targeting fix. Same additive, non-key
+    # "source_company" stamp as ingestion.py's own _ingest_batch() — see
+    # that function's docstring for the full reasoning.
+    for record in normalized:
+        record["source_company"] = source_company
     _attach_canonical_identity(entity_type, normalized)
     store = get_tally_historical_store()
     keys = [compute_stable_key(entity_type, r) for r in normalized]
@@ -89,7 +94,8 @@ def run_detail_ingestion(
     the full reasoning. An explicit `from_date` still overrides every
     selected entity exactly as before."""
     import utils.tally_connector as tally_connector
-    from utils.tally_connector import is_tally_running
+    from utils.tally_connector import get_company_name, is_tally_running
+    from utils.tally_company import CompanyMismatchError, verify_target_company
 
     started_at = datetime.now(timezone.utc).isoformat()
 
@@ -108,6 +114,28 @@ def run_detail_ingestion(
             "by_entity": [],
         }
 
+    # MASTER TASK v3 — company-targeting fix. Same guard, same reasoning,
+    # as ingestion.py's own run_ingestion() — see that function's comment
+    # at this exact point.
+    try:
+        source_company = verify_target_company(get_company_name)
+    except CompanyMismatchError as e:
+        completed_at = datetime.now(timezone.utc).isoformat()
+        result_payload = {
+            "status": "COMPANY_MISMATCH",
+            "started_at": started_at,
+            "completed_at": completed_at,
+            "records_fetched": 0,
+            "records_added": 0,
+            "duplicates_skipped": 0,
+            "errors": [str(e)],
+            "by_entity": [],
+            "configured_company": e.configured,
+            "actual_company": e.actual,
+        }
+        _log_ingestion_run("TallyDetailIngestion", result_payload)
+        return result_payload
+
     if to_date is None:
         to_date = datetime.now().strftime("%Y%m%d")
 
@@ -125,7 +153,7 @@ def run_detail_ingestion(
         t0 = time.monotonic()
         try:
             rows = tally_connector.fetch_voucher_register_detail_live(voucher_type_name, entity_from_date, to_date)
-            result = _ingest_detail_batch(entity_type, rows)
+            result = _ingest_detail_batch(entity_type, rows, source_company)
             duration = time.monotonic() - t0
             cursor_store.record_attempt(
                 entity_type, status="success", to_date=to_date, duration_seconds=duration,
@@ -153,6 +181,7 @@ def run_detail_ingestion(
         "duplicates_skipped": total_dupes,
         "errors": errors,
         "by_entity": by_entity,
+        "source_company": source_company,
     }
     _log_ingestion_run("TallyDetailIngestion", result_payload)
     return result_payload
@@ -175,7 +204,14 @@ def run_scheduled_ingestion(force_full: bool = False) -> dict[str, Any]:
 
     combined_errors = list(summary_result.get("errors", [])) + list(detail_result.get("errors", []))
     statuses = {summary_result["status"], detail_result["status"]}
-    if statuses == {"TALLY_UNAVAILABLE"}:
+    # MASTER TASK v3 — company-targeting fix. Checked before
+    # TALLY_UNAVAILABLE: both legs call verify_target_company()
+    # independently and will agree (the same, deterministic check), so
+    # "wrong company open" must never be masked as a generic partial
+    # error or confused with Tally being offline.
+    if "COMPANY_MISMATCH" in statuses:
+        overall_status = "COMPANY_MISMATCH"
+    elif statuses == {"TALLY_UNAVAILABLE"}:
         overall_status = "TALLY_UNAVAILABLE"
     elif combined_errors:
         overall_status = "PARTIAL_ERROR"

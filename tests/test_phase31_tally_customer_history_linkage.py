@@ -84,6 +84,42 @@ class _IsolatedStoresMixin:
         timeline_patcher.start()
         self.addCleanup(timeline_patcher.stop)
 
+        # MASTER TASK v3 — found the hard way while fixing the company-
+        # targeting guard below: this file's own docstring claims nothing
+        # here ever touches the real data/tally_history store, but
+        # run_ingestion() ALSO writes a per-entity sync cursor (added
+        # later, Part 2) and one activity-log entry per run (also added
+        # later) — NEITHER was ever isolated here, so every test in this
+        # file has actually been writing real entries into
+        # data/tally_history/sync_cursors.json and data/agent_reports/
+        # agent_activity_log.json this whole time. Confirmed and cleaned
+        # up the real contamination this caused before adding these two
+        # patches (same convention as test_phase27_tally_ingestion.py's
+        # own setUp).
+        from agent_core.tally_history.sync_cursor import SyncCursorStore
+
+        cursor_patcher = patch("agent_core.tally_history.ingestion.get_sync_cursor_store")
+        mock_get_cursor_store = cursor_patcher.start()
+        self.addCleanup(cursor_patcher.stop)
+        self.cursor_store = SyncCursorStore(store_dir=self._tmp.name, store_file="sync_cursors.json")
+        mock_get_cursor_store.return_value = self.cursor_store
+
+        log_patcher = patch("agent_core.tally_history.ingestion._log_ingestion_run")
+        log_patcher.start()
+        self.addCleanup(log_patcher.stop)
+
+        # MASTER TASK v3 — company-targeting fix. run_ingestion() now
+        # verifies the open company before fetching/writing anything —
+        # fixed to a deterministic, matching pair here so this fixture-
+        # based test suite is never affected by whatever company a REAL
+        # Tally instance happens to have open.
+        env_patcher = patch.dict("os.environ", {"TALLY_COMPANY": "Fixture Test Co"}, clear=False)
+        env_patcher.start()
+        self.addCleanup(env_patcher.stop)
+        company_patcher = patch("utils.tally_connector.get_company_name", return_value="Fixture Test Co")
+        company_patcher.start()
+        self.addCleanup(company_patcher.stop)
+
     def _run_ingestion(self, sales=None, purchases=None, stock=None, outstanding=None, to_date="20260401"):
         empty = pd.DataFrame()
         with (

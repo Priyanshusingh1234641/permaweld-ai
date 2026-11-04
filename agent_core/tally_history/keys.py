@@ -43,6 +43,19 @@ from typing import Any
 
 _VOUCHER_STABLE_FIELDS = ("date", "voucher_no", "party", "vch_type", "amount")
 
+# Complete TallyPrime Data Extraction phase — master-data entity types.
+# Unlike vouchers/bills/stock-snapshots above, a Tally MASTER object's
+# `name` IS its real identity within that object TYPE (Tally itself does
+# not allow two Groups, two Ledgers, two StockItems, etc. to share a name
+# at the same level) — so `name` alone is the correct, stable key for
+# every one of these, not a workaround. A master can still be RENAMED in
+# Tally; this connector's read-only XML feed has no way to detect that a
+# renamed master is "the same" object as before (no GUID is exposed) — a
+# rename therefore produces a new historical key alongside the old one,
+# the same honestly-documented limitation as the voucher/bill keys above,
+# not silently merged or silently lost.
+_MASTER_NAME_ONLY = ("name",)
+
 STABLE_FIELDS: dict[str, tuple[str, ...]] = {
     "sales": _VOUCHER_STABLE_FIELDS,
     "purchase": _VOUCHER_STABLE_FIELDS,
@@ -57,6 +70,67 @@ STABLE_FIELDS: dict[str, tuple[str, ...]] = {
     "contra": _VOUCHER_STABLE_FIELDS,
     "sales_return": _VOUCHER_STABLE_FIELDS,
     "purchase_return": _VOUCHER_STABLE_FIELDS,
+    # Master data (Complete TallyPrime Data Extraction phase).
+    "company": _MASTER_NAME_ONLY,
+    "group": _MASTER_NAME_ONLY,
+    "voucher_type": _MASTER_NAME_ONLY,
+    "stock_group": _MASTER_NAME_ONLY,
+    "stock_category": _MASTER_NAME_ONLY,
+    "unit": _MASTER_NAME_ONLY,
+    "godown": _MASTER_NAME_ONLY,
+    "cost_centre": _MASTER_NAME_ONLY,
+    "cost_category": _MASTER_NAME_ONLY,
+    "currency": _MASTER_NAME_ONLY,
+    "tax_unit": _MASTER_NAME_ONLY,
+    "ledger_master": _MASTER_NAME_ONLY,
+    "stock_item_master": _MASTER_NAME_ONLY,
+    # Item-level CURRENT (as-of-today) stock snapshot — see
+    # utils.tally_connector.fetch_stock_item_current_balances_live().
+    # Keyed by name only, same as every other master-shaped type above;
+    # re-running on a later day legitimately produces a new value for
+    # the SAME key (point-in-time-today, not a true master) — accepted,
+    # same limitation documented for "stock" above.
+    "stock_item_current": _MASTER_NAME_ONLY,
+    # Ledger-level outstanding (Sundry Debtors/Sundry Creditors closing
+    # balance) — the real substitute for the non-functional "Bills
+    # Receivable" report (see this phase's report: Task 4). Keyed by
+    # (name, parent) rather than name alone since this is a FILTERED
+    # subset of the full ledger_master collection, not the whole thing.
+    "ledger_outstanding": ("name", "parent"),
+    # Rich, line-level voucher detail (Complete TallyPrime Data
+    # Extraction phase) — keyed by the voucher's own natural identity
+    # (date + voucher_no + vch_type + party). Deliberately NOT keyed on
+    # amount like the lossy summary types above: a detail record IS the
+    # full voucher (ledger_entries/inventory_entries nested inside it),
+    # so a genuine correction to an existing voucher's lines would
+    # otherwise never be able to produce a NEW historical record at all
+    # (nothing else varies) — an accepted, documented limitation
+    # (Tally's XML feed exposes no ALTERID/GUID that would let this
+    # module tell "same voucher, line changed" apart from "brand new
+    # voucher" at this entity type's own key granularity).
+    "sales_detail": ("date", "voucher_no", "vch_type", "party"),
+    "purchase_detail": ("date", "voucher_no", "vch_type", "party"),
+    "receipt_detail": ("date", "voucher_no", "vch_type", "party"),
+    "payment_detail": ("date", "voucher_no", "vch_type", "party"),
+    "journal_detail": ("date", "voucher_no", "vch_type", "party"),
+    "contra_detail": ("date", "voucher_no", "vch_type", "party"),
+    "sales_return_detail": ("date", "voucher_no", "vch_type", "party"),
+    "purchase_return_detail": ("date", "voucher_no", "vch_type", "party"),
+    # Business-unit classification (Complete TallyPrime Data Extraction
+    # phase, Task 8) — a SEPARATE, derived record referencing its source
+    # detail record by stable key; never stored on/mutating the raw
+    # record itself. Keyed on the source key alone: re-running
+    # classification against the SAME already-extracted record always
+    # produces the same key (idempotent), and a genuine re-classification
+    # (e.g. after the stock_item_master index is updated) is handled by
+    # the caller choosing whether to treat that as intentional.
+    "business_unit_classification": ("source_stable_key",),
+    # Structured GST extraction (Complete TallyPrime Data Extraction
+    # phase, Phase 2 of the master prompt) — same pattern as
+    # business_unit_classification above: a separate, derived record
+    # referencing its source detail record by stable key, never stored
+    # on/mutating the raw record itself.
+    "gst_detail": ("source_stable_key",),
 }
 
 

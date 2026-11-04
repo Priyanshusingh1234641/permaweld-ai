@@ -84,6 +84,15 @@ class TestVoucherDetailIngestion(unittest.TestCase):
         log_patcher.start()
         self.addCleanup(log_patcher.stop)
 
+        # MASTER TASK v3 — company-targeting fix. run_detail_ingestion()
+        # now verifies the open company before fetching/writing anything.
+        env_patcher = patch.dict("os.environ", {"TALLY_COMPANY": "Fixture Test Co"}, clear=False)
+        env_patcher.start()
+        self.addCleanup(env_patcher.stop)
+        company_patcher = patch("utils.tally_connector.get_company_name", return_value="Fixture Test Co")
+        company_patcher.start()
+        self.addCleanup(company_patcher.stop)
+
     def _run_detail(self, *, sales_detail=None, other_rows=None, **kwargs):
         """Runs the real run_detail_ingestion() with is_tally_running
         mocked True and fetch_voucher_register_detail_live mocked so that
@@ -253,6 +262,15 @@ class TestRunScheduledIngestion(unittest.TestCase):
         log_patcher_b = patch("agent_core.tally_history.voucher_detail_ingestion._log_ingestion_run")
         log_patcher_b.start()
         self.addCleanup(log_patcher_b.stop)
+
+        # MASTER TASK v3 — company-targeting fix. Both legs verify the
+        # open company before fetching/writing anything.
+        env_patcher = patch.dict("os.environ", {"TALLY_COMPANY": "Fixture Test Co"}, clear=False)
+        env_patcher.start()
+        self.addCleanup(env_patcher.stop)
+        company_patcher = patch("utils.tally_connector.get_company_name", return_value="Fixture Test Co")
+        company_patcher.start()
+        self.addCleanup(company_patcher.stop)
 
     def test_combines_summary_and_detail_results_when_tally_is_available(self):
         with ExitStack() as stack:

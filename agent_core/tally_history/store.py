@@ -29,6 +29,37 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from filelock import FileLock, Timeout as FileLockTimeout
+
+# Complete TallyPrime Data Extraction phase — cross-process concurrency
+# fix. How a real session loses data this way, confirmed live: this
+# store is a per-process singleton (get_tally_historical_store() below)
+# whose _load() reads the file from disk only ONCE per process lifetime
+# (see the `if self._records is not None: return` guard) and then
+# trusts that in-memory copy forever. A SEPARATE, short-lived script
+# (e.g. a one-off classification run) can start, load, append, and
+# persist its own new records successfully — but a long-running batch
+# process that was ALREADY running (and had therefore already loaded
+# its own, now-stale, in-memory copy before the short-lived script ever
+# ran) will, on its own next append_records() call, write ITS stale
+# in-memory records dict back over the real file — silently erasing the
+# short-lived script's writes. Reproduced directly this phase: 870
+# freshly-written classification records vanished exactly this way.
+#
+# Fix: append_records() — the only method that ever writes — now holds
+# an OS-level, cross-process file lock (filelock, already a transitive
+# dependency in this environment; pinned directly in requirements.txt
+# by this phase so it is never an accidental/undeclared one) around the
+# ENTIRE read-merge-write sequence, and inside that lock ALWAYS re-reads
+# the current on-disk content fresh via _force_reload() — never the
+# process's possibly-stale cached `_records` — before merging in new
+# records. Read-only methods (list_all/count/get_meta/get_record) are
+# deliberately left alone: they still use the lazy, once-per-process
+# cache (a read seeing slightly stale data within one long-running
+# process is a pre-existing, far lower-severity characteristic than a
+# write silently destroying another process's data, and fixing it is a
+# larger, separate change this phase does not attempt).
+
 SCHEMA_VERSION = 1
 # Phase 47 — found via a proactive audit before any live Tally sync
 # (prompted by Phase 45/46 finding the identical bare-relative-path
@@ -49,6 +80,10 @@ SCHEMA_VERSION = 1
 DEFAULT_STORE_DIR = Path(__file__).resolve().parents[2] / "data" / "tally_history"
 DEFAULT_STORE_FILE = "tally_historical_store.json"
 MAX_RUN_LOG_KEPT = 500
+# Generous but bounded — a slow concurrent writer (e.g. mid-write of a
+# very large batch) should still finish within this window; a genuinely
+# stuck/crashed lock-holder must never block forever.
+APPEND_LOCK_TIMEOUT_SECONDS = 60
 
 
 @dataclass
@@ -80,22 +115,46 @@ class TallyHistoricalStore:
     def _path(self) -> Path:
         return self._store_dir / self._store_file
 
-    def _load(self) -> None:
-        if self._records is not None:
-            return
+    @property
+    def _lock_path(self) -> Path:
+        return self._path.with_suffix(".lock")
+
+    def _read_from_disk(self) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+        """Always reads fresh from disk — never the cache. The one place
+        both _load() and _force_reload() below actually touch the
+        filesystem, so the "corrupt/missing file -> empty store" fallback
+        is defined exactly once."""
         path = self._path
         if path.exists():
             try:
                 with open(path, encoding="utf-8") as f:
                     raw = json.load(f)
-                self._records = dict(raw.get("records", {}))
-                self._meta = raw.get("meta", {})
+                records = dict(raw.get("records", {}))
+                meta = raw.get("meta", {})
             except (json.JSONDecodeError, OSError):
-                self._records, self._meta = {}, {}
+                records, meta = {}, {}
         else:
-            self._records, self._meta = {}, {}
-        self._meta.setdefault("run_log", [])
-        self._meta.setdefault("schema_version", SCHEMA_VERSION)
+            records, meta = {}, {}
+        meta.setdefault("run_log", [])
+        meta.setdefault("schema_version", SCHEMA_VERSION)
+        return records, meta
+
+    def _load(self) -> None:
+        """Lazy, once-per-process-lifetime cache for READ-ONLY callers
+        (list_all/count/get_meta/get_record). Never used by
+        append_records() — see _force_reload()."""
+        if self._records is not None:
+            return
+        self._records, self._meta = self._read_from_disk()
+
+    def _force_reload(self) -> None:
+        """Unconditionally re-reads the current on-disk state, discarding
+        any cached copy — the fix for the cross-process staleness bug
+        documented in this module's own header. Callers MUST hold
+        self._lock_path (see append_records()) before calling this, so
+        the file can't change again between this read and the write that
+        follows it."""
+        self._records, self._meta = self._read_from_disk()
 
     def _persist(self) -> None:
         self._store_dir.mkdir(parents=True, exist_ok=True)
@@ -117,40 +176,57 @@ class TallyHistoricalStore:
         belongs to record[i]). A key already present in the store is a
         duplicate and is skipped WITHOUT modifying the existing stored
         record in any way — no field of an existing record is ever
-        overwritten by this method."""
-        self._load()
+        overwritten by this method.
+
+        Holds a cross-process file lock around the whole read-merge-write
+        sequence, and re-reads the CURRENT on-disk content fresh inside
+        that lock (never a possibly-stale in-memory cache) — see this
+        module's own header comment for the real data-loss bug this
+        fixes, confirmed and reproduced this phase."""
         if len(normalized_records) != len(stable_keys):
             raise ValueError("normalized_records and stable_keys must be the same length")
 
-        added = 0
-        duplicates = 0
-        now = datetime.now(timezone.utc).isoformat()
+        self._store_dir.mkdir(parents=True, exist_ok=True)
+        lock = FileLock(str(self._lock_path), timeout=APPEND_LOCK_TIMEOUT_SECONDS)
+        try:
+            with lock:
+                self._force_reload()
 
-        for record, key in zip(normalized_records, stable_keys):
-            if key in self._records:
-                duplicates += 1
-                continue
-            self._records[key] = {
-                "stable_record_key": key,
-                "source": source,
-                "entity_type": entity_type,
-                "schema_version": SCHEMA_VERSION,
-                "ingested_at": now,
-                "data": record,
-            }
-            added += 1
+                added = 0
+                duplicates = 0
+                now = datetime.now(timezone.utc).isoformat()
 
-        run_log: list[dict[str, Any]] = self._meta.get("run_log", [])
-        run_log.append({
-            "run_at": now,
-            "entity_type": entity_type,
-            "fetched": len(normalized_records),
-            "added": added,
-            "duplicates_skipped": duplicates,
-        })
-        self._meta["run_log"] = run_log[-MAX_RUN_LOG_KEPT:]
+                for record, key in zip(normalized_records, stable_keys):
+                    if key in self._records:
+                        duplicates += 1
+                        continue
+                    self._records[key] = {
+                        "stable_record_key": key,
+                        "source": source,
+                        "entity_type": entity_type,
+                        "schema_version": SCHEMA_VERSION,
+                        "ingested_at": now,
+                        "data": record,
+                    }
+                    added += 1
 
-        self._persist()
+                run_log: list[dict[str, Any]] = self._meta.get("run_log", [])
+                run_log.append({
+                    "run_at": now,
+                    "entity_type": entity_type,
+                    "fetched": len(normalized_records),
+                    "added": added,
+                    "duplicates_skipped": duplicates,
+                })
+                self._meta["run_log"] = run_log[-MAX_RUN_LOG_KEPT:]
+
+                self._persist()
+        except FileLockTimeout as e:
+            raise TimeoutError(
+                f"Could not acquire {self._lock_path} within {APPEND_LOCK_TIMEOUT_SECONDS}s — "
+                "another process is likely mid-write. Never proceeded unprotected."
+            ) from e
+
         return IngestionResult(
             entity_type=entity_type,
             records_fetched=len(normalized_records),

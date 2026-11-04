@@ -8,7 +8,7 @@ import { RiskBadge } from "@/components/ui/badge";
 import { INTELLIGENCE_ROLES } from "@/lib/domain/roles";
 import { useDataAccuracyReport, useRebuildAnalyticsStoreMutation } from "@/hooks/use-data-accuracy";
 import { formatCompactInr, formatDateTime, formatNumber } from "@/lib/utils/format";
-import type { DataAccuracyFinding, OutstandingFigure, SalesMonthRow, StockMismatchRow } from "@/types/data-accuracy";
+import type { DataAccuracyFinding, OutstandingFigure, SalesMonthRow, StockMismatchRow, TallyConnectionCheck } from "@/types/data-accuracy";
 
 // MASTER TASK v3, Part 2 — Data Accuracy Agent page. Reconciles the app's
 // own figures against Tally for sales, outstanding, and stock, and
@@ -16,6 +16,31 @@ import type { DataAccuracyFinding, OutstandingFigure, SalesMonthRow, StockMismat
 // data_accuracy/service.py. Every section degrades independently and
 // honestly (DATA NOT AVAILABLE, never a fabricated number) if its own
 // check could not run.
+
+// MASTER TASK v3 — company-targeting fix. A dedicated, prominent banner
+// (not just one line buried in the findings list) — this status answers
+// a different question than the findings below ("is Tally even the
+// right company right now"), and should never be easy to miss.
+function TallyConnectionBanner({ check }: { check: TallyConnectionCheck }) {
+  if (check.status === "OK") {
+    return (
+      <div className="rounded-[var(--radius-control)] border border-border bg-surface-muted/40 p-3 text-sm text-muted-foreground">
+        Tally connection: OK — answering as &ldquo;{check.actual_company}&rdquo;.
+      </div>
+    );
+  }
+  const text =
+    check.status === "COMPANY_MISMATCH"
+      ? `Tally: wrong company open — configured "${check.configured_company}", Tally is answering as "${check.actual_company}". Figures below may be stale or from a different company.`
+      : check.status === "NOT_CONFIGURED"
+        ? "Tally: TALLY_COMPANY is not set in the root .env."
+        : "Tally: the Tally HTTP server is not reachable right now.";
+  return (
+    <div className="rounded-[var(--radius-control)] border border-transparent bg-risk-critical-soft p-3 text-sm font-medium text-risk-critical">
+      {text}
+    </div>
+  );
+}
 
 function FindingsList({ findings }: { findings: DataAccuracyFinding[] }) {
   if (findings.length === 0) {
@@ -120,6 +145,8 @@ export function DataAccuracyContent() {
 
   return (
     <div className="ai-workspace space-y-6">
+      <TallyConnectionBanner check={data.tally_connection} />
+
       <Card>
         <CardHeader className="flex flex-row items-center justify-between">
           <div>

@@ -79,6 +79,39 @@ class _IsolatedStoresMixin:
         identity_store_patcher.start()
         self.addCleanup(identity_store_patcher.stop)
 
+        # MASTER TASK v3 — found the hard way while adding the company-
+        # targeting guard below: run_ingestion() also writes a per-entity
+        # sync cursor and one activity-log entry per run — NEITHER was
+        # ever isolated here (same real gap found and fixed in
+        # test_phase31_tally_customer_history_linkage.py), so every test
+        # in this file has actually been writing real entries into
+        # data/tally_history/sync_cursors.json and data/agent_reports/
+        # agent_activity_log.json. Checked and confirmed no NEW
+        # contamination from this file specifically before adding these.
+        from agent_core.tally_history.sync_cursor import SyncCursorStore
+
+        cursor_patcher = patch("agent_core.tally_history.ingestion.get_sync_cursor_store")
+        mock_get_cursor_store = cursor_patcher.start()
+        self.addCleanup(cursor_patcher.stop)
+        self.cursor_store = SyncCursorStore(store_dir=self._tally_tmp.name, store_file="sync_cursors.json")
+        mock_get_cursor_store.return_value = self.cursor_store
+
+        log_patcher = patch("agent_core.tally_history.ingestion._log_ingestion_run")
+        log_patcher.start()
+        self.addCleanup(log_patcher.stop)
+
+        # MASTER TASK v3 — company-targeting fix. run_ingestion() now
+        # verifies the open company before fetching/writing anything —
+        # fixed to a deterministic, matching pair here so this fixture-
+        # based test suite is never affected by whatever company a REAL
+        # Tally instance happens to have open.
+        env_patcher = patch.dict("os.environ", {"TALLY_COMPANY": "Fixture Test Co"}, clear=False)
+        env_patcher.start()
+        self.addCleanup(env_patcher.stop)
+        company_patcher = patch("utils.tally_connector.get_company_name", return_value="Fixture Test Co")
+        company_patcher.start()
+        self.addCleanup(company_patcher.stop)
+
     def _run_ingestion(self, **fixtures):
         empty = pd.DataFrame()
         with (
@@ -114,7 +147,7 @@ class TestConnectorExtension(unittest.TestCase):
 
         captured = {}
 
-        def fake_post(xml_body):
+        def fake_post(xml_body, timeout=None):
             captured["xml"] = xml_body
             return "<ENVELOPE></ENVELOPE>"
 
@@ -128,7 +161,7 @@ class TestConnectorExtension(unittest.TestCase):
         import utils.tally_connector as tc
 
         captured = {}
-        with patch.object(tc, "_post", side_effect=lambda xml: (captured.setdefault("xml", xml), "<ENVELOPE></ENVELOPE>")[1]):
+        with patch.object(tc, "_post", side_effect=lambda xml, timeout=None: (captured.setdefault("xml", xml), "<ENVELOPE></ENVELOPE>")[1]):
             tc.fetch_sales_returns_live("20260101", "20260201")
         self.assertIn("<VOUCHERTYPENAME>Credit Note</VOUCHERTYPENAME>", captured["xml"])
 

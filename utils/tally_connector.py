@@ -8,6 +8,7 @@ SETUP (one-time in Tally):
 
 Then this module pulls data directly from running Tally.
 """
+import re
 import requests
 import xml.etree.ElementTree as ET
 import pandas as pd
@@ -60,13 +61,139 @@ def is_tally_running(host: str = None, port: int = None) -> bool:
         return False
 
 
-def _post(xml_body: str) -> str:
-    """Send XML request to Tally and return raw response"""
-    r = requests.post(_get_url(), data=xml_body.encode("utf-8"),
-                      headers={"Content-Type": "text/xml"},
-                      timeout=TIMEOUT)
+def _post(xml_body: str, timeout: int = None) -> str:
+    """Send XML request to Tally and return raw response, sanitized.
+
+    Fix (confirmed live, TallyPrime Complete Data Extraction phase): a
+    large real collection (e.g. all 4,263 ledger names) can contain a
+    numeric XML character reference (&#N;) for a codepoint the XML 1.0
+    spec forbids (e.g. a stray control character typed into a real
+    ledger/party name at some point). xml.etree.ElementTree.fromstring()
+    raises ParseError on that — "reference to invalid character
+    number" — which previously meant ANY caller parsing a large enough
+    real collection (including this module's own _parse_vouchers/
+    _parse_stock/_parse_outstanding on a big enough register) could be
+    taken down by a single bad character buried in thousands of
+    records. Every caller of _post() gets this for free; no caller
+    needs its own workaround."""
+    r = _send_raw(xml_body, timeout)
     r.encoding = "utf-8"
-    return r.text
+    text = _strip_invalid_xml_char_refs(r.text)
+    text = _strip_raw_invalid_xml_chars(text)
+    return text
+
+
+def _send_raw(xml_body: str, timeout: int = None):
+    """The single place this module actually issues a Tally HTTP
+    request. _post() calls this and then cleans the result; added so a
+    diagnostic raw-capture wrapper (see capture_raw_response_for_diagnostics
+    below) can reuse the exact same request-building/HTTP-post call
+    instead of sending a second request for the same logical call.
+    Returns the untouched requests.Response — no encoding/cleaning here.
+
+    MASTER TASK v3 — company-targeting fix. Every outgoing request is
+    stamped with <SVCURRENTCOMPANY> (root .env's TALLY_COMPANY) here, in
+    this one chokepoint, rather than in each of this module's ~15
+    individual request-building functions — see utils/tally_company.py's
+    own docstring for why this is the single place it belongs. A request
+    with no <STATICVARIABLES> block (none exist in this module) or no
+    TALLY_COMPANY configured is sent unchanged, same as before this fix."""
+    from utils.tally_company import inject_current_company
+
+    return requests.post(_get_url(), data=inject_current_company(xml_body).encode("utf-8"),
+                      headers={"Content-Type": "text/xml"},
+                      timeout=timeout or TIMEOUT)
+
+
+# ════════════════════════════════════════════════════════════
+# DIAGNOSTIC RAW CAPTURE (Probe A) — explicit opt-in only.
+#
+# Not called by _post(), any fetch_*_live(), or sync_all_from_tally() —
+# ordinary fetches and syncs are completely unaffected by this. Exists
+# only so one, separately-authorized diagnostic request ("Probe A") can
+# capture the EXACT raw HTTP response bytes Tally sent, before
+# _strip_invalid_xml_char_refs()/_strip_raw_invalid_xml_chars() or any
+# XML parsing touches them — for diagnosing whether those cleaning
+# steps themselves are discarding something that matters. Reuses
+# _send_raw(), the same call _post() uses, so calling this never
+# results in a second request for the one call made.
+# ════════════════════════════════════════════════════════════
+
+def capture_raw_response_for_diagnostics(xml_body: str, capture_path: str, timeout: int = None) -> bytes:
+    """Diagnostic-only; never invoked automatically. Sends exactly ONE
+    HTTP request (via _send_raw()) and writes the raw, unprocessed
+    response bytes — before any XML cleaning or parsing — to
+    `capture_path`. Returns those same bytes.
+
+    Refuses to run if `capture_path` already exists (raises
+    FileExistsError), so this can never clobber a prior capture or any
+    other file — call again with a new, uniquely named path. Writes
+    nowhere else: no production data directory, database, log file, or
+    cloud service is touched by this function."""
+    if os.path.exists(capture_path):
+        raise FileExistsError(
+            f"Refusing to overwrite existing diagnostic capture file: {capture_path}"
+        )
+    r = _send_raw(xml_body, timeout)
+    raw_bytes = r.content
+    parent = os.path.dirname(capture_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(capture_path, "xb") as f:  # exclusive create: atomic no-overwrite guarantee
+        f.write(raw_bytes)
+    return raw_bytes
+
+
+_NUMERIC_CHAR_REF_RE = re.compile(r'&#(x?)([0-9A-Fa-f]+);')
+
+# Fix (confirmed live, Complete TallyPrime Data Extraction phase): every
+# real voucher's <STATKEY> element (Tally's own internal GST statutory
+# tracking identifier, inside the <STAT.LIST> block every voucher has)
+# contains RAW, unescaped ASCII 0x05 (ENQ) bytes as Tally's own internal
+# field separator — e.g. "2024\x0574266\x05Outward Invoice\x05PMB/24-25/
+# O-001". This is not a numeric character reference (the fix above does
+# not catch it) — it is the literal control byte sitting directly in the
+# XML text content, which XML 1.0 forbids outside tab/LF/CR. Confirmed by
+# directly inspecting a real one-month Sales Register response; present
+# in EVERY voucher, not a one-off data-entry anomaly, so this cannot be
+# "fixed" by cleaning source data — it is Tally's own export behavior.
+# Stripped the same conservative way as the numeric-reference fix: only
+# bytes outside the XML-legal ranges are removed, so no real party/
+# product/narration character is ever altered.
+_RAW_INVALID_XML_CHAR_RANGES = (
+    (0x09, 0x09), (0x0A, 0x0A), (0x0D, 0x0D),
+    (0x20, 0xD7FF), (0xE000, 0xFFFD), (0x10000, 0x10FFFF),
+)
+_RAW_INVALID_XML_CHAR_PATTERN = "[^" + "".join(
+    f"{chr(lo)}-{chr(hi)}" if lo != hi else chr(lo)
+    for lo, hi in _RAW_INVALID_XML_CHAR_RANGES
+) + "]"
+_RAW_INVALID_XML_CHAR_RE = re.compile(_RAW_INVALID_XML_CHAR_PATTERN)
+
+
+def _strip_raw_invalid_xml_chars(text: str) -> str:
+    return _RAW_INVALID_XML_CHAR_RE.sub('', text)
+
+
+def _is_valid_xml_char(codepoint: int) -> bool:
+    return (
+        codepoint in (0x9, 0xA, 0xD)
+        or 0x20 <= codepoint <= 0xD7FF
+        or 0xE000 <= codepoint <= 0xFFFD
+        or 0x10000 <= codepoint <= 0x10FFFF
+    )
+
+
+def _strip_invalid_xml_char_refs(text: str) -> str:
+    """Removes only numeric character references (&#N; / &#xN;) that
+    resolve to a codepoint XML 1.0 forbids — never touches any other
+    text, so a real, valid character in a party/ledger/product name is
+    never altered."""
+    def _repl(m: "re.Match[str]") -> str:
+        is_hex, digits = m.group(1), m.group(2)
+        codepoint = int(digits, 16) if is_hex else int(digits)
+        return m.group(0) if _is_valid_xml_char(codepoint) else ""
+    return _NUMERIC_CHAR_REF_RE.sub(_repl, text)
 
 
 def get_current_config() -> dict:
@@ -78,40 +205,259 @@ def get_current_config() -> dict:
 # ════════════════════════════════════════════════════════════
 
 def get_company_name() -> str:
-    """Get currently open company name from Tally"""
+    """Get currently open company name from Tally.
+
+    Fix (confirmed live, this phase — TallyPrime Read-Only Connection
+    Setup): the previous "List of Companies" REPORTNAME does not exist in
+    this TallyPrime version/configuration — Tally itself returns a
+    well-formed <RESPONSE><LINEERROR>Could not find Report 'List of
+    Companies'!</LINEERROR></RESPONSE>, which this function's old code
+    never checked for, so every real connection silently fell through to
+    "Unknown Company" even while genuinely connected. Replaced with the
+    standard read-only custom-TDL Collection pattern (TYPE>Company,
+    $Name) — verified live against the real, currently open company,
+    which returned its real name correctly. Still strictly read-only:
+    TALLYREQUEST is "EXPORT"/TYPE "DATA" and the TDL COLLECTION only
+    FETCHes/SETs a field for display — no ALTER/CREATE/IMPORT anywhere in
+    this request, same safety contract as every other function in this
+    module.
+    """
     xml = """<ENVELOPE>
-  <HEADER><TALLYREQUEST>Export Data</TALLYREQUEST></HEADER>
+  <HEADER>
+    <VERSION>1</VERSION>
+    <TALLYREQUEST>EXPORT</TALLYREQUEST>
+    <TYPE>DATA</TYPE>
+    <ID>PermaweldCompanyNameReport</ID>
+  </HEADER>
   <BODY>
-    <EXPORTDATA>
-      <REQUESTDESC>
-        <REPORTNAME>List of Companies</REPORTNAME>
-        <STATICVARIABLES><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES>
-      </REQUESTDESC>
-    </EXPORTDATA>
+    <DESC>
+      <STATICVARIABLES>
+        <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+      </STATICVARIABLES>
+      <TDL>
+        <TDLMESSAGE>
+          <COLLECTION NAME="PermaweldCompanyCollection" ISINITIALIZE="Yes">
+            <TYPE>Company</TYPE>
+          </COLLECTION>
+          <REPORT NAME="PermaweldCompanyNameReport">
+            <FORMS>PermaweldCompanyForm</FORMS>
+          </REPORT>
+          <FORM NAME="PermaweldCompanyForm">
+            <TOPPARTS>PermaweldCompanyPart</TOPPARTS>
+          </FORM>
+          <PART NAME="PermaweldCompanyPart">
+            <LINES>PermaweldCompanyLine</LINES>
+            <REPEAT>PermaweldCompanyLine : PermaweldCompanyCollection</REPEAT>
+            <SCROLLED>Vertical</SCROLLED>
+          </PART>
+          <LINE NAME="PermaweldCompanyLine">
+            <FIELDS>PermaweldCompanyNameField</FIELDS>
+          </LINE>
+          <FIELD NAME="PermaweldCompanyNameField">
+            <SET>$Name</SET>
+          </FIELD>
+        </TDLMESSAGE>
+      </TDL>
+    </DESC>
   </BODY>
 </ENVELOPE>"""
     try:
         resp = _post(xml)
         root = ET.fromstring(resp)
-        company = root.find(".//BASICOFFICIALNAME")
-        return company.text.strip() if company is not None else "Unknown Company"
+        # A failed/unrecognized report comes back as a well-formed
+        # <RESPONSE><LINEERROR>...</LINEERROR></RESPONSE> — a real response,
+        # not an exception, so it must be checked explicitly rather than
+        # assumed successful just because parsing didn't raise.
+        if root.find(".//LINEERROR") is not None:
+            return "Unknown Company"
+        name_el = root.find(".//PERMAWELDCOMPANYNAMEFIELD")
+        name = name_el.text.strip() if name_el is not None and name_el.text else ""
+        return name or "Unknown Company"
     except Exception:
         return "Unknown Company"
+
+
+# ════════════════════════════════════════════════════════════
+# MASTER DATA (LIVE) — Complete TallyPrime Data Extraction phase.
+#
+# A single generic, read-only TDL-Collection fetcher (same pattern
+# verified live for get_company_name() above: TALLYREQUEST EXPORT /
+# TYPE DATA with an inline Report+Form+Part+Line+Field chain over a
+# COLLECTION of the given TYPE — never ALTER/CREATE/IMPORT). Every
+# master-data function below is a thin, specific wrapper over this one
+# function — no competing fetch mechanism, no duplicated XML-building
+# logic per category.
+# ════════════════════════════════════════════════════════════
+
+def _fetch_collection_rows(type_name: str, field_exprs: dict, timeout: int = 30) -> list[dict]:
+    """field_exprs: {output_key: tally_$expression}, e.g. {"name": "$Name",
+    "parent": "$Parent"}. Returns a list of dicts with exactly those keys,
+    in collection order, for every record Tally returns — never a capped
+    sample (callers that want a sample slice it themselves). Returns []
+    if Tally reports the TYPE doesn't exist (LINEERROR) rather than
+    raising, so one unsupported category never aborts a caller fetching
+    several in sequence; a genuine connection failure (timeout/refused)
+    DOES raise, so it is never silently mistaken for "this category has
+    zero records"."""
+    keys = list(field_exprs.keys())
+    field_names = ",".join(f"PF{i+1}" for i in range(len(keys)))
+    field_tags = "".join(f'<FIELD NAME="PF{i+1}"><SET>{field_exprs[k]}</SET></FIELD>' for i, k in enumerate(keys))
+    xml = f"""<ENVELOPE>
+  <HEADER>
+    <VERSION>1</VERSION>
+    <TALLYREQUEST>EXPORT</TALLYREQUEST>
+    <TYPE>DATA</TYPE>
+    <ID>PermaweldMasterReport</ID>
+  </HEADER>
+  <BODY>
+    <DESC>
+      <STATICVARIABLES>
+        <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+      </STATICVARIABLES>
+      <TDL>
+        <TDLMESSAGE>
+          <COLLECTION NAME="PermaweldMasterCollection" ISINITIALIZE="Yes">
+            <TYPE>{type_name}</TYPE>
+          </COLLECTION>
+          <REPORT NAME="PermaweldMasterReport">
+            <FORMS>PermaweldMasterForm</FORMS>
+          </REPORT>
+          <FORM NAME="PermaweldMasterForm">
+            <TOPPARTS>PermaweldMasterPart</TOPPARTS>
+          </FORM>
+          <PART NAME="PermaweldMasterPart">
+            <LINES>PermaweldMasterLine</LINES>
+            <REPEAT>PermaweldMasterLine : PermaweldMasterCollection</REPEAT>
+            <SCROLLED>Vertical</SCROLLED>
+          </PART>
+          <LINE NAME="PermaweldMasterLine">
+            <FIELDS>{field_names}</FIELDS>
+          </LINE>
+          {field_tags}
+        </TDLMESSAGE>
+      </TDL>
+    </DESC>
+  </BODY>
+</ENVELOPE>"""
+    resp = _post(xml, timeout=timeout)
+    root = ET.fromstring(resp)
+    if root.find(".//LINEERROR") is not None:
+        return []
+    columns = [[el.text for el in root.iter(f"PF{i+1}")] for i in range(len(keys))]
+    if not columns or not columns[0]:
+        return []
+    return [dict(zip(keys, row)) for row in zip(*columns)]
+
+
+def fetch_companies_live() -> list[dict]:
+    """Every company CURRENTLY OPEN in this Tally instance (Tally can have
+    more than one open at once) — name + books-starting-from date. This
+    is the authoritative way to confirm how many companies, and which
+    ones, are actually accessible right now; never assumed to be exactly
+    one."""
+    return _fetch_collection_rows("Company", {"name": "$Name", "starting_from": "$StartingFrom"})
+
+
+def fetch_groups_live() -> list[dict]:
+    return _fetch_collection_rows("Group", {"name": "$Name", "parent": "$Parent", "is_revenue": "$IsRevenue", "is_deemedpositive": "$IsDeemedPositive"})
+
+
+def fetch_voucher_types_live() -> list[dict]:
+    return _fetch_collection_rows("VoucherType", {"name": "$Name", "parent": "$Parent", "is_deemedpositive": "$IsDeemedPositive"})
+
+
+def fetch_stock_groups_live() -> list[dict]:
+    return _fetch_collection_rows("StockGroup", {"name": "$Name", "parent": "$Parent"})
+
+
+def fetch_stock_categories_live() -> list[dict]:
+    return _fetch_collection_rows("StockCategory", {"name": "$Name", "parent": "$Parent"})
+
+
+def fetch_units_live() -> list[dict]:
+    return _fetch_collection_rows("Unit", {"name": "$Name", "is_simple_unit": "$IsSimpleUnit"})
+
+
+def fetch_godowns_live() -> list[dict]:
+    return _fetch_collection_rows("Godown", {"name": "$Name", "parent": "$Parent"})
+
+
+def fetch_cost_centres_live() -> list[dict]:
+    return _fetch_collection_rows("CostCentre", {"name": "$Name", "parent": "$Parent", "category": "$Category"})
+
+
+def fetch_cost_categories_live() -> list[dict]:
+    return _fetch_collection_rows("CostCategory", {"name": "$Name"})
+
+
+def fetch_currencies_live() -> list[dict]:
+    return _fetch_collection_rows("Currency", {"name": "$Name"})
+
+
+def fetch_tax_units_live() -> list[dict]:
+    return _fetch_collection_rows("TaxUnit", {"name": "$Name"})
+
+
+def fetch_ledger_masters_live() -> list[dict]:
+    """The full ledger master list (chart-of-accounts leaves) with group
+    (parent) and opening balance — this is what Tally actually has in
+    place of a dedicated "customer/supplier master" report (there isn't
+    one as a separate Tally object type; Sundry Debtors/Sundry Creditors
+    ARE ledger groups within this same collection)."""
+    return _fetch_collection_rows(
+        "Ledger",
+        {"name": "$Name", "parent": "$Parent", "opening_balance": "$OpeningBalance",
+         "closing_balance": "$ClosingBalance", "gstin": "$PartyGSTIN", "state": "$LedgerStateName"},
+        timeout=45,
+    )
+
+
+def fetch_stock_item_masters_live() -> list[dict]:
+    """Stock item master list with stock group, base unit, and opening
+    qty/value. $OpeningBalance for a stock item is a compound Tally
+    string (quantity + unit, e.g. "20 Kgs") — preserved verbatim, never
+    split/guessed here; see normalize_stock_item_master_rows()."""
+    return _fetch_collection_rows(
+        "StockItem",
+        {"name": "$Name", "parent": "$Parent", "base_units": "$BaseUnits",
+         "opening_balance": "$OpeningBalance", "opening_value": "$OpeningValue",
+         "gst_hsn_code": "$HSNCode"},
+        timeout=30,
+    )
+
+
+def fetch_stock_item_current_balances_live() -> list[dict]:
+    """Item-level CURRENT (as-of-today) quantity and valuation — never
+    inferred from opening balances; these are Tally's own native,
+    live-computed $ClosingBalance/$ClosingValue/$ClosingRate fields on
+    the SAME StockItem object fetch_stock_item_masters_live() already
+    reads, just different fields. $ClosingBalance is compound text
+    (quantity + unit, e.g. "20 Kgs") like $OpeningBalance — preserved
+    verbatim; no numeric value is invented if Tally itself has none for
+    an item. This is distinct from fetch_stock_live()'s "Stock Summary"
+    report (which this TallyPrime version summarizes by STOCK GROUP, not
+    item — see that function's own docstring)."""
+    return _fetch_collection_rows(
+        "StockItem",
+        {"name": "$Name", "parent": "$Parent", "base_units": "$BaseUnits",
+         "closing_balance": "$ClosingBalance", "closing_value": "$ClosingValue",
+         "closing_rate": "$ClosingRate"},
+        timeout=30,
+    )
 
 
 # ════════════════════════════════════════════════════════════
 # SALES REGISTER (LIVE)
 # ════════════════════════════════════════════════════════════
 
-def fetch_sales_live(from_date: str = "20220401", to_date: str = None) -> pd.DataFrame:
-    """
-    Fetch Sales Register directly from running Tally.
-    from_date / to_date format: YYYYMMDD
-    """
-    if to_date is None:
-        to_date = datetime.now().strftime("%Y%m%d")
-
-    xml = f"""<ENVELOPE>
+def _build_sales_register_xml(from_date: str, to_date: str) -> str:
+    """The exact Sales Voucher Register request XML fetch_sales_live()
+    sends — extracted verbatim (same REPORTNAME/STATICVARIABLES/
+    VOUCHERTYPENAME, same f-string) so a diagnostic capture path can
+    reuse the real production request instead of a hand-copied
+    approximation of it. Pure string-building only; sends nothing and
+    has no side effect."""
+    return f"""<ENVELOPE>
   <HEADER>
     <TALLYREQUEST>Export Data</TALLYREQUEST>
   </HEADER>
@@ -130,8 +476,19 @@ def fetch_sales_live(from_date: str = "20220401", to_date: str = None) -> pd.Dat
   </BODY>
 </ENVELOPE>"""
 
+
+def fetch_sales_live(from_date: str = "20220401", to_date: str = None) -> pd.DataFrame:
+    """
+    Fetch Sales Register directly from running Tally.
+    from_date / to_date format: YYYYMMDD
+    """
+    if to_date is None:
+        to_date = datetime.now().strftime("%Y%m%d")
+
+    xml = _build_sales_register_xml(from_date, to_date)
+
     try:
-        resp = _post(xml)
+        resp = _post(xml, timeout=90)
         return _parse_vouchers(resp, vtype="Sales")
     except Exception as e:
         print(f"Sales fetch error: {e}")
@@ -166,7 +523,7 @@ def fetch_purchases_live(from_date: str = "20220401", to_date: str = None) -> pd
 </ENVELOPE>"""
 
     try:
-        resp = _post(xml)
+        resp = _post(xml, timeout=90)
         return _parse_vouchers(resp, vtype="Purchase")
     except Exception as e:
         print(f"Purchase fetch error: {e}")
@@ -204,7 +561,7 @@ def _fetch_voucher_type_live(voucher_type_name: str, result_vtype: str, from_dat
   </BODY>
 </ENVELOPE>"""
     try:
-        resp = _post(xml)
+        resp = _post(xml, timeout=90)
         return _parse_vouchers(resp, vtype=result_vtype)
     except Exception as e:
         print(f"{result_vtype} fetch error: {e}")
@@ -265,7 +622,7 @@ def fetch_stock_live(as_on_date: str = None) -> pd.DataFrame:
 </ENVELOPE>"""
 
     try:
-        resp = _post(xml)
+        resp = _post(xml, timeout=90)
         return _parse_stock(resp)
     except Exception as e:
         print(f"Stock fetch error: {e}")
@@ -298,7 +655,7 @@ def fetch_outstanding_live(as_on_date: str = None) -> pd.DataFrame:
 </ENVELOPE>"""
 
     try:
-        resp = _post(xml)
+        resp = _post(xml, timeout=90)
         return _parse_outstanding(resp)
     except Exception as e:
         print(f"Outstanding fetch error: {e}")
@@ -306,11 +663,170 @@ def fetch_outstanding_live(as_on_date: str = None) -> pd.DataFrame:
 
 
 # ════════════════════════════════════════════════════════════
+# RICH VOUCHER DETAIL (LIVE) — Complete TallyPrime Data Extraction phase.
+#
+# fetch_sales_live()/fetch_purchases_live()/_fetch_voucher_type_live()
+# above and their _parse_vouchers() parser deliberately keep only
+# date/voucher_no/party/vch_type/amount — a per-voucher SUMMARY, already
+# relied on by agent_core/tally_history/{ingestion,purchase_history,
+# outstanding_rollup}.py and left completely unchanged by this section.
+#
+# This section is ADDITIVE: the SAME "Voucher Register" EXPORTDATA
+# request (same REPORTNAME, same STATICVARIABLES — no new Tally report,
+# no competing fetch mechanism), but a richer parser that preserves what
+# the summary throws away — every ledger line (including tax lines),
+# every inventory line (product, qty, unit, rate, amount), narration,
+# and reference number/date — per the "preserve line-level allocations"
+# requirement. Still strictly read-only: identical TALLYREQUEST/REPORTNAME
+# as the proven summary fetchers, nothing added that could write.
+# ════════════════════════════════════════════════════════════
+
+def fetch_voucher_register_detail_live(voucher_type_name: str, from_date: str, to_date: str | None = None, timeout: int = 120) -> list[dict]:
+    """Same Voucher Register XML request as fetch_sales_live() etc. (just
+    a different VOUCHERTYPENAME), parsed by _parse_voucher_details()
+    instead of _parse_vouchers() — full line-level detail, never a
+    DataFrame (a nested ledger/inventory line list does not flatten into
+    one row per voucher without losing data)."""
+    if to_date is None:
+        to_date = datetime.now().strftime("%Y%m%d")
+    xml = f"""<ENVELOPE>
+  <HEADER>
+    <TALLYREQUEST>Export Data</TALLYREQUEST>
+  </HEADER>
+  <BODY>
+    <EXPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>Voucher Register</REPORTNAME>
+        <STATICVARIABLES>
+          <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+          <SVFROMDATE>{from_date}</SVFROMDATE>
+          <SVTODATE>{to_date}</SVTODATE>
+          <VOUCHERTYPENAME>{voucher_type_name}</VOUCHERTYPENAME>
+        </STATICVARIABLES>
+      </REQUESTDESC>
+    </EXPORTDATA>
+  </BODY>
+</ENVELOPE>"""
+    resp = _post(xml, timeout=timeout)
+    return _parse_voucher_details(resp, vtype=voucher_type_name)
+
+
+def _parse_voucher_details(xml_text: str, vtype: str) -> list[dict]:
+    """Full line-level parse of a Voucher Register response. Never drops
+    a voucher for having a zero/negative amount (unlike _parse_vouchers()
+    above) — a detail record's purpose IS to preserve everything, so the
+    only rows skipped are ones with neither a voucher number nor a date
+    at all (not a real voucher). Never invents a field: a tag Tally
+    didn't populate stays None, never 0 or ""."""
+    root = ET.fromstring(xml_text)
+    rows: list[dict] = []
+    for voucher in root.iter("VOUCHER"):
+        vdate = voucher.findtext("DATE") or None
+        vno = voucher.findtext("VOUCHERNUMBER") or None
+        if not vdate and not vno:
+            continue
+
+        ledger_entries = []
+        # Same dual-tag fix as _parse_vouchers() (confirmed live this
+        # phase): some vouchers of the SAME voucher type use the legacy
+        # <ALLLEDGERENTRIES.LIST> tag instead of <LEDGERENTRIES.LIST> —
+        # not purely a per-voucher-TYPE split (a few real Purchase
+        # vouchers were found using the legacy tag too) — so both are
+        # always checked, never assumed mutually exclusive by type.
+        ledger_entry_elements = list(voucher.iter("LEDGERENTRIES.LIST")) or list(voucher.iter("ALLLEDGERENTRIES.LIST"))
+        for entry in ledger_entry_elements:
+            amt_txt = entry.findtext("AMOUNT")
+            try:
+                amt = float(amt_txt) if amt_txt is not None else None
+            except (ValueError, TypeError):
+                amt = None
+            ledger_entries.append({
+                "ledger_name": entry.findtext("LEDGERNAME"),
+                "amount": amt,
+                "is_party_ledger": entry.findtext("ISPARTYLEDGER"),
+            })
+
+        inventory_entries = []
+        for item in voucher.iter("ALLINVENTORYENTRIES.LIST"):
+            def _num(tag):
+                txt = item.findtext(tag)
+                if txt is None:
+                    return None
+                try:
+                    return float(str(txt).split()[0])  # Tally renders "100.00 KGS" — numeric part only here; raw text kept separately
+                except (ValueError, IndexError):
+                    return None
+            inventory_entries.append({
+                "stock_item_name": item.findtext("STOCKITEMNAME"),
+                "actual_qty_display": item.findtext("ACTUALQTY"),  # raw, unit preserved verbatim
+                "actual_qty": _num("ACTUALQTY"),
+                "billed_qty_display": item.findtext("BILLEDQTY"),
+                "rate_display": item.findtext("RATE"),
+                "amount": float(item.findtext("AMOUNT")) if item.findtext("AMOUNT") else None,
+            })
+
+        rows.append({
+            "date": vdate,
+            "voucher_no": vno,
+            "vch_type": vtype,
+            "party": voucher.findtext("PARTYLEDGERNAME") or None,
+            "party_gstin": voucher.findtext("PARTYGSTIN") or None,
+            "reference": voucher.findtext("REFERENCE") or None,
+            "reference_date": voucher.findtext("REFERENCEDATE") or None,
+            "narration": voucher.findtext("NARRATION") or None,
+            "place_of_supply": voucher.findtext("PLACEOFSUPPLY") or None,
+            "is_cancelled": voucher.findtext("ISCANCELLED"),
+            "is_deleted": voucher.findtext("ISDELETED"),
+            "is_optional": voucher.findtext("ISOPTIONAL"),
+            "ledger_entries": ledger_entries,
+            "inventory_entries": inventory_entries,
+        })
+    return rows
+
+
+# ════════════════════════════════════════════════════════════
 # XML PARSERS
 # ════════════════════════════════════════════════════════════
 
 def _parse_vouchers(xml_text: str, vtype: str) -> pd.DataFrame:
-    """Parse Tally voucher XML into DataFrame"""
+    """Parse Tally voucher XML into DataFrame.
+
+    Fix (confirmed live, Complete TallyPrime Data Extraction phase): this
+    TallyPrime version's Voucher Register export uses <LEDGERENTRIES.LIST>
+    for each voucher's ledger lines, not <ALLLEDGERENTRIES.LIST> (the tag
+    this function previously looked for) — confirmed by direct inspection
+    of a real voucher's child-tag list. The old tag name was never once
+    present in a real response in this environment, so `amount` was
+    always 0.0 and every real voucher was silently dropped by the
+    `amount == 0` filter below — fetch_sales_live()/fetch_purchases_live()
+    etc. have returned an empty DataFrame against every real Tally
+    connection so far, not because of connectivity, but this.
+
+    Also fixed: `amount` previously summed every ledger line's absolute
+    value and divided by 2, assuming exactly one debit + one matching
+    credit line. A real GST sales voucher has 3+ lines (the party line,
+    one or more tax lines, a rounding line) — summing all of them and
+    halving is not the voucher's real value. The correct, simple value is
+    the PARTY ledger's own line amount (ISPARTYLEDGER=Yes) — confirmed
+    against a real voucher (party line -588861.00 vs. the voucher's real
+    total of ~588,861). Falls back to the old sum/2 heuristic only if no
+    party-ledger line is found, so a response shaped unlike the real one
+    confirmed this phase still yields a number rather than silently 0.
+
+    Second fix (confirmed live, Complete TallyPrime Data Extraction
+    phase, follow-up investigation): <LEDGERENTRIES.LIST> is NOT
+    universal across voucher types in this same TallyPrime version —
+    Sales/Purchase (invoice-style, GST/inventory-aware) vouchers use it,
+    but Receipt/Payment/Journal/Contra (plain accounting vouchers) use
+    the OLD <ALLLEDGERENTRIES.LIST> tag instead — confirmed by direct
+    inspection of a real Receipt voucher, which had zero
+    <LEDGERENTRIES.LIST> elements but a real <ALLLEDGERENTRIES.LIST> one.
+    This is why those four voucher types were still returning empty even
+    after the LEDGERENTRIES.LIST fix above — real vouchers exist (803
+    Receipt / 1,769 Payment / 1,481 Journal / 86 Contra confirmed live
+    for just one date range) but every one of them was silently dropped.
+    Both tag names are now checked; whichever is actually present on a
+    given voucher is used — never both counted together."""
     try:
         root   = ET.fromstring(xml_text)
         rows   = []
@@ -319,13 +835,19 @@ def _parse_vouchers(xml_text: str, vtype: str) -> pd.DataFrame:
             vno    = voucher.findtext("VOUCHERNUMBER", "")
             party  = voucher.findtext("PARTYLEDGERNAME", "")
             amount = 0.0
-            # Sum ledger entries
-            for entry in voucher.iter("ALLLEDGERENTRIES.LIST"):
+            party_line_amount = None
+            fallback_sum = 0.0
+            ledger_line_entries = list(voucher.iter("LEDGERENTRIES.LIST")) or list(voucher.iter("ALLLEDGERENTRIES.LIST"))
+            for entry in ledger_line_entries:
                 amt_txt = entry.findtext("AMOUNT", "0")
                 try:
-                    amount += abs(float(amt_txt))
-                except:
-                    pass
+                    amt_val = abs(float(amt_txt))
+                except (ValueError, TypeError):
+                    continue
+                fallback_sum += amt_val
+                if entry.findtext("ISPARTYLEDGER", "No") == "Yes" and party_line_amount is None:
+                    party_line_amount = amt_val
+            amount = party_line_amount if party_line_amount is not None else (fallback_sum / 2)
 
             if not party or amount == 0:
                 continue
@@ -340,7 +862,7 @@ def _parse_vouchers(xml_text: str, vtype: str) -> pd.DataFrame:
                 "voucher_no": vno,
                 "party":      party.strip(),
                 "vch_type":   vtype,
-                "amount":     amount / 2,  # each entry appears twice (debit+credit)
+                "amount":     amount,
             })
 
         df = pd.DataFrame(rows)
@@ -354,17 +876,49 @@ def _parse_vouchers(xml_text: str, vtype: str) -> pd.DataFrame:
 
 
 def _parse_stock(xml_text: str) -> pd.DataFrame:
-    """Parse Tally stock summary XML"""
+    """Parse Tally stock summary XML.
+
+    Fix (confirmed live, Complete TallyPrime Data Extraction phase): this
+    TallyPrime version's Stock Summary export has NEITHER the
+    <DSPSTOCKITEM> wrapper nor the <DSPSINAME>/<DSPSICLQTY>/<DSPSICRATE>/
+    <DSPSICLVAL> field names this function previously looked for — so it
+    always returned an empty DataFrame against this real company,
+    regardless of date. The real shape (confirmed by direct inspection):
+    flat, UNWRAPPED sibling pairs directly under <ENVELOPE> —
+    <DSPACCNAME><DSPDISPNAME>name</DSPDISPNAME></DSPACCNAME> immediately
+    followed by <DSPSTKINFO><DSPSTKCL><DSPCLQTY>/<DSPCLRATE>/<DSPCLAMTA>
+    </DSPSTKCL></DSPSTKINFO> for the same row — one DSPACCNAME/DSPSTKINFO
+    pair per row, grouped by STOCK GROUP by default (not stock item),
+    e.g. "CTRL", "MAGNA", "OMEGA" — not by individual stock-item name.
+    <DSPCLQTY> is also compound text with a unit ("-1 NUMBER"), like the
+    stock_item_master's own $OpeningBalance — the raw text is preserved
+    verbatim; only a best-effort leading number is parsed numerically.
+    Rate/amount can be blank for a row that only has a quantity (or vice
+    versa) — a blank is 0.0, never a parse failure."""
     try:
         root = ET.fromstring(xml_text)
         rows = []
-        for item in root.iter("DSPSTOCKITEM"):
-            name  = item.findtext("DSPSINAME", "").strip()
-            qty   = _safe_float(item.findtext("DSPSICLQTY", "0"))
-            rate  = _safe_float(item.findtext("DSPSICRATE", "0"))
-            value = _safe_float(item.findtext("DSPSICLVAL", "0"))
-            if name and name not in ("", "Total"):
-                rows.append({"product": name, "quantity": qty, "rate": rate, "value": abs(value)})
+        pending_name = None
+        for child in root:
+            if child.tag == "DSPACCNAME":
+                disp = child.find("DSPDISPNAME")
+                pending_name = (disp.text or "").strip() if disp is not None and disp.text else None
+            elif child.tag == "DSPSTKINFO" and pending_name:
+                cl = child.find("DSPSTKCL")
+                if cl is not None:
+                    qty_display = (cl.findtext("DSPCLQTY") or "").strip()
+                    qty_num_match = re.search(r"\d[\d.]*", qty_display)
+                    qty = float(qty_num_match.group()) if qty_num_match else 0.0
+                    if qty and ("(-)" in qty_display or qty_display.startswith("-")):
+                        qty = -qty
+                    rate = _safe_float(cl.findtext("DSPCLRATE") or "0")
+                    value = _safe_float(cl.findtext("DSPCLAMTA") or "0")
+                    if pending_name not in ("", "Total"):
+                        rows.append({
+                            "product": pending_name, "quantity": qty, "quantity_display": qty_display,
+                            "rate": rate, "value": abs(value),
+                        })
+                pending_name = None
         return pd.DataFrame(rows)
     except Exception as e:
         print(f"Stock parse error: {e}")

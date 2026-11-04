@@ -73,6 +73,16 @@ export interface DataAccuracyFinding {
   message: string;
 }
 
+// MASTER TASK v3 — company-targeting fix. The one live Tally check on
+// this page; every other section reads from the historical/analytics
+// store, not live.
+export interface TallyConnectionCheck {
+  status: "OK" | "COMPANY_MISMATCH" | "NOT_CONFIGURED" | "TALLY_UNAVAILABLE";
+  configured_company?: string | null;
+  actual_company?: string | null;
+  message?: string;
+}
+
 export interface DataAccuracyReport {
   status: string;
   risk_level: "low" | "medium" | "high" | "critical";
@@ -80,6 +90,7 @@ export interface DataAccuracyReport {
   findings: DataAccuracyFinding[];
   errors: string[];
   checked_at: string;
+  tally_connection: TallyConnectionCheck;
   sales: SalesCheck;
   outstanding: OutstandingCheck;
   stock: StockCheck;

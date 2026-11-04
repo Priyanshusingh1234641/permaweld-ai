@@ -13,6 +13,13 @@ requests==2.31.0
 google-auth==2.59.1
 google-auth-oauthlib==1.5.0
 google-api-python-client==2.201.0
+# Complete TallyPrime Data Extraction phase — agent_core/tally_history/
+# store.py's append_records() uses this for a cross-process file lock
+# (fixes a real, reproduced data-loss bug: two separate Python processes
+# writing to the same JSON store could silently clobber each other's
+# records). Was already present as a transitive dependency in this
+# environment; declared directly here so it is never an accidental one.
+filelock==3.32.2
 # MASTER TASK v3, Part 2 — the analytics store (agent_core/analytics_store/).
 # Embedded, zero-server, file-backed SQL engine — reads directly off the
 # existing tally_history JSON store + app Excel/JSON sources, no new

@@ -39,7 +39,7 @@ const JOB_KEY = "tallyIngestion";
  */
 const SCHEDULE = "30 5 * * *"; // 5:30 AM daily — ahead of the 7am snapshot job
 
-type TallyIngestionResult = "success" | "partial_error" | "unavailable" | "error" | "skipped";
+type TallyIngestionResult = "success" | "partial_error" | "unavailable" | "error" | "skipped" | "company_mismatch";
 
 interface RunHistoryEntry {
   startedAt: string;
@@ -73,6 +73,11 @@ interface TallyIngestionStatus {
   duplicatesSkipped?: number;
   history: RunHistoryEntry[];
   analyticsStoreRebuild: AnalyticsStoreRebuildStatus;
+  // MASTER TASK v3 — company-targeting fix. Populated only on a
+  // "company_mismatch" result, so "Tally: wrong company open" is visible
+  // on this same sync status object, not only on the /data-accuracy page.
+  configuredCompany?: string | null;
+  actualCompany?: string | null;
 }
 
 const status: TallyIngestionStatus = {
@@ -86,11 +91,15 @@ const status: TallyIngestionStatus = {
 const overlapGuard = new OverlapGuard();
 
 interface IngestionResponse {
-  status: "OK" | "PARTIAL_ERROR" | "TALLY_UNAVAILABLE";
+  status: "OK" | "PARTIAL_ERROR" | "TALLY_UNAVAILABLE" | "COMPANY_MISMATCH";
   records_fetched: number;
   records_added: number;
   duplicates_skipped: number;
   errors: string[];
+  // MASTER TASK v3 — company-targeting fix. Present only when status is
+  // COMPANY_MISMATCH.
+  configured_company?: string | null;
+  actual_company?: string | null;
   // MASTER TASK v3, Part 2 — present when the request omits an explicit
   // from_date (the daily schedule's own real call): /ingest-historical
   // now runs BOTH the summary-level ingestion and the previously-
@@ -190,6 +199,18 @@ async function runTallyIngestionJob(): Promise<void> {
       status.lastResult = "unavailable";
       status.lastError = data?.errors?.[0];
       pushRunHistory(status.history, { startedAt: now, result: "unavailable", error: status.lastError });
+    } else if (data?.status === "COMPANY_MISMATCH") {
+      // MASTER TASK v3 — company-targeting fix. No rebuild on this
+      // branch — nothing was ingested, so rebuilding the analytics store
+      // would be pointless (and, if ever changed to run anyway, could
+      // look like a fresh success when the actual sync aborted writing
+      // anything). See MASTER_V3_PROGRESS.md's "CRITICAL CORRECTION".
+      status.lastResult = "company_mismatch";
+      status.lastFailure = now;
+      status.configuredCompany = data?.configured_company ?? null;
+      status.actualCompany = data?.actual_company ?? null;
+      status.lastError = data?.errors?.[0] ?? "Tally: wrong company open";
+      pushRunHistory(status.history, { startedAt: now, result: "company_mismatch", error: status.lastError });
     } else {
       status.lastResult = "partial_error";
       status.lastError = data?.errors?.join("; ");

@@ -67,6 +67,38 @@ describe("tallyIngestionScheduler", () => {
     expect(status.recordsAdded).toBe(0);
   });
 
+  // MASTER TASK v3 — company-targeting fix.
+  it("records COMPANY_MISMATCH as 'company_mismatch' with the configured/actual company, and never rebuilds", async () => {
+    pyClientPost.mockImplementation((path: string) => {
+      if (path === "/tally-connect/ingest-historical") {
+        return Promise.resolve({
+          status: "COMPANY_MISMATCH",
+          records_fetched: 0,
+          records_added: 0,
+          duplicates_skipped: 0,
+          errors: ["Tally: wrong company open (configured 'Permaweld Private Limited 2025-2026', Tally answered 'Permaweld Private Limited (from 1-Apr-24)')"],
+          configured_company: "Permaweld Private Limited 2025-2026",
+          actual_company: "Permaweld Private Limited (from 1-Apr-24)",
+        });
+      }
+      throw new Error(`unexpected post to ${path}`);
+    });
+    const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import(
+      "../src/services/tallyIngestionScheduler"
+    );
+
+    await runTallyIngestionJobNow();
+
+    const { status } = getTallyIngestionSchedulerStatus();
+    expect(status.lastResult).toBe("company_mismatch");
+    expect(status.configuredCompany).toBe("Permaweld Private Limited 2025-2026");
+    expect(status.actualCompany).toBe("Permaweld Private Limited (from 1-Apr-24)");
+    expect(status.lastFailure).not.toBeNull();
+    // No rebuild call — nothing was ingested, so rebuilding would be pointless.
+    const rebuildCalls = pyClientPost.mock.calls.filter((c) => String(c[0]).startsWith("/data-accuracy/rebuild"));
+    expect(rebuildCalls).toHaveLength(0);
+  });
+
   it("records a network/HTTP failure as 'error' without throwing", async () => {
     pyClientPost.mockRejectedValue(new Error("FastAPI unreachable"));
     const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import(
