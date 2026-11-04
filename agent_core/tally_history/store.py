@@ -234,6 +234,40 @@ class TallyHistoricalStore:
             duplicates_skipped=duplicates,
         )
 
+    def remove_records(self, stable_keys: list[str]) -> int:
+        """Removes exactly the given stable keys — used for quarantining
+        records whose source company turned out to be unverifiable
+        (MASTER TASK v3: the 2026-11-03 batch found to have been ingested
+        from an unknown/unconfirmed company, moved to data/tally_quarantine/
+        rather than deleted). Never used for ordinary ingestion — this
+        store's normal contract is append-only; this is a deliberate,
+        narrow exception for correcting a provenance problem, not a
+        general-purpose delete.
+
+        Same cross-process file lock + fresh-reread discipline as
+        append_records() — removal races with a concurrent append the
+        same way an append would race with another append. A key not
+        present is silently skipped (not an error) so a caller can pass
+        the exact set it wants gone without first re-checking what's
+        still there. Returns how many keys were actually removed."""
+        self._store_dir.mkdir(parents=True, exist_ok=True)
+        lock = FileLock(str(self._lock_path), timeout=APPEND_LOCK_TIMEOUT_SECONDS)
+        try:
+            with lock:
+                self._force_reload()
+                removed = 0
+                for key in stable_keys:
+                    if key in self._records:
+                        del self._records[key]
+                        removed += 1
+                self._persist()
+        except FileLockTimeout as e:
+            raise TimeoutError(
+                f"Could not acquire {self._lock_path} within {APPEND_LOCK_TIMEOUT_SECONDS}s — "
+                "another process is likely mid-write. Never proceeded unprotected."
+            ) from e
+        return removed
+
     def get_record(self, stable_key: str) -> dict[str, Any] | None:
         self._load()
         return self._records.get(stable_key)
