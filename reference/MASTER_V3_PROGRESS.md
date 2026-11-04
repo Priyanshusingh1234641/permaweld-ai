@@ -672,10 +672,150 @@ calls) set the status right but never included those two fields in its return, u
 manual-from_date branch in `tally_connect.py`. Fixed in a follow-up commit; re-verified live
 through the same real chain that it now resolves correctly.
 
+### Status (superseded — see "Owner decision: the real company" below)
+~~TASK A complete, tested, and live-verified end-to-end... TASK B/C blocked... no further live
+Tally work attempted until a valid company is confirmed open.~~ — the owner subsequently
+identified the real company and the work continued; this section is kept for the incident
+record.
+
+## Owner decision: the real company, and the full TASK B/C pass (2026-11-04)
+
+**The confirmed, current company is "Permaweld Private Limited (from 1-Apr-24)"** — a
+TallyPrime EDU scheduled backup copy on this laptop, real last voucher **2025-07-23**. There is
+**no** separate "2025-2026" company; that name was a misconfiguration from the start. The live
+office Tally (with more current data) comes later — only `TALLY_COMPANY` will change then.
+
+### What was found investigating the 2026-11-03 batch
+Before landing on the decision above, re-verifying the guard against "Permaweld Private Limited
+(from 1-Apr-24)" failed again — `get_company_name()` still said "Unknown Company". The real
+cause: my own `SVCURRENTCOMPANY` injection was being applied to `get_company_name()`'s own
+request, and when the configured company didn't match what was open, Tally rejected the whole
+request with `LINEERROR`, collapsing to "Unknown Company" instead of revealing the truth. Fixed
+(`17d7560`) — `get_company_name()` now always sends unscoped (`inject_company=False`, new
+parameter threaded through `_post()`/`_send_raw()`), since its entire job is to discover the
+truth independent of what's configured. The real open company was "(from 1-Apr-24)" all along.
+
+Separately, found and fixed (`17d7560`) a real Tally-side bug: a Sales fetch scoped to "April
+2024 only" returned vouchers through 2025-07-15 — `SVTODATE` silently not honored for that one
+window (most other single-month windows tested correctly). Every voucher fetcher now clamps its
+own parsed result to the exact requested date range client-side (`_clamp_vouchers_to_date_range()`/
+`_clamp_detail_rows_to_date_range()`), since Tally's own filtering can't be trusted.
+
+**The 2026-11-03 batch (382 records: 316 sales + 52 purchase + 12 stock + 2 sales_return)
+predates this session's company-targeting guard entirely** — no system record (activity log,
+store run_log, extraction manifests, server logs) ever captured which company it came from, and
+316 of the sales records carry FY2026-27 dates that don't exist in the confirmed company. Rather
+than guess, the owner directed: quarantine the whole batch (not just the out-of-range rows —
+provenance for the entire run is unknown), keep it, don't delete. Moved to
+`data/tally_quarantine/2026-11-03_unknown_company.json` with a reason note
+(`TallyHistoricalStore.remove_records()` + `agent_core/tally_history/quarantine.py`, new,
+tested) — `6397ff2`. Confirmed present in the step-1 backup first.
+
+### TASK B — full rebuild (2026-11-04, live)
+Cleared all 17,930 Tally-sourced records from the main store (everything except the derived
+`business_unit_classification`/`gst_detail` layers, left untouched) and re-ingested everything
+fresh against the confirmed company: `run_master_sync()`, `run_stock_and_outstanding_sync()`,
+`run_ingestion()`, `run_detail_ingestion()` — all with explicit `from_date=20240401`,
+`force_full=True`. Every resulting record carries `source_company` (spot-checked). Two voucher
+types (`receipt`, `payment`) hit a transient Windows file-rename race on
+`customer_identity_store.json` mid-run and a few needed longer-than-default timeouts for Tally's
+own slow response on larger registers (`payment`, `journal`) — all retried individually and
+confirmed matching the counts already found via live reads before the rebuild. Final counts:
+sales 806, purchase 46, receipt 803, payment 1,769, journal 693, contra 86, sales_return 11,
+purchase_return 1, stock 5, outstanding 0 (Bills Receivable still empty), plus full master data
+(ledger_master 4,262, stock_item_master 233, stock_item_current 233, ledger_outstanding 2,937,
+etc.). Analytics store rebuilt from this (`rebuild_analytics_store()`) — all OK, no errors.
+
+### Step 5 — Excel→Tally switch: scope decision
+Asked the owner how far the "switch pages + JARVIS tools to Tally" instruction should go, since
+`sales_loader.py`/`stock_loader.py`/`smart_accounts.py` are each called from 20-40+ files
+(every agent, alert, forecast, daily report, and the voice assistant — not just a couple of desk
+pages). **Owner chose the full switch**, accepting the stated risk.
+
+- **Outstanding — switched** (`d7b8ed9`): `calculate_outstanding_analysis()` now tries
+  ledger-level Tally data (`ledger_outstanding`, Sundry Debtors) FIRST — real total
+  **₹93,22,162.27** across 52 ledgers, confirmed matching the figure independently found twice
+  this session. Bill-wise ageing stays honestly `NOT_AVAILABLE` (new `ageing_available: False` +
+  empty `aging` dict) rather than a fabricated 0 that would understate real overdue risk —
+  `OutstandingAgent._aging_analysis()`/`_overdue_analysis()` check this explicitly. Found via the
+  empirical regression run (not guessed): 15 pre-existing tests across 5 files asserted the old
+  Excel-always-primary behavior; all updated to either force the Excel fallback path (preserving
+  the original regression value) or assert the new honest NOT_AVAILABLE behavior. 181/181
+  passing.
+- **Stock — not fully switched** (`6cb2821`): Tally structurally has no `qty_in`/`dispatched`/
+  `pack`/`grade` equivalents that `stock_loader.py`'s 38+ callers depend on, and the real Tally
+  stock-group taxonomy (`TLV Traps`, `OMEGA`, `MAGNA`, `Services`, `Finalloy`, `VALVES`, ...)
+  doesn't match the Excel loader's bespoke OMEGA/CTRL/TLV/MAGNA/VELPLEX scheme. Built
+  `agent_core/tally_history/stock_summary.py` instead (reusing `business_unit_classification.py`'s
+  real stock-group evidence) and wired it into `/data-accuracy` as an additive
+  `tally_stock_summary` field — 217 physical products (value ₹50,74,297.51), 16 service items
+  correctly excluded (Survey/Monitoring — the real "Services" stock group), 34 physical products
+  with negative stock flagged as a new "high" finding, never hidden. `stock_loader.py` itself was
+  left untouched.
+- **Sales — not switched**: Tally has no `salesperson` field and no per-invoice OMEGA/MAGNA/...
+  revenue columns (an Excel-only manual categorization) that many of `sales_loader.py`'s 20+
+  callers read — a transparent swap would either fabricate or silently drop data. TASK C's own
+  sales reporting (below) reads Tally directly instead.
+- **JARVIS tools**: `tool_get_outstanding_intelligence` already reflects the outstanding switch
+  automatically (same underlying function); its `data_freshness` was fixed to stop checking
+  `outstanding_data.xlsx`'s file-mtime once Tally is the real source (`98affd2`) — found via the
+  same chain, not guessed. `tool_get_tally_intelligence`/`answer_tally_question()` now attach
+  `tally_data_as_of` unconditionally.
+
+### Step 4 — data-as-of labelling
+`agent_core/tally_history/data_as_of.py`'s `get_tally_data_as_of_date()` — the latest voucher
+date across every voucher-shaped entity type, derived from the data every time, never hardcoded
+— wired into `/data-accuracy`'s report, a new shared `TallyDataAsOfBadge` component, and the
+system prompt (new paragraph: always state this date with Tally-sourced figures, resolve
+relative periods against it not today, say "no data after [date]" rather than a fabricated ₹0).
+Not wired into the dashboard or other desk pages yet — those still show Excel data for
+sales/stock, so a Tally-dated badge there would be wrong until/unless those are switched too.
+
+### Step 6 — TASK C numbers (from the rebuilt, corrected store)
+- **Sales, month-wise, GST-exclusive** (`_gst_exclusive_amount_by_voucher()`, all 806 vouchers
+  matched to line-level detail): April 2024 (₹52.14L) through July 2025 (₹31.15L) — see
+  `reference/SPOT_CHECK_SHEET.md` for the full table.
+- **FY2024-25 total (full year): ₹8,60,61,712.40.** FY2025-26 total (Apr–23 Jul 2025,
+  **explicitly partial** — this Tally copy has no data past that date): ₹2,54,20,971.45.
+- **Outstanding**: ₹93,22,162.27 across 52 ledgers; top 10 in SPOT_CHECK_SHEET; bill-wise ageing
+  NOT AVAILABLE.
+- **Stock**: 217 physical products (₹50,74,297.51), 16 service items excluded, 34 negative.
+- **P&L**: still NOT AVAILABLE — known open wrong-schema bug (`REVENUE`/`EXPENSE` vs the real
+  `DSPACCNAME`/`PLAMT`/`PLSUBAMT`/`BSMAINAMT` tags), intentionally not fixed this pass.
+- Data Accuracy Agent re-run fresh: status success, risk HIGH, 14 findings (3 high/critical) —
+  the July 2025 sales discrepancy (app ₹19.6L higher than Tally, unexplained, same open item as
+  before), the Omega 71/65/95/73/22/33/64/51/77/85 stock mismatches (pre-existing, app vs Tally
+  item-name-matching coverage still low), the new negative-physical-stock finding, and the
+  known dispatch/invoice double-deduction structural risk (zero real-world impact so far).
+- `reference/SPOT_CHECK_SHEET.md`/`.xlsx` fully regenerated (`b22d08f`) — every row now carries
+  "Tally company" and "data up to" columns, superseding the version generated under the wrong
+  company config.
+
+### Verification this pass
+290+ scoped tests passing (company guard, date-range clamp, quarantine, data-as-of, stock
+summary, ledger outstanding rollup, data-accuracy, outstanding/aging regression suite, JARVIS
+tool-freshness). tsc/eslint clean on every touched frontend file. Live-verified through the real
+running FastAPI+Express stack (real PIDs reconfirmed via `Get-NetTCPConnection`, not the Bash
+tool's own `$!`) — `/api/data-accuracy/report` end to end shows the correct company, the correct
+`tally_data_as_of`, and the new stock summary. Browser visual check was not possible this pass
+(Claude-in-Chrome extension not connected, same as earlier this session) — verified via the real
+HTTP chain instead, which is what the page actually renders from.
+
+Separately confirmed, not caused by this work: `test_tally_intelligence_layer.py`'s
+`test_customer_transaction_frequency_grounded` fails only in combination with several other test
+files (passes alone and within its own file); reproduced identically with this session's own
+`agent.py` edit stashed out, confirming pre-existing cross-test contamination unrelated to this
+task. Flagged, not fixed (out of scope).
+
+### Open items, unchanged or newly found
+1. P&L wrong-schema bug — still open, not fixed.
+2. The July 2025 sales discrepancy (app higher than Tally) — still open, unexplained.
+3. Stock app-vs-Tally matching coverage — still low (pack/unit convention mismatch), unchanged.
+4. A full `stock_loader.py`/`sales_loader.py` switch to Tally was not completed — see step 5
+   above for exactly why, and what was built instead.
+5. Dashboard and other desk pages don't yet show the "Tally data up to" badge — only
+   `/data-accuracy` does, since it's the only page whose figures are confirmed Tally-sourced now.
+
 ### Status
-**TASK A complete, tested, and live-verified end-to-end** (including the fix above, found only
-because this was driven through the real running services rather than trusted from unit tests
-alone). **TASK B/C blocked** — live checks this session show Tally's company state has degraded
-further, from the wrong company open to **no company open at all** (`fetch_companies_live()` →
-`[]`, `get_company_name()` → `"Unknown Company"`). Reported to the owner; no further live Tally
-work attempted until a valid company is confirmed open.
+**Steps 1-6 of the owner's plan complete and committed** (`71a992e` through `b22d08f`, 11
+commits). **Do not push. Part 3 not started**, per instruction.
