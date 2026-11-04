@@ -819,3 +819,139 @@ task. Flagged, not fixed (out of scope).
 ### Status
 **Steps 1-6 of the owner's plan complete and committed** (`71a992e` through `b22d08f`, 11
 commits). **Do not push. Part 3 not started**, per instruction.
+
+---
+
+## MULTI-COMPANY TASK (2026-11-04) — company 2 opened, both companies merged
+
+The owner opened **"Permaweld Private Limited 2025-2026"** (period 1-Apr-25 → 31-Mar-27, Date of
+Last Entry 9-Oct-2026, a scheduled backup copy) alongside the now-**closed** older company
+**"Permaweld Private Limited (from 1-Apr-24)"** (data Apr 2024 → 23 Jul 2025, already in the
+store from TASK B above — not re-fetched). Six-step instruction: multi-company config, ingest
+company 2, merge without double-counting, resolve the 2026-11-03 quarantine batch against the
+now-known companies, rebuild analytics + reporting, surface the new data-as-of on the
+dashboard/JARVIS. **Do not push. Part 3 not started.**
+
+### Step 1 — `TALLY_COMPANIES` multi-company config (`0241e55`)
+`utils/tally_company.py` rewritten: `TALLY_COMPANIES` (ordered JSON list of `{name, from, to}`,
+oldest-first, last entry = default for daily sync/SVCURRENTCOMPANY injection) replaces the single
+`TALLY_COMPANY`, which is kept as an automatic one-entry-list fallback — **0 of 34 pre-existing
+tests needed changes**. `verify_target_company()` now accepts Tally answering with ANY configured
+company (not just the default) and returns whichever real name matched, used as `source_company` —
+needed so a one-off sync against the older, non-default company doesn't trip the guard. Live-
+verified against the real `.env`: both companies recognized, default correctly
+"Permaweld Private Limited 2025-2026". `tests/test_phase_v3_multi_company.py` new, 15→19 tests.
+
+**Real test-isolation regression found and fixed** (`0100203`, bundled with step 2): setting
+`TALLY_COMPANIES` for real in `.env` broke 22 pre-existing tests that patch only `TALLY_COMPANY`,
+since `load_dotenv()` loads it into `os.environ` once per process and persists across the whole
+suite. Root-caused via bisection (reproduced identically with this session's code changes
+`git stash`-ed out — confirmed environmental, not a real regression) before fixing. New
+`tests/conftest.py`, one `autouse=True` fixture popping `TALLY_COMPANIES` for every test and
+restoring it after — fixed all 22 at once across 4 files ("309/309 passing").
+
+### Step 2 — company 2 ingested fully, master-data override bug found and fixed
+Backed up store + analytics DB first (`data/_backup_before_company2_ingest/<timestamp>/`). Ran
+full `run_master_sync()`/`run_stock_and_outstanding_sync()`/`run_ingestion()`/
+`run_detail_ingestion()` against company 2 (1-Apr-25 → 9-Oct-26, `force_full=True`), guard +
+date-clamp both active, every row stamped `source_company`.
+
+**Real bug found live**: master data (`ledger_master`, `group`, `stock_item_master`, etc.) is
+keyed by `name` ALONE; `TallyHistoricalStore.append_records()` is append-only, so company 2's
+same-named rows were silently discarded at insert time wherever company 1 already held that key —
+5,368 of 5,574 company-2 master rows initially "skipped". Fixed (`0100203`) via a new
+`override_existing: bool` parameter threaded through `_ingest_master_batch()`/`run_master_sync()`/
+`run_stock_and_outstanding_sync()` — pre-removes the conflicting key(s) via `store.remove_records()`
+before appending; never touches a name unique to the older company. Live re-run with
+`override_existing=True`: `ledger_master` 4,203 added/4,202 overridden/1 dupe; `ledger_outstanding`
+replaced with company 2's real current figure.
+
+Payment/Journal fetches for company 2's larger registers intermittently needed a manually-built
+request with `timeout=240-280` (the shared fetchers' hardcoded 90s default kept timing out) — a
+workaround, not a fix to the shared function. One transient Windows file-rename race on
+`customer_identity_store.json` during `receipt_detail` resolved by a plain retry.
+
+### Step 3 — cross-company voucher overlap resolved, not double-counted (`84dccea`)
+New module `agent_core/tally_history/company_merge.py`: `find_voucher_overlap()` groups records by
+the natural key `(date, voucher_no, vch_type)` (looser than the stable storage key, which includes
+amount/party and so does NOT collide across companies for the same real transaction — the actual
+double-counting risk for Apr–Jul 2025, present in both companies). `resolve_voucher_overlap()`
+removes every non-preferred-company record from each overlapping group (company 2 preferred); a
+group lacking the preferred company is left untouched, never guessed. `tests/
+test_phase_v3_company_merge.py` new, 9 tests.
+
+Run live across all 18 voucher-shaped entity types. **Real overlaps found and resolved**: sales 3,
+purchase 1, receipt 2, payment 13, journal 3 (plus matching counts in their detail variants);
+outstanding/contra/sales_return/purchase_return: 0. (`stock` showed a coincidental all-records
+"overlap" since stock snapshots have no date/voucher_no/vch_type — correctly happened to produce
+the right outcome live, but flagged as a fragile mechanism not to be reused on snapshot-shaped
+entity types; this is exactly why `quarantine.py`'s later `_KEYLESS_ENTITY_TYPES` concept exists.)
+
+### Step 4 — 2026-11-03 quarantine batch fully resolved against the now-known companies (`5da4854`)
+New `agent_core/tally_history/quarantine.py: resolve_quarantine_against_known_companies()` —
+matches each quarantined record's natural voucher key against both companies' real data in the
+current store; a match CONFIRMS the record's origin but does not re-insert it (an equivalent,
+properly-sourced record already exists via the real ingestion — re-inserting would recreate the
+exact double-counting problem step 3 exists to prevent). Keyless types (`stock`,
+`stock_item_current`, `ledger_outstanding`) are attributed to their batch's confirmed majority
+company and reported separately as `"inferred"`, never conflated with a real match.
+
+Run live against the real 382-record `2026-11-03_unknown_company.json`: **370 confirmed** (38 →
+company 1, 332 → company 2), **12 inferred** (→ company 2), **0 still quarantined**. The real
+quarantine file now holds `record_count: 0`.
+
+### Step 5 — analytics rebuilt, real bill-wise outstanding recovered (`0e560df`, `2b7a6ed`)
+Analytics store rebuilt from the merged store — no errors (`sales: 1558`, `ledger_outstanding:
+3019`, `outstanding: 84`). GST-exclusive sales re-confirmed 100% coverage (1558/1558) against the
+full merged dataset.
+
+**New finding**: company 2's "Bills Receivable" report genuinely returns real data (unlike company
+1's always-empty one) — ₹20,01,368.28 across 84 bills. Added as new, deliberately SEPARATE
+`bill_wise_*` fields in `calculate_outstanding_analysis()`'s Tally-primary return (never merged
+into `total_outstanding`/`aging` — bill-wise is a real but smaller subset of debtors with bill-wise
+tracking enabled, the two totals don't reconcile). `tests/test_phase_v3_ledger_outstanding_rollup.py`
++2 tests.
+
+`reference/SPOT_CHECK_SHEET.md`/`.xlsx` fully regenerated: merge summary (exact overlap/quarantine
+counts above), voucher date-range table, sales month-wise GST-exclusive (31 months) + FY totals
+incl. FY2026-27 YTD (Apr–Oct 2026, explicitly partial), outstanding ledger-level + bill-wise
+(top-10 each), stock summary, fresh Data Accuracy Agent findings. Data-as-of: **2026-10-09**
+(derived from real vouchers, not hardcoded).
+
+**New open item found, not fixed**: company 2 groups several real service items (surveys,
+mobilisation/demo charges, maintenance, audits) under stock-groups "CTRL"/"Primary" rather than a
+dedicated "Services" group. `classify_stock_item()`'s deliberate by-design rule (real Tally
+stock-group evidence only, never a keyword guess) doesn't exclude these from the physical-stock
+negative-stock count. Flagged in both the Data Accuracy report and `SPOT_CHECK_SHEET.md`, not
+changed without the owner's sign-off.
+
+### Step 6 — dashboard/JARVIS show the company-2 data-as-of badge (`b183591`)
+`get_current_outstanding_intelligence()` now attaches `tally_data_as_of` whenever
+`data_source == "tally_ledger_level"` (reuses `get_tally_data_as_of_date()`, derived from real
+vouchers every time). `OutstandingIntelligenceCurrent` type + dashboard's "Top outstanding
+customers" card both updated to show the existing shared `TallyDataAsOfBadge` component. Live-
+verified: `data_source: tally_ledger_level`, `tally_data_as_of: 2026-10-09`. `DATA_SOURCE`
+rollback path (Excel fallback) untouched and still works — this is purely additive.
+
+### Verification this pass
+Scoped pytest: 325 passed + 5 subtests (company guard/merge/quarantine, master override, ledger
+rollup, data-as-of). tsc/eslint clean on touched frontend files. Express `vitest`: 387/387 (2
+apparent failures in a full parallel run — `app.cors.test.ts`/`app.integration.test.ts` timeouts —
+isolated re-run: 21/21 passing; resource-contention flakiness, unrelated to this task's files, same
+class as previously documented). Next.js `vitest`: 1039/1041 — 2 pre-existing failures
+(`voice-command-matcher.test.ts`, `voice-transcript-suggestions.test.tsx`), both in voice-feature
+files not touched this phase, not caused by this work. Both FastAPI and Express restarted and
+live-verified through the real HTTP chain (fresh JWT via `signAccessToken()`,
+`/api/tally-connect/ingestion-status` through Express→FastAPI).
+
+### Open items, unchanged or newly found
+1. P&L wrong-schema bug — still open, not fixed.
+2. Stock app-vs-Tally matching coverage — still low, unchanged.
+3. CTRL/Primary service-item stock classification gap (company 2) — newly found this phase, not
+   fixed (see step 5).
+4. Dashboard/desk pages other than the outstanding card still don't show the Tally data-as-of
+   badge for sales/stock (those remain Excel-sourced, unchanged from TASK B/C).
+
+### Status
+**Steps 1-6 of the multi-company instruction complete and committed** (`0241e55` through
+`b183591`). **Do not push. Part 3 not started.**
