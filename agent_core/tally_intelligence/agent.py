@@ -328,6 +328,13 @@ def answer_tally_question(question: str, role: str = "md", canonical_customer_id
             "reason": "This question did not match any supported Tally AI Agent intent. Try a known question type (sales history, top customers, outstanding, payments, trends, summary, journal/contra activity, period comparison).",
         }
 
+    # MASTER TASK v3 — this agent reads TallyHistoricalStore directly, so
+    # every answer it gives is only as current as the real data in that
+    # store. Attached unconditionally (same convention as this module's
+    # other always-present fields) so the system prompt can instruct
+    # Claude to always say this date, never silently assume "today".
+    from agent_core.tally_history.data_as_of import get_tally_data_as_of_date
+
     return {
         "question": question,
         "intent": intent,
@@ -335,4 +342,5 @@ def answer_tally_question(question: str, role: str = "md", canonical_customer_id
         "canonical_customer_id": canonical_customer_id,
         "result": result,
         "answer": _format_answer(intent, result),
+        "tally_data_as_of": get_tally_data_as_of_date(),
     }

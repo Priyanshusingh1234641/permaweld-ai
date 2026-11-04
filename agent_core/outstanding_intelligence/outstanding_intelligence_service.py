@@ -59,6 +59,13 @@ def get_current_outstanding_intelligence(role: str = "md") -> dict[str, Any]:
 
     aging_analysis = (outstanding_result.get("data") or {}).get("aging_analysis") or {}
     aging_reconciled = aging_analysis.get("reconciles_with_total")
+    # MASTER TASK v3 — which underlying source the numbers above actually
+    # came from ("tally_ledger_level"/"excel_outstanding"/etc., see
+    # OutstandingAgent._total_outstanding()'s own comment) — callers use
+    # this to label freshness correctly instead of always checking
+    # outstanding_data.xlsx's file mtime, which is misleading once Tally
+    # is primary.
+    data_source = ((outstanding_result.get("data") or {}).get("total_outstanding") or {}).get("data_source")
 
     return {
         "status": outstanding_result.get("status"),
@@ -67,6 +74,7 @@ def get_current_outstanding_intelligence(role: str = "md") -> dict[str, Any]:
         "customers": customers,
         "number_of_customers_with_outstanding": len(customers),
         "aging_reconciled": aging_reconciled,
+        "data_source": data_source,
         "alerts": alerts,
         "data_authority_note": (
             "Total outstanding, aging, overdue, risk, and collection priority are all "

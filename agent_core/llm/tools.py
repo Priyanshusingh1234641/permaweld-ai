@@ -55,9 +55,17 @@ TOOL_ROLE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "get_preferences": ("md", "desk1", "desk2", "desk3", "desk4"),  # Phase 66 — self-scoped by username, every role may recall its OWN preferences
     "get_quotation_by_reference": ("md", "desk1", "desk2"),  # Phase 71 — matches server/src/routes/quotation.routes.ts's own requireRole("md","desk1","desk2")
     "get_invoice_by_reference": ("md", "desk1"),  # Phase 71 — matches server/src/routes/invoices.routes.ts's own requireRole("md","desk1")
+    "get_latest_invoice_for_customer": ("md", "desk1"),  # Phase 83B — same invoice-data gate as get_invoice_by_reference
+    "get_latest_quotation_for_customer": ("md", "desk1", "desk2"),  # Phase 83B — same quotation-data gate as get_quotation_by_reference
     "generate_quotation_pdf": ("md", "desk1", "desk2"),  # Phase 72 — same quotation-data gate as get_quotation_by_reference
     "generate_customer_history_pdf": ("md",),  # Phase 72 — matches server/src/routes/reports.routes.ts's own requireRole("md")
     "generate_sales_report_pdf": ("md",),  # Phase 72 — matches server/src/routes/reports.routes.ts's own requireRole("md")
+    "generate_stock_report_pdf": ("md",),  # Phase 83A — matches server/src/routes/reports.routes.ts's own requireRole("md") (same router as the two tools above)
+    "record_payment_received": ("md", "desk3"),  # Phase 73B — the first WRITE-capable business tool besides control_automation; "md","desk3" determined from next-app/lib/domain/data-entry-tabs.ts's tabsForRole() (the "Outstanding Update" tab is desk3/md-only) and ACCOUNTS_ROLES, matching server/src/routes/dataEntry.routes.ts's own requireRole("md","desk3") on /outstanding-update. Executor lives in fastapi_service/routers/ai_chat.py (layering — see that file's own docstring), same as get_quotation_by_reference.
+    "get_purchase_history": ("md",),  # Phase 76 — matches get_tally_intelligence's own md-only gate; no dedicated desk owns Tally-sourced supplier/AP purchase data (unlike outstanding/sales/stock, each already desk-specific), so the closest existing precedent is reused rather than inventing a new permission policy.
+    "get_financial_summary": ("md", "desk3"),  # Phase 79 — matches /ca-chat's own requireRole("md","desk3") on server/src/routes/accounts.routes.ts (Phase 78's own finding) and ACCOUNTS_ROLES; the migrated capability keeps the exact same access policy it already had.
+    "record_task_progress": ("md", "desk1", "desk2", "desk3", "desk4"),  # Phase 92 — pure bookkeeping (agent_core/llm/conversation_context.py's TaskProgress, scoped to THIS conversation only), never a business-data lookup — same "any authenticated role" convention as get_conversation_memory/get_preferences (Phase 66).
+    "get_daily_briefing": ("md",),  # Phase 94 — matches /daily-summary's own existing role gate and get_recommendations' own md-only restriction (same 4-agent dispatch). Executor lives in fastapi_service/routers/ai_chat.py (layering — see that file's own docstring), same as get_recommendations/get_collection_intelligence/get_financial_summary.
 }
 
 ALLOWED_TOOL_NAMES = frozenset(TOOL_ROLE_REQUIREMENTS.keys())
@@ -144,6 +152,20 @@ def _resolve_customer_identity(customer_name: str | None, canonical_customer_id:
 # from DataQualityBadge's REAL/ESTIMATED/HEURISTIC/STALE vocabulary at the
 # UI layer, but reading the identical underlying record.
 # ---------------------------------------------------------------------------
+def _outstanding_freshness(data_source: str | None) -> dict[str, Any]:
+    """MASTER TASK v3 — calculate_outstanding_analysis() now tries
+    ledger-level Tally data FIRST; outstanding_data.xlsx's own file-mtime
+    freshness is misleading once that's the actual source, so this
+    checks which source really answered (see OutstandingAgent._total_
+    outstanding()'s own "data_source" field) and reports the real Tally
+    data-as-of date instead when it was Tally."""
+    if data_source == "tally_ledger_level":
+        from agent_core.tally_history.data_as_of import get_tally_data_as_of_date
+
+        return {"source_id": "tally_ledger_outstanding", "status": "TALLY", "tally_data_as_of": get_tally_data_as_of_date()}
+    return _data_freshness("outstanding_data.xlsx")
+
+
 def _data_freshness(source_id: str) -> dict[str, Any]:
     from agent_core.data_ingestion.freshness import get_source_status_store
 
@@ -239,6 +261,18 @@ def tool_get_customer_360(args: dict[str, Any], role: str, username: str = "") -
         "data_completeness_note": result.get("data_completeness_note"),
         "unresolved_reviews": result.get("unresolved_reviews"),
         "ui_action": ui_action,
+        # Phase 83B — this is a VERIFIED resolution (identity["resolved"]
+        # already guaranteed that above); becomes this conversation's
+        # active_customer so a later "show its sales history" resolves
+        # deterministically instead of re-deriving the customer from text.
+        "_context_update": {
+            "active_customer": {
+                "customer_name": identity["display_name"],
+                "canonical_customer_id": identity["canonical_customer_id"],
+                "confidence": "VERIFIED",
+                "source": "get_customer_360",
+            }
+        },
     }
 
 
@@ -247,6 +281,16 @@ def tool_get_sales_intelligence(args: dict[str, Any], role: str, username: str =
     if result.get("status") == "UNAUTHORIZED":
         return result
     data = result.get("data") or {}
+
+    # Phase 75 — offers the existing /sales-intelligence page (the real
+    # destination this tool's own findings come from — "Top-selling
+    # products, real year-over-year product trends, and the Executive
+    # Business Overview", confirmed by reading that page's own header
+    # before wiring this) as a one-click follow-up. Flat navigation, no
+    # parameters — same reasoning as OPEN_CUSTOMER but for a page, not a
+    # record.
+    from agent_core.llm.actions import build_ui_action
+
     return {
         "status": result.get("status"),
         "summary": result.get("summary"),
@@ -258,6 +302,7 @@ def tool_get_sales_intelligence(args: dict[str, Any], role: str, username: str =
         # sales source is, matching the UI's own REAL/STALE vocabulary at
         # the data layer (agent_core.data_ingestion.freshness, Phase 55).
         "data_freshness": _data_freshness("sales_data.xlsx"),
+        "ui_action": build_ui_action("OPEN_SALES", {}),
     }
 
 
@@ -278,6 +323,8 @@ def tool_get_forecast(args: dict[str, Any], role: str, username: str = "") -> di
     if result.get("status") == "UNAUTHORIZED":
         return result
 
+    from agent_core.llm.actions import build_ui_action
+
     data = result.get("data") or {}
     return {
         "status": result.get("status"),
@@ -288,6 +335,11 @@ def tool_get_forecast(args: dict[str, Any], role: str, username: str = "") -> di
         "trend_projection": data.get("trend_projection"),
         "findings": (result.get("findings") or [])[:10],
         "recommendations": (result.get("recommendations") or [])[:5],
+        # Phase 83A — backfill: /forecasting is the real page this exact
+        # data already renders (useAiForecastSummaryMutation + the
+        # Revenue/Demand/Risks tabs), confirmed by reading that page
+        # before adding this.
+        "ui_action": build_ui_action("OPEN_FORECASTING", {}),
     }
 
 
@@ -332,6 +384,9 @@ def tool_get_conversation_memory(args: dict[str, Any], role: str, username: str 
     limit = min(int(limit), 20) if isinstance(limit, int) and limit > 0 else 5
 
     entries = store.search(username, query, limit=limit) if query else store.get_recent(username, limit=limit)
+
+    from agent_core.llm.actions import build_ui_action
+
     return {
         "status": "OBSERVED",
         "memory_type": "historical_conversation_information",
@@ -344,6 +399,12 @@ def tool_get_conversation_memory(args: dict[str, Any], role: str, username: str 
             {"channel": e.channel, "role": e.turn_role, "content": e.content, "created_at": e.created_at, "conversation_id": e.conversation_id}
             for e in entries
         ],
+        # Phase 83A — backfill: /ai-memory is the ONE real page that
+        # represents this exact concept (ConversationMemorySection),
+        # confirmed by reading that page before adding this. Shared with
+        # tool_get_preferences below — same destination page, same action
+        # type, not a second type for the same navigation.
+        "ui_action": build_ui_action("OPEN_AI_MEMORY", {}),
     }
 
 
@@ -356,6 +417,7 @@ def tool_get_preferences(args: dict[str, Any], role: str, username: str = "") ->
         return {"status": "DATA_NOT_AVAILABLE", "reason": "No authenticated username available for this request."}
 
     from agent_core.memory.preferences_store import get_preferences_store
+    from agent_core.llm.actions import build_ui_action
 
     result = get_preferences_store().get_all(username)
     return {
@@ -363,6 +425,72 @@ def tool_get_preferences(args: dict[str, Any], role: str, username: str = "") ->
         "memory_type": "user_approved_preferences",
         "confirmed": [{"key": r.key, "value": r.value, "updated_at": r.updated_at} for r in result["confirmed"]],
         "inferred": [{"key": r.key, "value": r.value, "updated_at": r.updated_at} for r in result["inferred"]],
+        # Phase 83A — backfill: /ai-memory also renders PreferencesSection,
+        # the same page tool_get_conversation_memory above points to.
+        "ui_action": build_ui_action("OPEN_AI_MEMORY", {}),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Phase 92 — JARVIS Task Memory & Recovery. Pure bookkeeping, never a
+# business-data lookup and never an action of its own — reuses the
+# EXISTING Phase 83B structured conversation context
+# (agent_core/llm/conversation_context.py's TaskProgress/apply_update())
+# via the SAME "_context_update" attachment every other context-writing
+# tool here already uses (see tool_get_customer_360 above), never a new
+# popping mechanism in agent_core/llm/client.py's run_chat().
+#
+# Recording a step as "completed" here is NEVER itself proof that it
+# happened — this tool has no way to verify Claude's own claim, the same
+# trust boundary every other instruction in system_prompt.py already
+# relies on (Claude is instructed to only call this after a real tool
+# result confirmed a step; nothing here structurally enforces that). This
+# tool never attaches a ui_action and never returns anything that could
+# be mistaken for a business result or an authorization to act — see its
+# own schema description for the "complete state every time, never a
+# partial patch" contract callers must follow.
+# ---------------------------------------------------------------------------
+def tool_record_task_progress(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    goal = args.get("goal")
+    if not isinstance(goal, str) or not goal.strip():
+        return {"status": "INVALID_REQUEST", "reason": "goal is required and must be a non-empty string."}
+
+    raw_steps = args.get("steps")
+    if raw_steps is not None and not isinstance(raw_steps, list):
+        return {"status": "INVALID_REQUEST", "reason": "steps, if provided, must be a list."}
+
+    from agent_core.llm.conversation_context import MAX_TASK_STEPS, MAX_TASK_TEXT_LENGTH, TASK_STEP_STATUSES
+
+    steps: list[dict[str, Any]] = []
+    for raw_step in (raw_steps or [])[:MAX_TASK_STEPS]:
+        if not isinstance(raw_step, dict):
+            return {"status": "INVALID_REQUEST", "reason": "each step must be an object with description and status."}
+        description = raw_step.get("description")
+        status = raw_step.get("status")
+        if not isinstance(description, str) or not description.strip():
+            return {"status": "INVALID_REQUEST", "reason": "each step needs a non-empty description."}
+        if status not in TASK_STEP_STATUSES:
+            return {"status": "INVALID_REQUEST", "reason": f"each step's status must be one of {list(TASK_STEP_STATUSES)}."}
+        note = raw_step.get("note")
+        steps.append({
+            "description": description.strip()[:MAX_TASK_TEXT_LENGTH],
+            "status": status,
+            "note": note.strip()[:MAX_TASK_TEXT_LENGTH] if isinstance(note, str) and note.strip() else None,
+        })
+
+    needs_clarification = args.get("needs_clarification")
+
+    return {
+        "status": "RECORDED",
+        "goal": goal.strip()[:MAX_TASK_TEXT_LENGTH],
+        "step_count": len(steps),
+        "_context_update": {
+            "task_progress": {
+                "goal": goal,
+                "steps": steps,
+                "needs_clarification": needs_clarification if isinstance(needs_clarification, str) and needs_clarification.strip() else None,
+            }
+        },
     }
 
 
@@ -376,6 +504,14 @@ def tool_get_outstanding_intelligence(args: dict[str, Any], role: str, username:
         result = get_current_outstanding_intelligence(role=role)
     except UnauthorizedOutstandingIntelligenceError as exc:
         return {"status": "UNAUTHORIZED", "reason": str(exc)}
+
+    # Phase 75 — offers the existing /outstanding page as a one-click
+    # follow-up on either return path below. Flat navigation, no
+    # parameters (that page reads no search param, confirmed by
+    # inspection before wiring this) — does NOT touch, switch, or advance
+    # the frozen Tally-grounding work; this tool still reads the exact
+    # same source it always has.
+    from agent_core.llm.actions import build_ui_action
 
     customer_name = args.get("customer_name")
     canonical_customer_id = args.get("canonical_customer_id")
@@ -392,7 +528,21 @@ def tool_get_outstanding_intelligence(args: dict[str, Any], role: str, username:
             "canonical_customer_id": identity["canonical_customer_id"],
             "display_name": identity["display_name"],
             "customer": matches[0] if matches else None,
-            "data_freshness": _data_freshness("outstanding_data.xlsx"),
+            "data_freshness": _outstanding_freshness(result.get("data_source")),
+            "ui_action": build_ui_action("OPEN_OUTSTANDING", {}),
+            # Phase 83B — identity["resolved"] already guaranteed a real
+            # VERIFIED customer above; becomes this conversation's
+            # active_customer regardless of whether THIS customer
+            # currently has any outstanding (an honest NOT_AVAILABLE
+            # still means the customer itself is real and resolved).
+            "_context_update": {
+                "active_customer": {
+                    "customer_name": identity["display_name"],
+                    "canonical_customer_id": identity["canonical_customer_id"],
+                    "confidence": "VERIFIED",
+                    "source": "get_outstanding_intelligence",
+                }
+            },
         }
 
     top_customers = sorted(result.get("customers") or [], key=lambda c: c.get("total_outstanding") or 0, reverse=True)[:10]
@@ -402,7 +552,8 @@ def tool_get_outstanding_intelligence(args: dict[str, Any], role: str, username:
         "daily_status": result.get("daily_status"),
         "top_customers": top_customers,
         "alerts": (result.get("alerts") or [])[:10],
-        "data_freshness": _data_freshness("outstanding_data.xlsx"),
+        "data_freshness": _outstanding_freshness(result.get("data_source")),
+        "ui_action": build_ui_action("OPEN_OUTSTANDING", {}),
     }
 
 
@@ -417,19 +568,55 @@ def tool_get_inventory_intelligence(args: dict[str, Any], role: str, username: s
     except UnauthorizedStockIntelligenceError as exc:
         return {"status": "UNAUTHORIZED", "reason": str(exc)}
 
+    # Phase 75 — offers the existing /stock-intelligence page (matches
+    # this tool's own domain — "Management-level stock health, movement,
+    # and reconciliation", confirmed by reading that page's own header
+    # before wiring this) as a one-click follow-up. Flat navigation, no
+    # parameters.
+    from agent_core.llm.actions import build_ui_action
+
     product_name = args.get("product_name")
     products = result.get("products") or []
     if product_name:
         needle = product_name.strip().casefold()
         matches = [p for p in products if needle in str(p.get("product", "")).strip().casefold()]
-        return {"status": "OBSERVED" if matches else "NOT_AVAILABLE", "products": matches[:10], "data_freshness": _data_freshness("stock_data.xlsx")}
+        return {
+            "status": "OBSERVED" if matches else "NOT_AVAILABLE",
+            "products": matches[:10],
+            "data_freshness": _data_freshness("stock_data.xlsx"),
+            "ui_action": build_ui_action("OPEN_STOCK", {}),
+        }
+
+    # Phase 96 — JARVIS Cross-Source Data Consistency & Reconciliation.
+    # get_current_stock_intelligence() already computes this (Smart
+    # Features Phase 4's build_stock_reconciliation(): entered Balance vs.
+    # Opening minus Verified Dispatched) and already attaches it to the
+    # real /stock-intelligence page's own response — it was simply never
+    # forwarded to this tool before. No new calculation: the exact same
+    # already-tested function, bounded here (top 5 discrepancies, not the
+    # full 50) the same way every other tool here bounds a list for
+    # Claude. Reconciliation NEVER overrides current_stock — see that
+    # module's own docstring for why a discrepancy is reported, never
+    # auto-corrected or used to pick a "right" source.
+    reconciliation = result.get("reconciliation") or {}
+    reconciliation_summary = {
+        "data_quality": reconciliation.get("data_quality", "DATA_NOT_AVAILABLE"),
+        "note": reconciliation.get("note"),
+        "products_checked": reconciliation.get("products_checked"),
+        "matched_count": reconciliation.get("matched_count"),
+        "discrepancy_count": reconciliation.get("discrepancy_count"),
+        "unavailable_for_check_count": reconciliation.get("unavailable_for_check_count"),
+        "discrepancies": (reconciliation.get("discrepancies") or [])[:5],
+    } if reconciliation else None
 
     return {
         "status": result.get("status"),
         "health_summary": result.get("health_summary"),
         "alerts": (result.get("alerts") or [])[:10],
         "reorder_recommendations": result.get("reorder_recommendations"),
+        "reconciliation": reconciliation_summary,
         "data_freshness": _data_freshness("stock_data.xlsx"),
+        "ui_action": build_ui_action("OPEN_STOCK", {}),
     }
 
 
@@ -450,6 +637,9 @@ def tool_get_business_intelligence(args: dict[str, Any], role: str, username: st
     # tests/test_phase43_llm_evaluation_security.py::
     # test_business_intelligence_excludes_raw_evidence_field.
     kept_fields = ("insight_id", "category", "title", "summary", "severity", "data_quality")
+
+    from agent_core.llm.actions import build_ui_action
+
     return {
         "status": result.get("status"),
         "total_insights": result.get("total_insights"),
@@ -458,6 +648,11 @@ def tool_get_business_intelligence(args: dict[str, Any], role: str, username: st
         "tally_status": result.get("tally_status"),
         "identity_summary": result.get("identity_summary"),
         "what_needs_attention": [{k: i[k] for k in kept_fields if k in i} for i in (result.get("what_needs_attention") or [])[:10]],
+        # Phase 83A — backfill: /command-center's own BusinessIntelligencePanel
+        # renders this exact management_business_intelligence() response
+        # (confirmed by reading that component before adding this), not a
+        # re-derived or approximated summary.
+        "ui_action": build_ui_action("OPEN_COMMAND_CENTER", {}),
     }
 
 
@@ -479,6 +674,8 @@ def tool_get_business_performance(args: dict[str, Any], role: str, username: str
         return {"status": "UNAUTHORIZED", "reason": str(exc)}
     drivers = compute_sales_drivers(role)
 
+    from agent_core.llm.actions import build_ui_action
+
     return {
         "status": comparison.get("status"),
         "revenue_comparison": comparison.get("revenue_comparison"),
@@ -489,6 +686,15 @@ def tool_get_business_performance(args: dict[str, Any], role: str, username: str
         "top_customer_drivers": (drivers.get("top_customer_drivers") or [])[:5],
         "top_product_drivers": (drivers.get("top_product_drivers") or [])[:5],
         "correlation_disclaimer": drivers.get("correlation_disclaimer"),
+        # Phase 83A — backfill: /sales-intelligence's own
+        # useBusinessPerformanceOverview hook calls GET /api/business-
+        # performance/overview, backed by this exact compute_sales_period_
+        # comparison()/compute_sales_drivers() pair (confirmed by reading
+        # fastapi_service/routers/business_performance.py before adding
+        # this). Reuses the EXISTING OPEN_SALES action type already used
+        # by get_sales_intelligence — same destination page, not a second
+        # type for the same navigation.
+        "ui_action": build_ui_action("OPEN_SALES", {}),
     }
 
 
@@ -504,8 +710,73 @@ def tool_get_tally_intelligence(args: dict[str, Any], role: str, username: str =
     question = (args.get("question") or "Give me a business summary.").strip()
 
     from agent_core.tally_intelligence.agent import answer_tally_question
+    from agent_core.llm.actions import build_ui_action
 
-    return answer_tally_question(question, role=role, canonical_customer_id=canonical_customer_id)
+    result = answer_tally_question(question, role=role, canonical_customer_id=canonical_customer_id)
+    # Phase 83A — backfill: /tally ("Live Tally") is the ONE existing
+    # page that purely DISPLAYS Tally data the same way this tool reads
+    # it — never the write/sync pages (/tally-connect, /tally-sync),
+    # which stay completely untouched and unreachable from any tool, per
+    # the standing Tally-frozen rule. Attached unconditionally, matching
+    # every other read-only tool's own convention (e.g.
+    # tool_get_business_intelligence above) rather than only on a
+    # specific status value.
+    if isinstance(result, dict):
+        result["ui_action"] = build_ui_action("OPEN_TALLY", {})
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Phase 76 Part A — Purchase History Intelligence. Closes the "zero tools
+# read Tally purchase vouchers" gap identified by the Phase 75 capability
+# audit. Reuses TallyHistoricalStore exactly as it already is (Phase 27) —
+# no second purchase store, no new ingestion path, no write. "purchase"
+# records are Permaweld's OWN real Tally Purchase vouchers (Permaweld
+# buying FROM a supplier/party) — normalize_voucher_rows() only ever
+# extracts date/voucher_no/party/vch_type/amount per voucher
+# (agent_core/tally_history/normalize.py:27-41), with canonical_customer_id
+# already attached in place at ingestion time
+# (agent_core/tally_history/ingestion.py::_attach_canonical_identity()) —
+# this tool only ever READS that already-resolved field, never
+# re-resolves identity itself. No product/item/quantity/description field
+# exists anywhere in this data; none is invented here.
+#
+# "party" on a Purchase voucher is whoever Permaweld transacted with on
+# that voucher — this tool answers "what purchase vouchers exist against
+# this party" honestly, without assuming that party is a "customer" in
+# the sales sense; a question like "ABC Engineers ka purchase history"
+# resolves ABC Engineers the same VERIFIED-identity way every other tool
+# does and simply reports whatever real Purchase vouchers (if any) carry
+# that same canonical_customer_id — it does not relabel this as "what
+# ABC Engineers bought from Permaweld" (that would be the sales/
+# get_customer_360 side, a different real thing this tool never claims).
+# ---------------------------------------------------------------------------
+def tool_get_purchase_history(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    identity = _resolve_customer_identity(args.get("customer_name"), args.get("canonical_customer_id"))
+    if not identity["resolved"]:
+        return {"status": identity["status"], "reason": identity["reason"]}
+
+    # Phase 77 — delegates to the shared, pure read function the new
+    # /purchase-history page's own REST endpoint also calls
+    # (fastapi_service/routers/purchase_history.py) — one implementation,
+    # two callers, never a second TallyHistoricalStore read path.
+    from agent_core.tally_history.purchase_history import get_purchase_history_for_party
+
+    result = get_purchase_history_for_party(identity)
+
+    # Phase 77 — offers the new /purchase-history page as a one-click
+    # follow-up, same pattern as every other OPEN_* action: parameters
+    # come straight from this same already-verified identity, never from
+    # Claude's raw text. Only attached when real vouchers were actually
+    # found — an honest NOT_AVAILABLE result has nothing to navigate to.
+    if result.get("status") == "OBSERVED":
+        from agent_core.llm.actions import build_ui_action
+
+        result["ui_action"] = build_ui_action(
+            "OPEN_PURCHASE_HISTORY",
+            {"canonical_customer_id": identity["canonical_customer_id"], "display_name": identity["display_name"]},
+        )
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -589,6 +860,13 @@ def tool_get_automation_status(args: dict[str, Any], role: str, username: str = 
     status = get_automation_status()
     pending = get_approval_engine().list(state=ApprovalState.PENDING)
 
+    # Phase 75 — offers the existing /automation page ("Automation
+    # Center", confirmed by reading that page's own header before wiring
+    # this — an exact name match) as a one-click follow-up. Flat
+    # navigation, no parameters. Does not change control_automation's own
+    # behavior or add any write capability.
+    from agent_core.llm.actions import build_ui_action
+
     return {
         "status": "OBSERVED",
         "system_status": status["system_status"],
@@ -611,7 +889,48 @@ def tool_get_automation_status(args: dict[str, Any], role: str, username: str = 
             }
             for r in pending[:10]
         ],
+        "ui_action": build_ui_action("OPEN_AUTOMATION_CENTER", {}),
     }
+
+
+def _audit_control_automation(status: str, action: str, job_key: str, role: str, username: str, error: str | None = None) -> None:
+    """Phase 76 Part C — closes the one real, narrow gap found in the
+    Phase 75 audit: control_automation's chat/voice path never called
+    persist_activity_log() itself (unlike the HTTP router's own _log()
+    helper in fastapi_service/routers/agent_core_operations.py, which
+    wraps the SEPARATE manual-UI endpoints that call the same underlying
+    store methods). Reuses the existing mechanism exactly — same
+    AgentActivityLog shape, same persist_activity_log() call every other
+    audited action (e.g. Phase 73B's record_payment_received) already
+    uses — never a second audit log.
+
+    Called ONLY from the one place in tool_control_automation() AFTER
+    store.consume() has already succeeded — i.e. only once execution was
+    actually attempted, never for CONFIRMATION_REQUIRED (nothing happened
+    yet) or CONFIRMATION_EXPIRED_OR_INVALID (never reached execution) or
+    any pre-token validation failure (INVALID_ACTION/RUN_NOW_NOT_AVAILABLE/
+    UNKNOWN_JOB before a token was even issued) — so a full successful
+    propose-then-confirm round trip produces exactly ONE entry here, not
+    two, and an unauthorized/failed attempt is logged with its real
+    status, never as a false "success"."""
+    try:
+        from agent_core.integrations.activity_logging import persist_activity_log
+        from agent_core.logging.agent_activity_models import AgentActivityLog
+
+        persist_activity_log(AgentActivityLog(
+            agent_name="control_automation",
+            trigger=action,
+            action=f"control_automation.{action}()",
+            result=status,
+            status="success" if status == "DONE" else "failed",
+            input_summary=f"role={role} username={username} job_key={job_key}",
+            tools_used=[],
+            decision_summary=f"action={action} job_key={job_key}",
+            risk_level="medium",
+            error=error,
+        ))
+    except OSError:
+        pass  # logging must never break the actual response — same rule every other audit call here follows
 
 
 def tool_control_automation(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
@@ -663,24 +982,34 @@ def tool_control_automation(args: dict[str, Any], role: str, username: str = "")
     if not store.consume(confirmation_token, role, payload):
         return {"status": "CONFIRMATION_EXPIRED_OR_INVALID", "reason": "Please state the action again so a fresh confirmation can be requested."}
 
+    # Phase 76 — every return from this point on represents a real
+    # execution attempt (the confirmation token was valid) and is
+    # audited exactly once below, with its real, honest status.
     if action in ("enable", "disable"):
         try:
             config = get_automation_config_store().set_enabled(job_key, action == "enable", role, username or "voice_control_automation")
         except UnauthorizedAutomationConfigChangeError as exc:
+            _audit_control_automation("UNAUTHORIZED", action, job_key, role, username, error=str(exc))
             return {"status": "UNAUTHORIZED", "reason": str(exc)}
         except UnknownAutomationJobError as exc:
+            _audit_control_automation("UNKNOWN_JOB", action, job_key, role, username, error=str(exc))
             return {"status": "UNKNOWN_JOB", "reason": str(exc)}
+        _audit_control_automation("DONE", action, job_key, role, username)
         return {"status": "DONE", "action": action, "job_key": job_key, "enabled": config.enabled}
 
     # action == "run_now"
     if get_kill_switch().is_active:
+        _audit_control_automation("BLOCKED_BY_KILL_SWITCH", action, job_key, role, username, error="Kill Switch active")
         return {"status": "BLOCKED_BY_KILL_SWITCH", "reason": "The Kill Switch is currently active — no automation may run until it is turned off."}
     if not get_automation_config_store().is_enabled(job_key):
+        _audit_control_automation("BLOCKED_DISABLED", action, job_key, role, username, error=f"{job_key!r} disabled")
         return {"status": "BLOCKED_DISABLED", "reason": f"{job_key!r} is currently disabled. Enable it first before running it manually."}
     try:
         result = _execute_run_now(job_key, role, username)
     except Exception as exc:  # noqa: BLE001 — a tool bug must never crash the conversation
+        _audit_control_automation("ERROR", action, job_key, role, username, error=f"{type(exc).__name__}")
         return {"status": "ERROR", "reason": f"{job_key!r} could not be run: {type(exc).__name__}"}
+    _audit_control_automation("DONE", action, job_key, role, username)
     return {"status": "DONE", "action": "run_now", "job_key": job_key, "result": result}
 
 
@@ -739,6 +1068,21 @@ def tool_generate_sales_report_pdf(args: dict[str, Any], role: str, username: st
     return {"status": "PDF_READY", "month": month, "year": year, "download_url": download_url, "ui_action": ui_action}
 
 
+# Phase 83A — "Stock report ka PDF bana do". Closes the Phase 83 audit's
+# "no stock/inventory PDF tool exists" gap. No new generator: returns the
+# EXISTING GET /api/reports/stock endpoint's own URL (same
+# PermaweldPDFGenerator.generate_stock_report(), already md-only, already
+# live, already used by the real Reports page) — never generates the PDF
+# itself. Takes no arguments; the report itself has no filter, same as
+# visiting the Reports page's stock report link directly.
+def tool_generate_stock_report_pdf(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    from agent_core.llm.actions import build_ui_action
+
+    download_url = "/api/reports/stock"
+    ui_action = build_ui_action("GENERATE_STOCK_REPORT_PDF", {"download_url": download_url})
+    return {"status": "PDF_READY", "download_url": download_url, "ui_action": ui_action}
+
+
 # ---------------------------------------------------------------------------
 # The dispatch table run_chat() uses. get_recommendations and (Phase 63)
 # get_collection_intelligence are deliberately ABSENT here — their
@@ -759,6 +1103,7 @@ AGENT_CORE_TOOL_EXECUTORS: dict[str, Callable[[dict[str, Any], str, str], dict[s
     "get_inventory_intelligence": tool_get_inventory_intelligence,
     "get_business_intelligence": tool_get_business_intelligence,
     "get_tally_intelligence": tool_get_tally_intelligence,
+    "get_purchase_history": tool_get_purchase_history,
     "get_business_performance": tool_get_business_performance,
     "get_automation_status": tool_get_automation_status,
     "control_automation": tool_control_automation,
@@ -767,6 +1112,8 @@ AGENT_CORE_TOOL_EXECUTORS: dict[str, Callable[[dict[str, Any], str, str], dict[s
     "get_preferences": tool_get_preferences,
     "generate_customer_history_pdf": tool_generate_customer_history_pdf,
     "generate_sales_report_pdf": tool_generate_sales_report_pdf,
+    "generate_stock_report_pdf": tool_generate_stock_report_pdf,
+    "record_task_progress": tool_record_task_progress,
 }
 
 
@@ -869,7 +1216,13 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "get_inventory_intelligence",
-        "description": "Get real stock/inventory intelligence: health summary, alerts, and reorder recommendations. Provide product_name to look up a specific product.",
+        "description": (
+            "Get real stock/inventory intelligence: health summary, alerts, reorder recommendations, and a "
+            "reconciliation check (entered stock Balance vs. Opening minus Verified Dispatched quantity) for "
+            "'are these inventory numbers consistent' style questions — a discrepancy there does not necessarily "
+            "mean an error; read its own note field before concluding one source is wrong. Provide product_name "
+            "to look up a specific product."
+        ),
         "input_schema": {
             "type": "object",
             "properties": {"product_name": {"type": "string", "description": "Optional — a specific product name to look up."}},
@@ -879,13 +1232,36 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "name": "get_business_intelligence",
         "description": (
             "Get the unified, cross-module 'what needs attention' management summary: counts by category and "
-            "severity, and the top real attention items across sales, outstanding, stock, quotations, and data quality."
+            "severity, and the top real attention items across sales, outstanding, stock, quotations, and data quality. "
+            "Use this when the user asks a general question like 'what needs attention', 'any issues', or for a "
+            "proactive business health check rather than one specific figure — the returned items are already "
+            "ordered by severity, most important first."
         ),
         "input_schema": {"type": "object", "properties": {}},
     },
     {
         "name": "get_recommendations",
-        "description": "Get the existing, deterministic Recommendation Feed — real, already-computed management recommendations with their source and reasoning. Never invents a new recommendation.",
+        "description": (
+            "Get the existing, deterministic Recommendation Feed — real, already-computed management "
+            "recommendations with their source and reasoning. Never invents a new recommendation. Use this "
+            "alongside get_business_intelligence for a proactive 'what needs attention' summary."
+        ),
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "get_daily_briefing",
+        "description": (
+            "Get the existing, deterministic Daily Business Briefing — the SAME composition already shown on "
+            "Command Center and the Recommendations page: sales (including the most recent recorded sales day), "
+            "outstanding/collection priorities, stock summary and reorder signals, top risk findings, and a short "
+            "recommended-actions list, plus automation/Kill Switch status and known stock-value data-freshness "
+            "warnings. Use this when the user asks for a 'daily briefing', 'daily summary', 'business briefing', "
+            "or similarly asks to be brought up to speed on the business as a whole, rather than one specific "
+            "figure. Every section already states DATA NOT AVAILABLE honestly wherever a source has nothing "
+            "real to report — never fill a gap yourself. For a deeper look at just one area, prefer the "
+            "dedicated tool (get_sales_intelligence, get_outstanding_intelligence, get_inventory_intelligence, "
+            "get_forecast) instead of over-using this one."
+        ),
         "input_schema": {"type": "object", "properties": {}},
     },
     {
@@ -933,6 +1309,66 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             },
         },
     },
+    # Phase 76 — closes a real gap: Tally Purchase vouchers were already
+    # being fetched and stored (agent_core/tally_history/ingestion.py)
+    # but no tool ever read them back. customer_name/canonical_customer_id
+    # required (no business-wide view) — see this tool's own docstring in
+    # tools.py for why "purchase" means Permaweld's own Tally Purchase
+    # vouchers against this party, never relabeled as that party's
+    # purchases FROM Permaweld (the sales side, a different real thing).
+    {
+        "name": "get_purchase_history",
+        "description": (
+            "Get real Purchase-voucher history for one specific party, from Tally's own ingested Purchase vouchers "
+            "(agent_core/tally_history — the same store get_tally_intelligence reads). Requires customer_name or "
+            "canonical_customer_id — there is no business-wide view. Returns only the fields Tally's own export "
+            "actually provides per voucher: voucher_no, date, amount — never a product/item/quantity breakdown, "
+            "because none exists in this data. Honestly reports NOT_AVAILABLE (never a fabricated figure) when no "
+            "Purchase vouchers have been ingested yet, or none exist for this specific party. Use this for "
+            "'purchase history', 'what did we purchase from X', or 'recent purchases' questions about one named "
+            "party — never for 'what did this customer buy FROM us' (use get_customer_360's sales_history or "
+            "get_sales_intelligence for that instead)."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "customer_name": {"type": "string", "description": "The party's name as mentioned by the user."},
+                "canonical_customer_id": {"type": "string", "description": "A canonical customer id, if already known from an earlier tool result."},
+            },
+        },
+    },
+    # Phase 79 — migrates /ca-chat's one unique capability into the main
+    # tool-calling path ahead of its retirement (Phase 78's read-only
+    # audit found this was previously only reachable via a separate,
+    # unaudited single-shot agent — the repo-root finance module's own
+    # ask_ca_agent() function — with no RBAC re-check, no memory, and no
+    # typed error handling). Business-wide — no customer/party argument,
+    # unlike get_purchase_history. Executor lives in
+    # fastapi_service/routers/ai_chat.py (layering — the finance module
+    # it reuses sits outside agent_core, same reason
+    # get_quotation_by_reference/get_recommendations live there instead
+    # of here; this file's own raw-data-access guard test forbids
+    # importing that module directly from tools.py, the same category
+    # as any other direct low-level data-file access library).
+    {
+        "name": "get_financial_summary",
+        "description": (
+            "Get the current company-wide financial summary: Working Capital (stock value, receivables, "
+            "payables, cash conversion cycle), GST (CGST/SGST/IGST breakdown), Salary (headcount, monthly/annual "
+            "CTC), Outstanding/OD (overdraft usage, aging), revenue, and collections are computed from real "
+            "transaction records. P&L's gross profit, EBITDA, net profit, and their margins use fixed "
+            "cost-of-goods-sold and operating-expense percentage assumptions (COGS roughly 55% of revenue, "
+            "salaries roughly 8%, rent a fixed assumed value, admin roughly 2%, tax roughly 25% of EBITDA) — the "
+            "same assumptions the dedicated P&L page already uses — so these specific figures are modeled "
+            "estimates, not amounts drawn from an actual expense ledger, and must be presented to the user as "
+            "such rather than as confirmed actuals. All figures are computed fresh from the same existing "
+            "finance calculations the dedicated P&L/GST/Salary/Working Capital pages already use (no separate or "
+            "re-derived figures). Use this for 'what's our P&L', 'how much GST do we owe', 'what's our salary "
+            "cost', 'what's our working capital position', or 'how much OD have we used' questions. md/desk3 "
+            "only — matches those pages' own access policy."
+        ),
+        "input_schema": {"type": "object", "properties": {}},
+    },
     {
         "name": "get_automation_status",
         "description": (
@@ -969,6 +1405,46 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 },
             },
             "required": ["action", "job_key"],
+        },
+    },
+    # Phase 73B — the first business WRITE action: recording a received
+    # payment against a VERIFIED customer's outstanding balance, via the
+    # existing manual outstanding-update business path
+    # (fastapi_service/routers/data_entry.py). Same CONSEQUENTIAL,
+    # two-call shape as control_automation above.
+    {
+        "name": "record_payment_received",
+        "description": (
+            "Record that a payment was received from a customer, updating their outstanding balance. "
+            "CONSEQUENTIAL — always requires two calls for the exact same payment. The first call (omit "
+            "confirmation_token) makes NO change; it resolves the customer (must be a real, VERIFIED customer — "
+            "an ambiguous or unmatched name is honestly reported, never guessed), validates the amount, checks for "
+            "a possible duplicate (a similar payment already recorded for this customer on this date or for this "
+            "amount — if found, mention it to the user before asking them to confirm), and returns a "
+            "confirmation_token plus the exact details that will be recorded. Before calling again with that "
+            "token, you MUST state the exact intended action in plain words — client, amount, date — and wait for "
+            "the user's explicit, unambiguous confirmation of THIS SPECIFIC payment — never infer confirmation "
+            "from ordinary conversation or an ambiguous reply. Only call again with the token immediately after "
+            "that explicit confirmation. Changing any detail (amount, customer, date) after the first call "
+            "invalidates that token — a fresh one is issued automatically if you call again without it."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "customer_name": {"type": "string", "description": "The customer's name as mentioned by the user."},
+                "canonical_customer_id": {"type": "string", "description": "A canonical customer id, if already known from an earlier tool result."},
+                "amount_received": {"type": "number", "description": "The payment amount received. Must be greater than zero."},
+                "payment_date": {"type": "string", "description": "The date the payment was received, as YYYY-MM-DD. Use today's date if the user doesn't specify one."},
+                "invoice_no": {"type": "string", "description": "Optional — the invoice this payment is against, if mentioned."},
+                "payment_mode": {"type": "string", "description": "Optional — e.g. NEFT, RTGS, Cheque, Cash, UPI, DD, if mentioned."},
+                "transaction_no": {"type": "string", "description": "Optional — a transaction/reference number, if mentioned."},
+                "remarks": {"type": "string", "description": "Optional — any additional note."},
+                "confirmation_token": {
+                    "type": "string",
+                    "description": "Omit on the first call. Pass the exact token from the first call's response only after the user has explicitly confirmed this specific payment.",
+                },
+            },
+            "required": ["amount_received", "payment_date"],
         },
     },
     # Phase 71 — closes a real gap: get_customer_360's quotation_history and
@@ -1009,6 +1485,45 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {"reference": {"type": "string", "description": "The invoice number or a distinctive part of it, as the user said it."}},
             "required": ["reference"],
+        },
+    },
+    # Phase 83B Part 7 — closes the "no tool resolves 'the most recent X
+    # for customer Y'" gap the Phase 83 audit identified. Distinct from
+    # get_invoice_by_reference/get_quotation_by_reference above (which
+    # need an actual document NUMBER) — use these two instead when the
+    # user asks for a customer's MOST RECENT document without naming one.
+    {
+        "name": "get_latest_invoice_for_customer",
+        "description": (
+            "Find the single MOST RECENT invoice for one VERIFIED customer — use for 'ABC Engineers' latest "
+            "invoice', 'last invoice for ABC', or when the conversation's active customer context names who 'its "
+            "invoice' refers to. Provide customer_name (free text as the user said it) or canonical_customer_id if "
+            "already known from an earlier tool result or from this conversation's active customer context. "
+            "Honestly reports NOT_AVAILABLE if this customer has no invoice on file — never fabricates one."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "customer_name": {"type": "string", "description": "The customer's name as mentioned by the user."},
+                "canonical_customer_id": {"type": "string", "description": "A canonical customer id, if already known."},
+            },
+        },
+    },
+    {
+        "name": "get_latest_quotation_for_customer",
+        "description": (
+            "Find the single MOST RECENT quotation for one VERIFIED customer — use for 'ABC Engineers' latest "
+            "quotation', 'last quote for ABC', or when the conversation's active customer context names who 'its "
+            "quotation' refers to. Provide customer_name (free text as the user said it) or canonical_customer_id "
+            "if already known from an earlier tool result or from this conversation's active customer context. "
+            "Honestly reports NOT_AVAILABLE if this customer has no quotation on file — never fabricates one."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "customer_name": {"type": "string", "description": "The customer's name as mentioned by the user."},
+                "canonical_customer_id": {"type": "string", "description": "A canonical customer id, if already known."},
+            },
         },
     },
     # Phase 72 — PDF-by-voice. All three are READ_ONLY (see agent_core/llm/
@@ -1061,6 +1576,49 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "month": {"type": "string", "description": "Optional — the month name or number (e.g. 'September' or '09')."},
                 "year": {"type": "integer", "description": "Optional — the 4-digit year (e.g. 2026)."},
             },
+        },
+    },
+    {
+        "name": "generate_stock_report_pdf",
+        "description": (
+            "Prepare the business-wide stock/inventory report PDF for the user to open/download — use for "
+            "'Stock report ka PDF bana do' or similar. Takes no arguments; the report has no filter, exactly like "
+            "visiting the Reports page's stock report link directly."
+        ),
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "record_task_progress",
+        "description": (
+            "Record or update YOUR OWN current plan and progress for a multi-step task in THIS conversation — "
+            "pure bookkeeping, never a lookup and never an action. Call this once you have broken a genuinely "
+            "multi-step request into an ordered plan, and again whenever a step's real status changes (a tool "
+            "result confirmed it done, or it became blocked/failed). Always provide the COMPLETE current state "
+            "(goal, every step, needs_clarification) — this REPLACES whatever was recorded before, it is never a "
+            "partial patch. Mark a step 'completed' ONLY after a real tool result actually confirmed it — never "
+            "based on intention alone. Use needs_clarification to record a specific, still-unanswered question "
+            "blocking progress, or omit it once answered."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "goal": {"type": "string", "description": "A short description of the overall task the user asked for."},
+                "steps": {
+                    "type": "array",
+                    "description": "The complete, current ordered list of steps — every one, not just the changed ones.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "description": {"type": "string", "description": "A short, plain description of this one step."},
+                            "status": {"type": "string", "enum": ["pending", "completed", "blocked", "failed"]},
+                            "note": {"type": "string", "description": "Optional — why this step is blocked/failed, or another short, useful detail."},
+                        },
+                        "required": ["description", "status"],
+                    },
+                },
+                "needs_clarification": {"type": "string", "description": "Optional — a specific question still blocking progress, if any."},
+            },
+            "required": ["goal"],
         },
     },
 ]

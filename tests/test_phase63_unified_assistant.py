@@ -358,9 +358,19 @@ class TestDataFreshnessCitations(unittest.TestCase):
         self.assertIsNone(result["last_checked_at"])
 
     def test_outstanding_tool_includes_data_freshness_business_wide(self):
+        """MASTER TASK v3 — calculate_outstanding_analysis() now tries
+        ledger-level Tally data FIRST; when that's the actual source,
+        data_freshness reports "TALLY" with a real tally_data_as_of date
+        instead of outstanding_data.xlsx's file-mtime status (which
+        would be misleading once Tally is primary) — see
+        agent_core.llm.tools._outstanding_freshness()."""
         result = llm_tools.tool_get_outstanding_intelligence({}, "md")
         self.assertIn("data_freshness", result)
-        self.assertIn(result["data_freshness"]["status"], ("FRESH", "STALE", "NOT_AVAILABLE", "FAILED", "NEVER_SYNCED"))
+        status = result["data_freshness"]["status"]
+        if status == "TALLY":
+            self.assertIn("tally_data_as_of", result["data_freshness"])
+        else:
+            self.assertIn(status, ("FRESH", "STALE", "NOT_AVAILABLE", "FAILED", "NEVER_SYNCED"))
 
     def test_sales_tool_includes_data_freshness(self):
         result = llm_tools.tool_get_sales_intelligence({}, "md")

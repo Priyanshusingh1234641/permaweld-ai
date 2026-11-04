@@ -171,6 +171,12 @@ class OutstandingAgent(BaseAgent):
             "source": "smart_accounts.calculate_outstanding_analysis() (Phase 2.5-corrected)",
             "total_outstanding": result["total_outstanding"],
             "overdue_count": result["overdue_count"],
+            # MASTER TASK v3 — forwards calculate_outstanding_analysis()'s
+            # own data_source ("tally_ledger_level"/"excel_outstanding"/
+            # "excel_billing"/"none") so callers (e.g. the JARVIS tool)
+            # can show the right freshness label — a file-mtime check on
+            # outstanding_data.xlsx is misleading once Tally is primary.
+            "data_source": result.get("source"),
         }
 
     @staticmethod
