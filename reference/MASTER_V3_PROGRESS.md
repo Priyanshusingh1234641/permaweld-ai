@@ -660,9 +660,22 @@ guard is written *into* these same new functions (e.g. `get_company_name()` is l
 and `master_sync.py` is a brand-new, never-committed file. Committed together in TASK A's commit,
 disclosed here rather than silently folded in.
 
+**Found by live verification, not by any mocked test:** after committing, restarted FastAPI +
+Express fresh (real PIDs reconfirmed via `Get-NetTCPConnection`, not the Bash tool's own
+`$!` — those don't correspond to the same process on this Windows setup) and drove the guard
+through the real HTTP chain end to end: `/data-accuracy/report`, the manual
+`/api/tally-connect/ingest-historical`, and the scheduler's own `/api/scheduler/run-job/
+tallyIngestion` → `/api/tally-connect/ingestion-status`. The last of these came back with
+`configuredCompany`/`actualCompany` as `null` despite a correct `lastResult: "company_mismatch"`
+— `run_scheduled_ingestion()` (the no-explicit-from_date path the daily scheduler actually
+calls) set the status right but never included those two fields in its return, unlike the
+manual-from_date branch in `tally_connect.py`. Fixed in a follow-up commit; re-verified live
+through the same real chain that it now resolves correctly.
+
 ### Status
-**TASK A complete and verified** (tests + live service verification, see commit). **TASK B/C
-blocked** — live checks this session show Tally's company state has degraded further, from the
-wrong company open to **no company open at all** (`fetch_companies_live()` → `[]`,
-`get_company_name()` → `"Unknown Company"`). Reported to the owner; no further live Tally work
-attempted until a valid company is confirmed open.
+**TASK A complete, tested, and live-verified end-to-end** (including the fix above, found only
+because this was driven through the real running services rather than trusted from unit tests
+alone). **TASK B/C blocked** — live checks this session show Tally's company state has degraded
+further, from the wrong company open to **no company open at all** (`fetch_companies_live()` →
+`[]`, `get_company_name()` → `"Unknown Company"`). Reported to the owner; no further live Tally
+work attempted until a valid company is confirmed open.
