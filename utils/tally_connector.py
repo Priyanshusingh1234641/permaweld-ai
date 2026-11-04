@@ -61,7 +61,7 @@ def is_tally_running(host: str = None, port: int = None) -> bool:
         return False
 
 
-def _post(xml_body: str, timeout: int = None) -> str:
+def _post(xml_body: str, timeout: int = None, inject_company: bool = True) -> str:
     """Send XML request to Tally and return raw response, sanitized.
 
     Fix (confirmed live, TallyPrime Complete Data Extraction phase): a
@@ -75,15 +75,21 @@ def _post(xml_body: str, timeout: int = None) -> str:
     _parse_stock/_parse_outstanding on a big enough register) could be
     taken down by a single bad character buried in thousands of
     records. Every caller of _post() gets this for free; no caller
-    needs its own workaround."""
-    r = _send_raw(xml_body, timeout)
+    needs its own workaround.
+
+    `inject_company=False` (see get_company_name()'s own docstring for
+    the real incident this fixes) skips the <SVCURRENTCOMPANY> stamp for
+    this one request — never used to fetch real business data, only by
+    the one function whose job is to discover the truth independent of
+    what's configured."""
+    r = _send_raw(xml_body, timeout, inject_company=inject_company)
     r.encoding = "utf-8"
     text = _strip_invalid_xml_char_refs(r.text)
     text = _strip_raw_invalid_xml_chars(text)
     return text
 
 
-def _send_raw(xml_body: str, timeout: int = None):
+def _send_raw(xml_body: str, timeout: int = None, inject_company: bool = True):
     """The single place this module actually issues a Tally HTTP
     request. _post() calls this and then cleans the result; added so a
     diagnostic raw-capture wrapper (see capture_raw_response_for_diagnostics
@@ -97,10 +103,14 @@ def _send_raw(xml_body: str, timeout: int = None):
     individual request-building functions — see utils/tally_company.py's
     own docstring for why this is the single place it belongs. A request
     with no <STATICVARIABLES> block (none exist in this module) or no
-    TALLY_COMPANY configured is sent unchanged, same as before this fix."""
+    TALLY_COMPANY configured is sent unchanged, same as before this fix.
+
+    `inject_company=False` sends the request exactly as built, with no
+    <SVCURRENTCOMPANY> stamp at all — see get_company_name()'s docstring."""
     from utils.tally_company import inject_current_company
 
-    return requests.post(_get_url(), data=inject_current_company(xml_body).encode("utf-8"),
+    body = inject_current_company(xml_body) if inject_company else xml_body
+    return requests.post(_get_url(), data=body.encode("utf-8"),
                       headers={"Content-Type": "text/xml"},
                       timeout=timeout or TIMEOUT)
 
@@ -221,6 +231,24 @@ def get_company_name() -> str:
     FETCHes/SETs a field for display — no ALTER/CREATE/IMPORT anywhere in
     this request, same safety contract as every other function in this
     module.
+
+    Second fix (confirmed live, MASTER TASK v3 — company-targeting fix,
+    follow-up): deliberately sent with inject_company=False — this
+    function's entire job is to report the truth of what's actually
+    open, independent of what TALLY_COMPANY configures. Every OTHER
+    request in this module gets <SVCURRENTCOMPANY> stamped so Tally
+    scopes to the configured company; stamping it HERE too was
+    self-defeating — confirmed live: when the configured company didn't
+    match what was actually open, Tally rejected the whole request with
+    <LINEERROR>Could not set 'SVCurrentCompany' to '...'</LINEERROR>
+    instead of returning report data, and this function's old code
+    collapsed that straight to "Unknown Company" — masking the real
+    answer (verify_target_company()'s own mismatch error then reported
+    the misleading "Tally answered 'Unknown Company'" instead of naming
+    the real open company). verify_target_company() depends on this
+    function telling the truth even — especially — when the configured
+    company is wrong; it can never ask Tally to scope to the thing it is
+    trying to verify.
     """
     xml = """<ENVELOPE>
   <HEADER>
@@ -262,7 +290,7 @@ def get_company_name() -> str:
   </BODY>
 </ENVELOPE>"""
     try:
-        resp = _post(xml)
+        resp = _post(xml, inject_company=False)
         root = ET.fromstring(resp)
         # A failed/unrecognized report comes back as a well-formed
         # <RESPONSE><LINEERROR>...</LINEERROR></RESPONSE> — a real response,
@@ -477,6 +505,36 @@ def _build_sales_register_xml(from_date: str, to_date: str) -> str:
 </ENVELOPE>"""
 
 
+def _clamp_vouchers_to_date_range(df: pd.DataFrame, from_date: str, to_date: str) -> pd.DataFrame:
+    """Defensive client-side date clamp — MASTER TASK v3, date-range fix.
+
+    Confirmed live: TallyPrime's own "Voucher Register" report does NOT
+    reliably honor SVFROMDATE/SVTODATE for every requested window in
+    this environment. Tested a run of single-month windows across 2024
+    for the Sales register: May/July/August 2024 were each correctly
+    bounded to their own month, but June 2024 alone (`20240601`-
+    `20240630`) came back with 705 rows spanning through 2025-07-15 —
+    SVTODATE silently not applied for that one specific request, while
+    every other tested window worked. Reproduced twice, not a one-off
+    timing glitch. No pattern found (it isn't "from == books-start",
+    isn't response size, isn't request order) — this is Tally's own
+    report engine, not something fixable from this side.
+
+    Rather than trust Tally's own filtering, every voucher fetch now
+    clamps its own ALREADY-PARSED result to the exact [from_date,
+    to_date] window it asked for. This can only ever DROP a row Tally
+    incorrectly included — it can never recover a row Tally incorrectly
+    omitted (a silent-under-return is a separate, structurally
+    undetectable failure mode this clamp cannot fix); but an
+    over-return, which is what was actually observed, is now always
+    caught here regardless of which window triggers it next."""
+    if df.empty:
+        return df
+    start = datetime.strptime(from_date, "%Y%m%d")
+    end = datetime.strptime(to_date, "%Y%m%d")
+    return df[(df["date"] >= start) & (df["date"] <= end)].reset_index(drop=True)
+
+
 def fetch_sales_live(from_date: str = "20220401", to_date: str = None) -> pd.DataFrame:
     """
     Fetch Sales Register directly from running Tally.
@@ -489,7 +547,7 @@ def fetch_sales_live(from_date: str = "20220401", to_date: str = None) -> pd.Dat
 
     try:
         resp = _post(xml, timeout=90)
-        return _parse_vouchers(resp, vtype="Sales")
+        return _clamp_vouchers_to_date_range(_parse_vouchers(resp, vtype="Sales"), from_date, to_date)
     except Exception as e:
         print(f"Sales fetch error: {e}")
         return pd.DataFrame()
@@ -524,7 +582,7 @@ def fetch_purchases_live(from_date: str = "20220401", to_date: str = None) -> pd
 
     try:
         resp = _post(xml, timeout=90)
-        return _parse_vouchers(resp, vtype="Purchase")
+        return _clamp_vouchers_to_date_range(_parse_vouchers(resp, vtype="Purchase"), from_date, to_date)
     except Exception as e:
         print(f"Purchase fetch error: {e}")
         return pd.DataFrame()
@@ -562,7 +620,7 @@ def _fetch_voucher_type_live(voucher_type_name: str, result_vtype: str, from_dat
 </ENVELOPE>"""
     try:
         resp = _post(xml, timeout=90)
-        return _parse_vouchers(resp, vtype=result_vtype)
+        return _clamp_vouchers_to_date_range(_parse_vouchers(resp, vtype=result_vtype), from_date, to_date)
     except Exception as e:
         print(f"{result_vtype} fetch error: {e}")
         return pd.DataFrame()
@@ -708,7 +766,18 @@ def fetch_voucher_register_detail_live(voucher_type_name: str, from_date: str, t
   </BODY>
 </ENVELOPE>"""
     resp = _post(xml, timeout=timeout)
-    return _parse_voucher_details(resp, vtype=voucher_type_name)
+    return _clamp_detail_rows_to_date_range(_parse_voucher_details(resp, vtype=voucher_type_name), from_date, to_date)
+
+
+def _clamp_detail_rows_to_date_range(rows: list[dict], from_date: str, to_date: str) -> list[dict]:
+    """Same defensive clamp as _clamp_vouchers_to_date_range() above, for
+    this function's list[dict] shape — date is still the raw YYYYMMDD
+    text at this point (normalize_voucher_detail_rows() converts it to
+    ISO only afterward), so a plain string comparison is correct and
+    exact for same-length zero-padded dates. A row with no date at all
+    is kept — same policy _parse_voucher_details() itself already
+    applies (missing is never treated as out-of-range)."""
+    return [r for r in rows if not r.get("date") or (from_date <= r["date"] <= to_date)]
 
 
 def _parse_voucher_details(xml_text: str, vtype: str) -> list[dict]:

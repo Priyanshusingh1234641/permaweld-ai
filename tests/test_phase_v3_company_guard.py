@@ -182,6 +182,94 @@ class TestConnectorsInjectCompanyIntoEveryRequest(unittest.TestCase):
         self.assertIn("<SVCURRENTCOMPANY>Permaweld Private Limited 2025-2026</SVCURRENTCOMPANY>", captured["xml"])
 
 
+class TestGetCompanyNameNeverInjectsCompany(unittest.TestCase):
+    """MASTER TASK v3 — company-targeting fix, follow-up. get_company_name()
+    is the one request in this module that must never be scoped by
+    <SVCURRENTCOMPANY>: its entire job is to report the truth of what's
+    actually open, independent of what TALLY_COMPANY configures.
+
+    Real incident this fixes (confirmed live): when the configured
+    company didn't match the one actually open, injecting
+    SVCURRENTCOMPANY into this specific request made Tally reject the
+    WHOLE request with <LINEERROR>Could not set 'SVCurrentCompany' to
+    '...'</LINEERROR> instead of returning the company-name report, and
+    the old code collapsed that straight to "Unknown Company" — masking
+    the real answer and making verify_target_company()'s own mismatch
+    message useless ("Tally answered 'Unknown Company'" instead of
+    naming the real open company)."""
+
+    def test_sends_without_svcurrentcompany_even_when_a_company_is_configured(self):
+        import utils.tally_connector as tc
+
+        captured = {}
+
+        class FakeResponse:
+            text = "<ENVELOPE><PERMAWELDCOMPANYNAMEFIELD>Real Open Co</PERMAWELDCOMPANYNAMEFIELD></ENVELOPE>"
+            encoding = "utf-8"
+
+        def fake_post(url, data=None, headers=None, timeout=None):
+            captured["xml"] = data.decode("utf-8")
+            return FakeResponse()
+
+        with patch.dict("os.environ", {"TALLY_COMPANY": "Configured Co"}, clear=False), \
+             patch.object(tc.requests, "post", side_effect=fake_post):
+            name = tc.get_company_name()
+
+        self.assertNotIn("SVCURRENTCOMPANY", captured["xml"])
+        self.assertEqual(name, "Real Open Co")
+
+    def test_reports_the_real_open_company_even_on_a_lineerror_from_a_stale_caller(self):
+        """Simulates exactly the real incident: even if Tally WOULD have
+        rejected a company-scoped request, get_company_name() never sends
+        one, so it never hits that LINEERROR path at all — it always gets
+        and returns the real report data."""
+        import utils.tally_connector as tc
+
+        class FakeResponse:
+            text = "<ENVELOPE><PERMAWELDCOMPANYNAMEFIELD>Permaweld Private Limited (from 1-Apr-24)</PERMAWELDCOMPANYNAMEFIELD></ENVELOPE>"
+            encoding = "utf-8"
+
+        with patch.dict("os.environ", {"TALLY_COMPANY": "Some Wrong Company Name"}, clear=False), \
+             patch.object(tc.requests, "post", return_value=FakeResponse()):
+            name = tc.get_company_name()
+
+        self.assertEqual(name, "Permaweld Private Limited (from 1-Apr-24)")
+
+    def test_mismatch_error_names_the_real_open_company_not_unknown(self):
+        """verify_target_company()'s own error message must name the
+        true open company — the whole point of fixing get_company_name()
+        not to mask it."""
+        import utils.tally_connector as tc
+
+        class FakeResponse:
+            text = "<ENVELOPE><PERMAWELDCOMPANYNAMEFIELD>Permaweld Private Limited (from 1-Apr-24)</PERMAWELDCOMPANYNAMEFIELD></ENVELOPE>"
+            encoding = "utf-8"
+
+        with patch.dict("os.environ", {"TALLY_COMPANY": "Some Wrong Company Name"}, clear=False), \
+             patch.object(tc.requests, "post", return_value=FakeResponse()):
+            with self.assertRaises(CompanyMismatchError) as ctx:
+                verify_target_company(tc.get_company_name)
+
+        self.assertEqual(ctx.exception.actual, "Permaweld Private Limited (from 1-Apr-24)")
+        self.assertNotIn("Unknown Company", str(ctx.exception))
+
+    def test_still_returns_unknown_company_on_a_genuine_lineerror(self):
+        """A LINEERROR unrelated to company-scoping (e.g. this TDL report
+        itself failing) still falls back to "Unknown Company" — this
+        fix only removes the SELF-INFLICTED LINEERROR, not genuine
+        error handling."""
+        import utils.tally_connector as tc
+
+        class FakeResponse:
+            text = "<ENVELOPE><LINEERROR>Some other real Tally error</LINEERROR></ENVELOPE>"
+            encoding = "utf-8"
+
+        with patch.object(tc.requests, "post", return_value=FakeResponse()):
+            name = tc.get_company_name()
+
+        self.assertEqual(name, "Unknown Company")
+
+
 class TestIngestionAbortsOnCompanyMismatch(unittest.TestCase):
     """run_ingestion() — the abort-with-no-writes guard."""
 
