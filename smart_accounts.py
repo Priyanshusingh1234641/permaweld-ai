@@ -544,6 +544,26 @@ def _tally_ledger_level_outstanding() -> list[dict]:
         return []
 
 
+# MASTER TASK v3 — multi-company fix. Company 2's "Bills Receivable"
+# report genuinely works (confirmed live: 84 real bills, unlike company
+# 1's bare empty envelope) — bill-wise ageing is REAL data now, not the
+# universally-unavailable case the original single-company switch
+# assumed. Kept structurally separate from the ledger-level total/
+# aging fields below rather than replacing them: bill-wise only covers
+# debtors with bill-wise tracking enabled in Tally (a real subset,
+# confirmed smaller than the full ledger-level total — ~Rs 20.0L vs
+# ~Rs 2.2Cr), so its bucket sums would NOT reconcile with total_
+# outstanding (the ledger-level figure) if forced into the same
+# "aging" field — that would silently break the existing "every rupee
+# in exactly one bucket" invariant other code already relies on.
+def _tally_bill_wise_outstanding() -> list[dict]:
+    try:
+        from agent_core.tally_history.outstanding_rollup import build_outstanding_rollup_from_store
+        return build_outstanding_rollup_from_store()
+    except Exception:
+        return []
+
+
 def calculate_outstanding_analysis() -> dict:
     od_cfg = _get_od_settings()
     od_limit = od_cfg.get("od_limit", 2500000)
@@ -564,6 +584,19 @@ def calculate_outstanding_analysis() -> dict:
         total_out = sum(r["closing_balance"] for r in tally_rows)
         od_pct = min(total_out / od_limit * 100, 100) if od_limit else 0
         top_out = sorted(tally_rows, key=lambda r: -r["closing_balance"])[:10]
+
+        # MASTER TASK v3 — multi-company fix. Additive, never required to
+        # reconcile with total_outstanding above (see _tally_bill_wise_
+        # outstanding()'s own comment) — a real but PARTIAL bill-wise
+        # view, present only for companies whose Bills Receivable report
+        # actually returns data (company 2; company 1's returns empty).
+        bill_wise_rows = _tally_bill_wise_outstanding()
+        bill_wise_buckets = {name: 0.0 for name in ("days_0_30", "days_30_60", "days_60_90", "days_90_180", "days_180_360", "days_360_plus")}
+        for row in bill_wise_rows:
+            for name in bill_wise_buckets:
+                bill_wise_buckets[name] += row.get(name, 0.0)
+        bill_wise_top = sorted(bill_wise_rows, key=lambda r: -r["total_outstanding"])[:10]
+
         return {
             "total_outstanding": total_out,
             "od_limit": od_limit,
@@ -576,6 +609,14 @@ def calculate_outstanding_analysis() -> dict:
             "aging": {},
             "source": "tally_ledger_level",
             "ageing_available": False,
+            "bill_wise_available": bool(bill_wise_rows),
+            "bill_wise_total": sum(r["total_outstanding"] for r in bill_wise_rows),
+            "bill_wise_bill_count": sum(r["bill_count"] for r in bill_wise_rows),
+            "bill_wise_aging": bill_wise_buckets,
+            "bill_wise_top_customers": [
+                {"client": r["client_name"], "amount": r["total_outstanding"], "aging_category": r["aging_category"]}
+                for r in bill_wise_top
+            ],
         }
 
     df = load_outstanding()
