@@ -151,5 +151,122 @@ class TestQuarantineByIngestedAtPrefix(unittest.TestCase):
         self.assertEqual(self.store.count("sales"), 1)
 
 
+class TestResolveQuarantineAgainstKnownCompanies(unittest.TestCase):
+    """MASTER TASK v3, multi-company fix, step 4 — compares quarantined
+    records against the companies now confirmed in the main store;
+    confirmed matches are removed from active quarantine (not
+    re-inserted — the match proves an equivalent record already
+    exists); genuinely unmatched records stay quarantined."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.store = TallyHistoricalStore(store_dir=self._tmp.name)
+
+        self._qtmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._qtmp.cleanup)
+
+        self._quarantine_path = Path(self._qtmp.name, "quarantine.json")
+
+    def _append(self, entity_type, rows, source_company):
+        keys = [compute_stable_key(entity_type, r) for r in rows]
+        for r in rows:
+            r["source_company"] = source_company
+        self.store.append_records(entity_type, rows, keys)
+
+    def _write_quarantine(self, records):
+        with open(self._quarantine_path, "w", encoding="utf-8") as f:
+            json.dump({"reason": "test", "record_count": len(records), "records": records}, f)
+
+    def test_a_record_matching_a_known_companys_voucher_is_confirmed_and_removed(self):
+        from agent_core.tally_history.quarantine import resolve_quarantine_against_known_companies
+
+        self._append("sales", [{"date": "2026-04-01", "voucher_no": "V-1", "party": "A", "vch_type": "Sales", "amount": 100.0}], "Co B")
+        self._write_quarantine([
+            {"stable_record_key": "q1", "entity_type": "sales", "data": {"date": "2026-04-01", "voucher_no": "V-1", "party": "A", "vch_type": "Sales", "amount": 100.0}},
+        ])
+
+        with patch("utils.tally_company.get_target_companies", return_value=[{"name": "Co A"}, {"name": "Co B"}]):
+            result = resolve_quarantine_against_known_companies(self._quarantine_path, store=self.store)
+
+        self.assertEqual(result["confirmed_count"], 1)
+        self.assertEqual(result["confirmed_matches"], {"Co B": 1})
+        self.assertEqual(result["still_quarantined_count"], 0)
+
+        with open(self._quarantine_path, encoding="utf-8") as f:
+            remaining = json.load(f)
+        self.assertEqual(remaining["record_count"], 0)
+
+    def test_a_record_matching_no_known_company_stays_quarantined(self):
+        from agent_core.tally_history.quarantine import resolve_quarantine_against_known_companies
+
+        self._append("sales", [{"date": "2026-04-01", "voucher_no": "V-1", "party": "A", "vch_type": "Sales", "amount": 100.0}], "Co B")
+        self._write_quarantine([
+            {"stable_record_key": "q1", "entity_type": "sales", "data": {"date": "2099-01-01", "voucher_no": "V-999", "party": "Z", "vch_type": "Sales", "amount": 5.0}},
+        ])
+
+        with patch("utils.tally_company.get_target_companies", return_value=[{"name": "Co A"}, {"name": "Co B"}]):
+            result = resolve_quarantine_against_known_companies(self._quarantine_path, store=self.store)
+
+        self.assertEqual(result["confirmed_count"], 0)
+        self.assertEqual(result["still_quarantined_count"], 1)
+        with open(self._quarantine_path, encoding="utf-8") as f:
+            remaining = json.load(f)
+        self.assertEqual(remaining["record_count"], 1)
+
+    def test_a_keyless_record_is_inferred_from_the_same_batchs_confirmed_majority(self):
+        from agent_core.tally_history.quarantine import resolve_quarantine_against_known_companies
+
+        self._append("sales", [
+            {"date": "2026-04-01", "voucher_no": "V-1", "party": "A", "vch_type": "Sales", "amount": 100.0},
+            {"date": "2026-04-02", "voucher_no": "V-2", "party": "B", "vch_type": "Sales", "amount": 200.0},
+        ], "Co B")
+        self._write_quarantine([
+            {"stable_record_key": "q1", "entity_type": "sales", "data": {"date": "2026-04-01", "voucher_no": "V-1", "party": "A", "vch_type": "Sales", "amount": 100.0}},
+            {"stable_record_key": "q2", "entity_type": "sales", "data": {"date": "2026-04-02", "voucher_no": "V-2", "party": "B", "vch_type": "Sales", "amount": 200.0}},
+            {"stable_record_key": "q3", "entity_type": "stock", "data": {"product": "X", "quantity": 1, "rate": 1, "value": 1, "as_on_date": "20261103"}},
+        ])
+
+        with patch("utils.tally_company.get_target_companies", return_value=[{"name": "Co A"}, {"name": "Co B"}]):
+            result = resolve_quarantine_against_known_companies(self._quarantine_path, store=self.store)
+
+        self.assertEqual(result["confirmed_count"], 2)
+        self.assertEqual(result["inferred_count"], 1)
+        self.assertEqual(result["inferred_matches"], {"Co B": 1})
+        self.assertEqual(result["still_quarantined_count"], 0)
+
+    def test_a_keyless_record_with_no_confirmed_batchmates_stays_quarantined(self):
+        from agent_core.tally_history.quarantine import resolve_quarantine_against_known_companies
+
+        self._write_quarantine([
+            {"stable_record_key": "q1", "entity_type": "stock", "data": {"product": "X", "quantity": 1, "rate": 1, "value": 1, "as_on_date": "20261103"}},
+        ])
+
+        with patch("utils.tally_company.get_target_companies", return_value=[{"name": "Co A"}, {"name": "Co B"}]):
+            result = resolve_quarantine_against_known_companies(self._quarantine_path, store=self.store)
+
+        self.assertEqual(result["inferred_count"], 0)
+        self.assertEqual(result["still_quarantined_count"], 1)
+
+    def test_mixed_batch_confirms_some_and_keeps_others_quarantined(self):
+        from agent_core.tally_history.quarantine import resolve_quarantine_against_known_companies
+
+        self._append("sales", [{"date": "2026-04-01", "voucher_no": "V-1", "party": "A", "vch_type": "Sales", "amount": 100.0}], "Co B")
+        self._append("purchase", [{"date": "2024-06-01", "voucher_no": "P-1", "party": "C", "vch_type": "Purchase", "amount": 50.0}], "Co A")
+        self._write_quarantine([
+            {"stable_record_key": "q1", "entity_type": "sales", "data": {"date": "2026-04-01", "voucher_no": "V-1", "party": "A", "vch_type": "Sales", "amount": 100.0}},
+            {"stable_record_key": "q2", "entity_type": "purchase", "data": {"date": "2024-06-01", "voucher_no": "P-1", "party": "C", "vch_type": "Purchase", "amount": 50.0}},
+            {"stable_record_key": "q3", "entity_type": "sales", "data": {"date": "2099-01-01", "voucher_no": "V-999", "party": "Z", "vch_type": "Sales", "amount": 5.0}},
+        ])
+
+        with patch("utils.tally_company.get_target_companies", return_value=[{"name": "Co A"}, {"name": "Co B"}]):
+            result = resolve_quarantine_against_known_companies(self._quarantine_path, store=self.store)
+
+        self.assertEqual(result["confirmed_count"], 2)
+        self.assertEqual(result["confirmed_matches"], {"Co B": 1, "Co A": 1})
+        self.assertEqual(result["still_quarantined_count"], 1)
+        self.assertEqual(result["still_quarantined"][0]["stable_record_key"], "q3")
+
+
 if __name__ == "__main__":
     unittest.main()
