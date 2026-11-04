@@ -66,6 +66,14 @@ def get_current_outstanding_intelligence(role: str = "md") -> dict[str, Any]:
     # outstanding_data.xlsx's file mtime, which is misleading once Tally
     # is primary.
     data_source = ((outstanding_result.get("data") or {}).get("total_outstanding") or {}).get("data_source")
+    # MASTER TASK v3 — multi-company fix. Dashboard/desk tiles reading
+    # this need the real data-as-of date alongside data_source to show
+    # it directly, without a separate call — only meaningful (non-None)
+    # when the source really is Tally.
+    tally_data_as_of = None
+    if data_source == "tally_ledger_level":
+        from agent_core.tally_history.data_as_of import get_tally_data_as_of_date
+        tally_data_as_of = get_tally_data_as_of_date()
 
     return {
         "status": outstanding_result.get("status"),
@@ -75,6 +83,7 @@ def get_current_outstanding_intelligence(role: str = "md") -> dict[str, Any]:
         "number_of_customers_with_outstanding": len(customers),
         "aging_reconciled": aging_reconciled,
         "data_source": data_source,
+        "tally_data_as_of": tally_data_as_of,
         "alerts": alerts,
         "data_authority_note": (
             "Total outstanding, aging, overdue, risk, and collection priority are all "

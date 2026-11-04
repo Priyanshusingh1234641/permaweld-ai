@@ -37,6 +37,11 @@ export interface OutstandingIntelligenceCurrent {
   customers: OutstandingCustomerRow[];
   number_of_customers_with_outstanding: number;
   aging_reconciled: boolean | null;
+  // MASTER TASK v3 — multi-company fix. "tally_ledger_level" once
+  // calculate_outstanding_analysis() is Tally-primary (the current
+  // default); tally_data_as_of is only set (non-null) in that case.
+  data_source?: string | null;
+  tally_data_as_of?: string | null;
   alerts: OutstandingAlert[];
   data_authority_note: string;
 }

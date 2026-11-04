@@ -22,6 +22,7 @@ import { Reveal } from "@/components/motion/stagger";
 import { TenderStackCard } from "@/components/dashboard/tender-stack-card";
 import { AttentionList, sortByUrgency, type AttentionItem } from "@/components/dashboard/attention-list";
 import { fullNameTitleCase } from "@/components/dashboard/desk-page-header";
+import { TallyDataAsOfBadge } from "@/components/shared/tally-data-as-of-badge";
 
 function DashboardContent() {
   const years = useOverviewYears();
@@ -293,6 +294,12 @@ function DashboardContent() {
                 {/* Live-review fix — was "By real collection-priority
                     value" (developer-facing wording). */}
                 <CardDescription>Highest collection priority.</CardDescription>
+                {/* MASTER TASK v3 — multi-company fix. Only renders once
+                    outstanding is genuinely Tally-sourced (tally_data_as_of
+                    is null otherwise) — never shown for the Excel path. */}
+                {outstandingIntel.data?.tally_data_as_of && (
+                  <TallyDataAsOfBadge asOf={outstandingIntel.data.tally_data_as_of} className="mt-1 block text-xs text-muted-foreground" />
+                )}
               </CardHeader>
               <CardContent>
                 {outstandingIntel.isLoading && <CardSkeleton variant="shimmer" />}
