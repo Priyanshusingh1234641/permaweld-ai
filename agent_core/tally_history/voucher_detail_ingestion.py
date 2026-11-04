@@ -226,6 +226,14 @@ def run_scheduled_ingestion(force_full: bool = False) -> dict[str, Any]:
         "records_added": summary_result["records_added"] + detail_result["records_added"],
         "duplicates_skipped": summary_result["duplicates_skipped"] + detail_result["duplicates_skipped"],
         "errors": combined_errors,
+        # MASTER TASK v3 — company-targeting fix. Found via live
+        # end-to-end verification (not caught by any mocked unit test):
+        # the scheduler (tallyIngestionScheduler.ts) reads these two
+        # fields straight off this function's own HTTP response — same
+        # fields the manual from_date branch in fastapi_service/routers/
+        # tally_connect.py already returns.
+        "configured_company": summary_result.get("configured_company") or detail_result.get("configured_company"),
+        "actual_company": summary_result.get("actual_company") or detail_result.get("actual_company"),
         "summary": summary_result,
         "detail": detail_result,
     }
