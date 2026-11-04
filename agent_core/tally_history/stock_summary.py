@@ -1,0 +1,111 @@
+"""Tally stock summary — MASTER TASK v3, step 5/6.
+
+Owner's explicit requirements: exclude service items (Survey/Monitoring
+etc. — real Tally items under the "Services" stock group, confirmed
+live: "Air Leak Survey", "Condition Monitoring Servey", "Carrying Out
+Pressure Leak Survey", base_units "Survey"/"Days"/"Each", not physical
+goods) from physical stock counts/value, and flag negative stock rather
+than hide it.
+
+Classification reuses business_unit_classification.py's real, Tally-
+verified stock-group evidence (never a keyword guess on the product
+name) — the SAME index already used for sales/purchase inventory-line
+classification, so "SERVICES" means the same thing everywhere in this
+app.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from agent_core.tally_history.business_unit_classification import (
+    build_stock_item_group_index,
+    classify_stock_item,
+)
+
+_QTY_RE = re.compile(r"\d[\d,.]*")
+
+
+def _to_float(v: Any) -> float:
+    """Tally's closing_value/closing_rate come back as comma-formatted
+    text — same parsing utils/sales_loader.py and utils/stock_loader.py
+    already use."""
+    try:
+        return float(str(v).replace(",", "").strip())
+    except (ValueError, TypeError):
+        return 0.0
+
+
+def _parse_qty(display: str | None) -> float:
+    """Tally's closing_balance is compound text with a unit, e.g.
+    "(-)116 Each", "20 Kgs", "0 No's" — "(-)" prefix (confirmed live,
+    this exact convention) or a leading "-" both mean negative. Returns
+    0.0 for a blank/None display (a genuinely absent balance, not
+    treated as unknown-but-nonzero)."""
+    if not display:
+        return 0.0
+    m = _QTY_RE.search(display)
+    if not m:
+        return 0.0
+    qty = float(m.group().replace(",", ""))
+    if "(-)" in display or display.strip().startswith("-"):
+        qty = -qty
+    return qty
+
+
+def build_stock_summary(stock_item_current_records: list[dict[str, Any]], stock_item_master_records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Pure function — no I/O. Both arguments are exactly
+    TallyHistoricalStore.list_all("stock_item_current")/("stock_item_
+    master")'s own shape. Returns per-item rows plus a summary that
+    separates physical products from service items (excluded from
+    physical counts/value, never silently dropped — still present under
+    their own `service_items` key) and flags negative current_stock
+    (shown, never hidden, per the owner's explicit instruction)."""
+    group_index = build_stock_item_group_index(stock_item_master_records)
+
+    items = []
+    for record in stock_item_current_records:
+        data = record.get("data") or {}
+        name = data.get("name")
+        classification = classify_stock_item(name, group_index)
+        business_unit = classification["business_unit"]
+        qty = _parse_qty(data.get("closing_balance"))
+        items.append({
+            "product_name": name,
+            "business_unit": business_unit,
+            "is_service_item": business_unit == "SERVICES",
+            "current_stock": qty,
+            "current_stock_display": data.get("closing_balance"),
+            "value": _to_float(data.get("closing_value")),
+            "is_negative": qty < 0,
+        })
+
+    physical = [i for i in items if not i["is_service_item"]]
+    service_items = [i for i in items if i["is_service_item"]]
+    negative_items = [i for i in physical if i["is_negative"]]
+
+    return {
+        "total_items": len(items),
+        "physical_product_count": len(physical),
+        "service_item_count": len(service_items),
+        "physical_total_value": sum(i["value"] for i in physical),
+        "negative_stock_count": len(negative_items),
+        "negative_stock_items": negative_items,
+        "service_items": service_items,
+        "items": items,
+    }
+
+
+def build_stock_summary_from_store(store: Any = None) -> dict[str, Any]:
+    """Read-only convenience wrapper — calls list_all("stock_item_
+    current")/("stock_item_master") and hands the result to
+    build_stock_summary() above. `store` is injectable for tests;
+    defaults to the real singleton."""
+    if store is None:
+        from agent_core.tally_history.store import get_tally_historical_store
+
+        store = get_tally_historical_store()
+    return build_stock_summary(
+        store.list_all("stock_item_current"),
+        store.list_all("stock_item_master"),
+    )

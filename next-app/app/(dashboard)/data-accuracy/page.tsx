@@ -8,6 +8,7 @@ import { RiskBadge } from "@/components/ui/badge";
 import { INTELLIGENCE_ROLES } from "@/lib/domain/roles";
 import { useDataAccuracyReport, useRebuildAnalyticsStoreMutation } from "@/hooks/use-data-accuracy";
 import { formatCompactInr, formatDateTime, formatNumber } from "@/lib/utils/format";
+import { TallyDataAsOfBadge } from "@/components/shared/tally-data-as-of-badge";
 import type { DataAccuracyFinding, OutstandingFigure, SalesMonthRow, StockMismatchRow, TallyConnectionCheck } from "@/types/data-accuracy";
 
 // MASTER TASK v3, Part 2 — Data Accuracy Agent page. Reconciles the app's
@@ -21,11 +22,12 @@ import type { DataAccuracyFinding, OutstandingFigure, SalesMonthRow, StockMismat
 // (not just one line buried in the findings list) — this status answers
 // a different question than the findings below ("is Tally even the
 // right company right now"), and should never be easy to miss.
-function TallyConnectionBanner({ check }: { check: TallyConnectionCheck }) {
+function TallyConnectionBanner({ check, dataAsOf }: { check: TallyConnectionCheck; dataAsOf: string | null }) {
   if (check.status === "OK") {
     return (
       <div className="rounded-[var(--radius-control)] border border-border bg-surface-muted/40 p-3 text-sm text-muted-foreground">
-        Tally connection: OK — answering as &ldquo;{check.actual_company}&rdquo;.
+        <p>Tally connection: OK — answering as &ldquo;{check.actual_company}&rdquo;.</p>
+        <TallyDataAsOfBadge asOf={dataAsOf} className="mt-1 block text-xs font-medium text-risk-critical" />
       </div>
     );
   }
@@ -145,7 +147,7 @@ export function DataAccuracyContent() {
 
   return (
     <div className="ai-workspace space-y-6">
-      <TallyConnectionBanner check={data.tally_connection} />
+      <TallyConnectionBanner check={data.tally_connection} dataAsOf={data.tally_data_as_of} />
 
       <Card>
         <CardHeader className="flex flex-row items-center justify-between">
@@ -203,6 +205,48 @@ export function DataAccuracyContent() {
         </CardHeader>
         <CardContent>
           {data.stock.discrepancies ? <StockMismatchTable rows={data.stock.discrepancies} /> : <p className="text-sm text-muted-foreground">Data not available.</p>}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Stock — direct from Tally</CardTitle>
+          <CardDescription>Service items (Survey/Monitoring, etc.) excluded from physical counts and value — negative stock flagged, never hidden.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {"total_items" in data.tally_stock_summary ? (
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="rounded-[var(--radius-control)] border border-border p-3">
+                  <p className="text-xs text-muted-foreground">Physical products</p>
+                  <p className="text-lg font-semibold text-foreground">{formatNumber(data.tally_stock_summary.physical_product_count)}</p>
+                </div>
+                <div className="rounded-[var(--radius-control)] border border-border p-3">
+                  <p className="text-xs text-muted-foreground">Service items (excluded)</p>
+                  <p className="text-lg font-semibold text-foreground">{formatNumber(data.tally_stock_summary.service_item_count)}</p>
+                </div>
+                <div className="rounded-[var(--radius-control)] border border-border p-3">
+                  <p className="text-xs text-muted-foreground">Physical stock value</p>
+                  <p className="text-lg font-semibold text-foreground">{formatCompactInr(data.tally_stock_summary.physical_total_value)}</p>
+                </div>
+                <div className="rounded-[var(--radius-control)] border border-transparent bg-risk-critical-soft p-3">
+                  <p className="text-xs text-risk-critical">Negative stock items</p>
+                  <p className="text-lg font-semibold text-risk-critical">{formatNumber(data.tally_stock_summary.negative_stock_count)}</p>
+                </div>
+              </div>
+              {data.tally_stock_summary.negative_stock_count > 0 && (
+                <ul className="flex flex-wrap gap-2">
+                  {data.tally_stock_summary.negative_stock_items.map((item) => (
+                    <li key={item.product_name} className="rounded-full border border-transparent bg-risk-critical-soft px-2 py-1 text-xs text-risk-critical">
+                      {item.product_name}: {item.current_stock_display}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">{data.tally_stock_summary.reason}</p>
+          )}
         </CardContent>
       </Card>
 

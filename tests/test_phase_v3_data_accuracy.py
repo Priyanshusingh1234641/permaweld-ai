@@ -268,6 +268,34 @@ class TestRunDataAccuracyCheck(DataAccuracyTestBase):
         self.assertTrue(any(f["type"] == "dispatch_invoice_double_deduction_risk" for f in result.findings))
         self.assertGreaterEqual(len(result.data["sales"]["months"]), 1)
 
+    def test_negative_physical_stock_becomes_a_finding_service_items_excluded(self):
+        """MASTER TASK v3 — owner decision: flag negative physical stock
+        as a finding (never hidden); a negative SERVICE item balance
+        (e.g. a survey) must never be counted as physical negative
+        stock."""
+        self._append("stock_item_current", [
+            {"name": "OMEGA 58 5KG", "closing_balance": "(-)15.00 KGS", "closing_value": "0.00"},
+            {"name": "Air Leak Survey", "closing_balance": "(-)32 Survey", "closing_value": "0.00"},
+        ])
+        self._append("stock_item_master", [
+            {"name": "OMEGA 58 5KG", "parent": "OMEGA"},
+            {"name": "Air Leak Survey", "parent": "Services"},
+        ])
+        self._rebuild()
+        with patch("utils.sales_loader.load_all_years", return_value=pd.DataFrame()), \
+             patch("smart_accounts.load_outstanding", return_value=pd.DataFrame()), \
+             patch("utils.stock_loader.get_combined_stock_df", return_value=pd.DataFrame()), \
+             patch("agent_core.data_accuracy.service.SALES_INVOICES_PATH", r"C:\does\not\exist.json"), \
+             patch("agent_core.data_accuracy.service.STOCK_TRANSACTIONS_PATH", r"C:\does\not\exist2.json"):
+            result = data_accuracy.run_data_accuracy_check()
+
+        negative_findings = [f for f in result.findings if f["type"] == "tally_negative_physical_stock"]
+        self.assertEqual(len(negative_findings), 1)
+        self.assertIn("OMEGA 58 5KG", negative_findings[0]["message"])
+        self.assertNotIn("Air Leak Survey", negative_findings[0]["message"])
+        self.assertEqual(result.data["tally_stock_summary"]["negative_stock_count"], 1)
+        self.assertEqual(result.data["tally_stock_summary"]["service_item_count"], 1)
+
     def test_a_failed_check_is_recorded_as_an_error_not_silently_dropped(self):
         with patch("utils.sales_loader.load_all_years", side_effect=RuntimeError("boom")), \
              patch("smart_accounts.load_outstanding", return_value=pd.DataFrame()), \

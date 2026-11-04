@@ -461,10 +461,23 @@ def check_tally_connection() -> dict[str, Any]:
 
 
 def run_data_accuracy_check() -> AgentResult:
+    from agent_core.tally_history.data_as_of import get_tally_data_as_of_date
+    from agent_core.tally_history.stock_summary import build_stock_summary_from_store
+
     tally_connection = check_tally_connection()
+    tally_data_as_of = get_tally_data_as_of_date()
     sales = check_sales()
     outstanding = check_outstanding()
     stock = check_stock()
+    # MASTER TASK v3 — owner decision: a direct Tally stock summary
+    # (count/value, service items separated, negative stock flagged) —
+    # additive to check_stock()'s own app-vs-Tally reconciliation above,
+    # never replacing it. {} rather than raising if Tally has no
+    # stock_item_current data at all yet.
+    try:
+        tally_stock_summary = build_stock_summary_from_store()
+    except Exception as e:  # noqa: BLE001
+        tally_stock_summary = {"status": DATA_NOT_AVAILABLE, "reason": f"{type(e).__name__}: {e}"}
     dispatch_risk = check_dispatch_invoice_risk()
 
     findings: list[dict[str, Any]] = []
@@ -523,6 +536,20 @@ def run_data_accuracy_check() -> AgentResult:
                 "message": f"{row['product']}: app shows {row['app_quantity']}, Tally shows {row['tally_quantity']} (diff {row['difference']}).",
             })
 
+    # MASTER TASK v3 — owner decision: flag negative physical stock,
+    # never hide it. Service items (Services stock group) are already
+    # excluded from this count by build_stock_summary() itself — a
+    # negative survey/monitoring balance is not physical negative stock.
+    negative_count = tally_stock_summary.get("negative_stock_count") if isinstance(tally_stock_summary, dict) else None
+    if negative_count:
+        names = ", ".join(i["product_name"] for i in tally_stock_summary["negative_stock_items"][:10])
+        findings.append({
+            "id": "data_accuracy:tally_negative_physical_stock",
+            "type": "tally_negative_physical_stock",
+            "severity": "high",
+            "message": f"{negative_count} physical product(s) show negative stock in Tally: {names}" + ("…" if negative_count > 10 else "") + ".",
+        })
+
     findings.append({
         "id": "data_accuracy:dispatch_invoice_double_deduction_risk",
         "type": "dispatch_invoice_double_deduction_risk",
@@ -550,9 +577,11 @@ def run_data_accuracy_check() -> AgentResult:
         data={
             "checked_at": _now(),
             "tally_connection": tally_connection,
+            "tally_data_as_of": tally_data_as_of,
             "sales": sales,
             "outstanding": outstanding,
             "stock": stock,
+            "tally_stock_summary": tally_stock_summary,
             "dispatch_invoice_risk": dispatch_risk,
         },
         findings=findings,

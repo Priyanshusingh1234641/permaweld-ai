@@ -91,10 +91,41 @@ export interface DataAccuracyReport {
   errors: string[];
   checked_at: string;
   tally_connection: TallyConnectionCheck;
+  // MASTER TASK v3 — data-as-of labelling. The real latest voucher date
+  // across all Tally entity types (derived from the data, never
+  // hardcoded) — null if the store has no voucher records at all.
+  tally_data_as_of: string | null;
   sales: SalesCheck;
   outstanding: OutstandingCheck;
   stock: StockCheck;
+  tally_stock_summary: TallyStockSummary | { status: "DATA NOT AVAILABLE"; reason: string };
   dispatch_invoice_risk: DispatchInvoiceRisk;
+}
+
+// MASTER TASK v3 — owner decision: a direct Tally stock summary,
+// additive to StockCheck's own app-vs-Tally reconciliation above.
+// Service items (Survey/Monitoring etc., the real Tally "Services"
+// stock group) are excluded from physical_product_count/
+// physical_total_value — never counted as physical negative stock.
+export interface TallyStockItemRow {
+  product_name: string;
+  business_unit: string;
+  is_service_item: boolean;
+  current_stock: number;
+  current_stock_display: string | null;
+  value: number;
+  is_negative: boolean;
+}
+
+export interface TallyStockSummary {
+  total_items: number;
+  physical_product_count: number;
+  service_item_count: number;
+  physical_total_value: number;
+  negative_stock_count: number;
+  negative_stock_items: TallyStockItemRow[];
+  service_items: TallyStockItemRow[];
+  items: TallyStockItemRow[];
 }
 
 export interface AnalyticsStoreTableResult {
