@@ -215,40 +215,40 @@ function LatestReportCard({ report }: { report: DailyReport | null }) {
       </div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-[var(--radius-control)] border border-border p-3">
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">Closing Outstanding</p>
+          <p className="text-xs tracking-wide text-muted-foreground">Closing Outstanding</p>
           <p className="text-lg font-semibold text-foreground">{fmtInr(out.closing_total)}</p>
         </div>
         <div className="rounded-[var(--radius-control)] border border-border p-3">
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">Today&rsquo;s Invoices</p>
+          <p className="text-xs tracking-wide text-muted-foreground">Today&rsquo;s Invoices</p>
           <p className="text-lg font-semibold text-foreground">{fmtInr(out.today_invoices_total)}</p>
         </div>
         <div className="rounded-[var(--radius-control)] border border-border p-3">
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">Closing Stock (units)</p>
+          <p className="text-xs tracking-wide text-muted-foreground">Closing Stock (units)</p>
           <p className="text-lg font-semibold text-foreground">{fmtValue(stk.closing_total_units)}</p>
         </div>
         <div className="rounded-[var(--radius-control)] border border-border p-3">
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">Dispatch Today (units)</p>
+          <p className="text-xs tracking-wide text-muted-foreground">Dispatch Today (units)</p>
           <p className="text-lg font-semibold text-foreground">{fmtValue(stk.dispatch_today_total_qty)}</p>
         </div>
         <div className="rounded-[var(--radius-control)] border border-border p-3">
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">Low Stock Items</p>
+          <p className="text-xs tracking-wide text-muted-foreground">Low Stock Items</p>
           <p className="text-lg font-semibold text-foreground">{stk.low_stock.length}</p>
         </div>
         <div className="rounded-[var(--radius-control)] border border-border p-3">
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">Negative Stock</p>
+          <p className="text-xs tracking-wide text-muted-foreground">Negative Stock</p>
           <p className="text-lg font-semibold text-foreground">{stk.negative_stock.length}</p>
         </div>
         <div className="rounded-[var(--radius-control)] border border-border p-3">
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">Implied Payments/Adj.</p>
+          <p className="text-xs tracking-wide text-muted-foreground">Implied Payments/Adj.</p>
           <p className="text-lg font-semibold text-foreground">{fmtInr(out.implied_payments_and_adjustments)}</p>
         </div>
         <div className="rounded-[var(--radius-control)] border border-border p-3">
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">Implied Inward (units)</p>
+          <p className="text-xs tracking-wide text-muted-foreground">Implied Inward (units)</p>
           <p className="text-lg font-semibold text-foreground">{fmtValue(stk.implied_inward_today)}</p>
         </div>
       </div>
       <div>
-        <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Exceptions</p>
+        <p className="mb-1 text-xs font-semibold tracking-wide text-muted-foreground">Exceptions</p>
         <ExceptionsList report={report} />
       </div>
     </div>

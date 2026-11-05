@@ -71,7 +71,7 @@ function TodaysSalesCard({ s }: { s: DailySummary }) {
     <Card>
       <CardContent className="flex items-center justify-between gap-3 p-4">
         <div>
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">
+          <p className="text-xs tracking-wide text-muted-foreground">
             {day.is_today ? "Today's Sales" : "Most Recent Sales"}
           </p>
           <p className="mt-1 text-xl font-semibold text-foreground">
@@ -99,7 +99,7 @@ function LiveActivityCard({ snapshots, s }: { snapshots: DailySnapshot[]; s: Dai
     <Card className="overflow-hidden border-transparent bg-data-accent text-data-accent-foreground">
       <CardContent className="space-y-2 p-4">
         <div className="flex items-center justify-between">
-          <p className="text-xs font-medium uppercase tracking-wide text-data-accent-foreground/70">Sales Activity</p>
+          <p className="text-xs font-medium tracking-wide text-data-accent-foreground/70">Sales Activity</p>
           {s.sales.most_recent_day.is_today && (
             <Badge className="border-transparent bg-data-accent-foreground/15 text-data-accent-foreground">● Live</Badge>
           )}
@@ -127,7 +127,7 @@ function OutstandingHealthCard({ s, comparison }: { s: DailySummary; comparison?
     <Card>
       <CardContent className="flex items-center justify-between gap-4 p-4">
         <div>
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">Outstanding</p>
+          <p className="text-xs tracking-wide text-muted-foreground">Outstanding</p>
           <p className="mt-1 text-xl font-semibold text-foreground">
             <CountUp value={total} format={formatCompactInr} />
           </p>
@@ -172,19 +172,19 @@ function ProfileCard({ s }: { s: DailySummary }) {
             <p className="text-sm font-semibold text-foreground">
               <CountUp value={s.outstanding.data.total_outstanding?.overdue_count} />
             </p>
-            <p className="text-[10px] uppercase text-muted-foreground">Overdue</p>
+            <p className="text-[10px] text-muted-foreground">Overdue</p>
           </div>
           <div>
             <p className="text-sm font-semibold text-foreground">
               <CountUp value={s.sales.most_recent_day.transaction_count} />
             </p>
-            <p className="text-[10px] uppercase text-muted-foreground">Txns Today</p>
+            <p className="text-[10px] text-muted-foreground">Txns Today</p>
           </div>
           <div>
             <p className="text-sm font-semibold text-foreground">
               <CountUp value={s.stock.data.summary?.low_stock} />
             </p>
-            <p className="text-[10px] uppercase text-muted-foreground">Low Stock</p>
+            <p className="text-[10px] text-muted-foreground">Low Stock</p>
           </div>
         </div>
       </CardContent>
@@ -199,7 +199,7 @@ function AgingStackCard({ s }: { s: DailySummary }) {
   return (
     <Card>
       <CardContent className="p-4">
-        <p className="mb-2 text-xs uppercase tracking-wide text-muted-foreground">Outstanding by Age</p>
+        <p className="mb-2 text-xs tracking-wide text-muted-foreground">Outstanding by Age</p>
         {entries.length === 0 ? (
           <EmptyState icon={Landmark} title="No aging data yet" />
         ) : (
@@ -290,7 +290,7 @@ function TopInsightCard({ top }: { top?: RecommendationFeedItem }) {
     <Card>
       <CardContent className="p-4">
         <div className="mb-1.5 flex items-center justify-between">
-          <p className="flex items-center gap-1.5 text-xs uppercase tracking-wide text-muted-foreground">
+          <p className="flex items-center gap-1.5 text-xs tracking-wide text-muted-foreground">
             <Sparkles className="size-3.5 text-accent" /> AI Insight
           </p>
           <SourceBadge kind="REAL" />
@@ -313,7 +313,7 @@ function RecommendationsListCard({ recs }: { recs: RecommendationFeedItem[] }) {
   return (
     <Card>
       <CardContent className="p-4">
-        <p className="mb-2 flex items-center gap-1.5 text-xs uppercase tracking-wide text-muted-foreground">
+        <p className="mb-2 flex items-center gap-1.5 text-xs tracking-wide text-muted-foreground">
           <Receipt className="size-3.5" /> All Recommendations
         </p>
         <ul className="divide-y divide-border">

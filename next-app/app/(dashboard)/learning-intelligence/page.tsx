@@ -210,6 +210,14 @@ function OutcomeSummary({ item }: { item: LearningEvidenceRecord }) {
 // data does not yet exist, the status says so explicitly (NOT_READY /
 // COLLECTING_DATA / INSUFFICIENT_DATA / THRESHOLD_NOT_DEFINED) rather than
 // showing an empty chart or a fabricated placeholder.
+// Fix 7 — raw backend status keys (e.g. "needs_decision") previously
+// relied on a CSS `uppercase` transform to look intentional regardless
+// of casing; this label now shows real sentence case instead.
+function humanizeStatus(status: string): string {
+  const words = status.replace(/_/g, " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 function readinessTone(status: CategoryReadiness["status"]): "neutral" | "warning" | "success" {
   if (status === "READY_FOR_EVALUATION") return "success";
   if (status === "COLLECTING_DATA") return "warning";
@@ -292,7 +300,7 @@ function PendingLearningOutcomesList({
     <div className="space-y-4">
       {needsDecision.length > 0 && (
         <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Needs Decision ({needsDecision.length})</p>
+          <p className="text-xs font-semibold tracking-wide text-muted-foreground">Needs Decision ({needsDecision.length})</p>
           <ul className="mt-2 space-y-2">
             {needsDecision.map((item) => (
               <li key={item.evidence_id} className="rounded-[var(--radius-control)] border border-border p-3">
@@ -325,7 +333,7 @@ function PendingLearningOutcomesList({
       )}
       {outcomePending.length > 0 && (
         <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Outcome Pending ({outcomePending.length})</p>
+          <p className="text-xs font-semibold tracking-wide text-muted-foreground">Outcome Pending ({outcomePending.length})</p>
           <p className="text-xs text-muted-foreground">A decision was made — record what actually happened, once it genuinely has.</p>
           <ul className="mt-2 space-y-2">
             {outcomePending.map((item) => (
@@ -513,7 +521,7 @@ function LearningIntelligenceContent() {
                 ] as const
               ).map(([label, value]) => (
                 <div key={label} className="rounded-[var(--radius-control)] border border-border p-3">
-                  <p className="text-xs uppercase tracking-wide text-muted-foreground">{label}</p>
+                  <p className="text-xs tracking-wide text-muted-foreground">{label}</p>
                   <p className="text-lg font-semibold text-foreground">{value}</p>
                 </div>
               ))}
@@ -526,7 +534,7 @@ function LearningIntelligenceContent() {
                 ] as const
               ).map(([label, value]) => (
                 <div key={label} className="rounded-[var(--radius-control)] border border-border p-3">
-                  <p className="text-xs uppercase tracking-wide text-muted-foreground">{label}</p>
+                  <p className="text-xs tracking-wide text-muted-foreground">{label}</p>
                   <p className="text-sm text-foreground">
                     {value === DATA_NOT_AVAILABLE ? <span className="italic text-muted-foreground">DATA NOT AVAILABLE</span> : formatLongDate(value)}
                   </p>
@@ -550,7 +558,7 @@ function LearningIntelligenceContent() {
                 Object.entries(operations.data.pending_feedback.counts) as [string, number][]
               ).map(([status, count]) => (
                 <div key={status} className="rounded-[var(--radius-control)] border border-border p-3">
-                  <p className="text-xs uppercase tracking-wide text-muted-foreground">{status.replace(/_/g, " ")}</p>
+                  <p className="text-xs tracking-wide text-muted-foreground">{humanizeStatus(status)}</p>
                   <p className="text-lg font-semibold text-foreground">{count}</p>
                 </div>
               ))}
@@ -569,7 +577,7 @@ function LearningIntelligenceContent() {
           {operations.data && (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
-                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Recommendation Lifecycle</p>
+                <p className="text-xs font-semibold tracking-wide text-muted-foreground">Recommendation Lifecycle</p>
                 <div className="mt-2 grid grid-cols-2 gap-2">
                   {Object.entries(operations.data.lifecycle.recommendation_lifecycle).map(([status, count]) => (
                     <div key={status} className="rounded-[var(--radius-control)] border border-border p-2">
@@ -580,7 +588,7 @@ function LearningIntelligenceContent() {
                 </div>
               </div>
               <div>
-                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Outcome States</p>
+                <p className="text-xs font-semibold tracking-wide text-muted-foreground">Outcome States</p>
                 <div className="mt-2 grid grid-cols-2 gap-2">
                   {Object.entries(operations.data.lifecycle.outcome_states).map(([status, count]) => (
                     <div key={status} className="rounded-[var(--radius-control)] border border-border p-2">
@@ -628,23 +636,23 @@ function LearningIntelligenceContent() {
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               {Object.entries(readiness.data.recommendations.by_category).map(([category, status]) => (
                 <div key={category} className="rounded-[var(--radius-control)] border border-border p-3">
-                  <p className="text-xs uppercase tracking-wide text-muted-foreground">{category}</p>
+                  <p className="text-xs tracking-wide text-muted-foreground">{humanizeStatus(category)}</p>
                   <Badge variant={readinessTone(status.status)}>{status.status}</Badge>
                   <p className="mt-1 text-xs text-muted-foreground">{status.evidence_count} record(s)</p>
                 </div>
               ))}
               <div className="rounded-[var(--radius-control)] border border-border p-3">
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">predictions</p>
+                <p className="text-xs tracking-wide text-muted-foreground">Predictions</p>
                 <Badge variant={readinessTone(readiness.data.predictions.status)}>{readiness.data.predictions.status}</Badge>
                 <p className="mt-1 text-xs text-muted-foreground">{readiness.data.predictions.evidence_count} record(s)</p>
               </div>
               <div className="rounded-[var(--radius-control)] border border-border p-3">
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">alerts</p>
+                <p className="text-xs tracking-wide text-muted-foreground">Alerts</p>
                 <Badge variant={readinessTone(readiness.data.alerts.status)}>{readiness.data.alerts.status}</Badge>
                 <p className="mt-1 text-xs text-muted-foreground">{readiness.data.alerts.evidence_count} record(s)</p>
               </div>
               <div className="rounded-[var(--radius-control)] border border-border p-3">
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">snapshots</p>
+                <p className="text-xs tracking-wide text-muted-foreground">Snapshots</p>
                 <Badge variant={readinessTone(readiness.data.snapshots.status)}>{readiness.data.snapshots.status}</Badge>
                 <p className="mt-1 text-xs text-muted-foreground">{readiness.data.snapshots.evidence_count} record(s)</p>
               </div>
@@ -682,33 +690,33 @@ function LearningIntelligenceContent() {
           {readiness.data && (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
               <div className="rounded-[var(--radius-control)] border border-border p-3">
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">Total Evidence</p>
+                <p className="text-xs tracking-wide text-muted-foreground">Total Evidence</p>
                 <p className="text-lg font-semibold text-foreground">{readiness.data.data_quality_summary.total_records}</p>
               </div>
               <div className="rounded-[var(--radius-control)] border border-border p-3">
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">Evaluable Records</p>
+                <p className="text-xs tracking-wide text-muted-foreground">Evaluable Records</p>
                 <p className="text-lg font-semibold text-foreground">{readiness.data.evaluable_record_count}</p>
               </div>
               <div className="rounded-[var(--radius-control)] border border-border p-3">
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">Human Outcomes</p>
+                <p className="text-xs tracking-wide text-muted-foreground">Human Outcomes</p>
                 <p className="text-lg font-semibold text-foreground">{readiness.data.outcome_source_breakdown.human}</p>
               </div>
               <div className="rounded-[var(--radius-control)] border border-border p-3">
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">Automatic Outcomes</p>
+                <p className="text-xs tracking-wide text-muted-foreground">Automatic Outcomes</p>
                 <p className="text-lg font-semibold text-foreground">{readiness.data.outcome_source_breakdown.automatic}</p>
               </div>
               <div className="rounded-[var(--radius-control)] border border-border p-3">
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">Dataset Quality Status</p>
+                <p className="text-xs tracking-wide text-muted-foreground">Dataset Quality Status</p>
                 <Badge variant={qualityTone(readiness.data.data_quality_status)}>{readiness.data.data_quality_status}</Badge>
               </div>
               <div className="rounded-[var(--radius-control)] border border-border p-3">
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">Current Training Readiness</p>
+                <p className="text-xs tracking-wide text-muted-foreground">Current Training Readiness</p>
                 <Badge variant="neutral">{readiness.data.training_readiness}</Badge>
               </div>
               {/* Phase 34 — outcome diversity: 100% one outcome class is
                   explicitly NOT the same as being training-ready. */}
               <div className="rounded-[var(--radius-control)] border border-border p-3">
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">Outcome Diversity</p>
+                <p className="text-xs tracking-wide text-muted-foreground">Outcome Diversity</p>
                 <Badge variant={diversityTone(readiness.data.outcome_diversity.status)}>{readiness.data.outcome_diversity.status.replace(/_/g, " ")}</Badge>
                 <p className="mt-1 text-xs text-muted-foreground">
                   {readiness.data.outcome_diversity.distinct_outcome_count} distinct value(s)
@@ -716,7 +724,7 @@ function LearningIntelligenceContent() {
                 </p>
               </div>
               <div className="rounded-[var(--radius-control)] border border-border p-3">
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">Customer-Scoped Examples</p>
+                <p className="text-xs tracking-wide text-muted-foreground">Customer-Scoped Examples</p>
                 <p className="text-lg font-semibold text-foreground">{readiness.data.customer_scope_breakdown.customer_scoped}</p>
                 <p className="mt-1 text-xs text-muted-foreground">
                   {readiness.data.customer_scope_breakdown.generic_business_scoped} business-scoped ·{" "}
@@ -727,7 +735,7 @@ function LearningIntelligenceContent() {
           )}
 
           <div className="mt-3">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Active Blockers</p>
+            <p className="text-xs font-semibold tracking-wide text-muted-foreground">Active Blockers</p>
             <ul className="mt-1 space-y-0.5">
               {readiness.data?.blockers.map((b) => (
                 <li key={b} className="text-xs text-muted-foreground">
@@ -825,7 +833,7 @@ function LearningIntelligenceContent() {
                   ] as const
                 ).map(([label, value]) => (
                   <div key={label} className="rounded-[var(--radius-control)] border border-border p-3">
-                    <p className="text-xs uppercase tracking-wide text-muted-foreground">{label}</p>
+                    <p className="text-xs tracking-wide text-muted-foreground">{label}</p>
                     <p className="text-lg font-semibold text-foreground">{value}</p>
                   </div>
                 ))}
@@ -833,11 +841,11 @@ function LearningIntelligenceContent() {
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <div className="rounded-[var(--radius-control)] border border-border p-3">
-                  <p className="text-xs uppercase tracking-wide text-muted-foreground">Data Quality</p>
+                  <p className="text-xs tracking-wide text-muted-foreground">Data Quality</p>
                   <Badge variant={qualityTone(datasetReadiness.data.data_quality_status)}>{datasetReadiness.data.data_quality_status}</Badge>
                 </div>
                 <div className="rounded-[var(--radius-control)] border border-border p-3">
-                  <p className="text-xs uppercase tracking-wide text-muted-foreground">Temporal Readiness</p>
+                  <p className="text-xs tracking-wide text-muted-foreground">Temporal Readiness</p>
                   <Badge variant={datasetReadiness.data.temporal_coverage.temporal_split_status === "TEMPORAL_SPLIT_READY" ? "success" : "neutral"}>
                     {datasetReadiness.data.temporal_coverage.temporal_split_status.replace(/_/g, " ")}
                   </Badge>
@@ -847,19 +855,19 @@ function LearningIntelligenceContent() {
                   </p>
                 </div>
                 <div className="rounded-[var(--radius-control)] border border-border p-3">
-                  <p className="text-xs uppercase tracking-wide text-muted-foreground">Point-in-Time / Leakage</p>
+                  <p className="text-xs tracking-wide text-muted-foreground">Point-in-Time / Leakage</p>
                   <Badge variant={datasetReadiness.data.leakage_risk === "NO_LEAKAGE_DETECTED" ? "success" : "neutral"}>
                     {datasetReadiness.data.leakage_risk.replace(/_/g, " ")}
                   </Badge>
                 </div>
                 <div className="rounded-[var(--radius-control)] border border-border p-3">
-                  <p className="text-xs uppercase tracking-wide text-muted-foreground">Threshold Status</p>
+                  <p className="text-xs tracking-wide text-muted-foreground">Threshold Status</p>
                   <Badge variant="neutral">{datasetReadiness.data.threshold_status.replace(/_/g, " ")}</Badge>
                 </div>
               </div>
 
               <div>
-                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Category Coverage</p>
+                <p className="text-xs font-semibold tracking-wide text-muted-foreground">Category Coverage</p>
                 <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
                   {Object.entries(datasetReadiness.data.category_coverage.by_category).map(([category, stats]) => (
                     <div key={category} className="rounded-[var(--radius-control)] border border-border p-2">
@@ -880,7 +888,7 @@ function LearningIntelligenceContent() {
               </div>
 
               <div>
-                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Current Blockers</p>
+                <p className="text-xs font-semibold tracking-wide text-muted-foreground">Current Blockers</p>
                 <ul className="mt-1 space-y-0.5">
                   {datasetReadiness.data.blockers.map((b) => (
                     <li key={b} className="text-xs text-muted-foreground">
@@ -912,7 +920,7 @@ function LearningIntelligenceContent() {
           {collectionHealth.data && (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="rounded-[var(--radius-control)] border border-border p-3">
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">Daily Snapshot Job</p>
+                <p className="text-xs tracking-wide text-muted-foreground">Daily Snapshot Job</p>
                 <p className="mt-1 text-sm text-foreground">
                   Last run: {collectionHealth.data.snapshotScheduler.status.lastRun ?? "Never run yet"}
                 </p>
@@ -921,7 +929,7 @@ function LearningIntelligenceContent() {
                 </p>
               </div>
               <div className="rounded-[var(--radius-control)] border border-border p-3">
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">Learning Evidence Capture</p>
+                <p className="text-xs tracking-wide text-muted-foreground">Learning Evidence Capture</p>
                 <p className="mt-1 text-sm text-foreground">
                   Last run: {collectionHealth.data.learningCapture.status.lastRun ?? "Never run yet"}
                 </p>

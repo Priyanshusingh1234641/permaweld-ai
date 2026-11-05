@@ -37,7 +37,7 @@ export function MetricComparisonTile({
 
   return (
     <div className="rounded-[var(--radius-control)] border border-border bg-surface-muted/40 p-3">
-      <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</p>
+      <p className="text-xs font-medium tracking-wide text-muted-foreground">{label}</p>
       <p className={cn("mt-1 flex items-center gap-1 text-sm font-semibold", colorClass)}>
         <Icon className="size-3.5" />
         {formatValue(Math.abs(change))}

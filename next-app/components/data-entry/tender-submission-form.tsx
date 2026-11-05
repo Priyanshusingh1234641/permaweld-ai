@@ -54,7 +54,7 @@ export function TenderSubmissionForm({ meta }: { meta: DataEntryMeta }) {
     <div className="max-w-4xl">
       {view.data && view.data.upcoming.length > 0 && (
         <div className="mb-4 space-y-1">
-          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">⏰ Upcoming Deadlines (Next 7 Days)</p>
+          <p className="text-xs font-semibold tracking-wide text-muted-foreground">⏰ Upcoming Deadlines (Next 7 Days)</p>
           {view.data.upcoming.map((u, i) => (
             <p
               key={i}

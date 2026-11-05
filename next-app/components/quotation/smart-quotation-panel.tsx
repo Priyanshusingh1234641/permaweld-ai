@@ -37,7 +37,7 @@ export function SmartQuotationPanel({
 
   return (
     <div className="space-y-3 rounded-[var(--radius-control)] border border-border bg-surface-muted/40 p-4">
-      <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Smart Quotation Intelligence</p>
+      <p className="text-xs font-semibold tracking-wide text-muted-foreground">Smart Quotation Intelligence</p>
 
       {warnings.length === 0 ? (
         <p className="flex items-center gap-1.5 text-sm text-success">

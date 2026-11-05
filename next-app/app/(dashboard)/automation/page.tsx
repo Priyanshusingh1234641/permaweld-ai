@@ -56,7 +56,7 @@ function AutomationCenterContent() {
           <Card>
             <CardContent className="flex items-center justify-between p-5">
               <div>
-                <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">System Status</p>
+                <p className="text-xs font-medium tracking-wide text-muted-foreground">System Status</p>
                 <div className="mt-2">
                   <HealthBadge status={data.system_status} />
                 </div>

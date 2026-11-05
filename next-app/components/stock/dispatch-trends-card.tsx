@@ -40,7 +40,7 @@ export function DispatchTrendsCard({ data }: { data: DispatchConsumptionTrends }
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
-                <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-muted-foreground">
+                <tr className="border-b border-border text-left text-xs tracking-wide text-muted-foreground">
                   <th className="py-2 pr-3">Week starting</th>
                   <th className="py-2 pr-3">Total dispatched qty</th>
                 </tr>

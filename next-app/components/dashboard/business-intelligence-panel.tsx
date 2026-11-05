@@ -98,7 +98,7 @@ export function BusinessIntelligencePanel() {
             </div>
 
             <div>
-              <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">What Needs Attention?</p>
+              <p className="mb-2 text-xs font-semibold tracking-wide text-muted-foreground">What Needs Attention?</p>
               {query.data.what_needs_attention.length === 0 ? (
                 <p className="text-sm text-muted-foreground">No attention items right now.</p>
               ) : (

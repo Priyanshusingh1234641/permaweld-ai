@@ -49,7 +49,7 @@ export function OutstandingUpdateForm({ meta }: { meta: DataEntryMeta }) {
     <div className="max-w-2xl">
       {pending.data && pending.data.pending.length > 0 && (
         <div className="mb-4">
-          <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Current Pending Clients</p>
+          <p className="mb-2 text-xs font-semibold tracking-wide text-muted-foreground">Current Pending Clients</p>
           <div className="space-y-1">
             {pending.data.pending.map((p) => (
               <p key={p.client} className="rounded-[var(--radius-control)] bg-warning-soft px-3 py-1.5 text-xs text-warning">

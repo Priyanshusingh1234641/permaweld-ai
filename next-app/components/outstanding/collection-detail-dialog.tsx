@@ -73,7 +73,7 @@ export function CollectionDetailDialog({
           {receipts.data && (
             <>
               <div>
-                <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <p className="mb-1 text-xs font-semibold tracking-wide text-muted-foreground">
                   Tally Receipts/Payments ({receipts.data.tally_vouchers.length})
                 </p>
                 <p className="mb-1 text-xs text-muted-foreground">{receipts.data.tally_vouchers_note}</p>
@@ -92,7 +92,7 @@ export function CollectionDetailDialog({
               </div>
 
               <div className="border-t border-border pt-3">
-                <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <p className="mb-1 text-xs font-semibold tracking-wide text-muted-foreground">
                   Manual desk3 Entries ({receipts.data.manual_entries.length})
                 </p>
                 <p className="mb-1 text-xs text-muted-foreground">{receipts.data.manual_entries_note}</p>
@@ -116,7 +116,7 @@ export function CollectionDetailDialog({
           )}
 
           <div className="border-t border-border pt-3">
-            <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Create Collection Follow-up Task</p>
+            <p className="mb-1 text-xs font-semibold tracking-wide text-muted-foreground">Create Collection Follow-up Task</p>
             {created && <p className="mb-2 text-xs text-success">Task created.</p>}
             <div className="grid grid-cols-2 gap-2">
               <Input placeholder="Assign to (username)" value={taskAssignee} onChange={(e) => setTaskAssignee(e.target.value)} />

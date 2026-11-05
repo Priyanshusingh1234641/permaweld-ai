@@ -287,7 +287,7 @@ function PreferencesSection() {
         ) : (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Confirmed by you</p>
+              <p className="mb-2 text-xs font-medium tracking-wide text-muted-foreground">Confirmed by you</p>
               {data.confirmed.length === 0 ? (
                 <p className="text-sm text-muted-foreground">None yet.</p>
               ) : (
@@ -306,7 +306,7 @@ function PreferencesSection() {
               )}
             </div>
             <div>
-              <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Suggested (not yet confirmed)</p>
+              <p className="mb-2 text-xs font-medium tracking-wide text-muted-foreground">Suggested (not yet confirmed)</p>
               {data.inferred.length === 0 ? (
                 <p className="text-sm text-muted-foreground">None yet.</p>
               ) : (

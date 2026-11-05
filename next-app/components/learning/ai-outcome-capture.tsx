@@ -249,7 +249,7 @@ function OutcomeWorklist() {
   return (
     <div className="space-y-4">
       <div>
-        <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Needs an outcome ({pending.length})</p>
+        <p className="text-xs font-semibold tracking-wide text-muted-foreground">Needs an outcome ({pending.length})</p>
         {pending.length === 0 ? (
           <p className="mt-1 text-xs text-muted-foreground">Every tracked interaction already has a recorded outcome.</p>
         ) : (
@@ -262,7 +262,7 @@ function OutcomeWorklist() {
       </div>
       {reviewed.length > 0 && (
         <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Already has an outcome ({reviewed.length})</p>
+          <p className="text-xs font-semibold tracking-wide text-muted-foreground">Already has an outcome ({reviewed.length})</p>
           <p className="text-xs text-muted-foreground">Review what was recorded, or correct it if it was wrong.</p>
           <ul className="mt-2 space-y-2">
             {reviewed.map((e) => (
@@ -278,7 +278,7 @@ function OutcomeWorklist() {
 function StatTile({ label, value }: { label: string; value: React.ReactNode }) {
   return (
     <div className="rounded-[var(--radius-control)] border border-border p-3">
-      <p className="text-xs uppercase tracking-wide text-muted-foreground">{label}</p>
+      <p className="text-xs tracking-wide text-muted-foreground">{label}</p>
       <p className="text-lg font-semibold text-foreground">{value}</p>
     </div>
   );
@@ -297,7 +297,7 @@ function QualityAndReadinessSummary() {
       {quality.isError && <ErrorState description="Could not load the AI quality summary." onRetry={() => quality.refetch()} />}
       {quality.data && (
         <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Feedback Categories</p>
+          <p className="text-xs font-semibold tracking-wide text-muted-foreground">Feedback Categories</p>
           <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
             {Object.entries(quality.data.by_category).map(([category, count]) => (
               <div key={category} className="rounded-[var(--radius-control)] border border-border p-2">
@@ -318,7 +318,7 @@ function QualityAndReadinessSummary() {
       {readiness.isError && <ErrorState description="Could not load dataset readiness." onRetry={() => readiness.refetch()} />}
       {readiness.data && (
         <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Dataset Readiness &amp; Data Quality</p>
+          <p className="text-xs font-semibold tracking-wide text-muted-foreground">Dataset Readiness &amp; Data Quality</p>
           <p className="mt-1 text-xs text-muted-foreground">
             This dataset&rsquo;s readiness status doubles as its data-quality signal — see the itemized blockers below rather than a
             separate quality score.
@@ -345,11 +345,11 @@ function QualityAndReadinessSummary() {
             <StatTile label="Customer Diversity" value={`${readiness.data.customer_diversity.distinct_customers} customer(s)`} />
           </div>
           <div className="mt-3">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Status</p>
+            <p className="text-xs font-semibold tracking-wide text-muted-foreground">Status</p>
             <Badge variant="neutral">{readiness.data.status}</Badge>
           </div>
           <div className="mt-3">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Current Blockers</p>
+            <p className="text-xs font-semibold tracking-wide text-muted-foreground">Current Blockers</p>
             <ul className="mt-1 space-y-0.5">
               {readiness.data.blockers.map((b) => (
                 <li key={b} className="text-xs text-muted-foreground">

@@ -41,7 +41,7 @@ function BriefingSection({ title, lines }: { title: string; lines: string[] }) {
   if (lines.length === 0) return null;
   return (
     <div className="rounded-[var(--radius-control)] border border-border bg-surface-muted/40 p-3">
-      <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{title}</p>
+      <p className="text-xs font-semibold tracking-wide text-muted-foreground">{title}</p>
       <ul className="mt-1.5 space-y-1">
         {lines.map((line, i) => (
           <li key={i} className="text-sm text-foreground">
@@ -329,7 +329,7 @@ export function CommandCenterContent() {
               </p>
 
               <div>
-                <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Persistent Issues</p>
+                <p className="mb-1.5 text-xs font-semibold tracking-wide text-muted-foreground">Persistent Issues</p>
                 {(() => {
                   const longest = longestActiveFirst(history.data.records).slice(0, 3);
                   return longest.length === 0 ? (
@@ -347,7 +347,7 @@ export function CommandCenterContent() {
               </div>
 
               <div>
-                <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Recently Resolved Issues</p>
+                <p className="mb-1.5 text-xs font-semibold tracking-wide text-muted-foreground">Recently Resolved Issues</p>
                 {(() => {
                   const resolved = recentlyResolved(history.data.records, 7 * 24).slice(0, 3);
                   return resolved.length === 0 ? (
@@ -365,7 +365,7 @@ export function CommandCenterContent() {
               </div>
 
               <div>
-                <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Reappearing Issues</p>
+                <p className="mb-1.5 text-xs font-semibold tracking-wide text-muted-foreground">Reappearing Issues</p>
                 {(() => {
                   const repeated = mostRepeatedFirst(history.data.records).slice(0, 3);
                   return repeated.length === 0 ? (
@@ -420,25 +420,25 @@ export function CommandCenterContent() {
           {automation.data && (
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
               <div>
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">System</p>
+                <p className="text-xs tracking-wide text-muted-foreground">System</p>
                 <div className="mt-1.5">
                   <HealthBadge status={automation.data.system_status} />
                 </div>
               </div>
               <div>
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">Kill Switch</p>
+                <p className="text-xs tracking-wide text-muted-foreground">Kill Switch</p>
                 <p className={`mt-1.5 flex items-center gap-1.5 text-sm font-semibold ${automation.data.kill_switch.active ? "text-danger" : "text-success"}`}>
                   <HeartPulse className="size-3.5" /> {automation.data.kill_switch.active ? "DISABLED" : "ENABLED"}
                 </p>
               </div>
               <div>
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">Active Workflows</p>
+                <p className="text-xs tracking-wide text-muted-foreground">Active Workflows</p>
                 <p className="mt-1.5 flex items-center gap-1.5 text-sm font-semibold tabular-nums text-foreground">
                   <Gauge className="size-3.5" /> {automation.data.active_workflows}
                 </p>
               </div>
               <div>
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">Last Activity</p>
+                <p className="text-xs tracking-wide text-muted-foreground">Last Activity</p>
                 <p className="mt-1.5 text-sm text-foreground">{formatRelativeTime(automation.data.last_activity) || "None yet"}</p>
               </div>
             </div>

@@ -308,7 +308,7 @@ function CommandDeckContent() {
                 <VoiceConversationPanel />
               </TabsContent>
               <TabsContent value="actions">
-                <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Command History (this session)</p>
+                <p className="mb-2 text-xs font-semibold tracking-wide text-muted-foreground">Command History (this session)</p>
                 <VoiceHistory history={history} />
               </TabsContent>
               <TabsContent value="memory">

@@ -40,7 +40,7 @@ function AiCommandCenterContent() {
       <Card>
         <CardContent className="flex flex-wrap items-center justify-between gap-4 p-5">
           <div>
-            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Registry Status</p>
+            <p className="text-xs font-medium tracking-wide text-muted-foreground">Registry Status</p>
             <div className="mt-2 flex items-center gap-2">
               <HealthBadge status={registry.status} />
               <span className="text-sm text-muted-foreground">{agents.length} agents registered</span>

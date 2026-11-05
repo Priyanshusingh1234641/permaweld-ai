@@ -65,7 +65,7 @@ function SalesMonthsTable({ months }: { months: SalesMonthRow[] }) {
     <div className="overflow-x-auto">
       <table className="w-full text-sm">
         <thead>
-          <tr className="text-left text-xs uppercase tracking-wide text-muted-foreground">
+          <tr className="text-left text-xs tracking-wide text-muted-foreground">
             <th className="py-1.5 pr-3">Month</th>
             <th className="py-1.5 pr-3">App (GST-excl.)</th>
             <th className="py-1.5 pr-3">Tally (GST-excl.)</th>
@@ -89,12 +89,21 @@ function SalesMonthsTable({ months }: { months: SalesMonthRow[] }) {
   );
 }
 
+// Fix 7 — figures' keys are raw backend identifiers (e.g. "app_excel",
+// "ledger_outstanding"); this label previously relied on a CSS
+// `uppercase` transform to look intentional regardless of casing. Now
+// that label text is shown as written, it needs real sentence case.
+function humanizeKey(key: string): string {
+  const words = key.replace(/_/g, " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 function OutstandingFigures({ figures }: { figures: Record<string, OutstandingFigure> }) {
   return (
     <div className="grid gap-3 sm:grid-cols-3">
       {Object.entries(figures).map(([key, fig]) => (
         <div key={key} className="rounded-[var(--radius-control)] border border-border bg-surface-muted/40 p-3">
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">{key.replace(/_/g, " ")}</p>
+          <p className="text-xs tracking-wide text-muted-foreground">{humanizeKey(key)}</p>
           <p className="mt-1 text-lg font-semibold text-foreground">{fig.total != null ? formatCompactInr(fig.total) : "Unavailable"}</p>
           <p className="mt-1 text-xs text-muted-foreground">{fig.error ?? fig.source}</p>
         </div>
@@ -111,7 +120,7 @@ function StockMismatchTable({ rows }: { rows: StockMismatchRow[] }) {
     <div className="overflow-x-auto">
       <table className="w-full text-sm">
         <thead>
-          <tr className="text-left text-xs uppercase tracking-wide text-muted-foreground">
+          <tr className="text-left text-xs tracking-wide text-muted-foreground">
             <th className="py-1.5 pr-3">Product</th>
             <th className="py-1.5 pr-3">App qty</th>
             <th className="py-1.5 pr-3">Tally qty</th>

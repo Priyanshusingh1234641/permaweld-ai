@@ -81,21 +81,21 @@ function TallyIntelligenceSection() {
           {ingestionStatus.data && (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <div className="rounded-[var(--radius-control)] border border-border p-3">
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">Last Sync</p>
+                <p className="text-xs tracking-wide text-muted-foreground">Last Sync</p>
                 <p className="text-sm text-foreground">{ingestionStatus.data.status.lastRun ?? "Never run yet"}</p>
               </div>
               <div className="rounded-[var(--radius-control)] border border-border p-3">
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">Last Result</p>
+                <p className="text-xs tracking-wide text-muted-foreground">Last Result</p>
                 <Badge variant={ingestionStatus.data.status.lastResult === "success" ? "success" : "neutral"}>
                   {ingestionStatus.data.status.lastResult ?? "DATA NOT AVAILABLE"}
                 </Badge>
               </div>
               <div className="rounded-[var(--radius-control)] border border-border p-3">
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">Records Added (last run)</p>
+                <p className="text-xs tracking-wide text-muted-foreground">Records Added (last run)</p>
                 <p className="text-lg font-semibold text-foreground">{ingestionStatus.data.status.recordsAdded ?? 0}</p>
               </div>
               <div className="rounded-[var(--radius-control)] border border-border p-3">
-                <p className="text-xs uppercase tracking-wide text-muted-foreground">Schedule</p>
+                <p className="text-xs tracking-wide text-muted-foreground">Schedule</p>
                 <p className="text-sm text-foreground">{ingestionStatus.data.schedule}</p>
               </div>
             </div>

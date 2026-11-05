@@ -126,14 +126,14 @@ function QuotationDetailDialog({ quoteNo, open, onOpenChange }: { quoteNo: strin
 
             {detail.data.customer_context && (
               <div className="rounded-[var(--radius-control)] border border-border p-3 text-xs text-muted-foreground">
-                <p className="font-semibold uppercase tracking-wide">Customer Context (factual, not a prediction)</p>
+                <p className="font-semibold tracking-wide">Customer Context (factual, not a prediction)</p>
                 <p className="mt-1">Last interaction: {formatTimestamp(detail.data.customer_context.last_interaction)}</p>
                 <p>{detail.data.customer_context.data_completeness_note}</p>
               </div>
             )}
 
             <div>
-              <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Change Status</p>
+              <p className="mb-1 text-xs font-semibold tracking-wide text-muted-foreground">Change Status</p>
               <div className="flex flex-wrap gap-2">
                 {(["PENDING", "ACCEPTED", "REJECTED"] as const).map((s) => (
                   <Button key={s} size="sm" variant="outline" onClick={() => changeStatus(s)} disabled={setStatus.isPending}>
@@ -146,7 +146,7 @@ function QuotationDetailDialog({ quoteNo, open, onOpenChange }: { quoteNo: strin
 
             {(detail.data.status.status === "ACCEPTED" || detail.data.status.status === "PENDING") && (
               <div className="border-t border-border pt-3">
-                <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Convert to Order</p>
+                <p className="mb-1 text-xs font-semibold tracking-wide text-muted-foreground">Convert to Order</p>
                 <p className="text-xs text-muted-foreground">Records a real conversion — never creates a fabricated order. Requires a real reference.</p>
                 <Input className="mt-2" placeholder="Order / invoice reference" value={orderRef} onChange={(e) => setOrderRef(e.target.value)} />
                 {detail.data.status.status === "PENDING" && (
@@ -159,7 +159,7 @@ function QuotationDetailDialog({ quoteNo, open, onOpenChange }: { quoteNo: strin
             )}
 
             <div className="border-t border-border pt-3">
-              <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <p className="mb-1 text-xs font-semibold tracking-wide text-muted-foreground">
                 Follow-up Tasks ({detail.data.tasks.length})
               </p>
               {detail.data.tasks.length === 0 && <p className="text-xs text-muted-foreground">No follow-up recorded yet.</p>}
@@ -218,7 +218,7 @@ function QuotationRow({ q, onOpen }: { q: QuotationSummary; onOpen: (quoteNo: st
 function QuotationBucket({ title, items, onOpen, empty }: { title: string; items: QuotationSummary[]; onOpen: (q: string) => void; empty: string }) {
   return (
     <div>
-      <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{title} ({items.length})</p>
+      <p className="text-xs font-semibold tracking-wide text-muted-foreground">{title} ({items.length})</p>
       {items.length === 0 ? (
         <p className="mt-1 text-xs text-muted-foreground">{empty}</p>
       ) : (

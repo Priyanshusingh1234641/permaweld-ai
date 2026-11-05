@@ -67,7 +67,7 @@ function CustomerDriverTable({ rows, onCreateTask }: { rows: CustomerDriverRow[]
     <div className="overflow-x-auto">
       <table className="w-full text-sm">
         <thead>
-          <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-muted-foreground">
+          <tr className="border-b border-border text-left text-xs tracking-wide text-muted-foreground">
             <th className="py-2 pr-3">Customer</th>
             <th className="py-2 pr-3">Previous</th>
             <th className="py-2 pr-3">Latest</th>
@@ -107,7 +107,7 @@ function ProductDriverTable({ rows, onCreateTask }: { rows: ProductDriverRow[]; 
     <div className="overflow-x-auto">
       <table className="w-full text-sm">
         <thead>
-          <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-muted-foreground">
+          <tr className="border-b border-border text-left text-xs tracking-wide text-muted-foreground">
             <th className="py-2 pr-3">Product</th>
             <th className="py-2 pr-3">Previous</th>
             <th className="py-2 pr-3">Latest</th>
@@ -218,7 +218,7 @@ function ExecutiveOverviewSection() {
               </div>
 
               <div>
-                <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Data Freshness</p>
+                <p className="mb-1 text-xs font-semibold tracking-wide text-muted-foreground">Data Freshness</p>
                 <div className="flex flex-wrap gap-2">
                   {Object.entries(overview.data.freshness).map(([source, status]) => (
                     <Badge key={source} variant={status === "FRESH" ? "success" : status === "STALE" ? "danger" : "neutral"}>
@@ -229,7 +229,7 @@ function ExecutiveOverviewSection() {
               </div>
 
               <div>
-                <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Limitations</p>
+                <p className="mb-1 text-xs font-semibold tracking-wide text-muted-foreground">Limitations</p>
                 <ul className="list-inside list-disc space-y-1 text-xs text-muted-foreground">
                   {overview.data.limitations.map((l, i) => (
                     <li key={i}>{l}</li>
@@ -292,11 +292,11 @@ function ExecutiveOverviewSection() {
             <div className="space-y-4">
               <p className="text-xs italic text-muted-foreground">{overview.data.drivers.correlation_disclaimer}</p>
               <div>
-                <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Top Customer Contributors</p>
+                <p className="mb-2 text-xs font-semibold tracking-wide text-muted-foreground">Top Customer Contributors</p>
                 <CustomerDriverTable rows={overview.data.drivers.top_customer_drivers ?? []} onCreateTask={openTaskDialog} />
               </div>
               <div>
-                <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Top Product Contributors</p>
+                <p className="mb-2 text-xs font-semibold tracking-wide text-muted-foreground">Top Product Contributors</p>
                 <ProductDriverTable rows={overview.data.drivers.top_product_drivers ?? []} onCreateTask={openTaskDialog} />
               </div>
             </div>

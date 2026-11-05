@@ -76,7 +76,7 @@ export function ProductStockTable({ products }: { products: StockProductRow[] })
       <div className="max-h-[480px] overflow-auto">
         <table className="w-full text-sm">
           <thead className="sticky top-0 bg-surface">
-            <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-muted-foreground">
+            <tr className="border-b border-border text-left text-xs tracking-wide text-muted-foreground">
               <th className="py-2 pr-3">Product</th>
               <th className="py-2 pr-3">Pack</th>
               <th className="py-2 pr-3">Category</th>

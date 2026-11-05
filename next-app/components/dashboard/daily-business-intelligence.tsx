@@ -21,7 +21,7 @@ import { formatCompactInr, formatLongDate, formatNumber, formatRelativeTime } fr
 function BriefingSection({ title, lines }: { title: string; lines: string[] }) {
   return (
     <div className="rounded-[var(--radius-control)] border border-border bg-surface-muted/40 p-3">
-      <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{title}</p>
+      <p className="text-xs font-semibold tracking-wide text-muted-foreground">{title}</p>
       <ul className="mt-1.5 space-y-1">
         {lines.map((line, i) => (
           <li key={i} className="text-sm text-foreground">

@@ -19,7 +19,7 @@ export function CandidateSummary({ canonicalCustomerId, label }: { canonicalCust
 
   return (
     <div className="rounded-md border border-border p-3 text-sm">
-      <p className="text-xs uppercase tracking-wide text-muted-foreground">{label}</p>
+      <p className="text-xs tracking-wide text-muted-foreground">{label}</p>
       <p className="font-medium text-foreground">{data.identity?.display_name}</p>
       <p className="mt-1 text-xs text-muted-foreground">Canonical ID: <span className="font-mono">{data.canonical_customer_id}</span></p>
       <p className="text-xs text-muted-foreground">

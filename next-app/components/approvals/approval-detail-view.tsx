@@ -50,24 +50,24 @@ export function ApprovalDetailView({ id }: { id: string }) {
             <div>
               {/* MASTER TASK v2, Part A.5 — was raw internal agent/service
                   names; a real count instead. */}
-              <dt className="text-xs uppercase tracking-wide text-muted-foreground">Supporting sources</dt>
+              <dt className="text-xs tracking-wide text-muted-foreground">Supporting sources</dt>
               <dd className="mt-1 text-foreground">{approval.context.supporting_agents.length || "—"}</dd>
             </div>
             <div>
-              <dt className="text-xs uppercase tracking-wide text-muted-foreground">Event ID</dt>
+              <dt className="text-xs tracking-wide text-muted-foreground">Event ID</dt>
               <dd className="mt-1 font-mono text-xs text-foreground">{approval.context.event_id}</dd>
             </div>
             <div>
-              <dt className="text-xs uppercase tracking-wide text-muted-foreground">Captured at</dt>
+              <dt className="text-xs tracking-wide text-muted-foreground">Captured at</dt>
               <dd className="mt-1 text-foreground">{formatDateTime(approval.context.captured_at)}</dd>
             </div>
             <div>
-              <dt className="text-xs uppercase tracking-wide text-muted-foreground">Expires at</dt>
+              <dt className="text-xs tracking-wide text-muted-foreground">Expires at</dt>
               <dd className="mt-1 text-foreground">{formatDateTime(approval.expires_at)}</dd>
             </div>
             {approval.reviewer && (
               <div>
-                <dt className="text-xs uppercase tracking-wide text-muted-foreground">Reviewer</dt>
+                <dt className="text-xs tracking-wide text-muted-foreground">Reviewer</dt>
                 <dd className="mt-1 text-foreground">
                   {approval.reviewer} ({approval.reviewer_role})
                 </dd>
@@ -75,7 +75,7 @@ export function ApprovalDetailView({ id }: { id: string }) {
             )}
             {approval.decision_reason && (
               <div>
-                <dt className="text-xs uppercase tracking-wide text-muted-foreground">Decision note</dt>
+                <dt className="text-xs tracking-wide text-muted-foreground">Decision note</dt>
                 <dd className="mt-1 text-foreground">{approval.decision_reason}</dd>
               </div>
             )}

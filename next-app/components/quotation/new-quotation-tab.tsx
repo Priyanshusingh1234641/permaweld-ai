@@ -239,7 +239,7 @@ export function NewQuotationTab({ defaultCategory, editQuote }: { defaultCategor
         </>
       )}
 
-      <h4 className="mb-2 mt-6 text-xs font-semibold uppercase tracking-wide text-muted-foreground">GST Calculation</h4>
+      <h4 className="mb-2 mt-6 text-xs font-semibold tracking-wide text-muted-foreground">GST Calculation</h4>
       <GstBreakdown value={subFinal} state={client.state} gstPct={18} />
 
       <div className="mt-4 max-w-3xl">
