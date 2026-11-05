@@ -460,11 +460,14 @@ PARTIAL_ERROR`, `records_fetched: 2795`, `records_added: 0`, `duplicates_skipped
 up to date — nothing genuinely new since the last successful sync), one isolated error:
 `journal_detail: ReadTimeout (...timeout=120)`. **The company guard itself passed** — this did
 NOT return `COMPANY_MISMATCH` (which would mean the guard rejected the run); the one real issue is
-a single voucher-type's detail fetch (`journal_detail`) timing out at 120s, most likely transient
-load from this session's own heavy Tally querying today (company switches, many large report
-fetches) rather than anything related to the company-targeting fix itself. Not investigated
-further as a standing issue — outside this task's scope, and the guard/sync mechanism itself is
-confirmed working for company 2.
+a single voucher-type's detail fetch (`journal_detail`) timing out at 120s. Retried once more
+directly (`run_detail_ingestion()` alone, ~243s total run time) to check if it was transient — it
+is NOT: `journal_detail` timed out again at the same 120s mark both times. A real, persistent
+issue with that one voucher type's detail fetch specifically (likely needs a longer timeout for
+however many journal vouchers/lines this period has, or Tally is genuinely slow to build that
+particular report) — flagged here, not investigated or fixed further: out of scope for this task
+(guard + stock-value verification), and not something "Do not start Part 3" should be read to
+include. The guard/sync mechanism itself is confirmed working correctly for company 2.
 
 **Stock value fix — the gap flagged by the owner.** Earlier in STEP 2 (commit `cdc3983`), stock
 value was made "authoritative" by sourcing it from the Balance Sheet's own "Closing Stock" line —
