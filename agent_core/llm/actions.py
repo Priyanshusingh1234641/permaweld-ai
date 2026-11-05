@@ -65,6 +65,35 @@ ACTION_PARAM_SCHEMA: dict[str, frozenset[str]] = {
     "GENERATE_CUSTOMER_HISTORY_PDF": frozenset({"canonical_customer_id", "display_name", "download_url"}),
     # Offer the EXISTING monthly sales-report PDF endpoint.
     "GENERATE_SALES_REPORT_PDF": frozenset({"month", "year", "download_url"}),
+    # Phase 83A — offer the EXISTING stock-report PDF endpoint. No
+    # customer/month-year scoping exists for this report (unlike the two
+    # above), so download_url is the only real parameter — not a
+    # placeholder, the honest schema for an unfiltered, single report.
+    "GENERATE_STOCK_REPORT_PDF": frozenset({"download_url"}),
+    # Phase 75 — flat navigation to an existing page, no pre-filter
+    # possible: none of these 4 target pages reads any search param
+    # (confirmed by inspection of each page.tsx before adding these),
+    # unlike OPEN_CUSTOMER/OPEN_QUOTATION/OPEN_INVOICE above, which all
+    # pre-filter their target page via a real query param. An empty
+    # frozenset is therefore the correct, honest schema here — not a
+    # placeholder for parameters this phase chose to omit.
+    "OPEN_OUTSTANDING": frozenset(),
+    "OPEN_SALES": frozenset(),
+    "OPEN_STOCK": frozenset(),
+    "OPEN_AUTOMATION_CENTER": frozenset(),
+    # Phase 77 — navigate to the new /purchase-history page, pre-filtered
+    # to one real party. Same shape as OPEN_CUSTOMER: parameters come
+    # from an already-VERIFIED identity, never from Claude's raw text.
+    "OPEN_PURCHASE_HISTORY": frozenset({"canonical_customer_id", "display_name"}),
+    # Phase 83A — backfilling ui_actions onto 5 previously answer-only
+    # tools (Phase 83 audit Part D). Same flat-navigation shape as the
+    # Phase 75 four above: each target page reads no search param, so an
+    # empty frozenset is the correct, honest schema — not a placeholder.
+    "OPEN_RECOMMENDATIONS": frozenset(),
+    "OPEN_COMMAND_CENTER": frozenset(),
+    "OPEN_TALLY": frozenset(),
+    "OPEN_FORECASTING": frozenset(),
+    "OPEN_AI_MEMORY": frozenset(),
 }
 
 # Every action type this phase defines is read-only: none creates, edits,

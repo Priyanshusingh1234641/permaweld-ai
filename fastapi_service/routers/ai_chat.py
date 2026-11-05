@@ -98,6 +98,89 @@ def _tool_get_recommendations(args: dict[str, Any], role: str, username: str = "
     return {"status": "OBSERVED" if feed else "NOT_AVAILABLE", "recommendations": feed[:10]}
 
 
+# ---------------------------------------------------------------------------
+# Phase 94 — JARVIS Daily Business Briefing. Reuses the EXACT SAME
+# deterministic composition the existing /daily-summary endpoint
+# (routers/agent_core_test.py::daily_summary(), behind Command Center's
+# and /recommendations's own useDailySummary hook/query-key) already
+# computes — the identical 4-agent dispatch _tool_get_recommendations
+# above already uses, plus services.daily_summary.build_daily_briefing()
+# (sales/outstanding/stock/risks/actions sections, every line already
+# traceable to one dispatched agent's own field, never re-derived or
+# invented here) and compute_most_recent_sales_day(). No second daily-
+# briefing engine: if that endpoint's own composition ever changes, this
+# tool's output changes with it automatically, since both call the exact
+# same underlying functions. Lives here, not agent_core/llm/tools.py, for
+# the same layering reason _tool_get_recommendations above does
+# (services.daily_summary is a fastapi_service-layer-only dependency).
+#
+# md-only, matching /daily-summary's own existing role gate and
+# get_recommendations' own md-only restriction above — not a new
+# permission policy.
+# ---------------------------------------------------------------------------
+def _tool_get_daily_briefing(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    if role != "md":
+        return {"status": "UNAUTHORIZED", "reason": f"role {role!r} is not authorized to view the daily business briefing"}
+    try:
+        from routers.agent_core_test import _dispatch
+        from services.daily_summary import build_daily_briefing, build_recommendation_feed, compute_most_recent_sales_day
+
+        sales = _dispatch("sales_intelligence_agent", role, {"capabilities": ["SALES_SUMMARY", "GROWTH_ANALYSIS", "SALES_ANOMALIES", "SALES_RISK"]})
+        sales["most_recent_day"] = compute_most_recent_sales_day()
+        outstanding = _dispatch("outstanding_agent", role, {"capabilities": ["TOTAL_OUTSTANDING", "AGING_ANALYSIS", "OVERDUE_ANALYSIS", "RISK_ANALYSIS", "COLLECTION_PRIORITY", "TREND_ANALYSIS"]})
+        stock = _dispatch("inventory_agent", role, {"modes": ["SUMMARY", "LOW_STOCK"]})
+        risks = _dispatch("business_monitoring_agent", role, {"signals": ["revenue", "inventory_risk", "outstanding_risk", "sales_risk", "forecast_risk"]})
+
+        # The SAME stale-SQLite-stock-value freshness check /daily-summary's
+        # own endpoint already attaches (never the live Excel current_stock
+        # source, which has no freshness check anywhere in this codebase —
+        # see that endpoint's own comment/SMART_STOCK_DATA_AUDIT.md §8).
+        from agent_core.agents._shared_inventory_data import stock_sqlite_freshness_warning
+
+        try:
+            stock["stock_value_sqlite_freshness_warning"] = stock_sqlite_freshness_warning()
+        except Exception:  # noqa: BLE001
+            stock["stock_value_sqlite_freshness_warning"] = None
+
+        briefing = build_daily_briefing(sales, outstanding, stock, risks)
+        recommendation_feed = build_recommendation_feed(sales, outstanding, stock, risks)
+    except Exception:  # noqa: BLE001 — a tool bug must never crash the conversation
+        return {"status": "NOT_AVAILABLE", "reason": "The daily business briefing could not be computed right now."}
+
+    from agent_core.operations.automation_status import get_automation_status
+
+    try:
+        automation_status = get_automation_status()
+        # Data minimization (Requirement 11) — only the two fields
+        # tool_get_automation_status (agent_core/llm/tools.py) already
+        # treats as business-relevant here (overall status and Kill
+        # Switch state), never the full circuit-breaker/component_health
+        # internals that tool's own fuller response carries.
+        automation_summary = {"system_status": automation_status.get("system_status"), "kill_switch": automation_status.get("kill_switch")}
+    except Exception:  # noqa: BLE001
+        automation_summary = {"system_status": "DATA_NOT_AVAILABLE"}
+
+    from datetime import datetime, timezone
+
+    from agent_core.llm.actions import build_ui_action
+
+    # Phase 83A-style backfill: /command-center's own Daily Business
+    # Intelligence panel and /recommendations both already render this
+    # exact useDailySummary() response — confirmed by reading
+    # routers/agent_core_test.py::daily_summary() (the same endpoint)
+    # before adding this tool.
+    return {
+        "status": "OBSERVED",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "briefing": briefing,
+        "recommendation_feed": recommendation_feed[:10],
+        "most_recent_sales_day": sales.get("most_recent_day"),
+        "stock_value_sqlite_freshness_warning": stock.get("stock_value_sqlite_freshness_warning"),
+        "automation_status": automation_summary,
+        "ui_action": build_ui_action("OPEN_COMMAND_CENTER", {}),
+    }
+
+
 # Phase 50 Section 3/5/14 — found via real latency measurement (not
 # assumption): agent_core.llm.tools.tool_get_business_intelligence() and
 # tool_get_sales_intelligence() each take ~2.5-4.4 real seconds per call
@@ -259,6 +342,140 @@ def _tool_get_invoice_by_reference(args: dict[str, Any], role: str, username: st
     return {"status": "OBSERVED", "match_count": len(matches), "invoices": matches[:5], "ui_action": ui_action}
 
 
+# Phase 83B Part 7 — closes the Phase 83 audit's "no tool resolves 'the
+# most recent X for customer Y'" gap. Reuses the EXACT SAME data access
+# the by-reference tools above already use (modules_data.load_sales_invoices
+# / routers.quotation._load_log) — no second invoice/quotation store.
+# Ordering reuses the EXISTING, already-established deterministic rule
+# routers/quotation.py::intelligence_summary() uses for its own "recent
+# quotations" list (sorted by created_at, a "YYYY-MM-DD HH:MM" string that
+# sorts correctly lexicographically) — never a new date-parsing scheme.
+# Falls back to the user-entered date field, then to the reference string
+# itself, so a tie or a missing created_at can never be resolved by
+# chance (Section 7: "never randomly choose").
+def _latest_matching_record(
+    records: list[dict[str, Any]],
+    match_names: set[str],
+    client_fields: tuple[str, ...],
+    date_fields: tuple[str, ...],
+    reference_field: str,
+) -> dict[str, Any] | None:
+    from agent_core.customer_history.keys import normalize_customer_name
+
+    def client_of(record: dict[str, Any]) -> str:
+        for field_name in client_fields:
+            value = record.get(field_name)
+            if value:
+                return str(value)
+        return ""
+
+    matches = [r for r in records if normalize_customer_name(client_of(r)) in match_names]
+    if not matches:
+        return None
+
+    def sort_key(record: dict[str, Any]) -> tuple[str, str]:
+        date_value = ""
+        for field_name in date_fields:
+            value = record.get(field_name)
+            if value:
+                date_value = str(value)
+                break
+        return (date_value, str(record.get(reference_field, "")))
+
+    matches.sort(key=sort_key, reverse=True)
+    return matches[0]
+
+
+def _tool_get_latest_invoice_for_customer(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    from agent_core.llm.tools import _resolve_customer_identity
+
+    identity = _resolve_customer_identity(args.get("customer_name"), args.get("canonical_customer_id"))
+    if not identity["resolved"]:
+        return {"status": identity["status"], "reason": identity["reason"]}
+
+    from modules_data import load_sales_invoices
+
+    latest = _latest_matching_record(load_sales_invoices(), identity["match_names"], ("client_name",), ("created_at", "invoice_date"), "invoice_no")
+    if latest is None:
+        return {
+            "status": "NOT_AVAILABLE",
+            "canonical_customer_id": identity["canonical_customer_id"],
+            "display_name": identity["display_name"],
+            "reason": f"No invoice was found for {identity['display_name']}.",
+        }
+
+    from agent_core.llm.actions import build_ui_action
+
+    invoice_no = latest.get("invoice_no")
+    return {
+        "status": "OBSERVED",
+        "canonical_customer_id": identity["canonical_customer_id"],
+        "display_name": identity["display_name"],
+        "invoice_no": invoice_no,
+        "invoice_date": latest.get("invoice_date"),
+        "grand_total": latest.get("grand_total"),
+        "ui_action": build_ui_action("OPEN_INVOICE", {"invoice_no": invoice_no}),
+        # Phase 83B — a single, unambiguous resolution: sets BOTH
+        # active_customer (a real VERIFIED identity) and active_document
+        # in one update, satisfying the "customer → document" relationship
+        # (Section 8) in a single tool call.
+        "_context_update": {
+            "active_customer": {"customer_name": identity["display_name"], "canonical_customer_id": identity["canonical_customer_id"], "confidence": "VERIFIED", "source": "get_latest_invoice_for_customer"},
+            "active_document": {
+                "document_type": "invoice",
+                "document_reference": invoice_no,
+                "customer_name": identity["display_name"],
+                "canonical_customer_id": identity["canonical_customer_id"],
+                "confidence": "VERIFIED",
+                "source": "get_latest_invoice_for_customer",
+            },
+        },
+    }
+
+
+def _tool_get_latest_quotation_for_customer(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    from agent_core.llm.tools import _resolve_customer_identity
+
+    identity = _resolve_customer_identity(args.get("customer_name"), args.get("canonical_customer_id"))
+    if not identity["resolved"]:
+        return {"status": identity["status"], "reason": identity["reason"]}
+
+    from routers.quotation import _load_log
+
+    latest = _latest_matching_record(_load_log(), identity["match_names"], ("client_name", "client"), ("created_at", "date"), "quote_no")
+    if latest is None:
+        return {
+            "status": "NOT_AVAILABLE",
+            "canonical_customer_id": identity["canonical_customer_id"],
+            "display_name": identity["display_name"],
+            "reason": f"No quotation was found for {identity['display_name']}.",
+        }
+
+    from agent_core.llm.actions import build_ui_action
+
+    quote_no = latest.get("quote_no")
+    return {
+        "status": "OBSERVED",
+        "canonical_customer_id": identity["canonical_customer_id"],
+        "display_name": identity["display_name"],
+        "quote_no": quote_no,
+        "date": latest.get("date"),
+        "grand_total": latest.get("grand_total"),
+        "ui_action": build_ui_action("OPEN_QUOTATION", {"quote_no": quote_no}),
+        "_context_update": {
+            "active_customer": {"customer_name": identity["display_name"], "canonical_customer_id": identity["canonical_customer_id"], "confidence": "VERIFIED", "source": "get_latest_quotation_for_customer"},
+            "active_document": {
+                "document_type": "quotation",
+                "document_reference": quote_no,
+                "customer_name": identity["display_name"],
+                "canonical_customer_id": identity["canonical_customer_id"],
+                "confidence": "VERIFIED",
+                "source": "get_latest_quotation_for_customer",
+            },
+        },
+    }
+
+
 # Phase 72 — "Is quotation ka PDF bana do" / voice-triggered PDF generation
 # for ONE real quotation. Deliberately does NOT call generate_quotation_pdf()
 # itself (that would generate the PDF bytes twice — once here "to check",
@@ -291,6 +508,57 @@ def _tool_generate_quotation_pdf(args: dict[str, Any], role: str, username: str 
 
     ui_action = build_ui_action("GENERATE_QUOTATION_PDF", {"quote_no": quote_no, "download_url": download_url})
     return {"status": "PDF_READY", "quote_no": quote_no, "client": matches[0].get("client"), "download_url": download_url, "ui_action": ui_action}
+
+
+# Phase 79 — migrates /ca-chat's one unique capability (P&L/GST/Salary/
+# Working-Capital/OD Q&A, per the Phase 78 read-only audit) into the main
+# tool-calling path. Lives here, not agent_core/llm/tools.py, for the same
+# layering reason _tool_get_quotation_by_reference above does:
+# smart_accounts.py is a repo-root module outside agent_core (agent_core
+# never imports it directly — confirmed by tools.py's own
+# test_tools_module_never_imports_raw_data_access_libraries guard, which
+# treats a direct "smart_accounts" import the same as raw sqlite3/pandas/
+# openpyxl access).
+#
+# Reuses smart_accounts.py::get_complete_dashboard() directly — the EXACT
+# SAME function ask_ca_agent() (the /ca-chat implementation being
+# retired) and the dedicated /pl, /gst, /salary, /working-capital REST
+# endpoints (fastapi_service/routers/accounts.py) already call. No
+# calculation is duplicated or re-derived here — every figure below is
+# read straight from that one function's own return value.
+def _tool_get_financial_summary(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    from smart_accounts import get_complete_dashboard
+
+    try:
+        dashboard = get_complete_dashboard()
+    except Exception as exc:  # noqa: BLE001 — a tool bug must never crash the conversation
+        return {"status": "NOT_AVAILABLE", "reason": f"Could not compute the financial summary: {type(exc).__name__}"}
+
+    if not isinstance(dashboard, dict):
+        return {"status": "NOT_AVAILABLE", "reason": "Financial summary data is not currently available."}
+
+    # Phase 83A Part D — deliberately answer-only, no ui_action. This
+    # single response spans 5 different pages' worth of data (P&L, GST,
+    # Salary, Working Capital, Outstanding — each already its own real
+    # page), and no ONE of them honestly represents "the financial
+    # summary" as a whole; picking one arbitrarily (e.g. always /pnl)
+    # would misrepresent what the user actually asked for across the
+    # other 4 domains. Per the Phase 83A brief: "Do NOT force a UI action
+    # merely to increase the count." If a future phase wants this
+    # navigable, the right fix is a dedicated summary page, not a
+    # misleading redirect to one of its five components.
+    return {
+        "status": "OBSERVED",
+        "generated_at": dashboard.get("generated_at"),
+        "health_score": dashboard.get("health_score"),
+        "health_status": dashboard.get("health_status"),
+        "pl": dashboard.get("pl"),
+        "working_capital": dashboard.get("wc"),
+        "gst": dashboard.get("gst"),
+        "salary": dashboard.get("salary"),
+        "outstanding": dashboard.get("outstanding"),
+        "od_settings": dashboard.get("od_settings"),
+    }
 
 
 @router.post("")
@@ -379,34 +647,32 @@ def _stream_events(body: "AiChatStreamRequest") -> Any:
 
     from agent_core.llm.service import ask_business_question_stream
 
-    # Voice Phase 2 — deliberately the SAME extra_tool_executors set
-    # ai_chat()'s own committed version already uses (not the larger set
-    # the current, mostly-uncommitted working tree's ai_chat() actually
-    # calls with) — see this commit's own message for why: several of
-    # those extra tools (get_daily_briefing, get_latest_invoice_for_
-    # customer, get_latest_quotation_for_customer, get_financial_summary,
-    # and especially the write-capable record_payment_received) are not
-    # yet part of any committed history here, and record_payment_received
-    # specifically still routes through the older send_confirmation.py
-    # mechanism the master task's standing rules say never to touch.
-    # Voice stays read-only regardless (tools.py's tool_schemas_for_
-    # channel() already excludes every write-capable tool from what
-    # Claude is even offered on a voice turn), so this restriction only
-    # narrows which READ tools a streamed voice answer can use — a real,
-    # temporary capability gap versus the non-streaming endpoint, closed
-    # the moment those other tools' own owning phases are committed.
+    # Voice Phase 2 / Fix 6 (2026-11-05) — this previously excluded
+    # get_daily_briefing, get_latest_invoice_for_customer, get_latest_
+    # quotation_for_customer, and get_financial_summary because those
+    # executors were not yet part of any committed history (see git
+    # history on this file for the prior version of this comment). They
+    # are committed now, and are added below. record_payment_received
+    # stays excluded here, and always will be: it is write-capable, and
+    # tools.py's tool_schemas_for_channel() already excludes every write-
+    # capable tool from what Claude is even offered on a voice turn — so
+    # voice remains strictly read-only regardless of this dict's contents.
     for event in ask_business_question_stream(
         body.message,
         body.role,
         body.username,
         extra_tool_executors={
             "get_recommendations": _tool_get_recommendations,
+            "get_daily_briefing": _tool_get_daily_briefing,
             "get_business_intelligence": _tool_get_business_intelligence_cached,
             "get_sales_intelligence": _tool_get_sales_intelligence_cached,
             "get_collection_intelligence": _tool_get_collection_intelligence,
             "get_quotation_by_reference": _tool_get_quotation_by_reference,
             "get_invoice_by_reference": _tool_get_invoice_by_reference,
+            "get_latest_invoice_for_customer": _tool_get_latest_invoice_for_customer,
+            "get_latest_quotation_for_customer": _tool_get_latest_quotation_for_customer,
             "generate_quotation_pdf": _tool_generate_quotation_pdf,
+            "get_financial_summary": _tool_get_financial_summary,
         },
         history=[m.model_dump() for m in body.history],
         conversation_id=body.conversation_id,
