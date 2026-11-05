@@ -109,7 +109,19 @@ _METRICS: dict[str, _MetricDef] = {
 # (dimension, select_expr, group_by_expr, display_label) — select_expr/
 # group_by_expr reference only this metric's own table's real columns
 # (verified per-table below in _dimension_sql); never raw caller input.
-_PRODUCT_GROUP_TABLES = {"sales_detail_lines", "purchase_detail_lines"}
+#
+# product_group's underlying column differs by table: sales_detail_lines/
+# purchase_detail_lines get a `product_group` column via build.py's own
+# _attach_product_groups() JOIN; stock_item_current already carries
+# Tally's real stock-group hierarchy directly as its own `parent` column
+# (confirmed live — "OMEGA 85 5KG" -> parent "OMEGA", same hierarchy, no
+# join needed) — both map to the exact same real group names, just under
+# a different column name per table.
+_PRODUCT_GROUP_COLUMN: dict[str, str] = {
+    "sales_detail_lines": "product_group",
+    "purchase_detail_lines": "product_group",
+    "stock_item_current": "parent",
+}
 _PARTY_COLUMN_TABLES = {"sales_detail_lines", "purchase_detail_lines", "ledger_outstanding"}
 _DATE_COLUMN_TABLES = {"sales_detail_lines", "purchase_detail_lines"}
 
@@ -131,9 +143,9 @@ def _dimension_sql(metric: Metric, dimension: Dimension) -> tuple[str, str, str]
         return "'all'", "'all'", "total"
 
     if dimension == "product_group":
-        if table not in _PRODUCT_GROUP_TABLES:
-            raise UnsupportedDimensionError(f"{table} has no product_group column (only sales/purchase detail lines do)")
-        expr = "COALESCE(t.product_group, 'Unclassified')"
+        if table not in _PRODUCT_GROUP_COLUMN:
+            raise UnsupportedDimensionError(f"{table} has no product-group column")
+        expr = f"COALESCE(t.{_PRODUCT_GROUP_COLUMN[table]}, 'Unclassified')"
         return expr, expr, "product_group"
 
     if dimension == "customer":
@@ -231,9 +243,9 @@ def query_metric(
 
     for filter_dim, filter_value in (filters or {}).items():
         if filter_dim == "product_group":
-            if m.table not in _PRODUCT_GROUP_TABLES:
-                return {"status": "error", "message": f"{metric} has no product_group column to filter on"}
-            where_clauses.append("COALESCE(t.product_group, 'Unclassified') = ?")
+            if m.table not in _PRODUCT_GROUP_COLUMN:
+                return {"status": "error", "message": f"{metric} has no product-group column to filter on"}
+            where_clauses.append(f"COALESCE(t.{_PRODUCT_GROUP_COLUMN[m.table]}, 'Unclassified') = ?")
             params.append(filter_value)
         elif filter_dim == "customer":
             if m.table not in _PARTY_COLUMN_TABLES:

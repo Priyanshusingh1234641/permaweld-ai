@@ -187,6 +187,23 @@ class TestQueryMetricBasics(unittest.TestCase):
         self.assertAlmostEqual(result["total"], 7000.0, delta=0.01)
         self.assertIn("AUTHORITATIVE", result["caveat"])
 
+    def test_stock_value_by_product_group_uses_its_own_parent_column_not_a_join(self):
+        """Regression guard: stock_item_current carries Tally's real
+        stock-group hierarchy directly as its own `parent` column (no
+        product_group join like sales/purchase detail lines have) — a
+        real gap found while building the golden eval set, where this
+        combination returned a clean error instead of the real answer."""
+        result = qm.query_metric("stock_value", dimension="product_group")
+        self.assertEqual(result["status"], "success")
+        by_group = {r["product_group"]: r["value"] for r in result["rows"]}
+        self.assertAlmostEqual(by_group["OMEGA"], 5000.0, delta=0.01)
+        self.assertAlmostEqual(by_group["MAGNA"], 2000.0, delta=0.01)
+
+    def test_stock_qty_filter_by_product_group(self):
+        result = qm.query_metric("stock_qty", dimension="none", filters={"product_group": "OMEGA"})
+        self.assertEqual(result["status"], "success")
+        self.assertAlmostEqual(result["total"], 50.0, delta=0.01)
+
     def test_period_filter_on_a_snapshot_metric_is_a_clean_error(self):
         result = qm.query_metric("stock_value", dimension="none", from_date="2025-04-01")
         self.assertEqual(result["status"], "error")

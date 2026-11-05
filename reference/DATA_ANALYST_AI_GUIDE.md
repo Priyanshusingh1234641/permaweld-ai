@@ -27,7 +27,7 @@ dimension/period and explain the result, never to compute one itself.
 | Dimension | Meaning | Works with |
 |---|---|---|
 | `none` | Just the total. | every metric |
-| `product_group` | Tally's own real stock-group hierarchy (OMEGA/MAGNA/CTRL/TLV Traps/VALVES/Primary/Services/Finalloy — see `reference/PRODUCT_NORMALIZATION_MAPPING.md` for the full, reviewable item→group list). Never a keyword guess. | sales/purchase only |
+| `product_group` | Tally's own real stock-group hierarchy (OMEGA/MAGNA/CTRL/TLV Traps/VALVES/Primary/Services/Finalloy — see `reference/PRODUCT_NORMALIZATION_MAPPING.md` for the full, reviewable item→group list). Never a keyword guess. | sales/purchase/stock (sales/purchase via a `product_group` join; stock via its own real `parent` column directly — same hierarchy either way) |
 | `customer` | Party name as it appears on the voucher/ledger (not yet canonical-identity-deduplicated in this tool — see "Known limitations" below). | sales/purchase/outstanding |
 | `state` | Joined from `ledger_master.state` by exact party-name match. | sales/purchase/outstanding |
 | `month` | `YYYY-MM`. | sales/purchase only (current-only metrics have no date) |
