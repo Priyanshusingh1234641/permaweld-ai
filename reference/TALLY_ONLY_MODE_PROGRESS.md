@@ -20,9 +20,55 @@ services after each step.
 - [x] Step 1f — Ledgers: confirmed `get_ledger_balance()` has no live caller (not blocking)
 - [x] Step 1g — Archive superseded Excel/JSON files (move, not delete), list every file
 - [x] Step 1h — List app-only data with no Tally equivalent (keep)
-- [ ] Step 2 — Verify every number against Tally's own reports (3 periods)
+- [~] Step 2 — Verify every number against Tally's own reports (3 periods) — IN PROGRESS, see below.
+      Sales Register (GST-exclusive, month-wise) independently re-verified live for FY2025-26 and
+      FY2026-27 YTD — exact match to the paisa. Balance Sheet Sundry Debtors/Creditors: real bug
+      found and partially fixed (group-hierarchy exclusion — commit `4ce31c8`); a second real issue
+      (Dr/Cr polarity) found but not yet coded; a residual, unexplained gap remains after both —
+      see "Step 2 — Sundry Debtors/Creditors reconciliation" below. FY2024-25 not started (needs
+      the closed company — STOP AND ASK per owner's instruction, not yet asked).
 - [ ] Step 3 — Profit explanation + "Provisional" labeling + remove net profit from MD dashboard
 - [ ] Final report
+
+## Step 2 — Sundry Debtors/Creditors reconciliation (in progress, 2026-11-05)
+
+**Bug #1 — FOUND AND FIXED (commit `4ce31c8`).** `master_sync.py`'s `ledger_outstanding`
+ingestion and `outstanding_rollup.py`'s rollup both used a flat `parent == "Sundry Debtors"`/
+`"Sundry Creditors"` string match. Company 2's chart of accounts nests Sundry Debtors into 17
+named industry sub-groups (Auto, Chemicals, Manufacturing, Metal, Mining, Refinery, Thermal
+Power, ... — confirmed live via `fetch_groups_live()`, 118 real groups) and Sundry Creditors
+into 2 (Fynsea, "TRADE CREDITORS") — the flat match silently excluded every ledger filed under
+one of those (e.g. "Demo Customer 42", parent="Manufacturing"). Fixed with a bounded
+group-hierarchy resolver (`resolve_debtor_creditor_bucket()`), re-ran both master syncs with the
+fix. Verified the resolver's coverage is exhaustive against the real 118-group list (18 resolve
+to Sundry Debtors including the group itself, 3 to Sundry Creditors).
+
+**Bug #2 — FOUND, NOT YET CODED.** Even after Bug #1's fix, summing `closing_balance` as a plain
+positive magnitude is wrong: Tally's `$ClosingBalance` (the field `fetch_ledger_masters_live()`
+requests) returns an **unsigned magnitude** — it does NOT indicate Dr/Cr direction. Confirmed
+live via `$$IsDebit:$ClosingBalance`: e.g. "Demo Customer 24" sits under "Sundry
+Creditors" with closing_balance ₹35,86,432.75, but `$$IsDebit` = **Yes** — it's actually a DEBIT
+(advance paid to that supplier), not a real payable. Summing without this check overstates
+payables (and would understate receivables for any debtor ledger with a credit/overpaid
+balance, though none exist in this company today). The real fix needs `fetch_ledger_masters_live()`
+to also fetch `$$IsDebit:$ClosingBalance` and either exclude or net opposite-direction ledgers.
+
+**Residual gap — NOT YET EXPLAINED.** Live, independent reconciliation today (2026-11-05) against
+a freshly-fetched exploded Balance Sheet (`SVFROMDATE=20260401`, `SVTODATE=20261105`,
+`EXPLODEFLAG=Yes`) and a Trial Balance (same dates, confirms the BS figures to within a trivial
+₹8,260 rounding difference):
+- Sundry Debtors: Tally BS/TB = ₹2,02,80,671.03 / ₹2,02,88,931.03. Ledger-level sum (hierarchy-fixed,
+  Dr/Cr-corrected) = ₹1,02,69,105.11 — short by ~₹1.0 Cr.
+- Sundry Creditors: Tally BS/TB = ₹8,31,314.59. Ledger-level sum (hierarchy-fixed, netted by
+  Dr/Cr direction) = ₹15,54,994.56 — over by ~₹7.2 lakh.
+
+Both bugs found so far are real and the fixes are correct as far as they go, but they do not
+close either gap. Possible remaining causes (not yet confirmed): TallyPrime Schedule-VI/BS
+classification overriding a ledger's raw group for statement presentation (would need a TDL field
+this session hasn't found, or Tally UI access this environment doesn't have); some other
+reclassification the Balance Sheet/Trial Balance applies that the bare Ledger/Group Collection
+API doesn't expose. Flagging this to the owner rather than guessing further — see chat for the
+full investigation trail (scratchpad_bs_live_today.xml, scratchpad_trial_balance.xml).
 
 ## Pre-flight (2026-11-05)
 `is_tally_running()` True. Configured companies: `Permaweld Private Limited (from 1-Apr-24)`
