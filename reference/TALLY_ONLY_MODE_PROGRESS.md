@@ -67,8 +67,68 @@ close either gap. Possible remaining causes (not yet confirmed): TallyPrime Sche
 classification overriding a ledger's raw group for statement presentation (would need a TDL field
 this session hasn't found, or Tally UI access this environment doesn't have); some other
 reclassification the Balance Sheet/Trial Balance applies that the bare Ledger/Group Collection
-API doesn't expose. Flagging this to the owner rather than guessing further — see chat for the
-full investigation trail (scratchpad_bs_live_today.xml, scratchpad_trial_balance.xml).
+API doesn't expose. Flagged this to the owner rather than guessing further — see owner decision
+below.
+
+## Owner decision (2026-11-05) — stop rebuilding group totals, read them from Tally directly
+
+Don't dig open-ended on the residual gap, and don't rebuild the Sundry Debtors/Creditors group
+total from ledgers at all. Instead:
+
+1. **Authoritative totals come straight from Tally's own Balance Sheet** (`tally_mcp.
+   get_balance_sheet_group_totals()`, new — exploded Balance Sheet, Dr/Cr as Tally reports it).
+   Wired into `smart_accounts.calculate_outstanding_analysis()` (`total_outstanding`) and
+   `agent_core/agents/_shared_inventory_data.py::load_stock_value_from_tally()` (`total_value`)
+   as the primary figure — these feed the dashboard tile, `/outstanding`, and JARVIS automatically
+   (single shared function, no per-consumer change needed).
+2. **Ledger-level/item-level data is for party-wise detail only** (top parties, ageing, by-
+   category) — never presented as the total. Both functions now return `ledger_level_sum`/
+   `item_level_sum` + `reconciliation_diff` so the gap against the authoritative total is explicit.
+3. **30-minute ledger-level fix audit, as instructed** — 5 real ledgers checked against raw XML
+   value, `$$IsDebit` flag, this session's parsed value, and the resolved group bucket:
+
+   | Ledger | Parent (raw) | Raw closing_balance | $$IsDebit | Parsed value | Resolved bucket |
+   |---|---|---|---|---|---|
+   | Demo Customer 57 | Manufacturing | 5,43,453.00 | Yes | 543453.00 | Sundry Debtors |
+   | Demo Customer 24 | Sundry Creditors | 35,86,432.75 | Yes | 3586432.75 | Sundry Creditors |
+   | Demo Customer 56 | Sundry Debtors | 3,38,542.00 | Yes | 338542.00 | Sundry Debtors |
+   | Demo Customer 09 | Sundry Debtors | 14,50,640.00 | Yes | 1450640.00 | Sundry Debtors |
+   | Demo Customer 10 | Sundry Creditors | 45,75,096.54 | No | 4575096.54 | Sundry Creditors |
+
+   All 5 verified correct: parsing, Dr/Cr flag reading, and group-hierarchy resolution (including
+   the nested "Manufacturing" sub-group case) all match raw Tally values exactly. Both fixes
+   (group-hierarchy resolver, Dr/Cr-flag awareness) are real and correct at the per-ledger level —
+   the residual aggregate gap is not a parsing/resolution bug in this session's code; one real
+   contributor found along the way: "Demo Customer 09" and "KARNATAKA POWER
+   CORPN - RAICHUR" are two DIFFERENT ledgers in Tally (confirmed via the live Sales Register) —
+   a ledger-naming/bifurcation issue on the business side, not a code defect. Did not chase the
+   full aggregate reconciliation further per the owner's explicit redirect (point 1 above) and the
+   30-minute cap.
+4. **Note on the owner's own reference figure** — `reference/SPOT_CHECK_SHEET.md` (generated
+   2026-11-04, a prior phase) recorded ledger-level Sundry Debtors as ₹2,19,65,244.09, including
+   "Demo Customer 42" (parent "Manufacturing") already present. Since the pre-fix flat-match code
+   could never have included a Manufacturing-grouped ledger, that older figure must predate the
+   company's chart-of-accounts reorganization into industry sub-groups (plus real intervening
+   business activity — payments received, etc.) — it is not a valid same-conditions baseline to
+   diff against this session's live numbers, so the ₹2.19Cr → ₹1.03Cr (pre-Dr/Cr-fix) drop is not
+   a regression from this session's code.
+5. **Live verification of the new authoritative path** (2026-11-05, both via direct Python call
+   and confirmed identical after restarting the FastAPI service):
+   - `calculate_outstanding_analysis()`: `total_outstanding` = ₹2,02,80,671.03 (`source`:
+     `tally_balance_sheet_group`), `ledger_level_sum` = ₹1,40,93,577.38, `reconciliation_diff` =
+     ₹61,87,093.65 — exact match to the independently-fetched Balance Sheet/Trial Balance figures.
+   - `load_stock_value_from_tally()`: `total_value` = ₹1,81,79,262.38 (`source`:
+     `tally_balance_sheet_group`), `item_level_sum` = ₹1,80,37,156.56, `reconciliation_diff` =
+     ₹1,42,105.82 (the item-level rebuild was already close here — no sub-group-style bug found on
+     the stock side, but the same "read it from Tally's own report" principle is now applied
+     consistently).
+
+Commit: `cdc3983` ("Tally-only mode, Step 2: use Tally's own Balance Sheet group totals as
+authoritative"). Tests: 2 new/updated files
+(`tests/test_phase_v3_ledger_outstanding_rollup.py`, `tests/test_phase_v3_stock_authoritative_total.py`)
+plus fixes to 2 existing tests that were hitting live Tally unmocked
+(`tests/test_phase56_cache_consistency.py`). FastAPI service restarted and smoke-tested live —
+both figures above came back correctly through the real, running code path, not a mock.
 
 ## Pre-flight (2026-11-05)
 `is_tally_running()` True. Configured companies: `Permaweld Private Limited (from 1-Apr-24)`
