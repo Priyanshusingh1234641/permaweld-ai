@@ -26,7 +26,7 @@ default `Permaweld Private Limited 2025-2026`, guard matched `Permaweld Private 
 - [x] Item 4 — P&L parsing fix — DONE (xlsx update blocked by an OS file lock, see notes), commits `2e9007e`, `cf8befe`
 - [x] Item 5 — Sales loader → Tally (behind DATA_SOURCE) — DONE, commit `5d18d90`
 - [x] Item 9 — Merge the two Tally connectors — DONE (safe part only, rest reported), commit `070b34c`
-- [ ] Item 7 — Dev overlay issues + uppercase labels
+- [x] Item 7 — Dev overlay issues + uppercase labels — DONE (uppercase fixed; dev overlay not visually verified, no browser), commit `0696eba`
 - [ ] Item 8 — Responsive check
 - [ ] Final report delivered
 
@@ -367,3 +367,46 @@ parse/report functions (`get_sales_register` vs `fetch_sales_live`, `get_outstan
 return shapes for two independently-tested, independently-reachable pathways (the live historical
 pipeline with 10 real callers vs. `tally_agent.py`'s standalone mini-agent with 2) — not a safe
 trade in one pass.
+
+## Item 7 — Dev overlay issues + uppercase labels
+
+**Status: DONE (uppercase part); dev overlay NOT visually verified (browser tool not connected).**
+Commit `0696eba`.
+
+**Uppercase labels — fixed.** Checked the design reference (`reference/tally-ai-dashboard.html`):
+zero `text-transform: uppercase` rules anywhere — labels use letter-spacing only. Found 33 files
+with the literal word "uppercase"; 2 were already-fixed (comments only, from an earlier live-review
+pass); removed the Tailwind `uppercase` class from the remaining 31 (118 occurrences) — pure CSS
+removal, the underlying text was already correctly cased in nearly every case.
+
+**Real finding from this sweep**: removing the CSS uncovered 2 genuine "developer-text leak" cases
+where a label rendered a RAW backend key (e.g. `"app_excel"`, `"needs_decision"`) that only looked
+intentional because the CSS forced it to caps regardless of casing — `data-accuracy/page.tsx` and
+`learning-intelligence/page.tsx`. Added small local `humanizeKey()`/`humanizeStatus()` helpers
+(snake_case → sentence case) at those 2 real call sites. Also capitalized 3 hardcoded lowercase
+literals ("predictions"/"alerts"/"snapshots") in learning-intelligence for consistency with their
+Title-Case siblings. Checked every other dynamic `{label}`/`{title}` prop's callers — all pass
+already-correctly-cased literal strings, no further leaks found.
+
+**Dev overlay — NOT done.** Browser tool not connected this session (same limitation as earlier).
+Could not reproduce or verify the "was 28" issue count. Did a code-level audit instead:
+- `tsc --noEmit`: clean, whole app.
+- Full-app `eslint` (`eslint-config-next/core-web-vitals` — covers `react/jsx-key`,
+  `react-hooks/rules-of-hooks`, `@next/next/no-img-element`): zero errors, zero warnings, with and
+  without `--quiet`, across the entire `app/`+`components/` tree.
+- Checked for classic hydration-mismatch patterns: `Math.random()`/`Date.now()` in render (only
+  hit found was inside an event handler, not render — no risk); `typeof window` branching (one
+  lazy-initializer candidate in `components/motion/tilt-3d.tsx` only gates event-handler behavior,
+  never conditional JSX output — confirmed by reading the full component — so no real mismatch).
+
+**Verification**: `tsc`/`eslint` clean. Full Next.js vitest suite: 11 "failures" in the full
+100-file run, ALL confirmed to be timeout/resource-contention flakiness (every one re-run clean
+in a smaller batch or alone) except `voice-command-matcher.test.ts`/`voice-transcript-suggestions.
+test.tsx` — the same 2 pre-existing, unrelated failures already documented earlier this session.
+
+**Caught mid-item, before committing**: two entirely new, untracked files
+(`components/stock/dispatch-ledger-panel.tsx`, `sales-import-panel.tsx`, 541 lines combined, never
+written by me, never committed in any branch) turned up STAGED in the git index when preparing
+this commit — not present in any of my earlier commits today (confirmed by auditing every prior
+commit's file list), so something outside this session staged them during this session. Unstaged
+them before committing; they remain exactly as found (untracked, unstaged) for the owner.
