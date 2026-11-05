@@ -158,6 +158,10 @@ class TestVoucherDetailIngestion(unittest.TestCase):
         self.assertEqual(set(requested), {"Receipt", "Payment"})
 
     def test_first_run_uses_the_historical_floor_per_entity(self):
+        """Owner decision (2026-11-05) — fetches are now chunked into
+        month-sized windows (see _month_windows()), so a wide first-run
+        range yields multiple fetch calls, not one — but the FIRST
+        chunk's from_date must still be the real historical floor."""
         from agent_core.tally_history.sync_cursor import EARLIEST_HISTORICAL_DATE
 
         captured: list[str] = []
@@ -167,7 +171,8 @@ class TestVoucherDetailIngestion(unittest.TestCase):
             return []
 
         self._run_detail(sales_detail=capturing_sales, to_date="20260401")
-        self.assertEqual(captured, [EARLIEST_HISTORICAL_DATE])
+        self.assertEqual(captured[0], EARLIEST_HISTORICAL_DATE)
+        self.assertGreater(len(captured), 1)  # locks in month-chunking for a multi-year range
 
     def test_second_run_uses_the_incremental_cursor_window_not_full_history(self):
         from agent_core.tally_history.sync_cursor import EARLIEST_HISTORICAL_DATE, LOOKBACK_DAYS
@@ -184,7 +189,7 @@ class TestVoucherDetailIngestion(unittest.TestCase):
         self._run_detail(sales_detail=capturing_sales, to_date="20260410")
 
         expected = (datetime(2026, 4, 1) - timedelta(days=LOOKBACK_DAYS)).strftime("%Y%m%d")
-        self.assertEqual(captured, [expected])
+        self.assertEqual(captured[0], expected)
         self.assertNotEqual(captured[0], EARLIEST_HISTORICAL_DATE)
 
     def test_a_failure_is_recorded_in_the_cursor_not_silently_lost(self):
@@ -204,6 +209,62 @@ class TestVoucherDetailIngestion(unittest.TestCase):
         # purchase_detail (and every other non-"Sales" type) still got its
         # own real rows ingested despite sales_detail's failure.
         self.assertGreater(self._store.count("purchase_detail"), 0)
+
+
+class TestMonthWindows(unittest.TestCase):
+    """Owner decision (2026-11-05) — journal_detail's live fetch was
+    confirmed (twice, not transient) to time out at 120s on a wide date
+    range. _month_windows() splits a fetch into calendar-month-aligned
+    chunks so no single live request spans more than one month."""
+
+    def test_range_within_one_month_yields_a_single_window(self):
+        from agent_core.tally_history.voucher_detail_ingestion import _month_windows
+
+        self.assertEqual(_month_windows("20260401", "20260410"), [("20260401", "20260410")])
+
+    def test_range_spanning_two_months_splits_at_the_month_boundary(self):
+        from agent_core.tally_history.voucher_detail_ingestion import _month_windows
+
+        self.assertEqual(
+            _month_windows("20260322", "20260410"),
+            [("20260322", "20260331"), ("20260401", "20260410")],
+        )
+
+    def test_range_spanning_a_year_boundary_splits_correctly(self):
+        from agent_core.tally_history.voucher_detail_ingestion import _month_windows
+
+        self.assertEqual(
+            _month_windows("20251215", "20260115"),
+            [("20251215", "20251231"), ("20260101", "20260115")],
+        )
+
+    def test_full_year_range_yields_twelve_windows_each_a_calendar_month(self):
+        from agent_core.tally_history.voucher_detail_ingestion import _month_windows
+
+        windows = _month_windows("20250101", "20251231")
+        self.assertEqual(len(windows), 12)
+        self.assertEqual(windows[0], ("20250101", "20250131"))
+        self.assertEqual(windows[-1], ("20251201", "20251231"))
+
+    def test_single_day_range_yields_one_window_of_that_day(self):
+        from agent_core.tally_history.voucher_detail_ingestion import _month_windows
+
+        self.assertEqual(_month_windows("20260415", "20260415"), [("20260415", "20260415")])
+
+    def test_from_date_after_to_date_yields_no_windows_never_raises(self):
+        from agent_core.tally_history.voucher_detail_ingestion import _month_windows
+
+        self.assertEqual(_month_windows("20260410", "20260401"), [])
+
+    def test_windows_are_contiguous_with_no_gap_or_overlap(self):
+        from agent_core.tally_history.voucher_detail_ingestion import _month_windows
+
+        windows = _month_windows("20220401", "20261105")  # the real EARLIEST_HISTORICAL_DATE-to-today shape
+        for (prev_from, prev_to), (cur_from, cur_to) in zip(windows, windows[1:]):
+            from datetime import datetime, timedelta
+            prev_to_date = datetime.strptime(prev_to, "%Y%m%d").date()
+            cur_from_date = datetime.strptime(cur_from, "%Y%m%d").date()
+            self.assertEqual(cur_from_date, prev_to_date + timedelta(days=1))
 
 
 class TestRunScheduledIngestion(unittest.TestCase):

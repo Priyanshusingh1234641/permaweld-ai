@@ -21,7 +21,7 @@ if Tally is unreachable.
 from __future__ import annotations
 
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from agent_core.tally_history.ingestion import _attach_canonical_identity, _log_ingestion_run
@@ -49,6 +49,36 @@ _DETAIL_ENTITY_TYPES = (
     ("journal_detail", "Journal"),
     ("contra_detail", "Contra"),
 )
+
+
+def _month_windows(from_date: str, to_date: str) -> list[tuple[str, str]]:
+    """Owner decision (2026-11-05) — journal_detail's live fetch was
+    confirmed (twice, not transient) to time out at the connector's
+    default 120s when scoped to a wide date range with many journal
+    vouchers. Splits [from_date, to_date] (YYYYMMDD strings) into
+    calendar-month-aligned (chunk_from, chunk_to) windows, inclusive, in
+    order — so every live fetch this module makes stays scoped to at
+    most one month, trading one large/slow request for several small/
+    reliable ones. A range inside a single month still yields exactly
+    one window (no behavior change for the common incremental-sync
+    case, which is usually well under a month). Returns [] if
+    from_date > to_date (nothing to fetch — never raises)."""
+    start = datetime.strptime(from_date, "%Y%m%d").date()
+    end = datetime.strptime(to_date, "%Y%m%d").date()
+    if start > end:
+        return []
+    windows: list[tuple[str, str]] = []
+    cur = start
+    while cur <= end:
+        next_month_start = (
+            cur.replace(year=cur.year + 1, month=1, day=1) if cur.month == 12
+            else cur.replace(month=cur.month + 1, day=1)
+        )
+        month_end = next_month_start - timedelta(days=1)
+        chunk_end = min(month_end, end)
+        windows.append((cur.strftime("%Y%m%d"), chunk_end.strftime("%Y%m%d")))
+        cur = chunk_end + timedelta(days=1)
+    return windows
 
 
 def _ingest_detail_batch(entity_type: str, rows: list[dict[str, Any]], source_company: str) -> dict[str, Any]:
@@ -152,7 +182,9 @@ def run_detail_ingestion(
         entity_from_date = from_date if from_date is not None else cursor_store.next_from_date(entity_type, force_full)
         t0 = time.monotonic()
         try:
-            rows = tally_connector.fetch_voucher_register_detail_live(voucher_type_name, entity_from_date, to_date)
+            rows: list[dict[str, Any]] = []
+            for chunk_from, chunk_to in _month_windows(entity_from_date, to_date):
+                rows.extend(tally_connector.fetch_voucher_register_detail_live(voucher_type_name, chunk_from, chunk_to))
             result = _ingest_detail_batch(entity_type, rows, source_company)
             duration = time.monotonic() - t0
             cursor_store.record_attempt(
