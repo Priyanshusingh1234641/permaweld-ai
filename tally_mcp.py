@@ -814,6 +814,72 @@ def get_balance_sheet_group_totals(from_date: str = None, to_date: str = None) -
     }
 
 
+def get_stock_summary_total_value(from_date: str, to_date: str) -> dict:
+    """
+    Fetch the TOTAL stock-in-hand closing value AS OF `to_date`, directly
+    from Tally's own plain "Stock Summary" report (NOT the Balance
+    Sheet's exploded "Closing Stock" line — see STEP 3 finding below).
+
+    Owner decision (2026-11-05) — STEP 3: confirmed live that the
+    Balance Sheet/P&L "Closing Stock" figure does NOT respect SVTODATE —
+    it returns the SAME value for 31-Mar-2026 and for today regardless
+    of the period requested, which silently zeroes out the real stock-
+    movement contribution to Cost of Sales for any period that doesn't
+    end today. The plain "Stock Summary" REPORTNAME, by contrast, DOES
+    change correctly with SVTODATE (confirmed: ₹1,81,29,429.20 as of
+    31-Mar-2026 vs ₹54,33,694.46 as of 9-Oct-2026 — a real, large,
+    date-dependent difference) — this is the one used here specifically
+    BECAUSE it is reliably date-scoped, unlike the BS/P&L line.
+
+    Real shape: a flat, repeating sibling sequence of <DSPACCNAME>
+    <DSPDISPNAME>group name</DSPDISPNAME></DSPACCNAME> followed by
+    <DSPSTKINFO><DSPSTKCL><DSPCLQTY/><DSPCLRATE/><DSPCLAMTA>signed
+    amount</DSPCLAMTA></DSPSTKCL></DSPSTKINFO> — one row per TOP-LEVEL
+    stock group (no EXPLODEFLAG here; this call deliberately stays at
+    the top-level group total, never drilled to item level, since only
+    the grand total is needed). Summing every DSPCLAMTA gives the full
+    stock-in-hand value; sign is Tally's own (confirmed negative here —
+    this function returns the absolute value).
+
+    Returns {"status": "success"/"error"/"unavailable", "total_value": float}.
+    """
+    xml = f"""<ENVELOPE>
+<HEADER><TALLYREQUEST>Export Data</TALLYREQUEST></HEADER>
+<BODY><EXPORTDATA><REQUESTDESC>
+  <REPORTNAME>Stock Summary</REPORTNAME>
+  <STATICVARIABLES>
+    <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+    <SVFROMDATE>{_fmt_date(from_date)}</SVFROMDATE>
+    <SVTODATE>{_fmt_date(to_date)}</SVTODATE>
+  </STATICVARIABLES>
+</REQUESTDESC></EXPORTDATA></BODY>
+</ENVELOPE>"""
+
+    try:
+        resp = _post_xml(xml)
+        root = ET.fromstring(_sanitize_xml(resp))
+    except Exception as e:
+        return {"status": "error", "message": str(e), "from_date": from_date, "to_date": to_date}
+
+    amounts = [
+        _safe_float(node.text)
+        for node in root.iter("DSPCLAMTA")
+        if node.text and node.text.strip() != ""
+    ]
+    if not amounts:
+        return {
+            "status": "unavailable",
+            "from_date": from_date, "to_date": to_date,
+            "message": "The 'Stock Summary' report returned no group totals for this period.",
+        }
+
+    return {
+        "status": "success",
+        "from_date": from_date, "to_date": to_date,
+        "total_value": abs(sum(amounts)),
+    }
+
+
 # ════════════════════════════════════════════════════════════
 # TOOL REGISTRY — for AI Agent
 # ════════════════════════════════════════════════════════════

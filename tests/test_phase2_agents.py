@@ -56,6 +56,14 @@ class TestFinancialAgentRealData(unittest.TestCase):
             self.assertGreaterEqual(outstanding["total_outstanding"], 0)
 
     def test_estimated_capabilities_are_labeled(self):
+        """Owner decision (2026-11-05) — Tally-only mode: these capabilities
+        are now 'provisional' (real Tally P&L figures, not yet accountant-
+        confirmed — see smart_accounts._real_pl_from_tally()'s own
+        "PROVISIONAL" status) rather than "estimated" (the old percentage-
+        of-revenue heuristic, still reachable via the DATA_SOURCE=excel
+        opt-in or when Tally genuinely has no P&L data) — but EITHER way,
+        every one of these capabilities must carry a non-final data_quality
+        label plus a caveat explaining why, never presented as settled."""
         from agent_core.agents.financial_agent import FinancialAgent
         from agent_core.base.agent_context import AgentContext
 
@@ -64,7 +72,7 @@ class TestFinancialAgentRealData(unittest.TestCase):
         )
         for cap in ("expense_analysis", "profit_analysis", "gross_margin_analysis"):
             self.assertIn(cap, result.data)
-            self.assertEqual(result.data[cap].get("data_quality"), "estimated")
+            self.assertIn(result.data[cap].get("data_quality"), ("estimated", "provisional"))
             self.assertIn("caveat", result.data[cap])
 
     def test_never_requires_approval_read_only(self):

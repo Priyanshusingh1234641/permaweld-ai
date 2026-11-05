@@ -22,12 +22,15 @@ services after each step.
 - [x] Step 1h — List app-only data with no Tally equivalent (keep)
 - [~] Step 2 — Verify every number against Tally's own reports (3 periods) — IN PROGRESS, see below.
       Sales Register (GST-exclusive, month-wise) independently re-verified live for FY2025-26 and
-      FY2026-27 YTD — exact match to the paisa. Balance Sheet Sundry Debtors/Creditors: real bug
-      found and partially fixed (group-hierarchy exclusion — commit `4ce31c8`); a second real issue
-      (Dr/Cr polarity) found but not yet coded; a residual, unexplained gap remains after both —
-      see "Step 2 — Sundry Debtors/Creditors reconciliation" below. FY2024-25 not started (needs
-      the closed company — STOP AND ASK per owner's instruction, not yet asked).
-- [ ] Step 3 — Profit explanation + "Provisional" labeling + remove net profit from MD dashboard
+      FY2026-27 YTD — exact match to the paisa. Balance Sheet Sundry Debtors/Creditors/Closing
+      Stock: now sourced directly from Tally's own Balance Sheet (authoritative-total redesign,
+      commit `cdc3983`), verified live, ledger/item detail kept with explicit reconciliation
+      diffs. Purchase Register fetched live, listed side-by-side against the P&L's own figure
+      (not reconciled further, per owner instruction — see Section 10 of SPOT_CHECK_SHEET.md).
+      **FY2024-25 — BLOCKED**, see "FY2024-25 verification attempt" below.
+- [~] Step 3 — Profit explanation + "Provisional" labeling + remove net profit from MD dashboard —
+      DONE for FY2026-27 YTD (see below); FY2024-25's own explanation blocked by the same company-1
+      access issue.
 - [ ] Final report
 
 ## Step 2 — Sundry Debtors/Creditors reconciliation (in progress, 2026-11-05)
@@ -293,3 +296,86 @@ via grep, left untouched.
 - Customer identity store, conversation memory/learning data, automation status, data-entry form
   option lists (salesperson/employee/category dropdowns) — all app-specific metadata with no
   Tally concept at all; not individually enumerated further.
+
+## FY2024-25 verification attempt — BLOCKED (2026-11-05)
+
+Owner instruction: both companies are now open in Tally, verify with the guard, then run STEP 2
+checks for FY2024-25 against company 1's ("Permaweld Private Limited (from 1-Apr-24)") own
+reports, without switching/closing anything.
+
+**Guard check (read-only, no switching attempted):**
+- `is_tally_running()`: True
+- Configured companies (`.env` `TALLY_COMPANIES`): `Permaweld Private Limited (from 1-Apr-24)`
+  (2024-04-01 to 2025-07-23), `Permaweld Private Limited 2025-2026` (2025-04-01 onward)
+- `get_company_name()` (no injection — what Tally itself reports as active): `Permaweld Private
+  Limited 2025-2026`
+- `verify_target_company()`: passes, returns `Permaweld Private Limited 2025-2026` — **company 2
+  confirmed still the default/active company, exactly as it should be.**
+
+**Attempting to reach company 1's data (read-only — no switch command sent, no data written):**
+- A bare `TYPE=Company` collection fetch with ZERO company injection (no `<SVCURRENTCOMPANY>` tag
+  at all — the most neutral possible probe) returns only ONE company: `Permaweld Private Limited
+  2025-2026`. Company 1 does not appear in this list at all.
+- An explicit `<SVCURRENTCOMPANY>Permaweld Private Limited (from 1-Apr-24)</SVCURRENTCOMPANY>`
+  override (tried on both a Collection-style and a Report-style request, both via the existing
+  `inject_current_company(xml, company=...)` helper — never a new company-switching mechanism)
+  gets Tally's own error back: `Could not set 'SVCurrentCompany' to 'Permaweld Private Limited
+  (from 1-Apr-24)'`.
+- Re-checked twice, several minutes apart — same result both times, not a transient blip.
+
+**Conclusion: from this environment's Tally HTTP API, only company 2 is currently reachable,
+regardless of what the TallyPrime desktop UI shows as "open".** This may mean TallyPrime's HTTP
+gateway only serves whichever company currently has UI focus (common for multi-company TallyPrime
+setups unless multi-company HTTP access is separately enabled), or something else — not
+diagnosable from this side without either Tally UI access or the owner's own check. **Did not
+attempt to switch, close, or otherwise change Tally's company state at any point** — every probe
+above was either a zero-injection read or an explicit-company read that Tally itself rejected.
+
+**FY2024-25 verification itself has NOT been performed** — no Sales/Purchase Register, P&L, or
+Balance Sheet figures for company 1 have been fetched (the company guard correctly prevented any
+attempt to ingest/compare against data from an unreachable company). Needs the owner to re-check
+on their end (is company 1 genuinely showing as open/active in the TallyPrime application window
+right now, or only recently closed/switched away from?) before this can proceed.
+
+## Step 3 — profit explanation, provisional labeling, dashboard (2026-11-05)
+
+Per owner decision: fold the Closing-Stock date-scoping finding into STEP 3 as a separate,
+clearly-labeled annotation rather than digging further into the Tally-side report quirk itself.
+
+1. **P&L shown as-is, labeled "Provisional"** — already true (`_real_pl_from_tally()` has always
+   set `"status": "PROVISIONAL"`); re-verified live, unchanged this step.
+2. **New, separate explanation block** — `smart_accounts.py::_stock_movement_note(from_date,
+   to_date)` (new) computes stock-in-hand value at the start of the current fiscal year (via
+   Tally's own plain "Stock Summary" report — the one confirmed correctly date-scoped, NOT the
+   Balance Sheet's "Closing Stock" line) vs the period's own end date, and returns the difference
+   with an explicit `"label": "FOR ACCOUNTANT REVIEW — not an official profit figure"`. Wired into
+   `_real_pl_from_tally()`'s return dict as `"stock_movement_note"` — never merged into
+   `net_profit` or any other P&L total. Live result today: stock fell ₹1,81,29,429.20 (31-Mar-26)
+   → ₹54,33,694.46 (today) = ₹1,26,95,734.74, not reflected in Tally's own YTD P&L.
+3. **Net profit OFF the MD dashboard** — checked: the MD dashboard page (`next-app/app/
+   (dashboard)/dashboard/page.tsx`) and its backend route (`fastapi_service/routers/overview.py`)
+   reference no profit/net_profit field at all. `net_profit` is only ever exposed via the
+   dedicated `/pl` page and JARVIS's `get_financial_summary` tool — both now correctly carry the
+   PROVISIONAL status. **Already compliant — no code change needed here.**
+4. **JARVIS says "provisional" + reason**:
+   - `agent_core/agents/financial_agent.py::_estimated_capability()` — now branches on
+     `pl["status"]`: `"PROVISIONAL"` (real Tally P&L, not yet confirmed) returns `"data_quality":
+     "provisional"` with a caveat built from `stock_movement_note`'s own explanation, instead of
+     the old, now-wrong "estimated — fixed percentage of revenue" caveat (which only still applies
+     to the genuine old heuristic fallback, `"ESTIMATED_FALLBACK"`). `profit_analysis` also now
+     passes `stock_movement_note` straight through.
+   - `agent_core/llm/system_prompt.py` — added an explicit instruction: on seeing `"status":
+     "PROVISIONAL"` or `"data_quality": "provisional"` on any P&L/profit result, JARVIS must say
+     plainly that the figure is provisional/not accountant-confirmed, and summarize
+     `stock_movement_note`'s own note when present — never state net profit as settled fact.
+   - Verified live end-to-end: `FinancialAgent().execute(...)["profit_analysis"]` returns
+     `data_quality: "provisional"` with the full caveat text and the `stock_movement_note` object.
+5. **SPOT_CHECK_SHEET.md** — added Section 10, "Open questions for the accountant": Q1 is the
+   Closing Stock/profit-overstatement question with the 4 key figures; Q2 is the Purchase
+   Register vs P&L "Purchase Accounts" gap, both periods, side by side (no further digging, per
+   instruction).
+
+Commit: see below. Tests: new `tests/test_phase_v3_stock_movement_note.py` (6 tests, all pass);
+updated `tests/test_phase2_agents.py::test_estimated_capabilities_are_labeled` (the real,
+expected status is now "provisional" not "estimated" for real Tally data — same invariant, just
+no longer mislabeled).

@@ -233,14 +233,41 @@ class FinancialAgent(BaseAgent):
 
     @staticmethod
     def _estimated_capability(name: str, pl: dict) -> dict[str, Any]:
-        caveat = (
-            "smart_accounts.py computes this as a fixed percentage of revenue "
-            "(or a hardcoded constant), not from real expense/payroll records. "
-            "See FINANCIAL_AGENT_CAPABILITY_REPORT.md — 'What IS real data'."
-        )
+        # Owner decision (2026-11-05) — STEP 3: pl["status"] == "PROVISIONAL"
+        # means this IS Tally's own real P&L (smart_accounts._real_pl_from_tally()),
+        # not the old percentage-of-revenue heuristic — "estimated" would be
+        # actively misleading here. JARVIS must say "provisional" + the real
+        # reason (the stock_movement_note's own finding, when present) so a
+        # person asking about profit is never told a figure is official
+        # before the accountant has reviewed it. "ESTIMATED_FALLBACK" (the
+        # genuine old heuristic, only reachable via an explicit DATA_SOURCE=
+        # excel opt-in or Tally having no P&L data at all) keeps the
+        # original caveat unchanged below.
+        if pl.get("status") == "PROVISIONAL":
+            stock_note = pl.get("stock_movement_note") or {}
+            caveat = (
+                "PROVISIONAL — these are Tally's own real P&L figures (not an estimate), "
+                "but NOT yet confirmed by the accountant. " + (
+                    stock_note.get("note", "")
+                    if name == "profit_analysis" and stock_note
+                    else "Tally's Balance Sheet 'Closing Stock' line is not correctly "
+                         "date-scoped for a partial-year period, which can distort the "
+                         "cost-of-sales figure for this period — see stock_movement_note "
+                         "on the profit_analysis capability for the specific numbers."
+                )
+            )
+            data_quality = "provisional"
+        else:
+            caveat = (
+                "ESTIMATED — smart_accounts.py computes this as a fixed percentage of "
+                "revenue (or a hardcoded constant), not from real expense/payroll records. "
+                "See FINANCIAL_AGENT_CAPABILITY_REPORT.md — 'What IS real data'."
+            )
+            data_quality = "estimated"
+
         if name == "expense_analysis":
             return {
-                "data_quality": "estimated",
+                "data_quality": data_quality,
                 "caveat": caveat,
                 "cogs": pl["cogs"],
                 "salaries_est": pl["salaries_est"],
@@ -251,17 +278,18 @@ class FinancialAgent(BaseAgent):
             }
         if name == "profit_analysis":
             return {
-                "data_quality": "estimated",
+                "data_quality": data_quality,
                 "caveat": caveat,
                 "gross_profit": pl["gross_profit"],
                 "ebitda": pl["ebitda"],
                 "ebitda_margin": pl["ebitda_margin"],
                 "net_profit": pl["net_profit"],
                 "np_margin": pl["np_margin"],
+                "stock_movement_note": pl.get("stock_movement_note"),
             }
         if name == "gross_margin_analysis":
             return {
-                "data_quality": "estimated",
+                "data_quality": data_quality,
                 "caveat": caveat,
                 "gross_profit": pl["gross_profit"],
                 "gp_margin": pl["gp_margin"],

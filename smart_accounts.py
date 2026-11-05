@@ -335,6 +335,69 @@ def _fiscal_year_bounds(year: str) -> tuple[str, str]:
     return f"{start_yr}-04-01", f"{start_yr + 1}-03-31"
 
 
+def _stock_movement_note(from_date: str, to_date: str) -> dict | None:
+    """Owner decision (2026-11-05) — STEP 3. Tally's own P&L "Closing
+    Stock" line was confirmed NOT to respect the requested period end
+    date (it returns the same value regardless of SVTODATE — see
+    tally_mcp.get_stock_summary_total_value()'s own docstring for the
+    live confirmation), which silently zeroes the real stock-movement
+    contribution to Cost of Sales for a YTD-style period. This computes
+    the one thing that CAN be reliably date-scoped (the plain "Stock
+    Summary" report, confirmed date-correct) — the opening-of-period vs
+    closing-of-period stock value — purely as an honest, separate
+    FOR-ACCOUNTANT-REVIEW annotation. Never folded into net_profit or
+    any other P&L figure here; the P&L stays exactly what Tally itself
+    reports, status "PROVISIONAL", for the accountant to reconcile.
+
+    `from_date`/`to_date` are the SAME period calculate_pl() is reporting
+    on; the "opening" comparison point is the day before `from_date`
+    (the prior period's own close) — not a hardcoded date — so this
+    stays correct for any period, not just the one this was discovered
+    against. Returns None if Tally has no stock data for either date
+    (never fabricates a number)."""
+    from datetime import date as _date, timedelta as _timedelta
+
+    import tally_mcp
+
+    period_start = _date.fromisoformat(from_date)
+    prior_period_end = period_start - _timedelta(days=1)
+    opening = tally_mcp.get_stock_summary_total_value(
+        prior_period_end.replace(month=4, day=1).isoformat() if prior_period_end.month >= 4
+        else prior_period_end.replace(year=prior_period_end.year - 1, month=4, day=1).isoformat(),
+        prior_period_end.isoformat(),
+    )
+    closing = tally_mcp.get_stock_summary_total_value(from_date, to_date)
+    if opening.get("status") != "success" or closing.get("status") != "success":
+        return None
+
+    opening_value = opening["total_value"]
+    closing_value = closing["total_value"]
+    stock_drawn_down = opening_value - closing_value  # positive = stock value fell over the period
+    return {
+        "label": "FOR ACCOUNTANT REVIEW — not an official profit figure",
+        "opening_stock_date": prior_period_end.isoformat(),
+        "opening_stock_value": opening_value,
+        "closing_stock_date": to_date,
+        "closing_stock_value": closing_value,
+        "stock_value_change": -stock_drawn_down,  # signed: negative = stock value fell
+        "note": (
+            f"Tally's own Stock Summary report (reliably date-scoped, unlike the P&L's "
+            f"'Closing Stock' line — see reference/TALLY_ONLY_MODE_PROGRESS.md) shows stock-in-hand "
+            f"fell from Rs {opening_value:,.2f} on {prior_period_end.isoformat()} to Rs {closing_value:,.2f} "
+            f"on {to_date} — a change of Rs {stock_drawn_down:,.2f} that is NOT reflected in Tally's own "
+            f"P&L for this period (its 'Opening Stock' and 'Closing Stock' lines are reported as "
+            f"identical, which they should not be). If so, YTD net profit as shown is likely "
+            f"overstated by approximately this amount — needs the accountant's confirmation, never "
+            f"treated as official until then."
+        ) if stock_drawn_down > 0 else (
+            f"Tally's own Stock Summary report shows stock-in-hand rose from Rs {opening_value:,.2f} on "
+            f"{prior_period_end.isoformat()} to Rs {closing_value:,.2f} on {to_date} — a change of "
+            f"Rs {-stock_drawn_down:,.2f} not reflected in Tally's P&L for this period. Needs the "
+            f"accountant's confirmation."
+        ),
+    }
+
+
 def _real_pl_from_tally(year: str = None) -> dict | None:
     """Owner decision (2026-11-05) — Tally-only mode. Real figures read
     directly from Tally's own P&L report (tally_mcp.get_profit_loss(),
@@ -399,6 +462,11 @@ def _real_pl_from_tally(year: str = None) -> dict | None:
         "collection_pct":    None,
         "indirect_income":   indirect_income,
         "categories":        result.get("categories", []),
+        # Owner decision (2026-11-05) — STEP 3: a separate, clearly-labeled
+        # annotation (never mixed into net_profit) — see
+        # _stock_movement_note()'s own docstring. None if Tally's Stock
+        # Summary report has no data for either boundary date.
+        "stock_movement_note": _stock_movement_note(from_date, to_date),
     }
 
 
