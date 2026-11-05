@@ -1,0 +1,289 @@
+"""MASTER TASK v3, Part 3 — the Data Analyst AI's core tool.
+
+`query_metric()` is a safe, parameterized (never string-interpolated
+user input) query builder over the analytics store (`agent_core.
+analytics_store`, DuckDB) — metric × dimension × period, partial-period-
+safe, FY Apr-Mar. Every real finding from the Part 2/STEP-2/STEP-3 work
+this builds on is respected here, not re-litigated:
+
+- **Sales/purchase figures are reliable at the line-item level** (Sales
+  Register/Purchase Register totals were independently verified exact
+  matches against Tally's own live reports this session) — `sales_amount`/
+  `purchase_amount` read `sales_detail_lines`/`purchase_detail_lines`
+  directly.
+- **Outstanding/stock totals are NOT rebuilt from records** — the owner's
+  explicit decision (STEP 2/3) was that Tally's own Balance Sheet/Stock
+  Summary report totals are authoritative, and a ledger/item-level sum
+  does not reliably reconcile with them (confirmed: real gaps found and
+  documented in `reference/TALLY_ONLY_MODE_PROGRESS.md`). `outstanding_
+  amount`/`stock_value` here are explicitly labeled DETAIL figures (ledger-
+  level/item-level), with a `caveat` field pointing at the authoritative
+  dashboard source — never presented as if they were that same total.
+
+No raw/arbitrary SQL from a caller ever reaches this module — METRIC/
+DIMENSION are both closed enums resolved through `_METRICS`/`_DIMENSIONS`
+below; every value that varies per call (period bounds, filter values)
+is passed as a DuckDB `?` parameter, never interpolated into the query
+string itself.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date as _date
+from typing import Any, Literal
+
+from agent_core.analytics_store.build import get_connection
+
+Metric = Literal[
+    "sales_amount", "sales_qty", "purchase_amount", "purchase_qty",
+    "outstanding_amount", "stock_value", "stock_qty",
+]
+Dimension = Literal["none", "product_group", "customer", "state", "month", "fiscal_year"]
+
+
+@dataclass(frozen=True)
+class _MetricDef:
+    table: str
+    value_column: str
+    agg: str  # "SUM" — every metric here is a sum; kept explicit for future non-sum metrics
+    caveat: str | None  # None = reliable total; otherwise shown verbatim in every response
+
+
+_METRICS: dict[str, _MetricDef] = {
+    "sales_amount": _MetricDef(
+        "sales_detail_lines", "amount", "SUM",
+        caveat=(
+            "Line-item value from vouchers that have a stock/inventory line — generally "
+            "GST-exclusive. Vouchers with no stock line (service-only invoices) contribute "
+            "nothing here, so this can be slightly less than the Sales Register's own total. "
+            "For the exact company-wide total, use the Sales Register figure shown elsewhere "
+            "in the app (independently verified against Tally's own live report)."
+        ),
+    ),
+    "sales_qty": _MetricDef(
+        "sales_detail_lines", "actual_qty", "SUM",
+        caveat="Physical quantity sold. Mixing products with different units (KGS/TUBE/No's/...) under one total is not meaningful — always break this down by product_group or a single stock item.",
+    ),
+    "purchase_amount": _MetricDef(
+        "purchase_detail_lines", "amount", "SUM",
+        caveat="Line-item value from vouchers that have a stock/inventory line — same limitation as sales_amount.",
+    ),
+    "purchase_qty": _MetricDef(
+        "purchase_detail_lines", "actual_qty", "SUM",
+        caveat="Physical quantity purchased. Same unit-mixing caveat as sales_qty.",
+    ),
+    "outstanding_amount": _MetricDef(
+        "ledger_outstanding", "closing_balance_value", "SUM",
+        caveat=(
+            "Ledger-level detail, CURRENT balance only (Tally's own ledger $ClosingBalance has "
+            "no historical date-scoping — this can never answer 'outstanding as of a past date'). "
+            "Owner decision: the AUTHORITATIVE total is Tally's own Balance Sheet 'Sundry "
+            "Debtors' line (shown on the dashboard/outstanding page) — this detail figure is not "
+            "guaranteed to sum to it exactly; a real, confirmed gap has been found and documented "
+            "in reference/TALLY_ONLY_MODE_PROGRESS.md."
+        ),
+    ),
+    "stock_value": _MetricDef(
+        "stock_item_current", "closing_value_amount", "SUM",
+        caveat=(
+            "Item-level detail, CURRENT stock only (no historical date-scoping). Owner decision: "
+            "the AUTHORITATIVE total is Tally's own Stock Summary report total (shown on the "
+            "dashboard/stock page) — this detail figure is not guaranteed to sum to it exactly."
+        ),
+    ),
+    "stock_qty": _MetricDef(
+        "stock_item_current", "closing_balance_qty", "SUM",
+        caveat="Physical quantity in stock, CURRENT only. Same unit-mixing caveat as sales_qty — always break down by product_group or a single stock item.",
+    ),
+}
+
+# (dimension, select_expr, group_by_expr, display_label) — select_expr/
+# group_by_expr reference only this metric's own table's real columns
+# (verified per-table below in _dimension_sql); never raw caller input.
+_PRODUCT_GROUP_TABLES = {"sales_detail_lines", "purchase_detail_lines"}
+_PARTY_COLUMN_TABLES = {"sales_detail_lines", "purchase_detail_lines", "ledger_outstanding"}
+_DATE_COLUMN_TABLES = {"sales_detail_lines", "purchase_detail_lines"}
+
+
+class UnsupportedDimensionError(ValueError):
+    """Raised when a (metric, dimension) combination has no real column
+    to group by — e.g. stock has no date, so "month" is meaningless for
+    stock_value. Never silently ignored or substituted."""
+
+
+def _dimension_sql(metric: Metric, dimension: Dimension) -> tuple[str, str, str]:
+    """Returns (select_expr, group_by_expr, display_label) for this
+    metric's table. Raises UnsupportedDimensionError if this table has no
+    real column for the requested dimension."""
+    m = _METRICS[metric]
+    table = m.table
+
+    if dimension == "none":
+        return "'all'", "'all'", "total"
+
+    if dimension == "product_group":
+        if table not in _PRODUCT_GROUP_TABLES:
+            raise UnsupportedDimensionError(f"{table} has no product_group column (only sales/purchase detail lines do)")
+        expr = "COALESCE(t.product_group, 'Unclassified')"
+        return expr, expr, "product_group"
+
+    if dimension == "customer":
+        if table not in _PARTY_COLUMN_TABLES:
+            raise UnsupportedDimensionError(f"{table} has no party/customer column")
+        expr = "t.party" if table != "ledger_outstanding" else "t.name"
+        return expr, expr, "customer"
+
+    if dimension == "state":
+        if table not in _PARTY_COLUMN_TABLES:
+            raise UnsupportedDimensionError(f"{table} has no party/customer column to join against ledger_master.state")
+        return "lm.state", "lm.state", "state"
+
+    if dimension == "month":
+        if table not in _DATE_COLUMN_TABLES:
+            raise UnsupportedDimensionError(f"{table} is a current-only snapshot with no date column — 'month' is not meaningful")
+        expr = "SUBSTR(t.date, 1, 7)"
+        return expr, expr, "month"
+
+    if dimension == "fiscal_year":
+        if table not in _DATE_COLUMN_TABLES:
+            raise UnsupportedDimensionError(f"{table} is a current-only snapshot with no date column — 'fiscal_year' is not meaningful")
+        expr = (
+            "CASE WHEN SUBSTR(t.date, 6, 2) >= '04' "
+            "THEN CAST(SUBSTR(t.date, 1, 4) AS INTEGER) || '-' || LPAD(CAST((CAST(SUBSTR(t.date, 1, 4) AS INTEGER) + 1) % 100 AS VARCHAR), 2, '0') "
+            "ELSE CAST(SUBSTR(t.date, 1, 4) AS INTEGER) - 1 || '-' || LPAD(CAST(CAST(SUBSTR(t.date, 1, 4) AS INTEGER) % 100 AS VARCHAR), 2, '0') END"
+        )
+        return expr, expr, "fiscal_year"
+
+    raise UnsupportedDimensionError(f"unknown dimension {dimension!r}")
+
+
+def fiscal_year_bounds(fiscal_year: str) -> tuple[str, str]:
+    """"2025-26" -> ("2025-04-01", "2026-03-31") — same April-March
+    convention as smart_accounts.py::_fiscal_year_bounds() and utils/
+    sales_loader.py's _fiscal_year_string(), not re-invented."""
+    start_yr = int(str(fiscal_year).split("-")[0])
+    return f"{start_yr}-04-01", f"{start_yr + 1}-03-31"
+
+
+def query_metric(
+    metric: Metric,
+    dimension: Dimension = "none",
+    from_date: str | None = None,
+    to_date: str | None = None,
+    fiscal_year: str | None = None,
+    filters: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """The one entry point. `metric`/`dimension` are closed enums (see
+    Metric/Dimension above) — an unrecognized value raises, it is never
+    silently coerced. Exactly one of (`from_date`+`to_date`) or
+    `fiscal_year` should be given; if both are omitted, the full dataset
+    is used (explicitly flagged in the response, never silently assumed
+    to mean "this year"). `filters`: {"product_group": "OMEGA", "state":
+    "Maharashtra", ...} — same closed dimension names, AND-ed together,
+    always bound as query parameters.
+
+    Returns {"status": "success", "metric", "dimension", "rows": [...],
+    "total", "period": {...}, "is_partial_period": bool, "caveat",
+    "data_as_of"} or {"status": "error", "message"} for a bad combination
+    (e.g. a metric/dimension pair with no real column) — never raises
+    out of this function for a caller-reachable input error.
+    """
+    if metric not in _METRICS:
+        return {"status": "error", "message": f"Unknown metric {metric!r}. Valid: {sorted(_METRICS)}"}
+
+    m = _METRICS[metric]
+    try:
+        select_expr, group_by_expr, label = _dimension_sql(metric, dimension)
+    except UnsupportedDimensionError as e:
+        return {"status": "error", "message": str(e)}
+
+    if fiscal_year is not None:
+        from_date, to_date = fiscal_year_bounds(fiscal_year)
+
+    needs_date = m.table in _DATE_COLUMN_TABLES
+    if (from_date or to_date) and not needs_date:
+        return {
+            "status": "error",
+            "message": f"{metric} is a current-only snapshot (no date column) — a period filter is not meaningful here. Omit from_date/to_date/fiscal_year.",
+        }
+
+    needs_state_join = dimension == "state"
+    party_col_for_join = "name" if m.table == "ledger_outstanding" else "party"
+
+    where_clauses: list[str] = []
+    params: list[Any] = []
+    if needs_date:
+        if from_date:
+            where_clauses.append("t.date >= ?")
+            params.append(from_date)
+        if to_date:
+            where_clauses.append("t.date <= ?")
+            params.append(to_date)
+
+    for filter_dim, filter_value in (filters or {}).items():
+        if filter_dim == "product_group":
+            if m.table not in _PRODUCT_GROUP_TABLES:
+                return {"status": "error", "message": f"{metric} has no product_group column to filter on"}
+            where_clauses.append("COALESCE(t.product_group, 'Unclassified') = ?")
+            params.append(filter_value)
+        elif filter_dim == "customer":
+            if m.table not in _PARTY_COLUMN_TABLES:
+                return {"status": "error", "message": f"{metric} has no party/customer column to filter on"}
+            where_clauses.append(f"t.{party_col_for_join} = ?")
+            params.append(filter_value)
+        elif filter_dim == "state":
+            needs_state_join = True
+            where_clauses.append("lm.state = ?")
+            params.append(filter_value)
+        else:
+            return {"status": "error", "message": f"Unknown filter dimension {filter_dim!r}"}
+
+    from_sql = f'"{m.table}" t'
+    if needs_state_join:
+        if m.table not in _PARTY_COLUMN_TABLES:
+            return {"status": "error", "message": f"{metric} has no party/customer column to join against ledger_master.state"}
+        from_sql = f'"{m.table}" t LEFT JOIN ledger_master lm ON lm.name = t.{party_col_for_join}'
+
+    where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+    agg_expr = f"{m.agg}(t.{m.value_column})"
+
+    if dimension == "none":
+        sql = f'SELECT {agg_expr} FROM {from_sql} {where_sql}'
+        con = get_connection()
+        result = con.execute(sql, params).fetchone()
+        total = result[0] if result and result[0] is not None else 0.0
+        rows = [{"total": total}]
+    else:
+        sql = f'SELECT {select_expr} AS {label}, {agg_expr} AS value FROM {from_sql} {where_sql} GROUP BY {group_by_expr} ORDER BY value DESC'
+        con = get_connection()
+        df = con.execute(sql, params).fetchdf()
+        rows = df.to_dict("records")
+        total = float(df["value"].sum()) if not df.empty else 0.0
+
+    data_as_of = _data_as_of_for(m.table)
+    is_partial = bool(needs_date and to_date and data_as_of and to_date > data_as_of)
+
+    return {
+        "status": "success",
+        "metric": metric,
+        "dimension": dimension,
+        "rows": rows,
+        "total": total,
+        "period": {"from_date": from_date, "to_date": to_date, "fiscal_year": fiscal_year},
+        "is_partial_period": is_partial,
+        "data_as_of": data_as_of,
+        "caveat": m.caveat,
+    }
+
+
+def _data_as_of_for(table: str) -> str | None:
+    """The real latest date this metric's own table actually has data
+    for — NOT today, NOT a hardcoded constant. A current-only snapshot
+    table (no date column) has no meaningful "as of a date" concept here
+    (its own freshness is a sync timestamp, reported elsewhere by
+    sync_freshness, not this function's job)."""
+    if table not in _DATE_COLUMN_TABLES:
+        return None
+    con = get_connection()
+    result = con.execute(f'SELECT MAX(date) FROM "{table}"').fetchone()
+    return result[0] if result else None

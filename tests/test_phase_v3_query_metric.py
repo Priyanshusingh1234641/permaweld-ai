@@ -1,0 +1,225 @@
+"""MASTER TASK v3, Part 3 — agent_core/analytics_store/query_metric.py.
+
+A real, isolated DuckDB fixture (never the live analytics store) backs
+every test here, so this suite never depends on live Tally data or the
+real data/ directory.
+"""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import duckdb
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+import agent_core.analytics_store.query_metric as qm
+
+
+def _fixture_connection() -> duckdb.DuckDBPyConnection:
+    con = duckdb.connect(":memory:")
+    con.execute("""
+        CREATE TABLE sales_detail_lines (
+            date VARCHAR, voucher_no VARCHAR, vch_type VARCHAR, party VARCHAR,
+            canonical_customer_id VARCHAR, stock_item_name VARCHAR, actual_qty DOUBLE,
+            rate_display VARCHAR, amount DOUBLE, product_group VARCHAR
+        )
+    """)
+    con.execute("""
+        INSERT INTO sales_detail_lines VALUES
+        ('2025-04-15', 'V1', 'Sales', 'Acme Ltd', 'cust_1', 'OMEGA 85 5KG', 10, '100/KGS', 1000.0, 'OMEGA'),
+        ('2025-05-20', 'V2', 'Sales', 'Acme Ltd', 'cust_1', 'MAGNA 405 8G', 5, '200/TUBE', 1000.0, 'MAGNA'),
+        ('2025-06-10', 'V3', 'Sales', 'Beta Traders', 'cust_2', 'OMEGA 85 5KG', 20, '100/KGS', 2000.0, 'OMEGA'),
+        ('2026-04-01', 'V4', 'Sales', 'Beta Traders', 'cust_2', 'OMEGA 85 5KG', 1, '100/KGS', 100.0, 'OMEGA'),
+        ('2025-07-01', 'V5', 'Sales', 'Gamma Co', 'cust_3', 'UNKNOWN ITEM', 1, '50/No', 50.0, NULL)
+    """)
+    con.execute("""
+        CREATE TABLE purchase_detail_lines (
+            date VARCHAR, voucher_no VARCHAR, vch_type VARCHAR, party VARCHAR,
+            canonical_customer_id VARCHAR, stock_item_name VARCHAR, actual_qty DOUBLE,
+            rate_display VARCHAR, amount DOUBLE, product_group VARCHAR
+        )
+    """)
+    con.execute("""
+        INSERT INTO purchase_detail_lines VALUES
+        ('2025-04-10', 'P1', 'Purchase', 'Supplier A', NULL, 'OMEGA 85 5KG', 100, '80/KGS', 8000.0, 'OMEGA')
+    """)
+    con.execute("""
+        CREATE TABLE ledger_master (
+            name VARCHAR, parent VARCHAR, opening_balance VARCHAR, closing_balance VARCHAR,
+            gstin VARCHAR, state VARCHAR, source_company VARCHAR,
+            opening_balance_value DOUBLE, closing_balance_value DOUBLE
+        )
+    """)
+    con.execute("""
+        INSERT INTO ledger_master VALUES
+        ('Acme Ltd', 'Sundry Debtors', '0', '0', NULL, 'Maharashtra', 'Co', 0.0, 0.0),
+        ('Beta Traders', 'Sundry Debtors', '0', '0', NULL, 'Karnataka', 'Co', 0.0, 0.0)
+    """)
+    con.execute("""
+        CREATE TABLE ledger_outstanding (
+            name VARCHAR, parent VARCHAR, opening_balance VARCHAR, closing_balance VARCHAR,
+            gstin VARCHAR, state VARCHAR, source_company VARCHAR, closing_balance_value DOUBLE
+        )
+    """)
+    con.execute("""
+        INSERT INTO ledger_outstanding VALUES
+        ('Acme Ltd', 'Sundry Debtors', '5000', '5000', NULL, 'Maharashtra', 'Co', 5000.0),
+        ('Beta Traders', 'Sundry Debtors', '3000', '3000', NULL, 'Karnataka', 'Co', 3000.0)
+    """)
+    con.execute("""
+        CREATE TABLE stock_item_current (
+            name VARCHAR, parent VARCHAR, base_units VARCHAR, closing_balance VARCHAR,
+            closing_value VARCHAR, closing_rate VARCHAR, source_company VARCHAR,
+            closing_balance_qty DOUBLE, closing_balance_unit VARCHAR, closing_value_amount DOUBLE
+        )
+    """)
+    con.execute("""
+        INSERT INTO stock_item_current VALUES
+        ('OMEGA 85 5KG', 'OMEGA', 'KGS', '50', '5000', '100', 'Co', 50.0, 'KGS', 5000.0),
+        ('MAGNA 405 8G', 'MAGNA', 'TUBE', '10', '2000', '200', 'Co', 10.0, 'TUBE', 2000.0)
+    """)
+    return con
+
+
+class TestQueryMetricBasics(unittest.TestCase):
+    def setUp(self):
+        self._con = _fixture_connection()
+        patcher = patch.object(qm, "get_connection", return_value=self._con)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self._con.close)
+
+    def test_unknown_metric_is_a_clean_error_never_raises(self):
+        result = qm.query_metric("not_a_real_metric")
+        self.assertEqual(result["status"], "error")
+        self.assertIn("Unknown metric", result["message"])
+
+    def test_total_sales_no_dimension(self):
+        result = qm.query_metric("sales_amount", dimension="none")
+        self.assertEqual(result["status"], "success")
+        self.assertAlmostEqual(result["total"], 1000.0 + 1000.0 + 2000.0 + 100.0 + 50.0, delta=0.01)
+        self.assertEqual(result["caveat"], qm._METRICS["sales_amount"].caveat)
+
+    def test_sales_by_product_group_sums_correctly_and_unclassified_is_grouped(self):
+        result = qm.query_metric("sales_amount", dimension="product_group")
+        by_group = {r["product_group"]: r["value"] for r in result["rows"]}
+        self.assertAlmostEqual(by_group["OMEGA"], 1000.0 + 2000.0 + 100.0, delta=0.01)
+        self.assertAlmostEqual(by_group["MAGNA"], 1000.0, delta=0.01)
+        self.assertAlmostEqual(by_group["Unclassified"], 50.0, delta=0.01)
+
+    def test_the_exact_gate3_sample_question_omega_magna_sales_year_wise(self):
+        """'Omega Magna sales year-wise' — the exact sample question named
+        in the task's GATE 3 ask. FY Apr-Mar convention: 2025-04-15/
+        2025-05-20/2025-06-10 are FY2025-26; 2026-04-01 is FY2026-27."""
+        omega = qm.query_metric("sales_amount", dimension="fiscal_year", filters={"product_group": "OMEGA"})
+        by_fy = {r["fiscal_year"]: r["value"] for r in omega["rows"]}
+        self.assertAlmostEqual(by_fy["2025-26"], 3000.0, delta=0.01)
+        self.assertAlmostEqual(by_fy["2026-27"], 100.0, delta=0.01)
+
+        magna = qm.query_metric("sales_amount", dimension="fiscal_year", filters={"product_group": "MAGNA"})
+        by_fy_m = {r["fiscal_year"]: r["value"] for r in magna["rows"]}
+        self.assertAlmostEqual(by_fy_m["2025-26"], 1000.0, delta=0.01)
+
+    def test_fiscal_year_param_resolves_to_april_march_bounds(self):
+        result = qm.query_metric("sales_amount", dimension="none", fiscal_year="2025-26")
+        self.assertEqual(result["period"]["from_date"], "2025-04-01")
+        self.assertEqual(result["period"]["to_date"], "2026-03-31")
+        # V4 (2026-04-01) is FY2026-27, excluded from FY2025-26's total.
+        self.assertAlmostEqual(result["total"], 1000.0 + 1000.0 + 2000.0 + 50.0, delta=0.01)
+
+    def test_explicit_date_range_overrides_and_excludes_outside_rows(self):
+        result = qm.query_metric("sales_amount", dimension="none", from_date="2025-04-01", to_date="2025-05-31")
+        self.assertAlmostEqual(result["total"], 1000.0 + 1000.0, delta=0.01)
+
+    def test_customer_dimension(self):
+        result = qm.query_metric("sales_amount", dimension="customer")
+        by_cust = {r["customer"]: r["value"] for r in result["rows"]}
+        self.assertAlmostEqual(by_cust["Acme Ltd"], 2000.0, delta=0.01)
+        self.assertAlmostEqual(by_cust["Beta Traders"], 2100.0, delta=0.01)
+
+    def test_state_dimension_joins_ledger_master(self):
+        result = qm.query_metric("sales_amount", dimension="state")
+        by_state = {r["state"]: r["value"] for r in result["rows"]}
+        self.assertAlmostEqual(by_state["Maharashtra"], 2000.0, delta=0.01)
+        self.assertAlmostEqual(by_state["Karnataka"], 2100.0, delta=0.01)
+
+    def test_state_filter_combined_with_product_group_dimension(self):
+        result = qm.query_metric("sales_amount", dimension="product_group", filters={"state": "Karnataka"})
+        by_group = {r["product_group"]: r["value"] for r in result["rows"]}
+        self.assertAlmostEqual(by_group["OMEGA"], 2100.0, delta=0.01)
+        self.assertNotIn("MAGNA", by_group)  # Beta Traders never bought MAGNA
+
+    def test_customer_dimension_combined_with_state_filter_no_ambiguous_column_error(self):
+        """Regression guard: ledger_outstanding's own 'name' column would
+        collide with ledger_master.name in a naive unqualified join —
+        every column reference must be t./lm.-qualified."""
+        result = qm.query_metric("outstanding_amount", dimension="customer", filters={"state": "Karnataka"})
+        self.assertEqual(result["status"], "success")
+        self.assertEqual([r["customer"] for r in result["rows"]], ["Beta Traders"])
+
+    def test_purchase_amount(self):
+        result = qm.query_metric("purchase_amount", dimension="none")
+        self.assertAlmostEqual(result["total"], 8000.0, delta=0.01)
+
+    def test_outstanding_amount_is_ledger_level_with_an_honest_caveat(self):
+        result = qm.query_metric("outstanding_amount", dimension="none")
+        self.assertAlmostEqual(result["total"], 8000.0, delta=0.01)
+        self.assertIn("AUTHORITATIVE", result["caveat"])
+        self.assertIsNone(result["data_as_of"])  # current-only snapshot, no date concept
+
+    def test_stock_value_is_item_level_with_an_honest_caveat(self):
+        result = qm.query_metric("stock_value", dimension="none")
+        self.assertAlmostEqual(result["total"], 7000.0, delta=0.01)
+        self.assertIn("AUTHORITATIVE", result["caveat"])
+
+    def test_period_filter_on_a_snapshot_metric_is_a_clean_error(self):
+        result = qm.query_metric("stock_value", dimension="none", from_date="2025-04-01")
+        self.assertEqual(result["status"], "error")
+        self.assertIn("current-only snapshot", result["message"])
+
+    def test_month_dimension_unsupported_on_snapshot_metric_is_a_clean_error(self):
+        result = qm.query_metric("stock_value", dimension="month")
+        self.assertEqual(result["status"], "error")
+        self.assertIn("not meaningful", result["message"])
+
+    def test_product_group_dimension_unsupported_on_outstanding_is_a_clean_error(self):
+        result = qm.query_metric("outstanding_amount", dimension="product_group")
+        self.assertEqual(result["status"], "error")
+
+    def test_unknown_filter_dimension_is_a_clean_error(self):
+        result = qm.query_metric("sales_amount", filters={"not_a_real_dimension": "x"})
+        self.assertEqual(result["status"], "error")
+        self.assertIn("Unknown filter dimension", result["message"])
+
+    def test_is_partial_period_flagged_when_to_date_exceeds_real_data(self):
+        result = qm.query_metric("sales_amount", dimension="none", from_date="2025-04-01", to_date="2099-12-31")
+        self.assertTrue(result["is_partial_period"])
+        self.assertEqual(result["data_as_of"], "2026-04-01")  # real MAX(date) in the fixture
+
+    def test_filter_values_are_parameterized_not_string_interpolated(self):
+        """A value containing a SQL-meaningful character must be treated
+        as a literal value, never break out of the parameter — proves
+        this isn't building the query via string formatting."""
+        result = qm.query_metric("sales_amount", dimension="none", filters={"customer": "Robert'); DROP TABLE sales_detail_lines;--"})
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["total"], 0.0)
+        # The table must still exist and be queryable afterward.
+        still_works = qm.query_metric("sales_amount", dimension="none")
+        self.assertGreater(still_works["total"], 0)
+
+
+class TestFiscalYearBounds(unittest.TestCase):
+    def test_bounds_are_april_to_march(self):
+        self.assertEqual(qm.fiscal_year_bounds("2025-26"), ("2025-04-01", "2026-03-31"))
+
+    def test_year_rollover(self):
+        self.assertEqual(qm.fiscal_year_bounds("2026-27"), ("2026-04-01", "2027-03-31"))
+
+
+if __name__ == "__main__":
+    unittest.main()
