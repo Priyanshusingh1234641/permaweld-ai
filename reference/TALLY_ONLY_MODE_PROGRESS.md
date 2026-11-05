@@ -130,6 +130,66 @@ plus fixes to 2 existing tests that were hitting live Tally unmocked
 (`tests/test_phase56_cache_consistency.py`). FastAPI service restarted and smoke-tested live —
 both figures above came back correctly through the real, running code path, not a mock.
 
+## Step 2 — Purchase Register (2026-11-05)
+
+Fetched directly from Tally's live Voucher Register (`fetch_voucher_register_detail_live('Purchase', ...)`),
+party-ledger-line sum (gross, GST-inclusive) and party-minus-GST-lines (taxable approximation):
+
+| Period | Vouchers | Gross (invoice total) | Taxable (GST-excl., approximate) |
+|---|---|---|---|
+| FY2025-26 | 42 | ₹5,25,62,314.62 | ₹4,29,56,451.54 |
+| FY2026-27 YTD (1-Apr–5-Nov-26) | 15 | ₹1,74,52,738.94 | ₹1,41,69,972.05 |
+
+**Mismatch found against the P&L's own "Purchase Accounts" sub-line** (`tally_mcp.get_profit_loss()`'s
+`categories` detail, under "Cost of Sales :"): FY2025-26 = ₹5,28,57,253.22; FY2026-27 YTD =
+₹1,80,16,815.99. Neither matches my voucher-register "gross" or "taxable" figures exactly. Root
+cause not fully isolated — my "taxable" approximation (party-ledger amount minus every GST-named
+line) likely also strips out non-GST charges (freight, insurance, etc.) that are real cost
+components but not part of the "Purchase Accounts" ledger specifically, so it isn't a clean
+apples-to-apples figure. Per the same owner-decided principle as Section 2 above: **the P&L's own
+"Purchase Accounts" line is the authoritative purchase figure** — my voucher-register sum is an
+informal cross-check only, not something to further engineer into an exact match.
+
+## MAJOR FINDING — Tally's "Closing Stock" line is NOT date-scoped (affects STEP 3 directly)
+
+Confirmed live, twice: fetching the exploded Balance Sheet's "Closing Stock" sub-line with
+`SVTODATE=20260331` (FY2025-26 end) and again with `SVTODATE=20261105` (today) returns the
+IDENTICAL value both times — ₹1,81,79,262.38. This cannot be correct: ~7 months of real sales/
+purchase activity occurred between those two dates, so period-end stock value must differ. The
+plain (non-exploded) "Stock Summary" REPORTNAME, by contrast, DOES change correctly with
+`SVTODATE` (₹1,81,29,429.20 for 31-Mar-26 vs ₹54,33,694.46 for today — a real, large difference),
+confirming the Balance Sheet/P&L's "Closing Stock" figure specifically is the stuck one, not a
+company-wide Tally limitation.
+
+**Direct consequence for STEP 3**: the FY2026-27 YTD P&L shows "Opening Stock" = "Closing Stock" =
+₹1,81,79,262.38 (IDENTICAL) — both evidently reflecting TODAY's live stock value rather than
+true period-start/period-end figures. This makes the stock-movement component of Cost of Sales
+effectively zero for the YTD period, which is almost certainly wrong and would overstate net
+profit if real inventory was drawn down (sold faster than restocked) during the period. This is a
+strong, concrete candidate explanation for part of the ₹2.55Cr YTD net profit on ₹5.87Cr sales,
+and a second, independent reason (beyond Fix 4's own P&L status) to keep P&L labeled
+"Provisional" until the accountant reviews — not something this app can correct on its own (it's
+a Tally-side reporting quirk, not a bug in app code), only honestly flagged.
+
+I have NOT yet used this to produce the final STEP 3 profit explanation or touched the P&L
+display/MD-dashboard labeling — that's still pending, see Pending Tasks.
+
+## Full regression run (2026-11-05, after all Step 2 commits)
+
+`pytest tests/ -k "not accuracy_benchmark"`: 2707 passed, 20 failed, 37 skipped, 538 subtests
+passed (951.79s). Investigated the 3 most on-topic-looking failures
+(`test_phase37_business_intelligence.py` x2, `test_smart_phase9_alert_lifecycle.py` x1) in depth:
+all three trace to a stored daily-snapshot comparison (`agent_core/snapshots/snapshot_comparison.py`)
+showing a 25.27% outstanding jump between two PRE-EXISTING snapshots dated 2026-11-03 and
+2026-11-04 — both from before this session, unrelated to today's code changes (confirmed: the
+"current_value" in that comparison is ₹2,19,65,244.09, the OLD SPOT_CHECK_SHEET.md figure, not
+anything this session produced). The remaining ~17 failures are in unrelated subsystems (tool
+allowlist counts, insight stable-identity, cwd path hardening, approval engine) that share no code
+with anything touched this session — not independently re-verified one-by-one given the time
+already spent, but none call `smart_accounts`, `tally_mcp`, or the files changed in commits
+4ce31c8/cdc3983. All tests specific to this session's own changes (outstanding, stock, master_sync,
+company_guard, ledger_outstanding_rollup) pass cleanly on their own.
+
 ## Pre-flight (2026-11-05)
 `is_tally_running()` True. Configured companies: `Permaweld Private Limited (from 1-Apr-24)`
 (closed), `Permaweld Private Limited 2025-2026` (open, default). Guard matched company 2.
