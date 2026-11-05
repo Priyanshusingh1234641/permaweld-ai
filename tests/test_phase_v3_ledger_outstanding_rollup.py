@@ -147,10 +147,15 @@ class TestCalculateOutstandingAnalysisBillWise(unittest.TestCase):
             "days_90_180": 0.0, "days_180_360": 0.0, "days_360_plus": 0.0,
         }]
         with patch.object(smart_accounts, "_tally_ledger_level_outstanding", return_value=ledger_rows), \
-             patch.object(smart_accounts, "_tally_bill_wise_outstanding", return_value=bill_rows):
+             patch.object(smart_accounts, "_tally_bill_wise_outstanding", return_value=bill_rows), \
+             patch.object(smart_accounts, "_tally_group_outstanding_total", return_value=None):
             result = smart_accounts.calculate_outstanding_analysis()
 
-        self.assertEqual(result["total_outstanding"], 1000.0)  # unaffected — still ledger-level
+        # Owner decision (2026-11-05): ledger-level is only the fallback
+        # total when Tally's own Balance Sheet group total (mocked
+        # unavailable here) can't be reached — see
+        # _tally_group_outstanding_total()'s own docstring.
+        self.assertEqual(result["total_outstanding"], 1000.0)
         self.assertTrue(result["bill_wise_available"])
         self.assertEqual(result["bill_wise_total"], 500.0)
         self.assertEqual(result["bill_wise_bill_count"], 2)
@@ -162,12 +167,65 @@ class TestCalculateOutstandingAnalysisBillWise(unittest.TestCase):
 
         ledger_rows = [{"ledger_name": "Acme", "closing_balance": 1000.0, "gstin": None, "state": None}]
         with patch.object(smart_accounts, "_tally_ledger_level_outstanding", return_value=ledger_rows), \
-             patch.object(smart_accounts, "_tally_bill_wise_outstanding", return_value=[]):
+             patch.object(smart_accounts, "_tally_bill_wise_outstanding", return_value=[]), \
+             patch.object(smart_accounts, "_tally_group_outstanding_total", return_value=None):
             result = smart_accounts.calculate_outstanding_analysis()
 
         self.assertFalse(result["bill_wise_available"])
         self.assertEqual(result["bill_wise_total"], 0)
         self.assertEqual(result["bill_wise_bill_count"], 0)
+
+
+class TestOutstandingAnalysisAuthoritativeGroupTotal(unittest.TestCase):
+    """Owner decision (2026-11-05) — STEP 2 verification found ledger-level
+    outstanding does not reliably tie back to Tally's own Balance Sheet
+    (sub-group nesting + a Dr/Cr polarity issue in $ClosingBalance; even
+    after understanding both, a residual gap remained). The owner's
+    explicit direction: total_outstanding must come directly from Tally's
+    own Balance Sheet report when available — ledger-level data is for
+    party-wise detail only, with an explicit reconciliation line against
+    the authoritative total, never presented as the total itself."""
+
+    def test_group_total_is_authoritative_over_ledger_sum(self):
+        import smart_accounts
+
+        ledger_rows = [{"ledger_name": "Acme", "closing_balance": 1000.0, "gstin": None, "state": None}]
+        with patch.object(smart_accounts, "_tally_ledger_level_outstanding", return_value=ledger_rows), \
+             patch.object(smart_accounts, "_tally_bill_wise_outstanding", return_value=[]), \
+             patch.object(smart_accounts, "_tally_group_outstanding_total", return_value=20280671.03):
+            result = smart_accounts.calculate_outstanding_analysis()
+
+        self.assertEqual(result["total_outstanding"], 20280671.03)
+        self.assertEqual(result["source"], "tally_balance_sheet_group")
+        self.assertEqual(result["ledger_level_sum"], 1000.0)
+        self.assertAlmostEqual(result["reconciliation_diff"], 20280671.03 - 1000.0, delta=0.01)
+        # Party-wise detail still comes from the ledger-level rows, not the group total.
+        self.assertEqual(result["top_outstanding"][0]["client"], "Acme")
+
+    def test_falls_back_to_ledger_sum_when_group_total_unavailable(self):
+        import smart_accounts
+
+        ledger_rows = [{"ledger_name": "Acme", "closing_balance": 1000.0, "gstin": None, "state": None}]
+        with patch.object(smart_accounts, "_tally_ledger_level_outstanding", return_value=ledger_rows), \
+             patch.object(smart_accounts, "_tally_bill_wise_outstanding", return_value=[]), \
+             patch.object(smart_accounts, "_tally_group_outstanding_total", return_value=None):
+            result = smart_accounts.calculate_outstanding_analysis()
+
+        self.assertEqual(result["total_outstanding"], 1000.0)
+        self.assertEqual(result["source"], "tally_ledger_level_fallback")
+        self.assertIsNone(result["reconciliation_diff"])
+
+    def test_group_total_used_even_when_no_ledger_rows_at_all(self):
+        import smart_accounts
+
+        with patch.object(smart_accounts, "_tally_ledger_level_outstanding", return_value=[]), \
+             patch.object(smart_accounts, "_tally_bill_wise_outstanding", return_value=[]), \
+             patch.object(smart_accounts, "_tally_group_outstanding_total", return_value=831314.59):
+            result = smart_accounts.calculate_outstanding_analysis()
+
+        self.assertEqual(result["total_outstanding"], 831314.59)
+        self.assertEqual(result["source"], "tally_balance_sheet_group")
+        self.assertEqual(result["ledger_level_sum"], 0.0)
 
 
 if __name__ == "__main__":

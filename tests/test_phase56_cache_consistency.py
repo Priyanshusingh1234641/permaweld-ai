@@ -333,6 +333,7 @@ class TestPLGstSalaryFreshness:
         # Excel path now requires the explicit DATA_SOURCE=excel opt-in
         # too (never automatic), so this test sets both.
         monkeypatch.setattr(sa, "_tally_ledger_level_outstanding", lambda: [])
+        monkeypatch.setattr(sa, "_tally_group_outstanding_total", lambda group_name: None)
         monkeypatch.setenv("DATA_SOURCE", "excel")
         first = sa.calculate_outstanding_analysis()
         assert first["total_outstanding"] == 5000

@@ -633,6 +633,35 @@ def _tally_ledger_level_outstanding() -> list[dict]:
         return []
 
 
+# Owner decision (2026-11-05) — STEP 2 verification found that summing
+# ledger_outstanding rows does not reliably tie back to Tally's own
+# Balance Sheet (chart-of-accounts sub-group nesting + a Dr/Cr polarity
+# issue in Tally's $ClosingBalance field both found; even after fixing
+# the first and understanding the second, a residual, unexplained gap
+# remained — see reference/TALLY_ONLY_MODE_PROGRESS.md). Owner's explicit
+# direction: the authoritative total MUST come directly from Tally's own
+# Balance Sheet report (tally_mcp.get_balance_sheet_group_totals(),
+# Dr/Cr exactly as Tally reports it) — never rebuilt from individual
+# ledgers. Ledger-level data (_tally_ledger_level_outstanding() above)
+# stays for party-wise detail only (top_outstanding), never the total.
+def _tally_group_outstanding_total(group_name: str) -> float | None:
+    try:
+        import tally_mcp
+        from datetime import date as _date
+
+        today = _date.today()
+        fy_start_year = today.year if today.month >= 4 else today.year - 1
+        from_date = f"{fy_start_year}-04-01"
+        to_date = today.strftime("%Y-%m-%d")
+        result = tally_mcp.get_balance_sheet_group_totals(from_date, to_date)
+        if result.get("status") != "success":
+            return None
+        group = result.get("groups", {}).get(group_name)
+        return group["amount"] if group else None
+    except Exception:
+        return None
+
+
 # MASTER TASK v3 — multi-company fix. Company 2's "Bills Receivable"
 # report genuinely works (confirmed live: 84 real bills, unlike company
 # 1's bare empty envelope) — bill-wise ageing is REAL data now, not the
@@ -669,8 +698,14 @@ def calculate_outstanding_analysis() -> dict:
     # sum to the new total. Falls back to the Excel path below only if
     # Tally has no ledger_outstanding data at all (e.g. never synced).
     tally_rows = _tally_ledger_level_outstanding()
-    if tally_rows:
-        total_out = sum(r["closing_balance"] for r in tally_rows)
+    group_total = _tally_group_outstanding_total("Sundry Debtors")
+    if tally_rows or group_total is not None:
+        ledger_level_sum = sum(r["closing_balance"] for r in tally_rows)
+        # Authoritative when available (owner decision, see
+        # _tally_group_outstanding_total()'s own docstring); ledger-level
+        # sum is only ever a fallback when Tally's own Balance Sheet
+        # report itself is unreachable, and is labeled as such below.
+        total_out = group_total if group_total is not None else ledger_level_sum
         od_pct = min(total_out / od_limit * 100, 100) if od_limit else 0
         top_out = sorted(tally_rows, key=lambda r: -r["closing_balance"])[:10]
 
@@ -696,8 +731,14 @@ def calculate_outstanding_analysis() -> dict:
             "overdue_count": len(tally_rows),
             "top_outstanding": [{"client": r["ledger_name"], "amount": r["closing_balance"]} for r in top_out],
             "aging": {},
-            "source": "tally_ledger_level",
+            "source": "tally_balance_sheet_group" if group_total is not None else "tally_ledger_level_fallback",
             "ageing_available": False,
+            # Reconciliation (owner decision, 2026-11-05) — the ledger-level
+            # list is party-wise detail only; this makes the gap against
+            # the authoritative Tally group total explicit rather than
+            # letting the two numbers silently disagree.
+            "ledger_level_sum": ledger_level_sum,
+            "reconciliation_diff": (total_out - ledger_level_sum) if group_total is not None else None,
             "bill_wise_available": bool(bill_wise_rows),
             "bill_wise_total": sum(r["total_outstanding"] for r in bill_wise_rows),
             "bill_wise_bill_count": sum(r["bill_count"] for r in bill_wise_rows),

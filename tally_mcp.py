@@ -713,6 +713,107 @@ def get_profit_loss(from_date: str = None, to_date: str = None) -> dict:
     }
 
 
+def get_balance_sheet_group_totals(from_date: str = None, to_date: str = None) -> dict:
+    """
+    Fetch Balance Sheet group totals DIRECTLY from Tally's own Balance
+    Sheet report — one level exploded (so named sub-groups like "Sundry
+    Debtors"/"Sundry Creditors", nested one level under "Current Assets"/
+    "Current Liabilities", appear as their own line).
+
+    Owner decision (2026-11-05) — STEP 2 verification found that rebuilding
+    a group total by summing individual ledgers (agent_core/tally_history/
+    outstanding_rollup.py's ledger-level approach) does not reliably tie
+    back to Tally's own Balance Sheet: this company's chart of accounts
+    nests ledgers into named industry sub-groups (fixed, see
+    resolve_debtor_creditor_bucket()), and Tally's $ClosingBalance field
+    returns an unsigned magnitude whose Dr/Cr direction needs a separate
+    $$IsDebit check — and even after both of those, a residual,
+    unexplained gap against Tally's own group total remained (confirmed
+    live: ~Rs 1.0 Cr short on Sundry Debtors, ~Rs 7.2 lakh over on Sundry
+    Creditors). The owner's explicit direction: stop rebuilding the group
+    total from ledgers — read it directly from Tally's own report instead,
+    and use ledger-level data only for party-wise detail (top parties,
+    ageing), never as the total.
+
+    Real shape (confirmed live, same report family as get_profit_loss()
+    above): a flat, repeating sibling sequence directly under <ENVELOPE> —
+    <BSNAME><DSPACCNAME><DSPDISPNAME>name</DSPDISPNAME></DSPACCNAME>
+    </BSNAME> immediately followed by a sibling <BSAMT><BSSUBAMT>...</
+    BSSUBAMT><BSMAINAMT>...</BSMAINAMT></BSAMT>. With EXPLODEFLAG=Yes, a
+    TOP-LEVEL primary group (Capital Account, Current Assets, ...) has a
+    non-blank BSMAINAMT; one level BELOW it (e.g. "Sundry Debtors" under
+    "Current Assets") has a non-blank BSSUBAMT instead. Sign is whatever
+    Tally's own schedule presentation reports for that line (confirmed to
+    flip between periods for the same named group) — this function
+    returns the absolute value, since every group this function is meant
+    for (Sundry Debtors/Creditors) has only one economically sensible
+    sign for display purposes; `raw_amount` carries the untouched signed
+    value for any caller that needs it.
+
+    Args:
+        from_date: Period start (default: financial year start).
+        to_date:   Period end (default: today).
+    Returns:
+        dict with "status" ("success"/"error"/"unavailable") and
+        "groups": {display_name: {"amount": abs float, "raw_amount": signed float}}
+        for every exploded line Tally returned (not just Debtors/
+        Creditors) — callers pick the name(s) they need.
+    """
+    if not from_date:
+        yr = datetime.now().year if datetime.now().month >= 4 else datetime.now().year - 1
+        from_date = f"{yr}-04-01"
+    if not to_date:
+        to_date = datetime.now().strftime("%Y-%m-%d")
+
+    xml = f"""<ENVELOPE>
+<HEADER><TALLYREQUEST>Export Data</TALLYREQUEST></HEADER>
+<BODY><EXPORTDATA><REQUESTDESC>
+  <REPORTNAME>Balance Sheet</REPORTNAME>
+  <STATICVARIABLES>
+    <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+    <SVFROMDATE>{_fmt_date(from_date)}</SVFROMDATE>
+    <SVTODATE>{_fmt_date(to_date)}</SVTODATE>
+    <EXPLODEFLAG>Yes</EXPLODEFLAG>
+    <SVISSCHEDULEDATE>No</SVISSCHEDULEDATE>
+  </STATICVARIABLES>
+</REQUESTDESC></EXPORTDATA></BODY>
+</ENVELOPE>"""
+
+    try:
+        resp = _post_xml(xml)
+        root = ET.fromstring(_sanitize_xml(resp))
+    except Exception as e:
+        return {"status": "error", "message": str(e), "from_date": from_date, "to_date": to_date}
+
+    children = list(root)
+    if not children:
+        return {
+            "status": "unavailable",
+            "from_date": from_date, "to_date": to_date,
+            "message": "The 'Balance Sheet' report returned no data at all for this period — not evidence of a zero balance sheet.",
+        }
+
+    groups: dict[str, dict] = {}
+    pending_name = None
+    for child in children:
+        if child.tag == "BSNAME":
+            dispname = child.find("DSPACCNAME")
+            pending_name = (dispname.findtext("DSPDISPNAME", "") if dispname is not None else "") or ""
+            pending_name = pending_name.strip()
+        elif child.tag == "BSAMT" and pending_name:
+            sub_text = (child.findtext("BSSUBAMT", "") or "").strip()
+            main_text = (child.findtext("BSMAINAMT", "") or "").strip()
+            raw = _safe_float(sub_text) if sub_text != "" else _safe_float(main_text)
+            groups[pending_name] = {"amount": abs(raw), "raw_amount": raw}
+            pending_name = None
+
+    return {
+        "status": "success",
+        "from_date": from_date, "to_date": to_date,
+        "groups": groups,
+    }
+
+
 # ════════════════════════════════════════════════════════════
 # TOOL REGISTRY — for AI Agent
 # ════════════════════════════════════════════════════════════

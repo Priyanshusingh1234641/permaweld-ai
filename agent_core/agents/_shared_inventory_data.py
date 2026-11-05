@@ -34,6 +34,33 @@ def load_dispatch_df():
     return get_dispatch_df()
 
 
+def _tally_closing_stock_group_total() -> float | None:
+    """Owner decision (2026-11-05) — STEP 2 verification found that
+    rebuilding a Balance Sheet group total by summing individual records
+    (as this module did for stock value, and agent_core/tally_history/
+    outstanding_rollup.py did for Sundry Debtors/Creditors) does not
+    reliably tie back to Tally's own report — real sub-group/Dr-Cr
+    polarity issues were found on the outstanding side. Owner's explicit
+    direction: the authoritative total must come directly from Tally's
+    own Balance Sheet report (same "Closing Stock" line the P&L's cost-
+    of-sales figure already derives from) — never rebuilt from items."""
+    try:
+        import tally_mcp
+        from datetime import date as _date
+
+        today = _date.today()
+        fy_start_year = today.year if today.month >= 4 else today.year - 1
+        from_date = f"{fy_start_year}-04-01"
+        to_date = today.strftime("%Y-%m-%d")
+        result = tally_mcp.get_balance_sheet_group_totals(from_date, to_date)
+        if result.get("status") != "success":
+            return None
+        group = result.get("groups", {}).get("Closing Stock")
+        return group["amount"] if group else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def load_stock_value_from_tally() -> dict[str, Any] | None:
     """Owner decision (2026-11-05) — Tally-only mode. Real, FRESH stock
     value straight from Tally's own closing_value (same data
@@ -41,7 +68,14 @@ def load_stock_value_from_tally() -> dict[str, Any] | None:
     supersedes load_stock_value_from_sqlite() below, which read a
     separate, ~107-day-stale SQLite snapshot because the live Excel
     stock source never had a value field at all. Returns None if Tally
-    has no stock_item_current data (never fabricates a value)."""
+    has no stock_item_current data (never fabricates a value).
+
+    total_value is the AUTHORITATIVE figure — Tally's own Balance Sheet
+    "Closing Stock" line (see _tally_closing_stock_group_total() above)
+    when reachable, falling back to the item-level sum only if that
+    report call fails. by_category/row_count stay item-level detail
+    either way; item_level_sum + reconciliation_diff make the gap
+    between the two explicit rather than silently disagreeing."""
     try:
         from agent_core.tally_history.stock_summary import build_stock_summary_from_store
 
@@ -56,10 +90,17 @@ def load_stock_value_from_tally() -> dict[str, Any] | None:
     for item in items:
         by_category[item["business_unit"]] = by_category.get(item["business_unit"], 0.0) + item["value"]
 
+    item_level_sum = sum(i["value"] for i in items)
+    group_total = _tally_closing_stock_group_total()
+    total_value = group_total if group_total is not None else item_level_sum
+
     return {
-        "total_value": sum(i["value"] for i in items),
+        "total_value": total_value,
         "row_count": len(items),
         "by_category": by_category,
+        "source": "tally_balance_sheet_group" if group_total is not None else "tally_item_level_fallback",
+        "item_level_sum": item_level_sum,
+        "reconciliation_diff": (total_value - item_level_sum) if group_total is not None else None,
     }
 
 
