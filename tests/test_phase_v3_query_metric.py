@@ -46,7 +46,7 @@ def _fixture_connection() -> duckdb.DuckDBPyConnection:
     """)
     con.execute("""
         INSERT INTO purchase_detail_lines VALUES
-        ('2025-04-10', 'P1', 'Purchase', 'Supplier A', NULL, 'OMEGA 85 5KG', 100, '80/KGS', 8000.0, 'OMEGA')
+        ('2025-04-10', 'P1', 'Purchase', 'Supplier A', NULL, 'OMEGA 85 5KG', 100, '80/KGS', -8000.0, 'OMEGA')
     """)
     con.execute("""
         CREATE TABLE ledger_master (
@@ -162,9 +162,19 @@ class TestQueryMetricBasics(unittest.TestCase):
         self.assertEqual(result["status"], "success")
         self.assertEqual([r["customer"] for r in result["rows"]], ["Beta Traders"])
 
-    def test_purchase_amount(self):
+    def test_purchase_amount_is_reported_positive_despite_tallys_own_negative_sign(self):
+        """Confirmed live against the real analytics store: Tally stores
+        purchase_detail_lines.amount as ALWAYS negative (its own internal
+        expense-side sign convention) — this fixture mirrors that (-8000.0)
+        so the fix (use_abs=True on this one metric) is actually exercised,
+        not accidentally passing because the fixture used a positive value."""
         result = qm.query_metric("purchase_amount", dimension="none")
-        self.assertAlmostEqual(result["total"], 8000.0, delta=0.01)
+        self.assertEqual(result["total"], 8000.0)
+
+    def test_purchase_amount_by_product_group_is_also_positive(self):
+        result = qm.query_metric("purchase_amount", dimension="product_group")
+        self.assertEqual(result["rows"][0]["value"], 8000.0)
+        self.assertEqual(result["rows"][0]["product_group"], "OMEGA")
 
     def test_outstanding_amount_is_ledger_level_with_an_honest_caveat(self):
         result = qm.query_metric("outstanding_amount", dimension="none")

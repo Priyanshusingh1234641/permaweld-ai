@@ -47,6 +47,7 @@ class _MetricDef:
     value_column: str
     agg: str  # "SUM" — every metric here is a sum; kept explicit for future non-sum metrics
     caveat: str | None  # None = reliable total; otherwise shown verbatim in every response
+    use_abs: bool = False  # see purchase_amount below for why this exists
 
 
 _METRICS: dict[str, _MetricDef] = {
@@ -67,6 +68,14 @@ _METRICS: dict[str, _MetricDef] = {
     "purchase_amount": _MetricDef(
         "purchase_detail_lines", "amount", "SUM",
         caveat="Line-item value from vouchers that have a stock/inventory line — same limitation as sales_amount.",
+        # Confirmed live: purchase_detail_lines.amount is ALWAYS negative in
+        # the real data (Tally's own internal sign convention for a
+        # purchase/expense-side inventory line — range found: -47,40,690 to
+        # -5,958, never positive), while sales_detail_lines.amount is
+        # always positive. Without this, "how much did we purchase" would
+        # answer with a confusing negative number. actual_qty for both
+        # tables is always positive (no use_abs needed there).
+        use_abs=True,
     ),
     "purchase_qty": _MetricDef(
         "purchase_detail_lines", "actual_qty", "SUM",
@@ -245,7 +254,8 @@ def query_metric(
         from_sql = f'"{m.table}" t LEFT JOIN ledger_master lm ON lm.name = t.{party_col_for_join}'
 
     where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
-    agg_expr = f"{m.agg}(t.{m.value_column})"
+    value_ref = f"ABS(t.{m.value_column})" if m.use_abs else f"t.{m.value_column}"
+    agg_expr = f"{m.agg}({value_ref})"
 
     if dimension == "none":
         sql = f'SELECT {agg_expr} FROM {from_sql} {where_sql}'
