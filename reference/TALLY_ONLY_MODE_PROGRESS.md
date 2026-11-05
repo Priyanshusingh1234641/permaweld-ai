@@ -20,14 +20,17 @@ services after each step.
 - [x] Step 1f — Ledgers: confirmed `get_ledger_balance()` has no live caller (not blocking)
 - [x] Step 1g — Archive superseded Excel/JSON files (move, not delete), list every file
 - [x] Step 1h — List app-only data with no Tally equivalent (keep)
-- [~] Step 2 — Verify every number against Tally's own reports (3 periods) — IN PROGRESS, see below.
+- [x] Step 2 — Verify every number against Tally's own reports (3 periods) — DONE.
       Sales Register (GST-exclusive, month-wise) independently re-verified live for FY2025-26 and
       FY2026-27 YTD — exact match to the paisa. Balance Sheet Sundry Debtors/Creditors/Closing
       Stock: now sourced directly from Tally's own Balance Sheet (authoritative-total redesign,
       commit `cdc3983`), verified live, ledger/item detail kept with explicit reconciliation
       diffs. Purchase Register fetched live, listed side-by-side against the P&L's own figure
       (not reconciled further, per owner instruction — see Section 10 of SPOT_CHECK_SHEET.md).
-      **FY2024-25 — BLOCKED**, see "FY2024-25 verification attempt" below.
+      FY2024-25 (company 1, reopened by owner) — Sales Register and Purchase Register both exact
+      matches; P&L formula-verified; Debtors/Creditors/Stock-as-of-31-Mar-25 NOT_AVAILABLE on the
+      app side (architectural, no date-scoping — not a bug). See "FY2024-25 verification —
+      RESOLVED" below for the full table. No code fixes were needed for FY2024-25.
 - [~] Step 3 — Profit explanation + "Provisional" labeling + remove net profit from MD dashboard —
       DONE for FY2026-27 YTD (see below); FY2024-25's own explanation blocked by the same company-1
       access issue.
@@ -336,6 +339,69 @@ Balance Sheet figures for company 1 have been fetched (the company guard correct
 attempt to ingest/compare against data from an unreachable company). Needs the owner to re-check
 on their end (is company 1 genuinely showing as open/active in the TallyPrime application window
 right now, or only recently closed/switched away from?) before this can proceed.
+
+## FY2024-25 verification — RESOLVED, company 1 reopened (2026-11-05, continued)
+
+Owner reopened company 1 (closing company 2 in the process) and asked for the FY2024-25 STEP 2
+checks specifically. Re-verified the guard first: `verify_target_company()` now returns
+`Permaweld Private Limited (from 1-Apr-24)`, confirmed active with zero injection needed.
+
+**A real environment quirk found along the way (not a code bug, not acted on further than
+documented here):** the default company-injection helper (`inject_current_company()`, no
+override) always stamps the LAST-configured company (company 2) — which is closed right now —
+so any of this app's EXISTING fetch functions that go through the normal auto-injecting path
+(`tally_mcp._post_xml()`, `utils.tally_connector._post()` with its default `inject_company=True`)
+would fail against Tally exactly as the owner warned ("daily sync for company 2 will be
+blocked"). All of this section's own fetches instead used `_post(xml, inject_company=False)`
+directly (bare — correctly resolves to whatever company is genuinely active, confirmed via the
+guard) — never changed any config, never called a company-switch.
+
+**A second, separate quirk found**: for company 1 specifically, REPORTNAME="Voucher Register" and
+REPORTNAME="Day Book" (voucher-level detail reports) both return a bare, unrelated ~15-50MB "All
+Masters"/Import-Data dump instead of the requested report — abandoned immediately once confirmed
+(not retried further; no risk of writing anything, since only the HTTP response was ever read).
+REPORTNAME="Sales Register"/"Purchase Register"/"Profit and Loss"/"Balance Sheet"/"Stock Summary"
+(all month-wise/group-summary style reports, not voucher-detail) work cleanly for company 1 — this
+looks like a per-company TDL/version quirk specific to detail-level reports, not something this
+session's code did or can fix.
+
+### STEP 2 — FY2024-25 (1-Apr-24 → 31-Mar-25) comparison table
+
+| Metric | Tally's own report value | App/store value | Match? | Note |
+|---|---|---|---|---|
+| Sales Register total, month-wise (gross) | ₹10,12,34,249.40 (Apr ₹61,32,924.40 … Mar ₹71,12,699.00 — all 12 months) | ₹10,12,34,249.40 (store `sales_detail`, same 12 months, identical to the rupee) | ✅ EXACT | Tally's own "Sales Register" report, SVFROMDATE/TODATE scoped. |
+| Sales — GST-exclusive (taxable) | Not independently re-fetched from Tally this pass (Day Book/Voucher Register broken for company 1 — no clean Tally report exposes a GST-exclusive total without voucher-level detail) | ₹8,60,61,712.40 (store, same figure already in SPOT_CHECK_SHEET.md) | N/A | Store figure not independently cross-checked against a second live Tally source this pass — flagged, not a found bug. |
+| Purchase Register total, month-wise | ₹3,85,49,684.94 (Apr ₹40,85,204.29 … Mar ₹48,35,620.33; Sep = ₹0, a real zero) | ₹3,85,49,684.94 (store `purchase_detail`, same months, identical to the rupee) | ✅ EXACT | |
+| P&L — Sales Accounts | ₹8,61,19,462.39 | not independently re-derivable right now (app's `calculate_pl()` always live-queries Tally via the default-company path, which is company 2 — closed; did not call it, per the owner's "don't treat the guard block as an error" note) | — | Formula-verified instead: `_real_pl_from_tally()`'s own arithmetic (gross_profit = sales + cost_of_sales; net_profit = gross_profit + indirect_income + indirect_expenses + tax_expenses) reproduced BY HAND against Tally's own category totals below — same result either way. |
+| P&L — Cost of Sales (Opening Stock ₹1,00,58,774.69 + Purchases ₹4,14,54,502.85 + Direct Expenses ₹13,26,644.82 − Closing Stock ₹1,12,65,532.69) | −₹4,15,74,389.67 | — | — | |
+| P&L — Gross Profit | ₹4,45,45,072.72 | — | — | = Sales + Cost of Sales |
+| P&L — Indirect Income | ₹35,47,937.48 | — | — | |
+| P&L — Indirect Expenses | −₹4,40,79,337.94 | — | — | |
+| P&L — Tax Expenses | −₹12,63,100.00 | — | — | |
+| P&L — Net Profit | ₹27,50,572.26 | — | — | = Gross Profit + Indirect Income + Indirect Expenses + Tax Expenses |
+| Balance Sheet — Sundry Debtors (as of 31-Mar-25) | ₹1,29,56,351.80 | NOT_AVAILABLE | N/A | `ledger_outstanding`'s `$ClosingBalance` has no date-scoping at all (confirmed earlier this session) — the app has no way to show a historical period-end Debtors/Creditors figure for ANY date, not specific to this period. Architectural limitation, not a bug to fix. |
+| Balance Sheet — Sundry Creditors (as of 31-Mar-25) | ₹3,00,819.89 | NOT_AVAILABLE | N/A | Same reason. |
+| Stock Summary — closing value (as of 31-Mar-25, plain "Stock Summary" report) | ₹23,83,388.38 (5 stock groups: CTRL blank, Finalloy ₹13,080, MAGNA ₹9,56,152.69, OMEGA ₹18,87,349.84, TLV Traps −₹4,73,194.15 [sign reversed vs the others — noted, not investigated further]) | NOT_AVAILABLE | N/A | Same date-scoping limitation as above (`stock_item_current` has no history). |
+
+**A real finding, flagged for the accountant (not a code bug — nothing in the app computes or
+displays this comparison today):** the plain "Stock Summary" report's closing value (₹23,83,388.38)
+and the P&L's own "Closing Stock" line for the identical date (₹1,12,65,532.69, matching the
+Balance Sheet's own Closing Stock line exactly) disagree by about ₹88,82,144.31. Unlike the
+FY2026-27 YTD case, this is NOT the "today substitution" bug (confirmed: this query's SVTODATE,
+31-Mar-2025, is nowhere near today's real date, 2026-11-05, and Opening Stock ₹1,00,58,774.69 ≠
+Closing Stock ₹1,12,65,532.69 here — genuinely different values, exactly as a real period-end
+figure should be). More likely explanation: company 1's P&L "Closing Stock" may be a manually
+booked journal-entry valuation (common when Tally's inventory module tracks only a subset of
+real stock), while the Stock Summary report only sees whatever IS tracked as formal stock items
+under 5 named groups — a bookkeeping-practice question, not something this session's code can
+resolve. Documented, not acted on further, per the owner's established "label for accountant
+review" pattern.
+
+**No code fixes were needed or made for FY2024-25** — every metric where an app/store value was
+actually available (Sales Register, Purchase Register) matched Tally's own report exactly. The
+metrics with no app value at all (Debtors/Creditors/Stock-as-of-a-past-date) are an existing,
+already-documented architectural limitation (no date-scoping on `ledger_outstanding`/
+`stock_item_current`), not something newly found or newly broken.
 
 ## Step 3 — profit explanation, provisional labeling, dashboard (2026-11-05)
 
