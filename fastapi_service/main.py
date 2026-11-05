@@ -21,6 +21,7 @@ from routers import (
     alert_acknowledgements,
     alert_lifecycle,
     alerts,
+    analyst_feedback,
     analytics,
     backup,
     business_intelligence,
@@ -136,6 +137,7 @@ app.include_router(agent_core_approvals.router, prefix="/agent-core")
 app.include_router(agent_core_operations.router, prefix="/agent-core")
 app.include_router(daily_snapshot.router, prefix="/daily-snapshot")
 app.include_router(data_accuracy.router, prefix="/data-accuracy")
+app.include_router(analyst_feedback.router, prefix="/analyst-feedback")
 app.include_router(memory.router, prefix="/memory")
 app.include_router(learning.router, prefix="/learning")
 app.include_router(outstanding_intelligence.router, prefix="/outstanding-intelligence")
