@@ -157,7 +157,46 @@ def _to_float(v: Any) -> float:
         return 0.0
 
 
-def build_ledger_level_outstanding(ledger_outstanding_records: list[dict[str, Any]], parent: str = "Sundry Debtors") -> list[dict[str, Any]]:
+def resolve_debtor_creditor_bucket(ledger_parent: str | None, group_index: dict[str, str]) -> str | None:
+    """Owner decision (2026-11-05) — real bug found in STEP 2 verification:
+    company 2's chart of accounts classifies Sundry Debtors into ~17
+    named INDUSTRY sub-groups (Auto, Chemicals, Manufacturing, Metal,
+    Mining, Refinery, Thermal Power, ... — confirmed live via
+    fetch_groups_live()) and Sundry Creditors into 2 (Fynsea, TRADE
+    CREDITORS) — a real, Tally-side, multi-level group hierarchy a
+    flat `parent == "Sundry Debtors"` string match completely misses.
+    Confirmed live: "Demo Customer 42" (parent="Manufacturing") was
+    silently excluded from the app's own ledger-level outstanding
+    total — understating real total receivables.
+
+    Walks UP the group hierarchy from a ledger's immediate parent
+    group name, using `group_index` (name -> that group's own parent
+    name, from TallyHistoricalStore.list_all("group") or
+    fetch_groups_live()), until it resolves to "Sundry Debtors",
+    "Sundry Creditors", or neither (a ledger under some unrelated
+    group, e.g. "Bank Accounts" — returns None, never guessed).
+    Bounded to 10 hops so a malformed/circular group graph can never
+    infinite-loop; a ledger directly under "Sundry Debtors"/"Sundry
+    Creditors" itself (the pre-existing, already-correct case) resolves
+    in zero hops."""
+    current = ledger_parent
+    for _ in range(10):
+        if current in ("Sundry Debtors", "Sundry Creditors"):
+            return current
+        if not current:
+            return None
+        next_parent = group_index.get(current)
+        if not next_parent or next_parent == current:
+            return None
+        current = next_parent
+    return None
+
+
+def build_ledger_level_outstanding(
+    ledger_outstanding_records: list[dict[str, Any]],
+    parent: str = "Sundry Debtors",
+    group_index: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
     """MASTER TASK v3 — owner decision: ledger-level is the PRIMARY
     outstanding figure (bill-wise, via rollup_outstanding_by_customer()
     above, is for ageing only — and is currently NOT_AVAILABLE in this
@@ -169,15 +208,23 @@ def build_ledger_level_outstanding(ledger_outstanding_records: list[dict[str, An
     record per ledger, data = {name, parent, opening_balance,
     closing_balance, gstin, state, ...} — see utils.tally_connector.
     fetch_ledger_masters_live()'s field list and master_sync.py's own
-    Sundry-Debtors/Creditors filter). Returns one row per ledger whose
-    `parent` matches (default "Sundry Debtors" — real customers; pass
-    "Sundry Creditors" for payables instead), with closing_balance
-    parsed to a real float and zero-balance ledgers excluded (a ledger
-    with nothing outstanding is not a row worth showing)."""
+    Sundry-Debtors/Creditors filter, both now group-hierarchy-aware —
+    see resolve_debtor_creditor_bucket() above). Returns one row per
+    ledger whose parent RESOLVES to `parent` (default "Sundry Debtors"
+    — real customers; pass "Sundry Creditors" for payables instead),
+    walking the group hierarchy via `group_index` when the ledger's own
+    immediate parent isn't already the bucket name directly (the common
+    case for most companies, still handled with zero hops). closing_
+    balance is parsed to a real float and zero-balance ledgers are
+    excluded (a ledger with nothing outstanding is not a row worth
+    showing). `group_index` defaults to {} (pre-existing, flat-match-only
+    behavior) when not provided — callers reading from the store should
+    always pass the real one; see the _from_store() wrapper below."""
+    group_index = group_index or {}
     rows = []
     for record in ledger_outstanding_records:
         data = record.get("data") or {}
-        if data.get("parent") != parent:
+        if resolve_debtor_creditor_bucket(data.get("parent"), group_index) != parent:
             continue
         balance = _to_float(data.get("closing_balance"))
         if abs(balance) < 0.01:
@@ -193,10 +240,12 @@ def build_ledger_level_outstanding(ledger_outstanding_records: list[dict[str, An
 
 def build_ledger_level_outstanding_from_store(store: Any = None, parent: str = "Sundry Debtors") -> list[dict[str, Any]]:
     """Read-only convenience wrapper — calls list_all("ledger_outstanding")
-    and hands the result to build_ledger_level_outstanding() above.
-    `store` is injectable for tests; defaults to the real singleton."""
+    and list_all("group") (for the group-hierarchy resolver above) and
+    hands both to build_ledger_level_outstanding(). `store` is
+    injectable for tests; defaults to the real singleton."""
     if store is None:
         from agent_core.tally_history.store import get_tally_historical_store
 
         store = get_tally_historical_store()
-    return build_ledger_level_outstanding(store.list_all("ledger_outstanding"), parent=parent)
+    group_index = {r["data"]["name"]: r["data"].get("parent") for r in store.list_all("group") if r.get("data", {}).get("name")}
+    return build_ledger_level_outstanding(store.list_all("ledger_outstanding"), parent=parent, group_index=group_index)

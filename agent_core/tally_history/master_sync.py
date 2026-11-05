@@ -200,8 +200,9 @@ def run_stock_and_outstanding_sync(override_existing: bool = False) -> dict[str,
     LEDGER-LEVEL (one row per Sundry Debtor/Creditor's $ClosingBalance),
     not bill-wise/ageing-bucketed — an honestly-labeled lesser substitute,
     not a replacement for a true bill-wise report if one is ever found."""
-    from utils.tally_connector import fetch_ledger_masters_live, fetch_stock_item_current_balances_live, get_company_name, is_tally_running
+    from utils.tally_connector import fetch_groups_live, fetch_ledger_masters_live, fetch_stock_item_current_balances_live, get_company_name, is_tally_running
     from utils.tally_company import CompanyMismatchError, verify_target_company
+    from agent_core.tally_history.outstanding_rollup import resolve_debtor_creditor_bucket
 
     started_at = datetime.now(timezone.utc).isoformat()
     if not is_tally_running():
@@ -235,7 +236,20 @@ def run_stock_and_outstanding_sync(override_existing: bool = False) -> dict[str,
 
     try:
         all_ledgers = fetch_ledger_masters_live()
-        outstanding_ledgers = [r for r in all_ledgers if r.get("parent") in ("Sundry Debtors", "Sundry Creditors")]
+        # Owner decision (2026-11-05) — real bug found in STEP 2 verification:
+        # company 2's chart of accounts nests Sundry Debtors/Creditors into
+        # named industry sub-groups (Manufacturing, Metal, Auto, Fynsea, ...
+        # confirmed live via fetch_groups_live()) — a flat `parent in (...)`
+        # match silently excluded every ledger filed under one (e.g. "BMM
+        # ISPAT LTD", parent="Manufacturing"), understating total
+        # receivables/payables. Resolve the full group hierarchy instead —
+        # see resolve_debtor_creditor_bucket()'s own docstring.
+        all_groups = fetch_groups_live()
+        group_index = {g.get("name"): g.get("parent") for g in all_groups if g.get("name")}
+        outstanding_ledgers = [
+            r for r in all_ledgers
+            if resolve_debtor_creditor_bucket(r.get("parent"), group_index) in ("Sundry Debtors", "Sundry Creditors")
+        ]
         result = _ingest_master_batch("ledger_outstanding", outstanding_ledgers, source_company, override_existing=override_existing)
         result["records_fetched"] = len(outstanding_ledgers)
         by_entity.append(result)
