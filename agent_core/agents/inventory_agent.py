@@ -220,11 +220,32 @@ class InventoryAgent(BaseAgent):
 
     @staticmethod
     def _stock_value() -> dict[str, Any]:
-        from agent_core.agents._shared_inventory_data import load_stock_value_from_sqlite, stock_sqlite_freshness_warning
+        # Owner decision (2026-11-05) — Tally-only mode. Real, fresh
+        # value straight from Tally (same source utils.stock_loader now
+        # uses) instead of the ~107-day-stale SQLite snapshot. Falls
+        # back to that stale snapshot only if Tally has no stock data
+        # at all (never silently invented either way).
+        from agent_core.agents._shared_inventory_data import (
+            load_stock_value_from_sqlite,
+            load_stock_value_from_tally,
+            stock_sqlite_freshness_warning,
+            stock_value_tally_data_as_of,
+        )
+
+        result = load_stock_value_from_tally()
+        if result is not None:
+            return {
+                "data_quality": "real",
+                "source": "Tally stock_item_current (closing_value)",
+                "total_value": result["total_value"],
+                "row_count": result["row_count"],
+                "by_category": result["by_category"],
+                "tally_data_as_of": stock_value_tally_data_as_of(),
+            }
 
         result = load_stock_value_from_sqlite()
         if result is None:
-            return {"status": "DATA_NOT_AVAILABLE", "reason": "data/permaweld.db unreachable or empty"}
+            return {"status": "DATA_NOT_AVAILABLE", "reason": "No Tally stock data and data/permaweld.db unreachable or empty"}
         return {
             "data_quality": "real",
             "source": "data/permaweld.db (SQLite, Tally-derived) — the only source with a value field; "

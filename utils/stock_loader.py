@@ -358,11 +358,90 @@ def _parse_dispatch_sheet(filepath) -> pd.DataFrame:
         return pd.DataFrame()
 
 
+def _tally_stock_available() -> bool:
+    try:
+        from agent_core.tally_history.store import get_tally_historical_store
+
+        return bool(get_tally_historical_store().list_all("stock_item_current"))
+    except Exception:  # noqa: BLE001 — availability check must never raise
+        return False
+
+
+def _load_stock_from_tally() -> pd.DataFrame:
+    """Owner decision (2026-11-05) — Tally-only mode. One row per real
+    Tally stock_item_current record, mapped onto this loader's own
+    historical column names where a real Tally equivalent exists:
+    product_name, category (Tally's own real stock-group business_unit
+    — business_unit_classification.py, the SAME classifier sales/
+    purchase inventory lines already use, not a new scheme), current_stock
+    (Tally's own signed closing balance — kept signed, more honest than
+    assuming stock is never negative), value (closing_value).
+
+    Fields Tally genuinely has no equivalent for — sub_category, pack,
+    grade, qty_in, dispatched (confirmed in an earlier phase: Tally's
+    stock_item_current is a point-in-time snapshot, not a qty-in/
+    qty-out ledger) — are left absent, never invented or guessed from
+    the product name string."""
+    if not _tally_stock_available():
+        return pd.DataFrame()
+
+    from agent_core.tally_history.stock_summary import build_stock_summary_from_store
+
+    summary = build_stock_summary_from_store()
+    rows = [
+        {
+            "product_name": item["product_name"],
+            "category": item["business_unit"],
+            "current_stock": item["current_stock"],
+            "value": item["value"],
+            "is_service_item": item["is_service_item"],
+        }
+        for item in summary["items"]
+    ]
+    if not rows:
+        return pd.DataFrame()
+    return pd.DataFrame(rows)
+
+
 def load_stock_data(force_relearn: bool = False) -> pd.DataFrame:
     global _cache
     if "stock" in _cache and not force_relearn:
         return _cache["stock"]
 
+    # Owner decision (2026-11-05) — Tally-only mode. Tally having no
+    # stock_item_current data at all returns empty — never a silent
+    # read of the now-archived Excel stock register. DATA_SOURCE=excel
+    # (explicit opt-in only) still runs the original Excel logic below
+    # for a future owner-directed rollback.
+    from utils.data_source_mode import is_tally_only
+
+    tally_df = _load_stock_from_tally()
+    if not tally_df.empty:
+        _cache["stock"] = tally_df
+        # Deliberately does NOT touch _cache["dispatch"] here — the real
+        # dispatch log (data/dispatch_log.json-backed sheet, read via
+        # get_dispatch_df() below) is genuinely app-only data with no
+        # Tally equivalent (Step 1h) and must keep working regardless of
+        # which source stock itself comes from. An earlier version of
+        # this fix wrongly cleared it to empty here, which silently
+        # broke agent_core/stock_intelligence/product_intelligence.py's
+        # movement classification (caught by its own test suite).
+        return tally_df
+    if is_tally_only():
+        return pd.DataFrame()
+
+    return _load_stock_data_from_excel()
+
+
+def _load_stock_data_from_excel() -> pd.DataFrame:
+    """The original Excel-sheet reader, unchanged — kept as its own
+    named function (not inlined into load_stock_data()) so
+    agent_core/data_accuracy/service.py::check_stock() can call it
+    directly instead of the now Tally-first load_stock_data(); that
+    check exists specifically to compare the app's Excel figure against
+    Tally's, so it must not start comparing Tally against itself. Same
+    precedent as check_sales()/check_outstanding()."""
+    global _cache
     files = _get_files()
     if not files:
         print(f"No stock files in {STOCK_DIR}")
@@ -409,10 +488,33 @@ def get_combined_stock_df() -> pd.DataFrame:
     return load_stock_data()
 
 
+def _load_dispatch_only_from_excel() -> pd.DataFrame:
+    """Loads ONLY the dispatch sheets — never touches _cache["stock"].
+    The dispatch log is genuinely app-only data with no Tally
+    equivalent (Step 1h, 2026-11-05), so it must keep working from its
+    real Excel source regardless of whether load_stock_data() itself is
+    currently serving Tally or Excel-sourced stock. Separate from
+    _load_stock_data_from_excel() (which also populates _cache["stock"]
+    as a side effect — calling that from here would wrongly clobber a
+    Tally-sourced stock cache with the Excel one)."""
+    global _cache
+    all_dispatch = []
+    for filepath in _get_files():
+        try:
+            df_d = _parse_dispatch_sheet(filepath)
+            if not df_d.empty:
+                all_dispatch.append(df_d)
+        except Exception as e:
+            print(f"  [ERR] Dispatch error: {e}")
+    disp_df = pd.concat(all_dispatch, ignore_index=True) if all_dispatch else pd.DataFrame()
+    _cache["dispatch"] = disp_df
+    return disp_df
+
+
 def get_dispatch_df() -> pd.DataFrame:
     global _cache
     if "dispatch" not in _cache:
-        load_stock_data()
+        _load_dispatch_only_from_excel()
     return _cache.get("dispatch", pd.DataFrame())
 
 
@@ -457,6 +559,12 @@ def get_stock_summary() -> dict:
     cs = pd.to_numeric(df.get("current_stock", pd.Series(dtype=float)), errors="coerce").fillna(0)
     oos = int((cs <= 0).sum())
     low = int(((cs > 0) & (cs < 5)).sum())
+    # Owner decision (2026-11-05) — real stock value, now available
+    # from Tally's own closing_value; the old Excel path never computed
+    # this at all (hardcoded 0 even before this phase). Still 0 for the
+    # Excel path (no "value" column there), which is honest — it never
+    # had a real value figure to report.
+    total_value = float(pd.to_numeric(df["value"], errors="coerce").fillna(0).sum()) if "value" in df.columns else 0
 
     categories = {}
     if "category" in df.columns:
@@ -477,7 +585,7 @@ def get_stock_summary() -> dict:
 
     return {
         "total_products": len(df),
-        "total_value":    0,
+        "total_value":    total_value,
         "low_stock":      low,
         "out_of_stock":   oos,
         "categories":     categories,

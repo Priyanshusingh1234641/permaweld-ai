@@ -34,6 +34,47 @@ def load_dispatch_df():
     return get_dispatch_df()
 
 
+def load_stock_value_from_tally() -> dict[str, Any] | None:
+    """Owner decision (2026-11-05) — Tally-only mode. Real, FRESH stock
+    value straight from Tally's own closing_value (same data
+    utils.stock_loader now serves as the primary stock source) —
+    supersedes load_stock_value_from_sqlite() below, which read a
+    separate, ~107-day-stale SQLite snapshot because the live Excel
+    stock source never had a value field at all. Returns None if Tally
+    has no stock_item_current data (never fabricates a value)."""
+    try:
+        from agent_core.tally_history.stock_summary import build_stock_summary_from_store
+
+        summary = build_stock_summary_from_store()
+    except Exception:  # noqa: BLE001
+        return None
+    items = [i for i in summary["items"] if not i["is_service_item"]]
+    if not items:
+        return None
+
+    by_category: dict[str, float] = {}
+    for item in items:
+        by_category[item["business_unit"]] = by_category.get(item["business_unit"], 0.0) + item["value"]
+
+    return {
+        "total_value": sum(i["value"] for i in items),
+        "row_count": len(items),
+        "by_category": by_category,
+    }
+
+
+def stock_value_tally_data_as_of() -> str | None:
+    """The real latest-voucher date behind the Tally stock source, for
+    freshness badges — mirrors utils.sales_loader.get_sales_tally_data_
+    as_of()."""
+    try:
+        from agent_core.tally_history.data_as_of import get_tally_data_as_of_date
+
+        return get_tally_data_as_of_date()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def load_stock_value_from_sqlite() -> dict[str, Any] | None:
     """The ONLY source with a monetary value field — data/permaweld.db's
     stock table (Tally-derived, SQLite). Real but stale (~107 days as of

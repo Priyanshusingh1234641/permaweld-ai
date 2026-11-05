@@ -279,7 +279,13 @@ class TestOrchestrationLifecycle:
 
 
 class TestPLGstSalaryFreshness:
-    def test_pl_reflects_a_real_billing_change_after_reset(self, billing_fixture, sales_fixture):
+    def test_pl_reflects_a_real_billing_change_after_reset(self, billing_fixture, sales_fixture, monkeypatch):
+        # Owner decision (2026-11-05) — calculate_pl() now tries real
+        # Tally P&L first; this test is specifically about the Excel
+        # estimate-fallback's cache-busting behavior, so Tally is forced
+        # to report "no data for this period" to actually exercise that
+        # path (same technique the outstanding test below uses).
+        monkeypatch.setattr(sa, "_real_pl_from_tally", lambda year=None: None)
         first = sa.calculate_pl()
         assert first["billing_revenue"] == 30000
 
@@ -321,7 +327,13 @@ class TestPLGstSalaryFreshness:
         # is forced empty here to actually exercise that path (same
         # technique test_phase_v3_ledger_outstanding_switch.py uses to
         # verify the opposite case).
+        #
+        # Owner decision (2026-11-05) — Tally-only mode: Tally reporting
+        # no data no longer silently falls back to Excel on its own: the
+        # Excel path now requires the explicit DATA_SOURCE=excel opt-in
+        # too (never automatic), so this test sets both.
         monkeypatch.setattr(sa, "_tally_ledger_level_outstanding", lambda: [])
+        monkeypatch.setenv("DATA_SOURCE", "excel")
         first = sa.calculate_outstanding_analysis()
         assert first["total_outstanding"] == 5000
         _write_outstanding(outstanding_fixture, ["Acme Ltd", "Beta Traders"], [5000, 15000])

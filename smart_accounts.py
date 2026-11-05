@@ -328,7 +328,94 @@ def _get_od_settings() -> dict:
 # CALCULATIONS
 # ════════════════════════════════════════════════════════════
 
+def _fiscal_year_bounds(year: str) -> tuple[str, str]:
+    """"2025-26" -> ("2025-04-01", "2026-03-31") — same April-March fiscal
+    convention utils/sales_loader.py's own _fiscal_year_string() uses."""
+    start_yr = int(str(year).split("-")[0])
+    return f"{start_yr}-04-01", f"{start_yr + 1}-03-31"
+
+
+def _real_pl_from_tally(year: str = None) -> dict | None:
+    """Owner decision (2026-11-05) — Tally-only mode. Real figures read
+    directly from Tally's own P&L report (tally_mcp.get_profit_loss(),
+    Fix 4) — never a separate calculation. `year` is a "2025-26"-style
+    fiscal year string (defaults to the current fiscal-year-to-date);
+    returns None if Tally has no usable P&L data for that period (never
+    fabricates one)."""
+    from datetime import date as _date
+
+    import tally_mcp
+
+    if year:
+        from_date, to_date = _fiscal_year_bounds(year)
+    else:
+        today = _date.today()
+        fy_start_year = today.year if today.month >= 4 else today.year - 1
+        from_date = f"{fy_start_year}-04-01"
+        to_date = today.strftime("%Y-%m-%d")
+
+    result = tally_mcp.get_profit_loss(from_date, to_date)
+    if result.get("status") != "success" or result.get("sales") is None or result.get("cost_of_sales") is None:
+        return None
+
+    total_rev = result["sales"]
+    gross_profit = result["gross_profit"]
+    indirect_income = result.get("indirect_income") or 0.0
+    indirect_expenses = abs(result.get("indirect_expenses") or 0.0)
+    tax = abs(result.get("tax_expenses") or 0.0)
+    net_profit = result["net_profit"]
+    ebitda = gross_profit + indirect_income - indirect_expenses  # Tally has no separate interest/depreciation line to exclude
+
+    return {
+        "status": "PROVISIONAL",  # Step 3 (2026-11-05) — not yet confirmed by the accountant
+        "data_source": "tally",
+        "period_from": from_date,
+        "period_to": to_date,
+        "total_revenue":     total_rev,
+        "billing_revenue":   None,  # no Tally equivalent — see reference/TALLY_ONLY_MODE_PROGRESS.md
+        "sales_revenue":     total_rev,
+        "total_collected":   None,
+        "total_outstanding": None,
+        "cogs":              abs(result["cost_of_sales"]),
+        "gross_profit":      gross_profit,
+        "gp_margin":         (gross_profit / total_rev * 100) if total_rev else 0,
+        # Tally reports ONE lump "Indirect Expenses" figure, never broken
+        # into salary/rent/admin/travel — reporting a guessed split on
+        # top of a real total would be worse than the real total alone.
+        "salaries_est":      None,
+        "rent_est":          None,
+        "admin_est":         None,
+        "travel_expenses":   None,
+        "total_opex":        indirect_expenses,
+        "ebitda":            ebitda,
+        "ebitda_margin":     (ebitda / total_rev * 100) if total_rev else 0,
+        "tax_est":           tax,
+        "net_profit":        net_profit,
+        "np_margin":         (net_profit / total_rev * 100) if total_rev else 0,
+        "monthly_revenue":   {},
+        "total_invoices":    None,
+        "emp_count":         None,
+        "rev_per_emp":       None,
+        "collection_pct":    None,
+        "indirect_income":   indirect_income,
+        "categories":        result.get("categories", []),
+    }
+
+
 def calculate_pl(year: str = None) -> dict:
+    # Owner decision (2026-11-05) — Tally-only mode. Real Tally P&L is
+    # tried first; DATA_SOURCE=excel (explicit opt-in only, never
+    # automatic) or Tally genuinely having no P&L data for the period
+    # falls back to the old heuristic ESTIMATE below — which stays
+    # explicitly labeled as an estimate (never silently presented as
+    # real), per the task's "no silent fallback" instruction.
+    from utils.data_source_mode import is_tally_only
+
+    if is_tally_only():
+        real = _real_pl_from_tally(year)
+        if real is not None:
+            return real
+
     df    = load_all_billing(year=year)
     sales = load_sales_data(year=year)
 
@@ -365,6 +452,8 @@ def calculate_pl(year: str = None) -> dict:
     rev_per_emp = total_rev / max(emp_count, 1)
 
     return {
+        "status":            "ESTIMATED_FALLBACK",  # never real accounting data — see docstring above
+        "data_source":       "heuristic_estimate",
         "total_revenue":     total_rev,
         "billing_revenue":   billing_rev,
         "sales_revenue":     sales_rev,
@@ -619,6 +708,24 @@ def calculate_outstanding_analysis() -> dict:
             ],
         }
 
+    # Owner decision (2026-11-05) — Tally-only mode. Tally having no
+    # ledger_outstanding data at all is reported honestly as
+    # NOT_AVAILABLE — never a silent read of the now-archived Excel
+    # outstanding register. DATA_SOURCE=excel (explicit opt-in only)
+    # still runs the original Excel fallback below for a future
+    # owner-directed rollback.
+    from utils.data_source_mode import is_tally_only
+
+    if is_tally_only():
+        return {
+            "total_outstanding": None, "od_limit": od_limit, "od_pct": None,
+            "od_free": None, "critical_amount": None, "critical_count": None,
+            "overdue_count": None, "top_outstanding": [], "aging": {},
+            "source": "tally_ledger_level", "ageing_available": False,
+            "status": "DATA_NOT_AVAILABLE",
+            "reason": "Tally has no ledger_outstanding data (never synced for the open company).",
+        }
+
     df = load_outstanding()
 
     if df.empty:
@@ -682,13 +789,20 @@ def get_complete_dashboard() -> dict:
     out = calculate_outstanding_analysis()
     od  = _get_od_settings()
 
+    # Owner decision (2026-11-05) — pl/out fields can now be real None
+    # (Tally genuinely has no data for a factor) instead of always a
+    # number — never compared with `<`/`>` directly, which would raise
+    # TypeError; a None factor is simply skipped rather than guessed.
     score = 100
-    if pl["np_margin"] < 10:          score -= 20
-    if pl["np_margin"] < 5:           score -= 10
-    if out["od_pct"] > 80:            score -= 20
-    if out["od_pct"] > 60:            score -= 10
-    if pl["collection_pct"] < 70:     score -= 15
-    if out.get("critical_amount",0) > 500000: score -= 10
+    if pl.get("np_margin") is not None:
+        if pl["np_margin"] < 10:      score -= 20
+        if pl["np_margin"] < 5:       score -= 10
+    if out.get("od_pct") is not None:
+        if out["od_pct"] > 80:        score -= 20
+        if out["od_pct"] > 60:        score -= 10
+    if pl.get("collection_pct") is not None and pl["collection_pct"] < 70:
+        score -= 15
+    if (out.get("critical_amount") or 0) > 500000: score -= 10
 
     if score >= 80:   health = "Excellent 🟢"
     elif score >= 60: health = "Good 🟡"

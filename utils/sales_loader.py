@@ -18,12 +18,17 @@ SHEET_TO_YEAR = {
 
 
 def get_available_years() -> list:
-    # MASTER TASK v3, Fix 5 — Tally-first (see load_all_years()'s own
-    # docstring for the full switch design). Real years Tally actually
-    # has data for, not the 5 hardcoded Excel sheet names.
+    # Owner decision (2026-11-05) — Tally-only mode (see load_all_years()'s
+    # own docstring for the full design). In tally-only mode (the default),
+    # Tally having no data returns an empty list — never a silent fall
+    # back to the Excel sheet names.
+    from utils.data_source_mode import is_tally_only
+
     tally_df = _load_sales_from_tally_all()
     if not tally_df.empty:
         return sorted(tally_df["year"].dropna().unique().tolist())
+    if is_tally_only():
+        return []
     return _get_available_years_from_excel()
 
 
@@ -347,15 +352,21 @@ def load_new_entries() -> pd.DataFrame:
 
 
 def load_register_by_year(year: str) -> pd.DataFrame:
-    # MASTER TASK v3, Fix 5 — Tally-first. If Tally has sales data at
-    # all, this specific year's slice of it is authoritative — even an
-    # empty slice (a year Tally genuinely has no data for) is the honest
-    # answer while Tally is the active source, not a trigger to fall
-    # back to Excel for just that one year.
+    # Owner decision (2026-11-05) — Tally-only mode. If Tally has sales
+    # data at all, this specific year's slice of it is authoritative —
+    # even an empty slice (a year Tally genuinely has no data for) is
+    # the honest answer while Tally is the active source, not a trigger
+    # to fall back to Excel for just that one year. In tally-only mode
+    # (the default), Tally having NO sales data at all also returns
+    # empty — never a silent Excel read.
+    from utils.data_source_mode import is_tally_only
+
     tally_df = _load_sales_from_tally_all()
     if not tally_df.empty:
         merged = _merge_with_new_entries(tally_df)
         return merged[merged["year"] == str(year)].reset_index(drop=True)
+    if is_tally_only():
+        return pd.DataFrame()
     return _load_register_by_year_from_excel(year)
 
 
@@ -400,20 +411,22 @@ def _merge_with_new_entries(tally_df: pd.DataFrame) -> pd.DataFrame:
 
 
 def load_all_years() -> pd.DataFrame:
-    """MASTER TASK v3, Fix 5 (2026-11-05) — Tally-first, same output
-    shape, callers untouched. If TallyHistoricalStore has any
-    `sales_detail` records at all, this returns a DataFrame built from
-    them (see _load_sales_from_tally_all()) with the EXACT same column
-    names _smart_load()'s Excel path already produces (date,
-    client_name, voucher_no, gross_total, quantity, rate, value,
-    product, product_category, year, narration, state, salesperson) —
-    every existing caller that reads any of those columns needs no
-    change. Falls back to the original, byte-identical Excel + "New
-    Entries" logic (_load_all_years_from_excel()) whenever Tally has no
-    sales_detail data at all — this IS the "DATA_SOURCE rollback": no
-    env var to flip, just real data availability, same as
-    smart_accounts.calculate_outstanding_analysis()'s own Tally-first/
-    Excel-fallback design.
+    """Owner decision (2026-11-05) — Tally-only mode, same output shape,
+    callers untouched. If TallyHistoricalStore has any `sales_detail`
+    records at all, this returns a DataFrame built from them (see
+    _load_sales_from_tally_all()) with the EXACT same column names
+    _smart_load()'s old Excel path used to produce (date, client_name,
+    voucher_no, gross_total, quantity, rate, value, product,
+    product_category, year, narration, state, salesperson) — every
+    existing caller that reads any of those columns needs no change.
+
+    In tally-only mode (utils.data_source_mode.is_tally_only(), the
+    default and, per the owner's explicit instruction, the only
+    supported mode right now) Tally having no sales_detail data at all
+    returns an EMPTY DataFrame — never a silent read of the now-archived
+    Excel register. DATA_SOURCE=excel (an explicit opt-in, never
+    automatic) still runs the original Excel + "New Entries" logic
+    (_load_all_years_from_excel()) for a future owner-directed rollback.
 
     Fields Tally genuinely has no equivalent for — salesperson, and the
     Excel-only manual OMEGA/MAGNA/TLV/.../per-invoice category-revenue
@@ -428,10 +441,17 @@ def load_all_years() -> pd.DataFrame:
     Tally data, calling it from check_sales() would silently compare
     Tally against Tally. Same precedent as smart_accounts.
     load_outstanding() staying Excel-only for check_outstanding()'s own
-    "app_excel" figure."""
+    "app_excel" figure (now reading an archived file — see
+    reference/TALLY_ONLY_MODE_PROGRESS.md; degrades to NOT_AVAILABLE
+    once it's moved, which is the honest outcome now that Excel is
+    retired as a live source)."""
+    from utils.data_source_mode import is_tally_only
+
     tally_df = _load_sales_from_tally_all()
     if not tally_df.empty:
         return _merge_with_new_entries(tally_df)
+    if is_tally_only():
+        return pd.DataFrame()
     return _load_all_years_from_excel()
 
 

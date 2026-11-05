@@ -291,8 +291,13 @@ def check_stock() -> dict[str, Any]:
     from agent_core.analytics_store.build import get_connection
 
     try:
-        from utils.stock_loader import get_combined_stock_df
-        app_df = get_combined_stock_df()
+        # Owner decision (2026-11-05) — Tally-only mode made
+        # get_combined_stock_df() itself Tally-first; this check exists
+        # specifically to compare the app's Excel figure against
+        # Tally's, so it calls the explicit Excel-only reader instead
+        # (same precedent as check_sales()/check_outstanding() above).
+        from utils.stock_loader import _load_stock_data_from_excel
+        app_df = _load_stock_data_from_excel()
     except Exception as e:  # noqa: BLE001
         return {"status": DATA_NOT_AVAILABLE, "reason": f"app stock source unavailable: {type(e).__name__}: {e}"}
 

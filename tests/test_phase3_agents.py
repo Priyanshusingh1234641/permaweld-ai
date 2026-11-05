@@ -45,18 +45,26 @@ class TestInventoryAgentRealData(unittest.TestCase):
                           "slow_moving", "fast_moving", "forecast", "reorder_recommendations"):
             self.assertIn(mode_key, result.data)
 
-    def test_stock_value_uses_sqlite_not_excel_and_is_labeled(self):
+    def test_stock_value_never_claims_the_excel_source_and_is_labeled(self):
         """Regression guard: the live Excel stock source has NO value field
-        (confirmed in INVENTORY_AGENT_CAPABILITY_REPORT.md) — this capability
-        must come from data/permaweld.db and be clearly labeled as such."""
+        (confirmed in INVENTORY_AGENT_CAPABILITY_REPORT.md) — this
+        capability must come from a real source (Tally — owner decision
+        2026-11-05, preferred when available — or the fallback
+        data/permaweld.db SQLite snapshot) and be clearly labeled as
+        whichever one actually answered, never silently attributed to
+        Excel."""
         from agent_core.agents.inventory_agent import InventoryAgent
         from agent_core.base.agent_context import AgentContext
 
         result = InventoryAgent().execute(AgentContext(input_data={"modes": ["STOCK_VALUE"]}))
         stock_value = result.data["stock_value"]
         if stock_value.get("data_quality") == "real":
-            self.assertIn("permaweld.db", stock_value["source"])
-            self.assertIn("freshness_warning", stock_value)
+            self.assertNotIn("excel", stock_value["source"].lower())
+            if "Tally" in stock_value["source"]:
+                self.assertIn("tally_data_as_of", stock_value)
+            else:
+                self.assertIn("permaweld.db", stock_value["source"])
+                self.assertIn("freshness_warning", stock_value)
 
     def test_forecast_is_labeled_estimated(self):
         from agent_core.agents.inventory_agent import InventoryAgent
