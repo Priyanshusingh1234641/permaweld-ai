@@ -163,7 +163,11 @@ fix, normalisation, Data Accuracy Agent, `SPOT_CHECK_SHEET.md`.
   call silently returned an empty DataFrame, with no exception and nothing logging the real
   response shape — so `outstanding` had **zero records** in the historical store despite Tally
   genuinely having current data. Fixed the parser to match the real schema; verified live: 84
-  real bills, **₹20,01,368.28** total, cross-checked against a manual raw-XML parse.
+  real bills, **₹2,00,01,368.28** total, cross-checked against a manual raw-XML parse.
+  (Corrected 2026-11-05 — this and every other mention of this figure below originally read
+  "₹20,01,368.28"/"₹20.01L", a manual Indian-digit-grouping typo in this document's own prose,
+  not a parsing or code bug. See the correction note at the end of this file for the full
+  re-verification against raw Tally XML.)
 - **The exact same bug existed a second, independent time** in `tally_mcp.py`'s own
   `get_outstanding_bills()` — its own separate copy of this parsing logic, built around a
   comment claiming the report "returns a BARE `<ENVELOPE></ENVELOPE>` ... regardless of
@@ -203,10 +207,21 @@ contradicted by this session's own live verification** (84 real bills returned, 
 2. `ledger_outstanding` (ledger-level `$ClosingBalance`, Sundry Debtors only, nonzero rows) →
    **₹93,22,162.27** across 52 ledgers, as of whenever that sync last ran.
 3. `outstanding` (bill-wise, the newly-fixed `_parse_outstanding()` / "Bills Receivable"
-   report) → **₹20,01,368.28** across 84 bills, verified live just now.
-A plausible reason #2 and #3 differ this much: Tally's "Bills Receivable" report only shows
+   report) → **₹2,00,01,368.28** across 84 bills, verified live just now.
+~~A plausible reason #2 and #3 differ this much: Tally's "Bills Receivable" report only shows
 ledgers with bill-wise tracking enabled, so #3 may be a genuine subset of #2's full ledger-level
-figure — but this is a hypothesis, not yet confirmed, and must not be stated as fact to the MD.
+figure — but this is a hypothesis, not yet confirmed, and must not be stated as fact to the MD.~~
+**Corrected 2026-11-05**: #3 was originally mis-typed as ₹20,01,368.28 (≈ ₹20L), which made the
+"subset of #2" hypothesis above look plausible since ₹20L < ₹93.22L. With the correct figure
+(₹2,00,01,368.28 ≈ ₹2.00Cr, LARGER than #2's ₹93,22,162.27), that hypothesis does not hold —
+struck through rather than deleted, since it was this document's own reasoning error, not just a
+typo, and should stay visible as a correction. **Also**: #2 and #3 must not be read as two
+figures from the same Tally snapshot — the later company-mismatch investigation (see "CRITICAL
+CORRECTION (2026-11-04)" below) found #2 (₹93,22,162.27) was confirmed sourced from the WRONG
+company's 2026-10-15 batch, while re-running #3's exact live call against that same wrong company
+returned 0 bills, not 84 — meaning #3 almost certainly came from a different company-open state
+than #2 at the moment each was captured. They were two independent, uncorrelated live reads, not
+a coherent pair.
 **Not resolved by me** — this is exactly the kind of discrepancy Part 2's Data Accuracy Agent
 and `SPOT_CHECK_SHEET.md` exist to surface for the accountant, not something to silently pick a
 winner on. All three numbers will go into the spot-check sheet as separate lines.
@@ -299,7 +314,7 @@ running live in this session — confirmed via `git diff` that neither `is_tally
 - [x] Surface OMEGA/MAGNA product groups correctly in the stock data model — see analytics
       store section above (Tally's own `parent` field, joined onto line items as
       `product_group`).
-- [ ] `reference/SPOT_CHECK_SHEET.md` (15 numbers; the fixed outstanding total ₹20.00L vs. the
+- [ ] `reference/SPOT_CHECK_SHEET.md` (15 numbers; the fixed outstanding total ₹2.00Cr vs. the
       app's own stale ~₹1.75Cr Excel-based figure, see `smart_accounts.py`'s
       `OUTSTANDING_FILE`, confirmed 141 days stale, is a strong first candidate entry).
 - [x] Note for Part 5 (not Part 2): BusinessMonitoringAgent orphaned findings + duplicated
@@ -328,7 +343,9 @@ Real findings against live data (see `SPOT_CHECK_SHEET.md` for the full list):
   full multi-year backfill has apparently never completed; a deliberate `force_full` sync outside
   office hours has not yet been run.
 - **Outstanding**: surfaces all three figures from the earlier finding (₹1.75Cr app Excel /
-  ₹93.22L ledger-level / ₹20.01L bill-wise) side by side, no winner picked.
+  ₹93.22L ledger-level / ₹2.00Cr bill-wise — see the 2026-11-05 correction note at the end of
+  this file; these three were never confirmed to be from the same company-open state) side by
+  side, no winner picked.
 - **Stock**: matches app↔Tally by `product_name`+`pack`, normalized with conservative unit
   synonyms (KGS↔KG, LTR↔L, etc.) — confirmed live this raises matches from 1/140 to 13/140;
   the low coverage is itself a real, honestly-reported finding (inconsistent pack-size/unit
@@ -445,10 +462,11 @@ done.
    (always-full-window timeout/lock-contention bug → incremental sync cursor); (b) `sales_detail`
    and 6 other line-item entity types were never wired to any recurring job; (c) the bill-wise
    outstanding parser used a schema that never matched real Tally output (0 records for over a
-   year → fixed, verified live: 84 bills, ₹20.01L); (d) the exact same outstanding-parser bug
+   year → fixed, verified live: 84 bills, ₹2.00Cr); (d) the exact same outstanding-parser bug
    existed independently a second time in `tally_mcp.py`.
 3. **Real, unresolved findings surfaced for you** (none silently "fixed" or picked a winner on):
-   three disagreeing outstanding figures (₹1.75Cr / ₹93.22L / ₹20.01L); four sales months with
+   three disagreeing outstanding figures (₹1.75Cr / ₹93.22L / ₹2.00Cr — see the 2026-11-05
+   correction note); four sales months with
    real discrepancies after the GST-adjustment fix; Tally's local historical sales data starting
    only from 2024-04 instead of 2022-04; the `/tally` dashboard page serving 167-day-stale data
    in parallel with the now-mostly-fixed live connector; the `/invoices` double-deduction risk
@@ -528,11 +546,11 @@ already the open company three weeks ago, not something that changed today.
 
 **Not reproducible against the wrong company (did NOT come from today's "from 1-Apr-24" state),
 but which company was actually open at the moment of capture is not otherwise provable:**
-- Bill-wise `outstanding` (84 bills, ₹20,01,368.28) — re-ran the exact same live call against
+- Bill-wise `outstanding` (84 bills, ₹2,00,01,368.28) — re-ran the exact same live call against
   the currently-open wrong company just now: **0 bills**, not 84. So this figure did not come
   from this company's current state. It was never persisted to the historical store either
   (`outstanding` entity_type still shows 0 records there), so every quote of "84 bills,
-  ₹20.01L" throughout Part 2 was a fresh, ad-hoc live read — each one's company identity at that
+  ₹2.00Cr" throughout Part 2 was a fresh, ad-hoc live read — each one's company identity at that
   exact moment is unverifiable after the fact.
 - The app's own Excel sources (`sales_data.xlsx`, `outstanding_data.xlsx`, `stock_data.xlsx`)
   are not Tally reads at all and are unaffected by this issue — their staleness is a separate,
@@ -906,7 +924,8 @@ Analytics store rebuilt from the merged store — no errors (`sales: 1558`, `led
 full merged dataset.
 
 **New finding**: company 2's "Bills Receivable" report genuinely returns real data (unlike company
-1's always-empty one) — ₹20,01,368.28 across 84 bills. Added as new, deliberately SEPARATE
+1's always-empty one) — ₹2,00,01,368.28 across 84 bills, 52 customers. Added as new, deliberately
+SEPARATE
 `bill_wise_*` fields in `calculate_outstanding_analysis()`'s Tally-primary return (never merged
 into `total_outstanding`/`aging` — bill-wise is a real but smaller subset of debtors with bill-wise
 tracking enabled, the two totals don't reconcile). `tests/test_phase_v3_ledger_outstanding_rollup.py`
@@ -955,3 +974,68 @@ live-verified through the real HTTP chain (fresh JWT via `signAccessToken()`,
 ### Status
 **Steps 1-6 of the multi-company instruction complete and committed** (`0241e55` through
 `b183591`). **Do not push. Part 3 not started.**
+
+---
+
+## ⚠️ CORRECTION (2026-11-05) — the bill-wise outstanding figure was mis-grouped in this document; not a code bug
+
+The owner noticed the bill-wise outstanding total appeared twice in this session with the same
+trailing digits but different magnitude: "₹20,01,368.28" vs. "₹2,00,01,368.28". Investigated
+read-only, no code changed.
+
+**Correct figure: ₹2,00,01,368.28 (84 bills, 52 customers)** — ≈ ₹2.00 Crore, not ≈ ₹20 lakh.
+
+**Root cause confirmed**: re-fetched "Bills Receivable" live from Tally (company 2, currently
+open) and summed the raw XML directly — 84 `<BILLFIXED>` blocks, parsed sum `20001368.28`,
+cross-checked 3 bills' raw `<BILLCL>` values against the parsed `pending` field (exact match,
+e.g. `-92870.60` → `92870.6`). The same raw number (`20001368.28`) was independently reproduced
+from the historical store's own rollup (`smart_accounts._tally_bill_wise_outstanding()`:
+`52 customers, 84 bills, total 20001368.28`). **No parsing, sign, or comma-stripping bug exists
+anywhere in the pipeline** — `utils/tally_connector.py::_parse_outstanding()`,
+`agent_core/tally_history/outstanding_rollup.py`, `smart_accounts.py`, and
+`next-app/lib/utils/format.ts`'s `Intl.NumberFormat("en-IN")`-based formatters were all checked
+directly and are all correct. The error was this document's own prose: "₹20,01,368.28" mis-groups
+the digits of `20001368.28` by one place (should be "₹2,00,01,368.28") — a manual typing mistake
+made when first describing the number in text, repeated by copying that same wrong string into
+later sections, not a bug reproduced by any code path.
+
+**Corrected in this document**: every "₹20,01,368.28"/"₹20.01L"/"₹20.00L" mention of this figure
+(Part 2's outstanding-parser fix note, the "THREE different outstanding receivables figures"
+section — including striking through its now-invalid "subset of #2" hypothesis, since that
+reasoning assumed the smaller, wrong number — the Part 2 "still to do" checklist, the GATE 2
+summary (two places), the "CRITICAL CORRECTION (2026-11-04)" section's own bill-wise mention, and
+this file's own just-added multi-company Step 5 section).
+
+**Also corrected**: the "₹93.22L ledger-level / ₹20.01L bill-wise side by side" comparison text
+read as if both numbers came from one coherent Tally snapshot. They did not — the "CRITICAL
+CORRECTION (2026-11-04)" section above already established that the ₹93,22,162.27 ledger-level
+figure was confirmed sourced from the WRONG company's 2026-10-15 batch, while re-running the
+bill-wise call against that same wrong company returned 0 bills, not 84 — meaning the two numbers
+were captured under two different (and for the ledger figure, known-wrong) company-open states,
+not a matched pair. Flagged inline at that comparison rather than implying they reconcile or
+even belong together.
+
+**Not touched**: `reference/SPOT_CHECK_SHEET.md`/`.xlsx` never had the wrong *value* — they
+already carried the correct raw number (`20001368.28`), just in international-style grouping
+("Rs 20,001,368.28") instead of Indian-style ("₹2,00,01,368.28"). Regenerated separately (see
+below) to use Indian grouping with ₹ throughout, for consistency and to avoid exactly this kind
+of visual ambiguity going forward.
+
+### SPOT_CHECK_SHEET.md/.xlsx — reformatted to Indian digit grouping with ₹
+Both files converted from "Rs X,XXX,XXX.XX" (international grouping) to "₹X,XX,XXX.XX" (Indian
+grouping) throughout — 63 monetary values in each, byte-verified identical digit-for-digit against
+the pre-conversion version (every paisa preserved exactly, only the comma placement and symbol
+changed; confirmed via an automated diff of every value's raw digits before/after). One shared
+conversion helper used for both files — reuses the existing `_indian_digit_grouping()` primitive
+already in `agent_core/llm/system_prompt.py` (previously only used for voice/TTS text), wrapped
+with a `₹`-prefix and the same regex-based "Rs X,XXX,XXX.XX" → digits" extraction for both the
+Markdown and the Excel cells, so neither file has its own duplicate grouping logic. One bug caught
+and fixed during this pass before committing: the first version of the conversion regex also
+consumed a sentence's own trailing comma immediately after a number (e.g. "Rs 2,223,255, Tally
+shows..."), silently dropping that punctuation — caught by reviewing the diff, fixed by requiring
+each comma in the matched digit-group to be followed by exactly 3 digits (a real thousands
+separator) before being treated as part of the number, re-verified clean on a second pass.
+
+### Status
+Correction complete, both documents and the spot-check sheet regenerated, committed. **Do not
+push. Part 3 not started.**
