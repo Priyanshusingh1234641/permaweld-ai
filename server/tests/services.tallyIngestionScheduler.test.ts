@@ -152,6 +152,10 @@ describe("tallyIngestionScheduler", () => {
       // since this test is only exercising overlap protection on the
       // INGESTION call, not the rebuild step.
       if (path.startsWith("/data-accuracy/rebuild")) return Promise.resolve({ status: "OK", errors: [] });
+      // MASTER TASK v3, Part 4 — the stock alert check that now also
+      // follows a successful ingestion resolves immediately too, same
+      // reasoning as the rebuild call above.
+      if (path.startsWith("/smart-stock/check-alerts")) return Promise.resolve({ status: "OK", queued: [] });
       return new Promise((resolve) => (resolveFirst = resolve));
     });
     const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
@@ -259,6 +263,64 @@ describe("tallyIngestionScheduler", () => {
 
       const { status } = getTallyIngestionSchedulerStatus();
       expect(status.analyticsStoreRebuild.lastRun).toBeNull();
+    });
+  });
+
+  // MASTER TASK v3, Part 4 — the Smart Stock alert check that now also
+  // follows a successful (or partial) rebuild, same isolated-failure
+  // pattern as the rebuild step itself.
+  describe("stock alert check", () => {
+    it("runs after a successful ingestion and records the queued count", async () => {
+      pyClientPost.mockImplementation((path: string) => {
+        if (path === "/tally-connect/ingest-historical") {
+          return Promise.resolve({ status: "OK", records_fetched: 1, records_added: 1, duplicates_skipped: 0, errors: [] });
+        }
+        if (path === "/data-accuracy/rebuild?role=md") return Promise.resolve({ status: "OK", errors: [] });
+        if (path === "/smart-stock/check-alerts?role=md") return Promise.resolve({ status: "OK", queued: [{ dedupe_key: "x" }, { dedupe_key: "y" }] });
+        throw new Error(`unexpected post to ${path}`);
+      });
+      const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
+
+      await runTallyIngestionJobNow();
+
+      const { status } = getTallyIngestionSchedulerStatus();
+      expect(status.stockAlertCheck.lastResult).toBe("success");
+      expect(status.stockAlertCheck.queuedCount).toBe(2);
+    });
+
+    it("a stock alert check failure is isolated — never reported as an ingestion failure", async () => {
+      pyClientPost.mockImplementation((path: string) => {
+        if (path === "/tally-connect/ingest-historical") {
+          return Promise.resolve({ status: "OK", records_fetched: 1, records_added: 1, duplicates_skipped: 0, errors: [] });
+        }
+        if (path === "/data-accuracy/rebuild?role=md") return Promise.resolve({ status: "OK", errors: [] });
+        if (path === "/smart-stock/check-alerts?role=md") return Promise.reject(new Error("fastapi down"));
+        throw new Error(`unexpected post to ${path}`);
+      });
+      const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
+
+      await runTallyIngestionJobNow();
+
+      const { status } = getTallyIngestionSchedulerStatus();
+      expect(status.stockAlertCheck.lastResult).toBe("error");
+      expect(status.stockAlertCheck.lastError).toBe("fastapi down");
+      expect(status.lastResult).toBe("success");
+      expect(status.analyticsStoreRebuild.lastResult).toBe("success");
+    });
+
+    it("never runs when Tally itself is unavailable", async () => {
+      pyClientPost.mockImplementation((path: string) => {
+        if (path === "/tally-connect/ingest-historical") {
+          return Promise.resolve({ status: "TALLY_UNAVAILABLE", records_fetched: 0, records_added: 0, duplicates_skipped: 0, errors: ["unavailable"] });
+        }
+        throw new Error(`unexpected post to ${path}`);
+      });
+      const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
+
+      await runTallyIngestionJobNow();
+
+      const { status } = getTallyIngestionSchedulerStatus();
+      expect(status.stockAlertCheck.lastRun).toBeNull();
     });
   });
 });

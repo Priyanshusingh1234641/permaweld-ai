@@ -11,8 +11,10 @@ import { ProductStockTable } from "@/components/stock/product-stock-table";
 import { StockReconciliationTable } from "@/components/stock/stock-reconciliation-table";
 import { StockReorderRecommendationsCard } from "@/components/stock/stock-reorder-recommendations-card";
 import { DispatchTrendsCard } from "@/components/stock/dispatch-trends-card";
+import { SmartStockCalculatorCard } from "@/components/stock/smart-stock-calculator-card";
 import { STOCK_ROLES } from "@/lib/domain/roles";
 import { useDispatchConsumptionTrends, useStockComparison, useStockIntelligence } from "@/hooks/use-stock-intelligence";
+import { useSmartStockReport } from "@/hooks/use-smart-stock";
 import { formatLongDate, formatNumber } from "@/lib/utils/format";
 
 // Smart Features Phase 4 — Smart Stock Intelligence. Composes InventoryAgent
@@ -25,6 +27,7 @@ export function StockIntelligenceContent() {
   const intelligence = useStockIntelligence();
   const comparison = useStockComparison();
   const dispatchTrends = useDispatchConsumptionTrends();
+  const smartStock = useSmartStockReport();
 
   if (intelligence.isLoading) return <CardSkeleton />;
   if (intelligence.isError || !intelligence.data) {
@@ -46,6 +49,7 @@ export function StockIntelligenceContent() {
         <TabsTrigger value="reconciliation">Reconciliation</TabsTrigger>
         <TabsTrigger value="dispatch-trends">Consumption Trends</TabsTrigger>
         <TabsTrigger value="history">Historical Comparison</TabsTrigger>
+        <TabsTrigger value="smart-stock-calculator">Smart Stock Calculator</TabsTrigger>
       </TabsList>
 
       <TabsContent value="overview">
@@ -206,6 +210,25 @@ export function StockIntelligenceContent() {
                 </div>
               </>
             )}
+          </CardContent>
+        </Card>
+      </TabsContent>
+
+      <TabsContent value="smart-stock-calculator">
+        <Card>
+          <CardHeader>
+            <CardTitle>Smart Stock Calculator</CardTitle>
+            <CardDescription>
+              Days of cover, reorder point/quantity, and seasonality — Tally-based, physical items only (service
+              items excluded). Lead time and pending-order data limitations are stated below, never hidden.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {smartStock.isLoading && <CardSkeleton />}
+            {smartStock.isError && (
+              <ErrorState description="Could not load the Smart Stock Calculator." onRetry={() => smartStock.refetch()} />
+            )}
+            {smartStock.data && <SmartStockCalculatorCard plan={smartStock.data} />}
           </CardContent>
         </Card>
       </TabsContent>

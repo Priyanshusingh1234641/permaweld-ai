@@ -61,6 +61,20 @@ interface AnalyticsStoreRebuildStatus {
   lastError?: string;
 }
 
+// MASTER TASK v3, Part 4 — Smart Stock Calculator's alert check, same
+// visibility pattern as analyticsStoreRebuild above. Piggybacks on this
+// EXISTING job (runs right after a successful analytics-store rebuild, so
+// it always reads the day's freshest data) rather than a new scheduler
+// file, per Global Rule 15. TEST MODE only — see stock_alert_notifier.py.
+interface StockAlertCheckStatus {
+  lastRun: string | null;
+  lastSuccess: string | null;
+  lastFailure: string | null;
+  lastResult: "success" | "error" | null;
+  lastError?: string;
+  queuedCount?: number;
+}
+
 interface TallyIngestionStatus {
   lastRun: string | null;
   lastSuccess: string | null;
@@ -73,6 +87,7 @@ interface TallyIngestionStatus {
   duplicatesSkipped?: number;
   history: RunHistoryEntry[];
   analyticsStoreRebuild: AnalyticsStoreRebuildStatus;
+  stockAlertCheck: StockAlertCheckStatus;
   // MASTER TASK v3 — company-targeting fix. Populated only on a
   // "company_mismatch" result, so "Tally: wrong company open" is visible
   // on this same sync status object, not only on the /data-accuracy page.
@@ -87,6 +102,7 @@ const status: TallyIngestionStatus = {
   lastResult: null,
   history: [],
   analyticsStoreRebuild: { lastRun: null, lastSuccess: null, lastFailure: null, lastResult: null },
+  stockAlertCheck: { lastRun: null, lastSuccess: null, lastFailure: null, lastResult: null },
 };
 const overlapGuard = new OverlapGuard();
 
@@ -163,6 +179,28 @@ async function rebuildAnalyticsStoreWithRetry(): Promise<void> {
   }
 }
 
+interface StockAlertCheckResponse {
+  status: "OK" | "DATA_NOT_AVAILABLE";
+  queued?: unknown[];
+}
+
+async function runStockAlertCheck(): Promise<void> {
+  const now = new Date().toISOString();
+  status.stockAlertCheck.lastRun = now;
+  try {
+    const data = await pyClient.post<StockAlertCheckResponse>("/smart-stock/check-alerts?role=md", {}, INGESTION_TIMEOUT_MS);
+    status.stockAlertCheck.lastResult = "success";
+    status.stockAlertCheck.lastSuccess = now;
+    status.stockAlertCheck.queuedCount = data?.queued?.length ?? 0;
+    delete status.stockAlertCheck.lastError;
+  } catch (err: any) {
+    status.stockAlertCheck.lastResult = "error";
+    status.stockAlertCheck.lastFailure = now;
+    status.stockAlertCheck.lastError = err.message;
+    console.warn("[tallyIngestionScheduler] stock alert check failed (isolated, non-fatal):", err.message);
+  }
+}
+
 async function runTallyIngestionJob(): Promise<void> {
   if (!overlapGuard.tryEnter()) {
     console.warn("[tallyIngestionScheduler] skipped — a previous ingestion run is still running");
@@ -195,6 +233,7 @@ async function runTallyIngestionJob(): Promise<void> {
       delete status.lastError;
       pushRunHistory(status.history, { startedAt: now, result: "success", recordsAdded: status.recordsAdded });
       await rebuildAnalyticsStoreWithRetry();
+      await runStockAlertCheck();
     } else if (data?.status === "TALLY_UNAVAILABLE") {
       status.lastResult = "unavailable";
       status.lastError = data?.errors?.[0];
@@ -216,6 +255,7 @@ async function runTallyIngestionJob(): Promise<void> {
       status.lastError = data?.errors?.join("; ");
       pushRunHistory(status.history, { startedAt: now, result: "partial_error", recordsAdded: status.recordsAdded, error: status.lastError });
       await rebuildAnalyticsStoreWithRetry();
+      await runStockAlertCheck();
     }
   } catch (err: any) {
     status.lastResult = "error";

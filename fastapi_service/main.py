@@ -57,6 +57,7 @@ from routers import (
     reports,
     sales,
     search,
+    smart_stock,
     stock,
     stock_intelligence,
     tally,
@@ -142,6 +143,7 @@ app.include_router(memory.router, prefix="/memory")
 app.include_router(learning.router, prefix="/learning")
 app.include_router(outstanding_intelligence.router, prefix="/outstanding-intelligence")
 app.include_router(stock_intelligence.router, prefix="/stock-intelligence")
+app.include_router(smart_stock.router, prefix="/smart-stock")
 app.include_router(customer_history.router, prefix="/customer-history")
 app.include_router(pattern_intelligence.router, prefix="/pattern-intelligence")
 app.include_router(customer_identity.router, prefix="/customer-identity")

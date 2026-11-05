@@ -20,6 +20,7 @@ import backupRoutes from "./routes/backup.routes";
 import clientRoutes from "./routes/client.routes";
 import customerHistoryRoutes from "./routes/customerHistory.routes";
 import customerIdentityRoutes from "./routes/customerIdentity.routes";
+import dataAccuracyRoutes from "./routes/dataAccuracy.routes";
 import businessIntelligenceRoutes from "./routes/businessIntelligence.routes";
 import businessPerformanceRoutes from "./routes/businessPerformance.routes";
 import actionCenterRoutes from "./routes/actionCenter.routes";
@@ -53,6 +54,7 @@ import salesRoutes from "./routes/sales.routes";
 import schedulerRoutes from "./routes/scheduler.routes";
 import searchRoutes from "./routes/search.routes";
 import settingsRoutes from "./routes/settings.routes";
+import smartStockRoutes from "./routes/smartStock.routes";
 import stockRoutes from "./routes/stock.routes";
 import stockIntelligenceRoutes from "./routes/stockIntelligence.routes";
 import tallyConnectRoutes from "./routes/tallyConnect.routes";
@@ -153,6 +155,14 @@ app.use("/api/analyst-feedback", analystFeedbackRoutes);
 app.use("/api/memory", memoryRoutes);
 app.use("/api/outstanding-intelligence", outstandingIntelligenceRoutes);
 app.use("/api/stock-intelligence", stockIntelligenceRoutes);
+app.use("/api/smart-stock", smartStockRoutes);
+// MASTER TASK v3, Part 2 — this registration was written and tested
+// (dataAccuracy.routes.ts, next-app/lib/api/data-accuracy.ts) but never
+// actually mounted here, found while wiring Part 4's own route alongside
+// it (confirmed via git log -p that no commit, ever, added this line) —
+// restoring it rather than leaving the already-built Data Accuracy page
+// unreachable through the real Express chain.
+app.use("/api/data-accuracy", dataAccuracyRoutes);
 app.use("/api/pattern-intelligence", patternIntelligenceRoutes);
 
 app.use(errorHandler);
