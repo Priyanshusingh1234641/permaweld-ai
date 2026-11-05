@@ -550,6 +550,40 @@ def get_product_details(product_name: str) -> dict:
     }
 
 
+def _tally_authoritative_stock_value() -> float | None:
+    """Owner decision (2026-11-05) — STEP 2/3. get_stock_summary()'s
+    total_value below used to be summed from individual stock items
+    (the same "rebuild a total from records" pattern already found
+    unreliable for Sundry Debtors/Creditors). STEP 3's investigation
+    found the Balance Sheet/P&L's "Closing Stock" line is not correctly
+    date-scoped at all (confirmed live: identical value for 31-Mar-2026
+    and today, despite ~7 months of real activity) — the plain, non-
+    exploded "Stock Summary" REPORTNAME IS reliably date-scoped
+    (confirmed: Rs 1,81,29,429.20 as of 31-Mar-2026 vs Rs 54,33,694.46
+    as of 9-Oct-2026/today). tally_mcp.get_stock_summary_total_value()
+    is that one — the SAME function agent_core/agents/
+    _shared_inventory_data.py::_tally_closing_stock_group_total() and
+    smart_accounts.py::_stock_movement_note() both already use, so the
+    dashboard/`/stock` route now shows the identical authoritative
+    figure JARVIS and the STEP 3 P&L annotation already show. Returns
+    None on any failure (never fabricates a value) — the caller falls
+    back to the item-level sum."""
+    try:
+        import tally_mcp
+        from datetime import date as _date
+
+        today = _date.today()
+        fy_start_year = today.year if today.month >= 4 else today.year - 1
+        from_date = f"{fy_start_year}-04-01"
+        to_date = today.strftime("%Y-%m-%d")
+        result = tally_mcp.get_stock_summary_total_value(from_date, to_date)
+        if result.get("status") != "success":
+            return None
+        return result.get("total_value")
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def get_stock_summary() -> dict:
     df = load_stock_data()
     if df.empty:
@@ -559,12 +593,15 @@ def get_stock_summary() -> dict:
     cs = pd.to_numeric(df.get("current_stock", pd.Series(dtype=float)), errors="coerce").fillna(0)
     oos = int((cs <= 0).sum())
     low = int(((cs > 0) & (cs < 5)).sum())
-    # Owner decision (2026-11-05) — real stock value, now available
-    # from Tally's own closing_value; the old Excel path never computed
-    # this at all (hardcoded 0 even before this phase). Still 0 for the
-    # Excel path (no "value" column there), which is honest — it never
-    # had a real value figure to report.
-    total_value = float(pd.to_numeric(df["value"], errors="coerce").fillna(0).sum()) if "value" in df.columns else 0
+    # Owner decision (2026-11-05) — AUTHORITATIVE total_value now comes
+    # from Tally's own (correctly date-scoped) Stock Summary report —
+    # see _tally_authoritative_stock_value() above — never rebuilt from
+    # individual item records. Falls back to the item-level sum only if
+    # that report call fails; still 0 for the Excel path (no "value"
+    # column there), which is honest — it never had a real value figure.
+    item_level_sum = float(pd.to_numeric(df["value"], errors="coerce").fillna(0).sum()) if "value" in df.columns else 0
+    authoritative = _tally_authoritative_stock_value()
+    total_value = authoritative if authoritative is not None else item_level_sum
 
     categories = {}
     if "category" in df.columns:
@@ -589,6 +626,9 @@ def get_stock_summary() -> dict:
         "low_stock":      low,
         "out_of_stock":   oos,
         "categories":     categories,
+        "value_source": "tally_stock_summary" if authoritative is not None else "item_level_fallback",
+        "item_level_sum": item_level_sum,
+        "reconciliation_diff": (total_value - item_level_sum) if authoritative is not None else None,
     }
 
 

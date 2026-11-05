@@ -39,7 +39,7 @@ class TestLoadStockValueFromTallyAuthoritativeTotal(unittest.TestCase):
             result = shared_inventory_data.load_stock_value_from_tally()
 
         self.assertEqual(result["total_value"], 18179262.38)
-        self.assertEqual(result["source"], "tally_balance_sheet_group")
+        self.assertEqual(result["source"], "tally_stock_summary")
         self.assertEqual(result["item_level_sum"], 1000.0)
         self.assertAlmostEqual(result["reconciliation_diff"], 18179262.38 - 1000.0, delta=0.01)
         # Category breakdown still comes from item-level detail, not the group total.

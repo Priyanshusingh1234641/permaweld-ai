@@ -35,15 +35,24 @@ def load_dispatch_df():
 
 
 def _tally_closing_stock_group_total() -> float | None:
-    """Owner decision (2026-11-05) — STEP 2 verification found that
-    rebuilding a Balance Sheet group total by summing individual records
-    (as this module did for stock value, and agent_core/tally_history/
-    outstanding_rollup.py did for Sundry Debtors/Creditors) does not
-    reliably tie back to Tally's own report — real sub-group/Dr-Cr
-    polarity issues were found on the outstanding side. Owner's explicit
-    direction: the authoritative total must come directly from Tally's
-    own Balance Sheet report (same "Closing Stock" line the P&L's cost-
-    of-sales figure already derives from) — never rebuilt from items."""
+    """Owner decision (2026-11-05) — STEP 2/3. ORIGINALLY sourced from
+    the Balance Sheet's own "Closing Stock" line
+    (tally_mcp.get_balance_sheet_group_totals()) on the same "read it
+    from Tally's own report, don't rebuild it" principle established for
+    Sundry Debtors/Creditors. STEP 3's investigation then found that
+    SPECIFIC line is not actually date-scoped at all — confirmed live,
+    twice: querying it with SVTODATE=31-Mar-2026 and again with today's
+    date returned the IDENTICAL value (Rs 1,81,79,262.38) despite ~7
+    months of real activity between them. The plain, non-exploded
+    "Stock Summary" REPORTNAME, by contrast, IS reliably date-scoped
+    (confirmed: Rs 1,81,29,429.20 as of 31-Mar-2026 vs Rs 54,33,694.46 as
+    of 9-Oct-2026/today — a real, large, date-correct difference) — see
+    tally_mcp.get_stock_summary_total_value()'s own docstring (added for
+    STEP 3's stock_movement_note) for the full live-confirmed detail.
+    Switched to that function here too, so the app's own CURRENT stock
+    value (dashboard/`/stock`/JARVIS) is never the broken Balance-Sheet
+    figure — same underlying fix, now applied everywhere stock value is
+    shown, not just in the STEP 3 explanation block."""
     try:
         import tally_mcp
         from datetime import date as _date
@@ -52,11 +61,10 @@ def _tally_closing_stock_group_total() -> float | None:
         fy_start_year = today.year if today.month >= 4 else today.year - 1
         from_date = f"{fy_start_year}-04-01"
         to_date = today.strftime("%Y-%m-%d")
-        result = tally_mcp.get_balance_sheet_group_totals(from_date, to_date)
+        result = tally_mcp.get_stock_summary_total_value(from_date, to_date)
         if result.get("status") != "success":
             return None
-        group = result.get("groups", {}).get("Closing Stock")
-        return group["amount"] if group else None
+        return result.get("total_value")
     except Exception:  # noqa: BLE001
         return None
 
@@ -70,12 +78,14 @@ def load_stock_value_from_tally() -> dict[str, Any] | None:
     stock source never had a value field at all. Returns None if Tally
     has no stock_item_current data (never fabricates a value).
 
-    total_value is the AUTHORITATIVE figure — Tally's own Balance Sheet
-    "Closing Stock" line (see _tally_closing_stock_group_total() above)
-    when reachable, falling back to the item-level sum only if that
-    report call fails. by_category/row_count stay item-level detail
-    either way; item_level_sum + reconciliation_diff make the gap
-    between the two explicit rather than silently disagreeing."""
+    total_value is the AUTHORITATIVE figure — Tally's own plain "Stock
+    Summary" report (see _tally_closing_stock_group_total() above — the
+    one confirmed correctly date-scoped, NOT the Balance Sheet's
+    "Closing Stock" line) when reachable, falling back to the item-level
+    sum only if that report call fails. by_category/row_count stay
+    item-level detail either way; item_level_sum + reconciliation_diff
+    make the gap between the two explicit rather than silently
+    disagreeing."""
     try:
         from agent_core.tally_history.stock_summary import build_stock_summary_from_store
 
@@ -98,7 +108,7 @@ def load_stock_value_from_tally() -> dict[str, Any] | None:
         "total_value": total_value,
         "row_count": len(items),
         "by_category": by_category,
-        "source": "tally_balance_sheet_group" if group_total is not None else "tally_item_level_fallback",
+        "source": "tally_stock_summary" if group_total is not None else "tally_item_level_fallback",
         "item_level_sum": item_level_sum,
         "reconciliation_diff": (total_value - item_level_sum) if group_total is not None else None,
     }

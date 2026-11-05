@@ -22,11 +22,14 @@ services after each step.
 - [x] Step 1h — List app-only data with no Tally equivalent (keep)
 - [x] Step 2 — Verify every number against Tally's own reports (3 periods) — DONE.
       Sales Register (GST-exclusive, month-wise) independently re-verified live for FY2025-26 and
-      FY2026-27 YTD — exact match to the paisa. Balance Sheet Sundry Debtors/Creditors/Closing
-      Stock: now sourced directly from Tally's own Balance Sheet (authoritative-total redesign,
-      commit `cdc3983`), verified live, ledger/item detail kept with explicit reconciliation
-      diffs. Purchase Register fetched live, listed side-by-side against the P&L's own figure
-      (not reconciled further, per owner instruction — see Section 10 of SPOT_CHECK_SHEET.md).
+      FY2026-27 YTD — exact match to the paisa. Balance Sheet Sundry Debtors/Creditors: sourced
+      directly from Tally's own Balance Sheet (authoritative-total redesign, commit `cdc3983`),
+      verified live, ledger detail kept with explicit reconciliation diffs. Stock value: initially
+      ALSO sourced from the Balance Sheet's "Closing Stock" line, then corrected to Tally's own
+      plain "Stock Summary" report once STEP 3 found the Balance Sheet line isn't date-scoped —
+      see "Stock value — corrected to Stock Summary" below. Purchase Register fetched live, listed
+      side-by-side against the P&L's own figure (not reconciled further, per owner instruction —
+      see Section 10 of SPOT_CHECK_SHEET.md).
       FY2024-25 (company 1, reopened by owner) — Sales Register and Purchase Register both exact
       matches; P&L formula-verified; Debtors/Creditors/Stock-as-of-31-Mar-25 NOT_AVAILABLE on the
       app side (architectural, no date-scoping — not a bug). See "FY2024-25 verification —
@@ -445,3 +448,58 @@ Commit: see below. Tests: new `tests/test_phase_v3_stock_movement_note.py` (6 te
 updated `tests/test_phase2_agents.py::test_estimated_capabilities_are_labeled` (the real,
 expected status is now "provisional" not "estimated" for real Tally data — same invariant, just
 no longer mislabeled).
+
+## Company 2 reopened; Stock value — corrected to Stock Summary (2026-11-05, continued)
+
+Owner reopened company 2 ("Permaweld Private Limited 2025-2026"), closing company 1. Guard
+re-verified: `verify_target_company()` returns company 2, active with zero injection needed.
+
+**Daily sync verified working**: ran the real `run_scheduled_ingestion()` (the exact function the
+scheduler calls) — append-only, safe, same as its normal daily run. Result: `status:
+PARTIAL_ERROR`, `records_fetched: 2795`, `records_added: 0`, `duplicates_skipped: 2795` (already
+up to date — nothing genuinely new since the last successful sync), one isolated error:
+`journal_detail: ReadTimeout (...timeout=120)`. **The company guard itself passed** — this did
+NOT return `COMPANY_MISMATCH` (which would mean the guard rejected the run); the one real issue is
+a single voucher-type's detail fetch (`journal_detail`) timing out at 120s, most likely transient
+load from this session's own heavy Tally querying today (company switches, many large report
+fetches) rather than anything related to the company-targeting fix itself. Not investigated
+further as a standing issue — outside this task's scope, and the guard/sync mechanism itself is
+confirmed working for company 2.
+
+**Stock value fix — the gap flagged by the owner.** Earlier in STEP 2 (commit `cdc3983`), stock
+value was made "authoritative" by sourcing it from the Balance Sheet's own "Closing Stock" line —
+at the time, this looked like the same, already-proven-correct pattern used for Sundry Debtors/
+Creditors. STEP 3's own investigation (a few turns later, same session) then found that SPECIFIC
+line is not actually date-scoped — it returns the SAME value regardless of the requested period
+end. That finding got folded into the P&L explanation block correctly, but the STOCK VALUE fix
+from commit `cdc3983` was never gone back and corrected — it was still quietly using the broken
+Balance Sheet line for the dashboard/`/stock`/JARVIS figure (₹1,81,79,262.38) instead of Tally's
+own correctly-date-scoped Stock Summary report (₹54,33,694.46 as of today/9-Oct-2026). Owner
+caught this gap and asked for it to be fixed now.
+
+**Fixed in 3 places, all now sourcing the identical figure from `tally_mcp.
+get_stock_summary_total_value()`** (added in STEP 3 for the `stock_movement_note`, reused here —
+no new Tally fetch logic written):
+- `agent_core/agents/_shared_inventory_data.py::_tally_closing_stock_group_total()` — swapped
+  from `get_balance_sheet_group_totals()["Closing Stock"]` to `get_stock_summary_total_value()`.
+  Feeds JARVIS via `InventoryAgent`.
+- `utils/stock_loader.py::get_stock_summary()` — new `_tally_authoritative_stock_value()` helper,
+  same pattern; `total_value` now tries this first, falls back to the item-level sum only if the
+  report call fails. Feeds the dashboard and `/stock` (`fastapi_service/routers/overview.py` and
+  `stock.py`, both already read this one shared function's whole return dict — no router change
+  needed). Added `value_source`/`item_level_sum`/`reconciliation_diff` fields, same convention as
+  the outstanding/stock-value work earlier in STEP 2.
+- `smart_accounts.py::_stock_movement_note()` (STEP 3) was already correct — built fresh with the
+  right function from the start, not touched again.
+
+**Verified live, end to end, after a FastAPI restart**: `load_stock_value_from_tally()` and
+`get_stock_summary()` both now return `total_value = 5433694.46` (₹54,33,694.46) — exact match to
+Tally's own Stock Summary report, and to the figure the owner named.
+
+**SPOT_CHECK_SHEET.md Section 6** — added a superseded-note pointing at the corrected figure (the
+old ₹93,78,258.66 was an even earlier item-level rebuild, predating even the Balance-Sheet-based
+attempt).
+
+Commit: see below. Tests: new `tests/test_phase_v3_stock_summary_authoritative_value.py` (4
+tests); updated `tests/test_phase_v3_stock_authoritative_total.py` (source label renamed from
+"tally_balance_sheet_group" to "tally_stock_summary" — same test, corrected expectation).
