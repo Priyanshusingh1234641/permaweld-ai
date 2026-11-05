@@ -90,6 +90,54 @@ def is_connected() -> bool:
         return False
 
 
+# Fix (confirmed live, Complete TallyPrime Data Extraction phase — same
+# root cause and same fix as utils/tally_connector.py, a SEPARATE
+# connector this file never shared code with): a real voucher's ledger
+# lines can be under <LEDGERENTRIES.LIST> (Sales/Purchase-shaped
+# invoices) OR the legacy <ALLLEDGERENTRIES.LIST> (Receipt/Payment/
+# Journal/Contra, and a few Purchase vouchers too) — never assume only
+# one. The sum-all-lines-and-halve heuristic also breaks on a real GST
+# voucher (3+ lines: party, tax, rounding) — the party ledger's own line
+# (ISPARTYLEDGER=Yes) is the real voucher amount; the old halved-sum is
+# kept only as a fallback when no party line is present.
+import re as _re
+
+_NUMERIC_CHAR_REF_RE = _re.compile(r'&#(x?)([0-9A-Fa-f]+);')
+_RAW_INVALID_XML_CHAR_RE = _re.compile(
+    "[^" + "\t\n\r" + chr(0x20) + "-" + chr(0xD7FF) + chr(0xE000) + "-" + chr(0xFFFD) + chr(0x10000) + "-" + chr(0x10FFFF) + "]"
+)
+
+
+def _sanitize_xml(text: str) -> str:
+    """Strips numeric character references and raw control bytes that
+    XML 1.0 forbids but that real, large Tally responses can genuinely
+    contain (e.g. a voucher's internal <STATKEY> uses a raw ASCII 0x05
+    separator) — confirmed live this phase; without this, ET.fromstring()
+    can raise ParseError on an otherwise-valid, real response."""
+    def _repl(m):
+        cp = int(m.group(2), 16) if m.group(1) else int(m.group(2))
+        valid = cp in (0x9, 0xA, 0xD) or 0x20 <= cp <= 0xD7FF or 0xE000 <= cp <= 0xFFFD or 0x10000 <= cp <= 0x10FFFF
+        return m.group(0) if valid else ""
+    text = _NUMERIC_CHAR_REF_RE.sub(_repl, text)
+    return _RAW_INVALID_XML_CHAR_RE.sub("", text)
+
+
+def _voucher_amount(voucher_element) -> float:
+    """The real voucher amount: the party ledger's own line, from
+    whichever of the two real ledger-entry tags is present on THIS
+    voucher. Falls back to the old sum/2 heuristic only if no
+    ISPARTYLEDGER=Yes line is found at all."""
+    entries = list(voucher_element.iter("LEDGERENTRIES.LIST")) or list(voucher_element.iter("ALLLEDGERENTRIES.LIST"))
+    party_line_amount = None
+    fallback_sum = 0.0
+    for entry in entries:
+        amt = abs(_safe_float(entry.findtext("AMOUNT", "0")))
+        fallback_sum += amt
+        if entry.findtext("ISPARTYLEDGER", "No") == "Yes" and party_line_amount is None:
+            party_line_amount = amt
+    return party_line_amount if party_line_amount is not None else (fallback_sum / 2)
+
+
 # ════════════════════════════════════════════════════════════
 # TOOL 1 — SALES REGISTER
 # ════════════════════════════════════════════════════════════
@@ -127,14 +175,13 @@ def get_sales_register(from_date: str = None, to_date: str = None,
 
     try:
         resp  = _post_xml(xml)
-        root  = ET.fromstring(resp)
+        root  = ET.fromstring(_sanitize_xml(resp))
         rows  = []
         for v in root.iter("VOUCHER"):
             vdate  = v.findtext("DATE","")
             vno    = v.findtext("VOUCHERNUMBER","")
             party  = v.findtext("PARTYLEDGERNAME","").strip()
-            amount = sum(abs(_safe_float(e.findtext("AMOUNT","0")))
-                         for e in v.iter("ALLLEDGERENTRIES.LIST")) / 2
+            amount = _voucher_amount(v)
             if party and amount > 0:
                 try:
                     dt = datetime.strptime(vdate, "%Y%m%d")
@@ -196,36 +243,89 @@ def get_outstanding_bills(as_on_date: str = None, party_name: str = None,
 
     try:
         resp  = _post_xml(xml)
-        root  = ET.fromstring(resp)
+        root  = ET.fromstring(_sanitize_xml(resp))
         rows  = []
-        today = date.today()
 
-        for bill in root.iter("DSPBILLSREC"):
-            party   = bill.findtext("DSPBRPARTY","").strip()
-            ref     = bill.findtext("DSPBRREF","").strip()
-            amount  = abs(_safe_float(bill.findtext("DSPBRAMOUNT","0")))
-            due_txt = bill.findtext("DSPBRDUE","")
-            try:
-                due_date = datetime.strptime(due_txt, "%Y%m%d").date()
-                overdue  = max((today - due_date).days, 0)
-            except:
-                due_date, overdue = None, 0
+        # Fix (Complete TallyPrime Data Extraction phase), corrected under
+        # MASTER TASK v3, Part 2: this report was earlier observed to return
+        # a bare <ENVELOPE></ENVELOPE> in this TallyPrime configuration, but
+        # that was NOT actually "regardless of parameters" — live
+        # verification during Part 2 (see the BILLFIXED/BILLCL/BILLDUE/
+        # BILLOVERDUE parsing below) found 84 real bills returned for a
+        # current as_on_date. A genuinely empty/no-children response is
+        # still reported honestly as "unavailable" rather than a fabricated
+        # zero, since "success, total_outstanding: 0" would be
+        # indistinguishable from "this customer genuinely owes nothing" —
+        # but this is a defensive fallback now, not the expected case.
+        if len(list(root)) == 0:
+            return {
+                "status": "unavailable",
+                "as_on_date": as_on_date,
+                "message": (
+                    "The 'Bills Receivable' report returned no data at all for this "
+                    "request — this is NOT evidence of zero outstanding bills. Bill-wise "
+                    "receivables were not accessible through this report for this call."
+                ),
+            }
 
-            if not party or amount == 0:
+        # MASTER TASK v3, Part 2 — real, confirmed bug fix (same underlying
+        # issue independently found and fixed in utils/tally_connector.py's
+        # _parse_outstanding(): this is the OTHER, duplicate Tally connector
+        # module, with its own separate copy of this parsing logic that had
+        # drifted onto the same wrong/legacy schema). The old DSPBILLSREC/
+        # DSPBRPARTY/DSPBRREF/DSPBRAMOUNT/DSPBRDUE tags (DSPBRDUE as
+        # "%Y%m%d") never match what this environment's live TallyPrime
+        # instance actually returns for "Bills Receivable" — confirmed live
+        # (84 real bills). The real shape is a flat, repeating sibling
+        # sequence directly under <ENVELOPE>: <BILLFIXED> (containing
+        # BILLDATE/BILLREF/BILLPARTY) followed by sibling <BILLCL> (signed
+        # pending balance), <BILLDUE> ("D-Mon-YY", not "%Y%m%d"), and
+        # <BILLOVERDUE> (Tally's own already-computed overdue-days integer,
+        # trusted directly rather than recomputed from today's date).
+        current = None
+        for child in root:
+            if child.tag == "BILLFIXED":
+                current = {
+                    "party": (child.findtext("BILLPARTY", "") or "").strip(),
+                    "ref_no": (child.findtext("BILLREF", "") or "").strip(),
+                }
+            elif current is None:
                 continue
-            if party_name and party_name.lower() not in party.lower():
-                continue
-            if overdue < min_overdue_days:
-                continue
+            elif child.tag == "BILLCL":
+                current["amount"] = abs(_safe_float(child.text or "0"))
+            elif child.tag == "BILLDUE":
+                due_txt = (child.text or "").strip()
+                try:
+                    current["due_date"] = datetime.strptime(due_txt, "%d-%b-%y").date() if due_txt else None
+                except ValueError:
+                    current["due_date"] = None
+            elif child.tag == "BILLOVERDUE":
+                try:
+                    overdue = max(int((child.text or "0").strip()), 0)
+                except ValueError:
+                    overdue = 0
 
-            rows.append({
-                "party": party, "ref_no": ref, "amount": amount,
-                "due_date": due_date.strftime("%d-%b-%Y") if due_date else "N/A",
-                "overdue_days": overdue,
-                "risk": "Critical" if overdue > 90 else
-                        "High" if overdue > 45 else
-                        "Medium" if overdue > 30 else "Normal"
-            })
+                party    = current["party"]
+                ref      = current["ref_no"]
+                amount   = current.get("amount", 0.0)
+                due_date = current.get("due_date")
+                current = None  # this bill is complete; the next BILLFIXED starts a new one
+
+                if not party or amount == 0:
+                    continue
+                if party_name and party_name.lower() not in party.lower():
+                    continue
+                if overdue < min_overdue_days:
+                    continue
+
+                rows.append({
+                    "party": party, "ref_no": ref, "amount": amount,
+                    "due_date": due_date.strftime("%d-%b-%Y") if due_date else "N/A",
+                    "overdue_days": overdue,
+                    "risk": "Critical" if overdue > 90 else
+                            "High" if overdue > 45 else
+                            "Medium" if overdue > 30 else "Normal"
+                })
 
         rows.sort(key=lambda x: x["overdue_days"], reverse=True)
         total = sum(r["amount"] for r in rows)
@@ -278,21 +378,40 @@ def get_stock_summary(as_on_date: str = None, item_name: str = None,
 
     try:
         resp = _post_xml(xml)
-        root = ET.fromstring(resp)
+        root = ET.fromstring(_sanitize_xml(resp))
         rows = []
-        for item in root.iter("DSPSTOCKITEM"):
-            name  = item.findtext("DSPSINAME","").strip()
-            qty   = _safe_float(item.findtext("DSPSICLQTY","0"))
-            rate  = _safe_float(item.findtext("DSPSICRATE","0"))
-            value = abs(_safe_float(item.findtext("DSPSICLVAL","0")))
-            if not name or name in ("Total",""):
-                continue
-            if item_name and item_name.lower() not in name.lower():
-                continue
-            if not show_zero_stock and qty <= 0:
-                continue
-            rows.append({"product": name, "quantity": qty,
-                         "rate": rate, "value": value})
+        # Fix (confirmed live, Complete TallyPrime Data Extraction phase):
+        # this TallyPrime version's Stock Summary response has NEITHER the
+        # <DSPSTOCKITEM> wrapper nor the DSPSINAME/DSPSICLQTY/DSPSICRATE/
+        # DSPSICLVAL field names this used to look for — it was always
+        # silently returning zero rows. The real shape: flat, unwrapped
+        # sibling pairs directly under <ENVELOPE> — <DSPACCNAME><DSPDISPNAME>
+        # name</DSPDISPNAME></DSPACCNAME> immediately followed by
+        # <DSPSTKINFO><DSPSTKCL><DSPCLQTY>/<DSPCLRATE>/<DSPCLAMTA></DSPSTKCL>
+        # </DSPSTKINFO> — one pair per row, and this report is configured
+        # to summarize by STOCK GROUP here (e.g. "OMEGA", "MAGNA"), not by
+        # individual stock item — a real limitation of this report/
+        # configuration, disclosed via "granularity" below rather than
+        # silently presented as item-level.
+        pending_name = None
+        for child in root:
+            if child.tag == "DSPACCNAME":
+                disp = child.find("DSPDISPNAME")
+                pending_name = (disp.text or "").strip() if disp is not None and disp.text else None
+            elif child.tag == "DSPSTKINFO" and pending_name:
+                cl = child.find("DSPSTKCL")
+                if cl is not None:
+                    qty_display = (cl.findtext("DSPCLQTY") or "").strip()
+                    qty_match = _re.search(r"\d[\d.]*", qty_display)
+                    qty = float(qty_match.group()) if qty_match else 0.0
+                    if qty and ("(-)" in qty_display or qty_display.startswith("-")):
+                        qty = -qty
+                    rate = _safe_float(cl.findtext("DSPCLRATE") or "0")
+                    value = abs(_safe_float(cl.findtext("DSPCLAMTA") or "0"))
+                    name = pending_name
+                    if name not in ("", "Total") and (not item_name or item_name.lower() in name.lower()) and (show_zero_stock or qty > 0):
+                        rows.append({"product": name, "quantity": qty, "quantity_display": qty_display, "rate": rate, "value": value})
+                pending_name = None
 
         rows.sort(key=lambda x: x["value"], reverse=True)
         total_val = sum(r["value"] for r in rows)
@@ -302,6 +421,7 @@ def get_stock_summary(as_on_date: str = None, item_name: str = None,
         return {
             "status": "success",
             "as_on_date": as_on_date,
+            "granularity": "stock_group",  # NOT individual stock item — see comment above
             "total_products": len(rows),
             "total_stock_value": total_val,
             "out_of_stock_count": len(oos),
@@ -352,14 +472,13 @@ def get_purchase_register(from_date: str = None, to_date: str = None,
 
     try:
         resp  = _post_xml(xml)
-        root  = ET.fromstring(resp)
+        root  = ET.fromstring(_sanitize_xml(resp))
         rows  = []
         for v in root.iter("VOUCHER"):
             vdate  = v.findtext("DATE","")
             vno    = v.findtext("VOUCHERNUMBER","")
             vendor = v.findtext("PARTYLEDGERNAME","").strip()
-            amount = sum(abs(_safe_float(e.findtext("AMOUNT","0")))
-                         for e in v.iter("ALLLEDGERENTRIES.LIST")) / 2
+            amount = _voucher_amount(v)
             if vendor and amount > 0:
                 if vendor_name and vendor_name.lower() not in vendor.lower():
                     continue
@@ -425,8 +544,17 @@ def get_ledger_balance(ledger_name: str, from_date: str = None,
 
     try:
         resp = _post_xml(xml)
-        root = ET.fromstring(resp)
+        root = ET.fromstring(_sanitize_xml(resp))
 
+        # NOTE — not yet live-verified this phase (Tally was unreachable
+        # when this file was audited): REPORTNAME "Ledger" and the field
+        # names OPENINGBALANCE/CLOSINGBALANCE/DEBITOTAL/CREDTOTAL below
+        # were never confirmed against a real response in this TallyPrime
+        # version, unlike every tag name fixed elsewhere in this file this
+        # phase (which WAS confirmed live). Given this version's track
+        # record (List of Companies, Bills Receivable, and the old Stock
+        # Summary tags all turned out wrong), treat a result here as
+        # unverified until re-checked live.
         opening = _safe_float(root.findtext(".//OPENINGBALANCE","0"))
         closing = _safe_float(root.findtext(".//CLOSINGBALANCE","0"))
         debit   = _safe_float(root.findtext(".//DEBITOTAL","0"))
@@ -434,6 +562,7 @@ def get_ledger_balance(ledger_name: str, from_date: str = None,
 
         return {
             "status": "success",
+            "_unverified_tag_names": True,  # see NOTE above — confirm live before trusting these figures
             "ledger_name": ledger_name,
             "from_date": from_date, "to_date": to_date,
             "opening_balance": opening,
@@ -452,11 +581,58 @@ def get_ledger_balance(ledger_name: str, from_date: str = None,
 def get_profit_loss(from_date: str = None, to_date: str = None) -> dict:
     """
     Fetch Profit & Loss statement from Tally.
+
+    MASTER TASK v3, Fix 4 (2026-11-05) — real, confirmed schema fix. The
+    previous version assumed REVENUE/EXPENSE tags that do not exist
+    anywhere in this TallyPrime version's real response for REPORTNAME
+    "Profit and Loss" — the exact same class of wrong-schema bug Part 2
+    already fixed for "Bills Receivable" (utils/tally_connector.py::
+    _parse_outstanding()). Because _safe_float()'s except-clause returns
+    0.0 on a missing tag, every previous call silently returned
+    "status": "success", "net_profit": 0 — a fabricated-looking zero,
+    not a real figure.
+
+    Real shape (confirmed live, company "Permaweld Private Limited
+    2025-2026", two real periods): a flat, repeating sibling sequence
+    directly under <ENVELOPE> — <DSPACCNAME><DSPDISPNAME>name</
+    DSPDISPNAME></DSPACCNAME> immediately followed by a sibling <PLAMT>
+    <PLSUBAMT>...</PLSUBAMT><BSMAINAMT>...</BSMAINAMT></PLAMT>. The
+    PLSUBAMT tag is non-blank ONLY for a detail/sub-line (e.g. "Opening
+    Stock", "Add: Purchase Accounts" under "Cost of Sales :") — a
+    TOP-LEVEL P&L category (Sales Accounts, Cost of Sales, Indirect
+    Incomes, Indirect Expenses, Tax Expenses, ...) always has a BLANK
+    PLSUBAMT, with its own total in BSMAINAMT. A category's BSMAINAMT
+    being blank is a real, Tally-reported ZERO for that category this
+    period (confirmed: "Tax Expenses" reports blank/blank when there are
+    no tax-expense postings) — not a missing value — and is read as
+    0.0, same as elsewhere in this module. Sign convention is Tally's
+    own: income-side categories are positive, expense/cost-side
+    categories are negative (confirmed: "Cost of Sales :"'s own
+    BSMAINAMT exactly equals the sum of its Opening Stock/Purchase
+    Accounts/Closing Stock/Direct Expenses sub-lines' PLSUBAMT values,
+    all same-signed).
+
+    gross_profit/net_profit below are NOT a separate calculation this
+    app invents — they are exactly Tally's own category totals added
+    together the same way Tally's own printed P&L report rolls them up
+    (Gross Profit = Sales Accounts + Cost of Sales; Net Profit = Gross
+    Profit + Indirect Incomes + Indirect Expenses + Tax Expenses). This
+    export shape has no separate pre-computed "Gross Profit"/"Net
+    Profit" tag of its own — every other total Tally reports for this
+    report is already a roll-up of finer sub-lines the identical way.
+    gross_profit/net_profit are returned as None (never 0) if the
+    categories required to compute them were not present in Tally's
+    response at all — see categories_found below for exactly which
+    standard categories this call actually saw.
+
     Args:
         from_date: Period start (default: financial year start).
         to_date:   Period end (default: today).
     Returns:
-        dict with revenue, expenses, gross profit, net profit
+        dict — see categories (every raw Tally line, unmodified) plus
+        the named fields below for convenience. "status": "error" on a
+        fetch/parse failure, "unavailable" if Tally returned a bare
+        empty envelope (no evidence of zero — just no data at all).
     """
     if not from_date:
         yr = datetime.now().year if datetime.now().month >= 4 else datetime.now().year - 1
@@ -477,23 +653,77 @@ def get_profit_loss(from_date: str = None, to_date: str = None) -> dict:
 </ENVELOPE>"""
 
     try:
-        resp     = _post_xml(xml)
-        root     = ET.fromstring(resp)
-        revenue  = abs(_safe_float(root.findtext(".//REVENUE","0")))
-        expenses = abs(_safe_float(root.findtext(".//EXPENSE","0")))
-        net      = revenue - expenses
-        margin   = (net / revenue * 100) if revenue > 0 else 0
-
-        return {
-            "status": "success",
-            "from_date": from_date, "to_date": to_date,
-            "total_revenue": revenue,
-            "total_expenses": expenses,
-            "net_profit": net,
-            "net_margin_pct": margin,
-        }
+        resp = _post_xml(xml)
+        root = ET.fromstring(_sanitize_xml(resp))
     except Exception as e:
-        return {"status": "error", "message": str(e)}
+        return {"status": "error", "message": str(e), "from_date": from_date, "to_date": to_date}
+
+    children = list(root)
+    if not children:
+        return {
+            "status": "unavailable",
+            "from_date": from_date, "to_date": to_date,
+            "message": "The 'Profit and Loss' report returned no data at all for this period — not evidence of zero revenue/expenses.",
+        }
+
+    categories: list[dict] = []
+    current = None
+    pending_name = None
+    for child in children:
+        if child.tag == "DSPACCNAME":
+            pending_name = (child.findtext("DSPDISPNAME", "") or "").strip()
+        elif child.tag == "PLAMT":
+            pl_text = (child.findtext("PLSUBAMT", "") or "").strip()
+            bs_text = (child.findtext("BSMAINAMT", "") or "").strip()
+            if pl_text != "":
+                # A detail/sub-line of the current top-level category.
+                if current is not None:
+                    current["details"].append({"name": pending_name, "amount": _safe_float(pl_text)})
+            else:
+                # A new top-level category — blank BSMAINAMT is a real,
+                # Tally-reported zero for this category this period.
+                current = {"name": pending_name, "amount": _safe_float(bs_text), "details": []}
+                categories.append(current)
+            pending_name = None
+
+    def _lookup(name: str) -> float | None:
+        for cat in categories:
+            if cat["name"].rstrip(" :").strip().casefold() == name.casefold():
+                return cat["amount"]
+        return None
+
+    sales = _lookup("Sales Accounts")
+    cost_of_sales = _lookup("Cost of Sales")
+    indirect_income = _lookup("Indirect Incomes")
+    indirect_expenses = _lookup("Indirect Expenses")
+    tax_expenses = _lookup("Tax Expenses")
+
+    gross_profit = (sales + cost_of_sales) if sales is not None and cost_of_sales is not None else None
+    net_profit = (
+        gross_profit + (indirect_income or 0.0) + (indirect_expenses or 0.0) + (tax_expenses or 0.0)
+        if gross_profit is not None
+        else None
+    )
+
+    return {
+        "status": "success",
+        "from_date": from_date, "to_date": to_date,
+        "categories": categories,  # every raw Tally category + its detail lines, unmodified
+        "sales": sales,
+        "cost_of_sales": cost_of_sales,
+        "indirect_income": indirect_income,
+        "indirect_expenses": indirect_expenses,
+        "tax_expenses": tax_expenses,
+        "gross_profit": gross_profit,
+        "net_profit": net_profit,
+        "profit_note": (
+            "gross_profit/net_profit are Tally's own category totals added together exactly as "
+            "Tally's own P&L report structures them (Gross Profit = Sales Accounts + Cost of Sales; "
+            "Net Profit = Gross Profit + Indirect Incomes + Indirect Expenses + Tax Expenses) — this "
+            "export has no separate pre-computed profit tag of its own. None (not 0) means the "
+            "categories needed were not present in Tally's response for this period."
+        ),
+    }
 
 
 # ════════════════════════════════════════════════════════════

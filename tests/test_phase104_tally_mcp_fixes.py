@@ -86,6 +86,79 @@ REAL_SHAPED_STOCK_SUMMARY_XML = """<ENVELOPE>
 
 BARE_EMPTY_ENVELOPE_XML = "<ENVELOPE></ENVELOPE>\r\n"
 
+# MASTER TASK v3, Fix 4 (2026-11-05) — real TallyPrime "Profit and Loss"
+# shape, confirmed live against company "Permaweld Private Limited
+# 2025-2026" for two real periods (figures rounded/altered here, shape
+# and category names are real — no secrets/PII, this is standard P&L
+# group naming, not business-identifying data). The real response has
+# no REVENUE/EXPENSE tags anywhere — see tally_mcp.get_profit_loss()'s
+# own docstring for the full confirmed structure.
+REAL_SHAPED_PROFIT_LOSS_XML = """<ENVELOPE>
+ <DSPACCNAME>
+  <DSPDISPNAME>Sales Accounts</DSPDISPNAME>
+</DSPACCNAME>
+ <PLAMT>
+  <PLSUBAMT></PLSUBAMT>
+  <BSMAINAMT>8802846.29</BSMAINAMT>
+</PLAMT>
+ <DSPACCNAME>
+  <DSPDISPNAME>Cost of Sales :</DSPDISPNAME>
+</DSPACCNAME>
+ <PLAMT>
+  <PLSUBAMT></PLSUBAMT>
+  <BSMAINAMT>-8329972.97</BSMAINAMT>
+</PLAMT>
+ <DSPACCNAME>
+  <DSPDISPNAME>Opening Stock</DSPDISPNAME>
+</DSPACCNAME>
+ <PLAMT>
+  <PLSUBAMT>-1126553.69</PLSUBAMT>
+  <BSMAINAMT></BSMAINAMT>
+</PLAMT>
+ <DSPACCNAME>
+  <DSPDISPNAME>Add: Purchase Accounts</DSPDISPNAME>
+</DSPACCNAME>
+ <PLAMT>
+  <PLSUBAMT>-5285725.22</PLSUBAMT>
+  <BSMAINAMT></BSMAINAMT>
+</PLAMT>
+ <DSPACCNAME>
+  <DSPDISPNAME>Less: Closing Stock</DSPDISPNAME>
+</DSPACCNAME>
+ <PLAMT>
+  <PLSUBAMT>-1817926.38</PLSUBAMT>
+  <BSMAINAMT></BSMAINAMT>
+</PLAMT>
+ <DSPACCNAME>
+  <DSPDISPNAME>Direct Expenses</DSPDISPNAME>
+</DSPACCNAME>
+ <PLAMT>
+  <PLSUBAMT>-99767.68</PLSUBAMT>
+  <BSMAINAMT></BSMAINAMT>
+</PLAMT>
+ <DSPACCNAME>
+  <DSPDISPNAME>Indirect Incomes</DSPDISPNAME>
+</DSPACCNAME>
+ <PLAMT>
+  <PLSUBAMT></PLSUBAMT>
+  <BSMAINAMT>282839.36</BSMAINAMT>
+</PLAMT>
+ <DSPACCNAME>
+  <DSPDISPNAME>Indirect Expenses</DSPDISPNAME>
+</DSPACCNAME>
+ <PLAMT>
+  <PLSUBAMT></PLSUBAMT>
+  <BSMAINAMT>-4079126.30</BSMAINAMT>
+</PLAMT>
+ <DSPACCNAME>
+  <DSPDISPNAME>Tax Expenses</DSPDISPNAME>
+</DSPACCNAME>
+ <PLAMT>
+  <PLSUBAMT></PLSUBAMT>
+  <BSMAINAMT></BSMAINAMT>
+</PLAMT>
+</ENVELOPE>"""
+
 
 class TestGetSalesRegisterFix(unittest.TestCase):
     def test_real_shaped_ledgerentries_tag_now_parses_correctly(self):
@@ -182,6 +255,77 @@ class TestGetOutstandingBillsFix(unittest.TestCase):
         self.assertEqual(bill["due_date"], "01-May-2024")
         self.assertEqual(bill["overdue_days"], 245)
         self.assertEqual(bill["risk"], "Critical")
+
+
+class TestGetProfitLossFix(unittest.TestCase):
+    """MASTER TASK v3, Fix 4 (2026-11-05) — real schema, replacing the
+    old REVENUE/EXPENSE assumption that never matched any real response
+    and silently returned a fabricated-looking net_profit: 0."""
+
+    def test_real_shaped_response_computes_tallys_own_category_totals(self):
+        with patch.object(tally_mcp, "_post_xml", return_value=REAL_SHAPED_PROFIT_LOSS_XML):
+            result = tally_mcp.get_profit_loss("2025-04-01", "2026-03-31")
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["sales"], 8802846.29)
+        self.assertEqual(result["cost_of_sales"], -8329972.97)
+        self.assertAlmostEqual(result["gross_profit"], 472873.32, places=2)
+        self.assertEqual(result["indirect_income"], 282839.36)
+        self.assertEqual(result["indirect_expenses"], -4079126.30)
+        self.assertEqual(result["tax_expenses"], 0.0)  # blank tag = a real reported zero
+        self.assertAlmostEqual(result["net_profit"], -3323413.62, places=2)
+
+    def test_detail_lines_are_captured_under_their_own_category(self):
+        with patch.object(tally_mcp, "_post_xml", return_value=REAL_SHAPED_PROFIT_LOSS_XML):
+            result = tally_mcp.get_profit_loss("2025-04-01", "2026-03-31")
+        cost_of_sales = next(c for c in result["categories"] if c["name"] == "Cost of Sales :")
+        detail_names = {d["name"] for d in cost_of_sales["details"]}
+        self.assertEqual(detail_names, {"Opening Stock", "Add: Purchase Accounts", "Less: Closing Stock", "Direct Expenses"})
+        # Tally's own subtotal for the category equals the sum of its own detail lines.
+        self.assertAlmostEqual(cost_of_sales["amount"], sum(d["amount"] for d in cost_of_sales["details"]), places=2)
+
+    def test_bare_empty_envelope_is_reported_as_unavailable_not_fabricated_zero(self):
+        with patch.object(tally_mcp, "_post_xml", return_value=BARE_EMPTY_ENVELOPE_XML):
+            result = tally_mcp.get_profit_loss("2025-04-01", "2026-03-31")
+        self.assertEqual(result["status"], "unavailable")
+        self.assertNotIn("net_profit", result)  # never a fabricated 0
+
+    def test_unparseable_response_is_an_error_not_a_fabricated_zero(self):
+        with patch.object(tally_mcp, "_post_xml", return_value="not xml at all <<<"):
+            result = tally_mcp.get_profit_loss("2025-04-01", "2026-03-31")
+        self.assertEqual(result["status"], "error")
+        self.assertNotIn("net_profit", result)
+
+    def test_connection_failure_is_an_error_not_a_fabricated_zero(self):
+        with patch.object(tally_mcp, "_post_xml", side_effect=ConnectionError("Tally unreachable")):
+            result = tally_mcp.get_profit_loss("2025-04-01", "2026-03-31")
+        self.assertEqual(result["status"], "error")
+        self.assertNotIn("net_profit", result)
+
+    def test_missing_category_is_none_not_a_fabricated_zero_but_profit_still_computes_from_whats_present(self):
+        xml = """<ENVELOPE>
+ <DSPACCNAME><DSPDISPNAME>Sales Accounts</DSPDISPNAME></DSPACCNAME>
+ <PLAMT><PLSUBAMT></PLSUBAMT><BSMAINAMT>1000.00</BSMAINAMT></PLAMT>
+ <DSPACCNAME><DSPDISPNAME>Cost of Sales :</DSPDISPNAME></DSPACCNAME>
+ <PLAMT><PLSUBAMT></PLSUBAMT><BSMAINAMT>-400.00</BSMAINAMT></PLAMT>
+</ENVELOPE>"""
+        with patch.object(tally_mcp, "_post_xml", return_value=xml):
+            result = tally_mcp.get_profit_loss("2025-04-01", "2026-03-31")
+        self.assertIsNone(result["indirect_income"])
+        self.assertIsNone(result["indirect_expenses"])
+        self.assertEqual(result["gross_profit"], 600.0)
+        self.assertEqual(result["net_profit"], 600.0)
+
+    def test_everything_missing_means_gross_and_net_profit_are_none_not_zero(self):
+        xml = """<ENVELOPE>
+ <DSPACCNAME><DSPDISPNAME>Indirect Incomes</DSPDISPNAME></DSPACCNAME>
+ <PLAMT><PLSUBAMT></PLSUBAMT><BSMAINAMT>100.00</BSMAINAMT></PLAMT>
+</ENVELOPE>"""
+        with patch.object(tally_mcp, "_post_xml", return_value=xml):
+            result = tally_mcp.get_profit_loss("2025-04-01", "2026-03-31")
+        self.assertIsNone(result["sales"])
+        self.assertIsNone(result["cost_of_sales"])
+        self.assertIsNone(result["gross_profit"])
+        self.assertIsNone(result["net_profit"])  # never fabricated from a partial category set
 
 
 class TestXmlSanitization(unittest.TestCase):
