@@ -95,12 +95,21 @@ def check_sales() -> dict[str, Any]:
     store), compared month-by-month on a GST-EXCLUSIVE basis (see
     _gst_exclusive_amount_by_voucher()) — only for months present in BOTH
     sources (a month only one source has is reported separately, never
-    treated as a 0 on the other side)."""
+    treated as a 0 on the other side).
+
+    MASTER TASK v3, Fix 5 (2026-11-05) — deliberately calls
+    utils.sales_loader._load_all_years_from_excel() directly, NOT
+    load_all_years() (which is now Tally-first — see its own docstring).
+    This check exists specifically to compare the app's Excel figure
+    against Tally's; calling the now-switched load_all_years() here
+    would silently compare Tally against Tally. Same precedent as
+    check_outstanding() below calling smart_accounts.load_outstanding()
+    (always Excel-only) directly for its own "app_excel" figure."""
     from agent_core.analytics_store.build import get_connection
 
     try:
-        from utils.sales_loader import load_all_years
-        app_df = load_all_years()
+        from utils.sales_loader import _load_all_years_from_excel
+        app_df = _load_all_years_from_excel()
     except Exception as e:  # noqa: BLE001
         return {"status": DATA_NOT_AVAILABLE, "reason": f"app sales source unavailable: {type(e).__name__}: {e}"}
 

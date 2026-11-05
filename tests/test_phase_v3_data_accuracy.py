@@ -82,7 +82,7 @@ class TestCheckSales(DataAccuracyTestBase):
         self._append("sales", [{"date": "2026-04-01", "voucher_no": "S-1", "party": "Acme", "vch_type": "Sales", "amount": 10000.0}])
         self._rebuild()
         app_df = pd.DataFrame({"date": [pd.Timestamp("2026-04-01")], "gross_total": [9999.5]})
-        with patch("utils.sales_loader.load_all_years", return_value=app_df):
+        with patch("utils.sales_loader._load_all_years_from_excel", return_value=app_df):
             result = data_accuracy.check_sales()
         self.assertEqual(result["months"][0]["status"], data_accuracy.MATCHED)
 
@@ -90,7 +90,7 @@ class TestCheckSales(DataAccuracyTestBase):
         self._append("sales", [{"date": "2026-04-01", "voucher_no": "S-1", "party": "Acme", "vch_type": "Sales", "amount": 10000.0}])
         self._rebuild()
         app_df = pd.DataFrame({"date": [pd.Timestamp("2026-04-01")], "gross_total": [5000.0]})
-        with patch("utils.sales_loader.load_all_years", return_value=app_df):
+        with patch("utils.sales_loader._load_all_years_from_excel", return_value=app_df):
             result = data_accuracy.check_sales()
         self.assertEqual(result["months"][0]["status"], data_accuracy.DISCREPANCY_DETECTED)
 
@@ -111,7 +111,7 @@ class TestCheckSales(DataAccuracyTestBase):
         }])
         self._rebuild()
         app_df = pd.DataFrame({"date": [pd.Timestamp("2026-04-01")], "gross_total": [10000.0]})
-        with patch("utils.sales_loader.load_all_years", return_value=app_df):
+        with patch("utils.sales_loader._load_all_years_from_excel", return_value=app_df):
             result = data_accuracy.check_sales()
         row = result["months"][0]
         self.assertEqual(row["tally_total"], 10000.0)  # 11800 - 900 - 900
@@ -122,7 +122,7 @@ class TestCheckSales(DataAccuracyTestBase):
         self._append("sales", [{"date": "2026-04-01", "voucher_no": "S-NO-DETAIL", "party": "Acme", "vch_type": "Sales", "amount": 11800.0}])
         self._rebuild()
         app_df = pd.DataFrame({"date": [pd.Timestamp("2026-04-01")], "gross_total": [11800.0]})
-        with patch("utils.sales_loader.load_all_years", return_value=app_df):
+        with patch("utils.sales_loader._load_all_years_from_excel", return_value=app_df):
             result = data_accuracy.check_sales()
         self.assertEqual(result["gst_fallback_voucher_count"], 1)
         self.assertEqual(result["months"][0]["tally_total"], 11800.0)
@@ -131,7 +131,7 @@ class TestCheckSales(DataAccuracyTestBase):
         self._append("sales", [{"date": "2026-04-01", "voucher_no": "S-1", "party": "Acme", "vch_type": "Sales", "amount": 1000.0}])
         self._rebuild()
         app_df = pd.DataFrame({"date": [pd.Timestamp("2026-05-01")], "gross_total": [500.0]})
-        with patch("utils.sales_loader.load_all_years", return_value=app_df):
+        with patch("utils.sales_loader._load_all_years_from_excel", return_value=app_df):
             result = data_accuracy.check_sales()
         statuses = {row["month"]: row["status"] for row in result["months"]}
         self.assertEqual(statuses["2026-04"], data_accuracy.DATA_NOT_AVAILABLE)
@@ -139,12 +139,12 @@ class TestCheckSales(DataAccuracyTestBase):
 
     def test_analytics_store_not_built_yet_is_data_not_available(self):
         app_df = pd.DataFrame({"date": [pd.Timestamp("2026-04-01")], "gross_total": [500.0]})
-        with patch("utils.sales_loader.load_all_years", return_value=app_df):
+        with patch("utils.sales_loader._load_all_years_from_excel", return_value=app_df):
             result = data_accuracy.check_sales()
         self.assertEqual(result["status"], data_accuracy.DATA_NOT_AVAILABLE)
 
     def test_app_source_unavailable_is_data_not_available_not_an_exception(self):
-        with patch("utils.sales_loader.load_all_years", side_effect=RuntimeError("boom")):
+        with patch("utils.sales_loader._load_all_years_from_excel", side_effect=RuntimeError("boom")):
             result = data_accuracy.check_sales()
         self.assertEqual(result["status"], data_accuracy.DATA_NOT_AVAILABLE)
 
@@ -258,7 +258,7 @@ class TestRunDataAccuracyCheck(DataAccuracyTestBase):
         self._append("sales", [{"date": "2026-04-01", "voucher_no": "S-1", "party": "Acme", "vch_type": "Sales", "amount": 100000.0}])
         self._rebuild()
         app_sales_df = pd.DataFrame({"date": [pd.Timestamp("2026-04-01")], "gross_total": [5000.0]})  # forces a real discrepancy, well beyond the Rs 1000 floor
-        with patch("utils.sales_loader.load_all_years", return_value=app_sales_df), \
+        with patch("utils.sales_loader._load_all_years_from_excel", return_value=app_sales_df), \
              patch("smart_accounts.load_outstanding", return_value=pd.DataFrame()), \
              patch("utils.stock_loader.get_combined_stock_df", return_value=pd.DataFrame()), \
              patch("agent_core.data_accuracy.service.SALES_INVOICES_PATH", r"C:\does\not\exist.json"), \
@@ -282,7 +282,7 @@ class TestRunDataAccuracyCheck(DataAccuracyTestBase):
             {"name": "Air Leak Survey", "parent": "Services"},
         ])
         self._rebuild()
-        with patch("utils.sales_loader.load_all_years", return_value=pd.DataFrame()), \
+        with patch("utils.sales_loader._load_all_years_from_excel", return_value=pd.DataFrame()), \
              patch("smart_accounts.load_outstanding", return_value=pd.DataFrame()), \
              patch("utils.stock_loader.get_combined_stock_df", return_value=pd.DataFrame()), \
              patch("agent_core.data_accuracy.service.SALES_INVOICES_PATH", r"C:\does\not\exist.json"), \
@@ -297,7 +297,7 @@ class TestRunDataAccuracyCheck(DataAccuracyTestBase):
         self.assertEqual(result.data["tally_stock_summary"]["service_item_count"], 1)
 
     def test_a_failed_check_is_recorded_as_an_error_not_silently_dropped(self):
-        with patch("utils.sales_loader.load_all_years", side_effect=RuntimeError("boom")), \
+        with patch("utils.sales_loader._load_all_years_from_excel", side_effect=RuntimeError("boom")), \
              patch("smart_accounts.load_outstanding", return_value=pd.DataFrame()), \
              patch("utils.stock_loader.get_combined_stock_df", side_effect=RuntimeError("boom2")), \
              patch("agent_core.data_accuracy.service.SALES_INVOICES_PATH", r"C:\does\not\exist.json"), \

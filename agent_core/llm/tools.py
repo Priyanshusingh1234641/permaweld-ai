@@ -166,6 +166,21 @@ def _outstanding_freshness(data_source: str | None) -> dict[str, Any]:
     return _data_freshness("outstanding_data.xlsx")
 
 
+def _sales_freshness() -> dict[str, Any]:
+    """MASTER TASK v3, Fix 5 (2026-11-05) — utils.sales_loader.
+    load_all_years() is now Tally-first (see its own docstring);
+    sales_data.xlsx's own file-mtime freshness is misleading once that's
+    the actual source, so this checks which source really answered
+    (sales_loader.get_sales_data_source()) and reports the real Tally
+    data-as-of date instead when it was Tally — same pattern as
+    _outstanding_freshness() above."""
+    from utils.sales_loader import get_sales_data_source, get_sales_tally_data_as_of
+
+    if get_sales_data_source() == "tally":
+        return {"source_id": "tally_sales", "status": "TALLY", "tally_data_as_of": get_sales_tally_data_as_of()}
+    return _data_freshness("sales_data.xlsx")
+
+
 def _data_freshness(source_id: str) -> dict[str, Any]:
     from agent_core.data_ingestion.freshness import get_source_status_store
 
@@ -301,7 +316,9 @@ def tool_get_sales_intelligence(args: dict[str, Any], role: str, username: str =
         # Phase 63 — lets the answer honestly cite how fresh the real
         # sales source is, matching the UI's own REAL/STALE vocabulary at
         # the data layer (agent_core.data_ingestion.freshness, Phase 55).
-        "data_freshness": _data_freshness("sales_data.xlsx"),
+        # Fix 5 (2026-11-05) — now reports the real Tally data-as-of date
+        # once sales_loader is Tally-sourced; see _sales_freshness().
+        "data_freshness": _sales_freshness(),
         "ui_action": build_ui_action("OPEN_SALES", {}),
     }
 
