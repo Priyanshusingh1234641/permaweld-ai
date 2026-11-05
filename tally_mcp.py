@@ -20,6 +20,7 @@ Each function here is a "tool" the AI agent can call.
 import sys
 sys.path.insert(0, "C:\\Users\\rajpu\\Desktop\\permaweld_ai")
 
+import re
 import requests
 import xml.etree.ElementTree as ET
 import pandas as pd
@@ -36,16 +37,12 @@ TIMEOUT     = 15
 # ════════════════════════════════════════════════════════════
 
 def _get_url() -> str:
-    try:
-        with open(CONFIG_FILE) as f:
-            cfg = json.load(f)
-        host = cfg.get("host", "localhost")
-        port = cfg.get("port", 9000)
-    except:
-        host, port = "localhost", 9000
-    if not host.startswith("http"):
-        host = f"http://{host}"
-    return f"{host}:{port}"
+    # MASTER TASK v3, Fix 9 — thin wrapper. See utils/tally_xml_utils.py's
+    # own module docstring for why this and utils/tally_connector.py's
+    # own _get_url() now share one implementation.
+    from utils.tally_xml_utils import get_url
+
+    return get_url()
 
 
 def _post_xml(xml: str) -> str:
@@ -69,10 +66,10 @@ def _post_xml(xml: str) -> str:
 
 
 def _safe_float(txt) -> float:
-    try:
-        return float(str(txt).replace(",","").replace(" ","").strip())
-    except:
-        return 0.0
+    # MASTER TASK v3, Fix 9 — thin wrapper, see utils/tally_xml_utils.py.
+    from utils.tally_xml_utils import safe_float
+
+    return safe_float(txt)
 
 
 def _fmt_date(d) -> str:
@@ -100,26 +97,16 @@ def is_connected() -> bool:
 # voucher (3+ lines: party, tax, rounding) — the party ledger's own line
 # (ISPARTYLEDGER=Yes) is the real voucher amount; the old halved-sum is
 # kept only as a fallback when no party line is present.
-import re as _re
-
-_NUMERIC_CHAR_REF_RE = _re.compile(r'&#(x?)([0-9A-Fa-f]+);')
-_RAW_INVALID_XML_CHAR_RE = _re.compile(
-    "[^" + "\t\n\r" + chr(0x20) + "-" + chr(0xD7FF) + chr(0xE000) + "-" + chr(0xFFFD) + chr(0x10000) + "-" + chr(0x10FFFF) + "]"
-)
 
 
 def _sanitize_xml(text: str) -> str:
-    """Strips numeric character references and raw control bytes that
-    XML 1.0 forbids but that real, large Tally responses can genuinely
-    contain (e.g. a voucher's internal <STATKEY> uses a raw ASCII 0x05
-    separator) — confirmed live this phase; without this, ET.fromstring()
-    can raise ParseError on an otherwise-valid, real response."""
-    def _repl(m):
-        cp = int(m.group(2), 16) if m.group(1) else int(m.group(2))
-        valid = cp in (0x9, 0xA, 0xD) or 0x20 <= cp <= 0xD7FF or 0xE000 <= cp <= 0xFFFD or 0x10000 <= cp <= 0x10FFFF
-        return m.group(0) if valid else ""
-    text = _NUMERIC_CHAR_REF_RE.sub(_repl, text)
-    return _RAW_INVALID_XML_CHAR_RE.sub("", text)
+    # MASTER TASK v3, Fix 9 (2026-11-05) — this and utils/tally_connector.
+    # py's own _strip_invalid_xml_char_refs()/_strip_raw_invalid_xml_chars()
+    # were the identical algorithm, independently written twice; both now
+    # delegate to one shared implementation (see utils/tally_xml_utils.py).
+    from utils.tally_xml_utils import sanitize_xml
+
+    return sanitize_xml(text)
 
 
 def _voucher_amount(voucher_element) -> float:
@@ -402,7 +389,7 @@ def get_stock_summary(as_on_date: str = None, item_name: str = None,
                 cl = child.find("DSPSTKCL")
                 if cl is not None:
                     qty_display = (cl.findtext("DSPCLQTY") or "").strip()
-                    qty_match = _re.search(r"\d[\d.]*", qty_display)
+                    qty_match = re.search(r"\d[\d.]*", qty_display)
                     qty = float(qty_match.group()) if qty_match else 0.0
                     if qty and ("(-)" in qty_display or qty_display.startswith("-")):
                         qty = -qty

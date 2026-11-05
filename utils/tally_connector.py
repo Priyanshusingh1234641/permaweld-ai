@@ -33,12 +33,16 @@ def save_config(host: str, port: int = 9000):
         json.dump({"host": host.strip(), "port": port}, f)
 
 def _get_url() -> str:
-    cfg = _load_config()
-    host = cfg.get("host", "localhost")
-    port = cfg.get("port", 9000)
-    if not host.startswith("http"):
-        host = f"http://{host}"
-    return f"{host}:{port}"
+    # MASTER TASK v3, Fix 9 (2026-11-05) — thin wrapper. This module's
+    # own _load_config()/save_config()/CONFIG_FILE above are kept as-is
+    # (get_current_config() below still calls _load_config() directly,
+    # and save_config() is this module's own write path for the host/
+    # port config file — a different concern from reading Tally data).
+    # Only the URL derivation itself is now shared with tally_mcp.py's
+    # own (previously independent) copy — see utils/tally_xml_utils.py.
+    from utils.tally_xml_utils import get_url
+
+    return get_url()
 
 TIMEOUT = 10  # seconds
 
@@ -182,28 +186,31 @@ _RAW_INVALID_XML_CHAR_RE = re.compile(_RAW_INVALID_XML_CHAR_PATTERN)
 
 
 def _strip_raw_invalid_xml_chars(text: str) -> str:
-    return _RAW_INVALID_XML_CHAR_RE.sub('', text)
+    # MASTER TASK v3, Fix 9 (2026-11-05) — thin wrapper; tally_mcp.py had
+    # the identical algorithm, independently written. See utils/
+    # tally_xml_utils.py's own module docstring.
+    from utils.tally_xml_utils import strip_raw_invalid_xml_chars
+
+    return strip_raw_invalid_xml_chars(text)
 
 
 def _is_valid_xml_char(codepoint: int) -> bool:
-    return (
-        codepoint in (0x9, 0xA, 0xD)
-        or 0x20 <= codepoint <= 0xD7FF
-        or 0xE000 <= codepoint <= 0xFFFD
-        or 0x10000 <= codepoint <= 0x10FFFF
-    )
+    from utils.tally_xml_utils import is_valid_xml_char
+
+    return is_valid_xml_char(codepoint)
 
 
 def _strip_invalid_xml_char_refs(text: str) -> str:
     """Removes only numeric character references (&#N; / &#xN;) that
     resolve to a codepoint XML 1.0 forbids — never touches any other
     text, so a real, valid character in a party/ledger/product name is
-    never altered."""
-    def _repl(m: "re.Match[str]") -> str:
-        is_hex, digits = m.group(1), m.group(2)
-        codepoint = int(digits, 16) if is_hex else int(digits)
-        return m.group(0) if _is_valid_xml_char(codepoint) else ""
-    return _NUMERIC_CHAR_REF_RE.sub(_repl, text)
+    never altered.
+
+    MASTER TASK v3, Fix 9 (2026-11-05) — thin wrapper; see utils/
+    tally_xml_utils.py's own module docstring."""
+    from utils.tally_xml_utils import strip_invalid_xml_char_refs
+
+    return strip_invalid_xml_char_refs(text)
 
 
 def get_current_config() -> dict:
@@ -1073,10 +1080,15 @@ def _parse_outstanding(xml_text: str) -> pd.DataFrame:
 
 
 def _safe_float(txt: str) -> float:
-    try:
-        return float(str(txt).replace(",", "").strip())
-    except:
-        return 0.0
+    # MASTER TASK v3, Fix 9 (2026-11-05) — thin wrapper. tally_mcp.py's
+    # own independent copy of this function also stripped spaces; this
+    # one didn't (so e.g. "1 234.56" silently became 0.0 here but parsed
+    # correctly there). The shared implementation uses the strictly more
+    # capable behavior — never parses a value this function already
+    # handled correctly any differently, only fixes that one real gap.
+    from utils.tally_xml_utils import safe_float
+
+    return safe_float(txt)
 
 
 # ════════════════════════════════════════════════════════════
