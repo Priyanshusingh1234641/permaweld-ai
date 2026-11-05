@@ -5,6 +5,7 @@ import { CommandBar } from "@/components/layout/command-bar";
 import { DashboardMain } from "@/components/layout/dashboard-main";
 import { VoiceAssistant } from "@/components/voice/voice-assistant";
 import { VoiceWelcome } from "@/components/voice/voice-welcome";
+import { MorningBriefingAnnouncer } from "@/components/voice/morning-briefing-announcer";
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -34,6 +35,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       <CommandBar />
       <VoiceAssistant />
       <VoiceWelcome />
+      <MorningBriefingAnnouncer />
     </AuthGuard>
   );
 }

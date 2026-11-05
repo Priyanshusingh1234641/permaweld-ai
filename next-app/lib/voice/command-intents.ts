@@ -345,6 +345,35 @@ export const VOICE_INTENTS: VoiceIntent[] = [
       "which problems came back", "any problem coming back repeatedly", "any recurring problems",
     ],
   },
+  // MASTER TASK v3, Part 6 — Business Report Digest preview + TEST MODE
+  // outbox (/business-report-digest). Deliberately NOT labeled/triggered
+  // as "Daily Business Report" — that exact label/route already belongs
+  // to the pre-existing Phase 57 /daily-report config page (id
+  // "daily_report" below), a completely different feature. md-only,
+  // matches this page's own RequireRole(["md"]) gate.
+  {
+    id: "business_report_digest",
+    kind: "navigation",
+    label: "Business Report Digest",
+    route: "/business-report-digest",
+    roles: ["md"],
+    triggers: [
+      "open report digest", "show report digest", "report digest",
+      "open business report digest", "show business report digest", "business report digest",
+      "show test mode outbox", "open test mode outbox",
+    ],
+  },
+  // MASTER TASK v3, Part 2 built this page but never added a voice
+  // intent for it — found and fixed alongside the real gap above (same
+  // "every real nav-config.ts route reachable" test caught both).
+  {
+    id: "data_accuracy",
+    kind: "navigation",
+    label: "Data Accuracy",
+    route: "/data-accuracy",
+    roles: ["md"],
+    triggers: ["open data accuracy", "show data accuracy", "data accuracy", "check data accuracy"],
+  },
 
   // ------------------------------------------------------------------
   // Structurally blocked — recognized on purpose so the user gets an

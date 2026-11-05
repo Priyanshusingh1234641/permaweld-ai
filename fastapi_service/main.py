@@ -26,6 +26,7 @@ from routers import (
     backup,
     business_intelligence,
     business_performance,
+    business_report_digest,
     client,
     collection_intelligence,
     command_center,
@@ -45,6 +46,7 @@ from routers import (
     learning,
     live_sync,
     memory,
+    morning_briefing,
     notifications,
     outstanding_intelligence,
     overview,
@@ -63,6 +65,7 @@ from routers import (
     tally,
     tally_connect,
     tender,
+    test_outbox,
     visit_tracker,
     voice_tts,
 )
@@ -144,6 +147,9 @@ app.include_router(learning.router, prefix="/learning")
 app.include_router(outstanding_intelligence.router, prefix="/outstanding-intelligence")
 app.include_router(stock_intelligence.router, prefix="/stock-intelligence")
 app.include_router(smart_stock.router, prefix="/smart-stock")
+app.include_router(morning_briefing.router, prefix="/morning-briefing")
+app.include_router(business_report_digest.router, prefix="/business-report-digest")
+app.include_router(test_outbox.router, prefix="/test-outbox")
 app.include_router(customer_history.router, prefix="/customer-history")
 app.include_router(pattern_intelligence.router, prefix="/pattern-intelligence")
 app.include_router(customer_identity.router, prefix="/customer-identity")

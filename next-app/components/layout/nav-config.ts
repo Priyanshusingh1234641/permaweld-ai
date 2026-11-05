@@ -208,6 +208,12 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: "Agent Insights", href: "/insights", icon: Sparkles, roles: ["md"] },
       { label: "Alert Center", href: "/alert-center", icon: BellRing, roles: ALL_DESK_ROLES },
       { label: "Alert History", href: "/alert-history", icon: ScrollText, roles: ALL_DESK_ROLES },
+      // MASTER TASK v3, Part 6 — Business Report Digest preview + TEST
+      // MODE outbox (local outbox, never a real send). Deliberately not
+      // labeled "Daily Business Report" — that name/route already belongs
+      // to the pre-existing Phase 57 /daily-report config page, further
+      // down this same group.
+      { label: "Business Report Digest", href: "/business-report-digest", icon: Mail, roles: ["md"] },
       { label: "Recommendations", href: "/recommendations", icon: Lightbulb, roles: INTELLIGENCE_ROLES },
       // Phase 66 — AI Memory & Continuous Learning Foundation. Every role
       // sees this (ALL_DESK_ROLES, not md-only) — consent, conversation

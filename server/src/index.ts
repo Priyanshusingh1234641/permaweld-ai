@@ -8,6 +8,8 @@ import { startDataIngestionScheduler } from "./services/dataIngestionScheduler";
 import { startDailyReportScheduler } from "./services/dailyReportScheduler";
 import { startQuotationFollowupScheduler } from "./services/quotationFollowupScheduler";
 import { startCollectionFollowupScheduler } from "./services/collectionFollowupScheduler";
+import { startMorningBriefingScheduler } from "./services/morningBriefingScheduler";
+import { startBusinessReportDigestScheduler } from "./services/businessReportDigestScheduler";
 import { acquireSchedulerLock, releaseSchedulerLock } from "./services/schedulerLock";
 import { handleUncaughtException, handleUnhandledRejection } from "./services/crashHandlers";
 
@@ -35,6 +37,8 @@ const server = app.listen(env.serverPort, env.serverBindHost, () => {
     startDailyReportScheduler();
     startQuotationFollowupScheduler();
     startCollectionFollowupScheduler();
+    startMorningBriefingScheduler();
+    startBusinessReportDigestScheduler();
   } else {
     console.warn(
       "[schedulerLock] Another process on this machine already holds the scheduler lock — " +

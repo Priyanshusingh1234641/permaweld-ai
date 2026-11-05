@@ -23,12 +23,14 @@ import customerIdentityRoutes from "./routes/customerIdentity.routes";
 import dataAccuracyRoutes from "./routes/dataAccuracy.routes";
 import businessIntelligenceRoutes from "./routes/businessIntelligence.routes";
 import businessPerformanceRoutes from "./routes/businessPerformance.routes";
+import businessReportDigestRoutes from "./routes/businessReportDigest.routes";
 import actionCenterRoutes from "./routes/actionCenter.routes";
 import aiChatRoutes from "./routes/aiChat.routes";
 import analystFeedbackRoutes from "./routes/analystFeedback.routes";
 import commandCenterRoutes from "./routes/commandCenter.routes";
 import dailySnapshotRoutes from "./routes/dailySnapshot.routes";
 import memoryRoutes from "./routes/memory.routes";
+import morningBriefingRoutes from "./routes/morningBriefing.routes";
 import dataEntryRoutes from "./routes/dataEntry.routes";
 import dataIngestionRoutes from "./routes/dataIngestion.routes";
 import dailyReportRoutes from "./routes/dailyReport.routes";
@@ -60,6 +62,7 @@ import stockIntelligenceRoutes from "./routes/stockIntelligence.routes";
 import tallyConnectRoutes from "./routes/tallyConnect.routes";
 import tallyRoutes from "./routes/tally.routes";
 import tenderRoutes from "./routes/tender.routes";
+import testOutboxRoutes from "./routes/testOutbox.routes";
 import visitTrackerRoutes from "./routes/visitTracker.routes";
 import voiceTtsRoutes from "./routes/voiceTts.routes";
 
@@ -156,6 +159,9 @@ app.use("/api/memory", memoryRoutes);
 app.use("/api/outstanding-intelligence", outstandingIntelligenceRoutes);
 app.use("/api/stock-intelligence", stockIntelligenceRoutes);
 app.use("/api/smart-stock", smartStockRoutes);
+app.use("/api/morning-briefing", morningBriefingRoutes);
+app.use("/api/business-report-digest", businessReportDigestRoutes);
+app.use("/api/test-outbox", testOutboxRoutes);
 // MASTER TASK v3, Part 2 — this registration was written and tested
 // (dataAccuracy.routes.ts, next-app/lib/api/data-accuracy.ts) but never
 // actually mounted here, found while wiring Part 4's own route alongside
