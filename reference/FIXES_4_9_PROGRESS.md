@@ -27,8 +27,8 @@ default `Permaweld Private Limited 2025-2026`, guard matched `Permaweld Private 
 - [x] Item 5 — Sales loader → Tally (behind DATA_SOURCE) — DONE, commit `5d18d90`
 - [x] Item 9 — Merge the two Tally connectors — DONE (safe part only, rest reported), commit `070b34c`
 - [x] Item 7 — Dev overlay issues + uppercase labels — DONE (uppercase fixed; dev overlay not visually verified, no browser), commit `0696eba`
-- [ ] Item 8 — Responsive check
-- [ ] Final report delivered
+- [x] Item 8 — Responsive check — DONE (code-level only, no browser), no commit needed (no fix made)
+- [ ] Final report delivered (about to be sent to the owner now)
 
 ---
 
@@ -410,3 +410,41 @@ written by me, never committed in any branch) turned up STAGED in the git index 
 this commit — not present in any of my earlier commits today (confirmed by auditing every prior
 commit's file list), so something outside this session staged them during this session. Unstaged
 them before committing; they remain exactly as found (untracked, unstaged) for the owner.
+
+## Item 8 — Responsive check
+
+**Status: DONE at code level. NOT visually verified — browser tool not connected this session**
+(same limitation as Item 7). Screenshot widths 390px/768px/1280px/1920px were NOT captured;
+nothing here should be read as a visual confirmation.
+
+**Pages reviewed** (code-level): `/dashboard`, `/sales-intelligence`, `/stock-intelligence`,
+`/data-accuracy`, `/quotation-followup` (interpreted as representative desk pages — no literal
+"Desk 1-4" page naming exists in this app; roles are `desk1`-`desk4`, pages are named by function),
+and the JARVIS panel (`components/voice/voice-assistant.tsx`).
+
+**≥1440px docked panel**: already correctly implemented in an earlier, already-completed phase
+("MASTER TASK v2, Part B", confirmed by reading the code directly) — a custom `min-[1440px]:`
+breakpoint shows the JARVIS panel docked as a fixed `aside` (380px wide) instead of a Dialog
+overlay, with the dashboard page reserving a matching `min-[1440px]:pr-[404px]` gutter so the two
+can never disagree. Read in full; sound, no issue found.
+
+**Data tables**: checked every touched table component for a horizontal-overflow wrapper —
+`customer-intelligence-table.tsx`, `stock-reconciliation-table.tsx`, `data-accuracy/page.tsx`
+(x2), `sales-intelligence/page.tsx` (x2) all wrap in `overflow-x-auto`; `product-stock-table.tsx`
+uses `overflow-auto` (covers both axes, including horizontal) on a height-capped container —
+initially flagged as a possible gap, then confirmed NOT broken on closer read.
+
+**Grids**: `/dashboard` and the 4 reviewed pages all use responsive `sm:grid-cols-N`/
+`md:grid-cols-N` breakpoints for their multi-column layouts. One exception found:
+`quotation-followup/page.tsx`'s follow-up-task dialog has a bare `grid-cols-2` (two `Input`
+fields) with no responsive collapse — at 390px this narrows each input to roughly 160px inside
+the dialog. **Not fixed**: `Input` is a flexible-width form control, not fixed-pixel content, so
+this narrows rather than overflows/breaks — a real UX judgment call ("cramped" vs. "broken") that
+cannot be made responsibly without seeing it, and the task says fix real breakages only. Flagged
+for the owner's own visual check rather than changed blind.
+
+**Fixed-pixel widths**: grepped `/dashboard` for bare `w-[...]` classes without a responsive
+modifier — none found (every fixed-width usage already has a breakpoint variant).
+
+**No fix made, no commit** — this item is a verification/report item under these constraints;
+nothing included here is already covered by Item 7's unrelated uppercase-removal commit.
