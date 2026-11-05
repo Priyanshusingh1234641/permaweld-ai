@@ -222,6 +222,46 @@ class TestActionBoundaryRegressionGuard(unittest.TestCase):
         self.assertEqual(non_get_tools, {"control_automation"})
 
 
+class TestVoiceOfferedToolsAreExecutable(unittest.TestCase):
+    """Fix 6 (2026-11-05) regression guard: every tool voice is OFFERED
+    (tool_schemas_for_channel("voice") — the schemas Claude sees on a
+    voice turn) must have a REAL executor reachable on that same turn —
+    either agent_core.llm.tools.AGENT_CORE_TOOL_EXECUTORS (global) or
+    fastapi_service/routers/ai_chat.py::_stream_events()'s own
+    extra_tool_executors dict (voice-streaming-specific). Before Fix 6,
+    get_daily_briefing/get_financial_summary/get_latest_invoice_for_
+    customer/get_latest_quotation_for_customer were offered but had no
+    executor in either place — a real UNKNOWN_TOOL gap on a voice turn
+    that picked one of them. This test reads _stream_events()'s own
+    source (rather than calling it, which needs a real request body) so
+    it catches the same class of gap reappearing for any future
+    voice-offered tool, not just these four by name."""
+
+    def test_every_voice_offered_tool_has_a_real_executor(self):
+        import inspect
+        import re
+        from pathlib import Path as _Path
+
+        fastapi_dir = str(_Path(__file__).resolve().parents[1] / "fastapi_service")
+        if fastapi_dir not in sys.path:
+            sys.path.insert(0, fastapi_dir)
+
+        from agent_core.llm.tools import AGENT_CORE_TOOL_EXECUTORS
+        from routers.ai_chat import _stream_events
+
+        source = inspect.getsource(_stream_events)
+        voice_specific_names = set(re.findall(r'"([a-z_]+)":\s*_tool_', source))
+        executable = set(AGENT_CORE_TOOL_EXECUTORS) | voice_specific_names
+
+        offered = {schema["name"] for schema in tool_schemas_for_channel("voice")}
+        missing = offered - executable
+        self.assertEqual(missing, set(), f"voice offers these tools but has no executor for them: {missing}")
+
+        # Sanity check the extraction itself isn't silently finding zero
+        # entries (which would make the assertion above vacuously pass).
+        self.assertGreaterEqual(len(voice_specific_names), 4)
+
+
 class TestVoiceIsReadOnly(unittest.TestCase):
     """Generative JARVIS Voice — plan decision 1. The two write-capable
     tools (control_automation, record_payment_received) must never even be
