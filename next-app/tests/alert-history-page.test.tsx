@@ -157,4 +157,27 @@ describe("AlertHistoryContent", () => {
     await user.selectOptions(screen.getByLabelText("Acknowledgement"), "acknowledged");
     expect(screen.queryByText("2 client(s) classified CRITICAL risk.")).not.toBeInTheDocument(); // it's unacknowledged
   });
+
+  // MASTER TASK v3, Part 5 — real bug found and fixed: a persisted
+  // data_accuracy lifecycle record (backend observer added in Part 2) was
+  // silently dropped by this page's own category filter, since
+  // LifecycleCategory/ALL_CATEGORIES never included it.
+  it("a real data_accuracy record is shown, not silently dropped by the category filter", async () => {
+    vi.spyOn(alertHistoryApi, "getAlertHistory").mockResolvedValue(
+      makeResponse({
+        records: [
+          makeRecord({
+            alert_id: "data_accuracy:sales_month_mismatch:2026-06",
+            category: "data_accuracy",
+            type: "sales_month_mismatch",
+            source: "Data Accuracy Agent",
+            explanation: "2026-06: app vs Tally mismatch.",
+          }),
+        ],
+      })
+    );
+    renderWithQueryClient(<AlertHistoryContent />);
+    expect(await screen.findByText("2026-06: app vs Tally mismatch.")).toBeInTheDocument();
+    expect(screen.getAllByText("Data Accuracy").length).toBeGreaterThanOrEqual(1); // category filter label + record badge
+  });
 });

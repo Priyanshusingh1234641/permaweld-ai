@@ -4,6 +4,7 @@ import {
   automationAlertsToUnified,
   buildAlertCenterSpokenSummary,
   buildUnifiedAlerts,
+  dataAccuracyAlertsToUnified,
   dedupeAlerts,
   discrepancyAlertsToUnified,
   groupAlertsBySeverity,
@@ -19,6 +20,7 @@ import type { AutomationStatus, FailureRecord, CircuitBreakerState } from "@/typ
 import type { ApprovalRecord } from "@/types/approvals";
 import type { SalesResult } from "@/types/daily-summary";
 import type { AcknowledgementRecord, UnifiedAlert } from "@/types/alerts";
+import type { DataAccuracyReport } from "@/types/data-accuracy";
 
 // Smart Features Phase 7 — Smart Alert Center: identity, deduplication,
 // data-authority, and severity-grouping tests (Part 12).
@@ -198,6 +200,47 @@ describe("discrepancyAlertsToUnified", () => {
     const unified = discrepancyAlertsToUnified([makeApproval()]);
     expect(unified[0].explanation).not.toMatch(/2\.45 crore/i);
     expect(JSON.stringify(unified)).not.toMatch(/sqlite/i);
+  });
+});
+
+// MASTER TASK v3, Part 5 — Data Accuracy wired into the Alert Center.
+function makeDataAccuracyReport(overrides: Partial<DataAccuracyReport> = {}): DataAccuracyReport {
+  return {
+    status: "partial",
+    risk_level: "high",
+    summary: "Data accuracy check: 1 finding(s)",
+    findings: [{ id: "data_accuracy:sales_month_mismatch:2026-06", type: "sales_month_mismatch", severity: "high", message: "2026-06: app shows Rs 2,223,255, Tally shows Rs 6,401,294." }],
+    errors: [],
+    checked_at: "2026-10-09T12:00:00Z",
+    tally_connection: { status: "OK" },
+    ...overrides,
+  } as DataAccuracyReport;
+}
+
+describe("dataAccuracyAlertsToUnified", () => {
+  it("reshapes every finding verbatim, never inventing a severity", () => {
+    const unified = dataAccuracyAlertsToUnified(makeDataAccuracyReport());
+    expect(unified).toHaveLength(1);
+    expect(unified[0].category).toBe("data_accuracy");
+    expect(unified[0].severity).toBe("HIGH");
+    expect(unified[0].explanation).toBe("2026-06: app shows Rs 2,223,255, Tally shows Rs 6,401,294.");
+    expect(unified[0].href).toBe("/data-accuracy");
+    expect(unified[0].timestamp).toBe("2026-10-09T12:00:00Z");
+  });
+
+  it("falls back to the finding's type for id when no id is present, never crashes", () => {
+    const report = makeDataAccuracyReport({ findings: [{ type: "stock_mismatch", severity: "medium", message: "m" }] });
+    const unified = dataAccuracyAlertsToUnified(report);
+    expect(unified[0].id).toBe("data_accuracy:stock_mismatch");
+  });
+
+  it("an unrecognized severity falls back to MEDIUM, never a guessed CRITICAL", () => {
+    const report = makeDataAccuracyReport({ findings: [{ type: "x", severity: "weird" as never, message: "m" }] });
+    expect(dataAccuracyAlertsToUnified(report)[0].severity).toBe("MEDIUM");
+  });
+
+  it("zero findings produces zero alerts, not a fabricated placeholder", () => {
+    expect(dataAccuracyAlertsToUnified(makeDataAccuracyReport({ findings: [] }))).toHaveLength(0);
   });
 });
 

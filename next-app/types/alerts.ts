@@ -10,7 +10,12 @@
 // DailySummary.sales.findings / .most_recent_day.freshness_warning — the
 // SAME md-only ["daily-summary"] response the Command Center already
 // fetches. See SALES_ALERT_RULES.md.
-export type AlertCategory = "outstanding" | "stock" | "quotation" | "automation" | "data_quality" | "sales";
+// MASTER TASK v3, Part 5 — "data_accuracy" added, sourced from
+// DataAccuracyReport.findings (agent_core/data_accuracy/service.py) — the
+// SAME md-only ["data-accuracy-report"] response the /data-accuracy page
+// already fetches. A DIFFERENT category from the pre-existing "data_quality"
+// (Approval Engine discrepancy flags) — see alert_categories.py's own note.
+export type AlertCategory = "outstanding" | "stock" | "quotation" | "automation" | "data_quality" | "sales" | "data_accuracy";
 export type AlertSeverity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
 export type AlertFreshness = "real" | "stale" | "unknown";
 

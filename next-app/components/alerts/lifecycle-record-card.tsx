@@ -11,6 +11,7 @@ const CATEGORY_LABEL: Record<AlertLifecycleRecord["category"], string> = {
   quotation: "Quotation",
   sales: "Sales",
   automation: "Automation",
+  data_accuracy: "Data Accuracy",
 };
 
 const CATEGORY_HREF: Record<AlertLifecycleRecord["category"], string> = {
@@ -19,6 +20,7 @@ const CATEGORY_HREF: Record<AlertLifecycleRecord["category"], string> = {
   quotation: "/quotations",
   sales: "/command-center",
   automation: "/automation",
+  data_accuracy: "/data-accuracy",
 };
 
 function humanizeType(type: string): string {

@@ -10,12 +10,14 @@ import * as quotationApi from "@/lib/api/quotation";
 import * as automationApi from "@/lib/api/automation";
 import * as approvalsApi from "@/lib/api/approvals";
 import * as dailyIntelligenceApi from "@/lib/api/daily-intelligence";
+import * as dataAccuracyApi from "@/lib/api/data-accuracy";
 import * as alertAcknowledgementsApi from "@/lib/api/alert-acknowledgements";
 import type { OutstandingIntelligenceCurrent } from "@/types/outstanding-intelligence";
 import type { StockIntelligenceCurrent } from "@/types/stock-intelligence";
 import type { QuotationIntelligenceSummary } from "@/types/quotation";
 import type { AutomationStatus } from "@/types/automation";
 import type { DailySummary } from "@/types/daily-summary";
+import type { DataAccuracyReport } from "@/types/data-accuracy";
 
 // Smart Features Phase 7 — Smart Alert Center page tests (Part 12).
 // Verifies role-based access mirrors the EXACT backend gates of each
@@ -87,6 +89,20 @@ function makeDailySummary(overrides: Partial<DailySummary> = {}): DailySummary {
   };
 }
 
+// MASTER TASK v3, Part 5 — Data Accuracy wired into the Alert Center.
+function makeDataAccuracyReport(overrides: Partial<DataAccuracyReport> = {}): DataAccuracyReport {
+  return {
+    status: "partial",
+    risk_level: "high",
+    summary: "test",
+    findings: [],
+    errors: [],
+    checked_at: "2026-09-05T09:00:00Z",
+    tally_connection: { status: "OK" },
+    ...overrides,
+  } as DataAccuracyReport;
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -100,6 +116,7 @@ describe("AlertCenterContent — role-based access mirrors real backend gates", 
     vi.spyOn(automationApi, "getAutomationStatus").mockResolvedValue(makeAutomationStatus());
     vi.spyOn(approvalsApi, "listApprovals").mockResolvedValue({ approvals: [] });
     vi.spyOn(dailyIntelligenceApi, "getDailySummary").mockResolvedValue(makeDailySummary());
+    vi.spyOn(dataAccuracyApi, "getDataAccuracyReport").mockResolvedValue(makeDataAccuracyReport());
     vi.spyOn(alertAcknowledgementsApi, "listAcknowledgements").mockResolvedValue({ acknowledgements: [] });
     vi.spyOn(alertAcknowledgementsApi, "acknowledgeAlert").mockResolvedValue({
       alert_id: "x",
@@ -111,13 +128,33 @@ describe("AlertCenterContent — role-based access mirrors real backend gates", 
     });
   });
 
-  it("md sees every source, including Agent Core monitoring", async () => {
+  it("md sees every source, including Agent Core monitoring and Data Accuracy", async () => {
     useAuthStore.getState().setSession("t", { username: "u", role: "md", name: "MD" });
     renderWithQueryClient(<AlertCenterContent />);
     expect(await screen.findByText(/Outstanding Intelligence/)).toBeInTheDocument();
     expect(screen.getByText(/Smart Stock Intelligence/)).toBeInTheDocument();
     expect(screen.getByText(/Smart Quotation Intelligence/)).toBeInTheDocument();
     expect(screen.getByText(/Agent Core monitoring/)).toBeInTheDocument();
+    expect(screen.getByText(/Data Accuracy Agent/)).toBeInTheDocument();
+  });
+
+  it("md renders a real data_accuracy finding as a Data Accuracy alert card", async () => {
+    vi.spyOn(dataAccuracyApi, "getDataAccuracyReport").mockResolvedValue(
+      makeDataAccuracyReport({ findings: [{ id: "data_accuracy:sales_month_mismatch:2026-06", type: "sales_month_mismatch", severity: "high", message: "2026-06 app vs Tally mismatch." }] })
+    );
+    useAuthStore.getState().setSession("t", { username: "u", role: "md", name: "MD" });
+    renderWithQueryClient(<AlertCenterContent />);
+    await screen.findByText(/Outstanding Intelligence/);
+    expect(await screen.findByText("2026-06 app vs Tally mismatch.")).toBeInTheDocument();
+  });
+
+  it("desk3 never fetches data-accuracy-report — data_accuracy is md-only", async () => {
+    useAuthStore.getState().setSession("t", { username: "u", role: "desk3", name: "Desk3" });
+    const dataAccuracySpy = vi.spyOn(dataAccuracyApi, "getDataAccuracyReport");
+    renderWithQueryClient(<AlertCenterContent />);
+    await screen.findByText(/Outstanding Intelligence/);
+    expect(dataAccuracySpy).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Data Accuracy Agent/)).not.toBeInTheDocument();
   });
 
   it("desk3 (ACCOUNTS_ROLES) only ever fetches Outstanding Intelligence — never stock, quotation, or automation", async () => {

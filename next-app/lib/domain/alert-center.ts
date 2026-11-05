@@ -7,6 +7,7 @@ import type { SalesResult } from "@/types/daily-summary";
 import type { AcknowledgementRecord, AlertCategory, AlertSeverity, UnifiedAlert } from "@/types/alerts";
 import { SEVERITY_ORDER } from "@/types/alerts";
 import { hasDataSourceDiscrepancy } from "@/components/shared/discrepancy-warning";
+import type { DataAccuracyReport } from "@/types/data-accuracy";
 
 // Smart Features Phase 7 — Smart Alert Center aggregation. Every function
 // below is a pure reshape of an already-fetched, already-authoritative API
@@ -34,6 +35,7 @@ const RECOMMENDED_ACTION: Record<AlertCategory, string> = {
   automation: "Investigate the automation failure or circuit breaker.",
   data_quality: "Review the flagged data-source discrepancy before acting on this figure.",
   sales: "Review the sales finding and confirm whether follow-up is needed.",
+  data_accuracy: "Open the Data Accuracy page, see which figure to trust, and confirm with the accountant before reporting it further.",
 };
 
 // Fixed, documented per-category freshness label — these categories do not
@@ -46,6 +48,10 @@ const CATEGORY_FRESHNESS: Record<AlertCategory, UnifiedAlert["dataFreshness"]> =
   automation: "real",
   data_quality: "unknown",
   sales: "real",
+  // Every data_accuracy finding is already a comparison against Tally's
+  // own real report totals (agent_core/data_accuracy/service.py) — never
+  // an estimate — so "real" here, same as the other rule-based categories.
+  data_accuracy: "real",
 };
 
 const CATEGORY_HREF: Record<Exclude<AlertCategory, "data_quality">, string> = {
@@ -54,6 +60,7 @@ const CATEGORY_HREF: Record<Exclude<AlertCategory, "data_quality">, string> = {
   quotation: "/quotations",
   automation: "/automation",
   sales: "/command-center",
+  data_accuracy: "/data-accuracy",
 };
 
 export function outstandingAlertsToUnified(alerts: OutstandingAlert[]): UnifiedAlert[] {
@@ -222,6 +229,35 @@ export function discrepancyAlertsToUnified(approvals: ApprovalRecord[]): Unified
     }));
 }
 
+// MASTER TASK v3, Part 5 — Data Accuracy findings
+// (agent_core/data_accuracy/service.py's own MATCHED/DISCREPANCY DETECTED/
+// MULTIPLE SOURCES DISAGREE vocabulary), read verbatim from the SAME
+// ["data-accuracy-report"] response the /data-accuracy page already
+// fetches. Severity is lowercase in that report ("low"/"medium"/"high"/
+// "critical") — mapped to this page's uppercase AlertSeverity, never a
+// new scale. `checked_at` is the real time the backend ran the check
+// (never "now"), same honesty rule as quotation's own group `date`.
+function mapDataAccuracySeverity(raw: string): AlertSeverity {
+  const upper = raw.toUpperCase();
+  if (upper === "CRITICAL" || upper === "HIGH" || upper === "MEDIUM" || upper === "LOW") return upper as AlertSeverity;
+  return "MEDIUM";
+}
+
+export function dataAccuracyAlertsToUnified(report: DataAccuracyReport): UnifiedAlert[] {
+  return report.findings.map((f) => ({
+    id: `data_accuracy:${slug(f.id ?? f.type)}`,
+    category: "data_accuracy" as AlertCategory,
+    severity: mapDataAccuracySeverity(f.severity),
+    source: "Data Accuracy Agent",
+    timestamp: report.checked_at,
+    dataFreshness: CATEGORY_FRESHNESS.data_accuracy,
+    explanation: f.message,
+    recommendedAction: RECOMMENDED_ACTION.data_accuracy,
+    href: CATEGORY_HREF.data_accuracy,
+    status: "ACTIVE" as const,
+  }));
+}
+
 // Deduplication: the SAME underlying condition (identical category+type+
 // source) must never render as multiple cards. Since nothing here is
 // persisted — every call re-derives alerts fresh from the currently-fetched
@@ -288,6 +324,7 @@ export function buildUnifiedAlerts(sources: {
   automation?: AutomationStatus;
   approvals?: ApprovalRecord[];
   sales?: { result: SalesResult; generatedAt: string };
+  dataAccuracy?: DataAccuracyReport;
   acknowledgements?: AcknowledgementRecord[];
 }): UnifiedAlert[] {
   const all: UnifiedAlert[] = [
@@ -297,6 +334,7 @@ export function buildUnifiedAlerts(sources: {
     ...(sources.automation ? automationAlertsToUnified(sources.automation) : []),
     ...(sources.approvals ? discrepancyAlertsToUnified(sources.approvals) : []),
     ...(sources.sales ? salesAlertsToUnified(sources.sales.result, sources.sales.generatedAt) : []),
+    ...(sources.dataAccuracy ? dataAccuracyAlertsToUnified(sources.dataAccuracy) : []),
   ];
   const deduped = dedupeAlerts(all);
   return sources.acknowledgements ? applyAcknowledgements(deduped, sources.acknowledgements) : deduped;

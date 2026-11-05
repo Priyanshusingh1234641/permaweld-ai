@@ -4,8 +4,17 @@
 // LifecycleCategory — Phase 9 Decision 2 excludes it from persisted
 // lifecycle tracking entirely (its source, the Approval Engine, is
 // in-memory only). See ALERT_LIFECYCLE_ARCHITECTURE.md.
+//
+// MASTER TASK v3, Part 2 added a 6th observer, `_observe_data_accuracy`,
+// to alert_observation.py's `_OBSERVERS` tuple — so the backend has
+// already been persisting real `data_accuracy` lifecycle records since
+// Part 2. Part 5 found this type (and every place it's used as a lookup
+// key below) never updated to match, meaning a real data_accuracy record
+// was silently filtered out of /alert-history's own category filter
+// (`ALL_CATEGORIES.includes` check) and would have rendered with an
+// undefined label/href anywhere else it was looked up by category.
 
-export type LifecycleCategory = "outstanding" | "stock" | "quotation" | "sales" | "automation";
+export type LifecycleCategory = "outstanding" | "stock" | "quotation" | "sales" | "automation" | "data_accuracy";
 export type LifecycleStatus = "ACTIVE" | "RESOLVED";
 export type LifecycleAcknowledgementStatus = "ACTIVE" | "ACKNOWLEDGED";
 

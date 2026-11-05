@@ -15,6 +15,7 @@ const CATEGORY_LABEL: Record<UnifiedAlert["category"], string> = {
   automation: "Automation",
   data_quality: "Data Quality",
   sales: "Sales",
+  data_accuracy: "Data Accuracy",
 };
 
 export interface AlertListActions {

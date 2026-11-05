@@ -15,6 +15,7 @@ import { getQuotationIntelligenceSummary } from "@/lib/api/quotation";
 import { getAutomationStatus } from "@/lib/api/automation";
 import { listApprovals } from "@/lib/api/approvals";
 import { getDailySummary } from "@/lib/api/daily-intelligence";
+import { getDataAccuracyReport } from "@/lib/api/data-accuracy";
 import { useAcknowledgeAlertMutation, useAcknowledgements } from "@/hooks/use-alert-acknowledgements";
 import type { AlertCategory, AlertSeverity } from "@/types/alerts";
 
@@ -26,19 +27,21 @@ const CATEGORY_LABEL: Record<AlertCategory, string> = {
   automation: "Automation",
   data_quality: "Data Quality",
   sales: "Sales",
+  data_accuracy: "Data Accuracy",
 };
 
-// Smart Features Phase 7 (base) / Phase 8 Part 4 (filters + acknowledgement) —
-// Smart Alert Center. Read-only aggregation of SIX already-authoritative
-// alert sources (see lib/domain/alert-center.ts::buildUnifiedAlerts). Every
-// section is fetched through the IDENTICAL query key + query function the
-// section's own dedicated page already uses (`outstanding-intelligence`,
+// Smart Features Phase 7 (base) / Phase 8 Part 4 (filters + acknowledgement) /
+// MASTER TASK v3 Part 5 (data_accuracy) — Smart Alert Center. Read-only
+// aggregation of SEVEN already-authoritative alert sources (see
+// lib/domain/alert-center.ts::buildUnifiedAlerts). Every section is fetched
+// through the IDENTICAL query key + query function the section's own
+// dedicated page already uses (`outstanding-intelligence`,
 // `stock-intelligence`, `quotation-intelligence-summary`,
-// `automation-status`, `approvals`, `daily-summary`), so this page can never
-// diverge from what those pages themselves show. Role gating mirrors —
-// never duplicates — the exact backend gate each source already enforces:
-// a desk role only ever triggers the fetches its own role is authorized
-// for. See SMART_ALERT_CENTER_RULES.md / SALES_ALERT_RULES.md.
+// `automation-status`, `approvals`, `daily-summary`, `data-accuracy-report`),
+// so this page can never diverge from what those pages themselves show. Role
+// gating mirrors — never duplicates — the exact backend gate each source
+// already enforces: a desk role only ever triggers the fetches its own role
+// is authorized for. See SMART_ALERT_CENTER_RULES.md / SALES_ALERT_RULES.md.
 export function AlertCenterContent() {
   usePageHeader(
     "Alert Center",
@@ -51,6 +54,9 @@ export function AlertCenterContent() {
   const canSeeQuotation = Boolean(role && QUOTATION_ROLES.includes(role));
   const canSeeAutomation = role === "md";
   const canSeeSales = role === "md";
+  // MASTER TASK v3, Part 5 — matches alert_categories.py's
+  // ALERT_CATEGORY_ROLES["data_accuracy"] = frozenset({"md"}).
+  const canSeeDataAccuracy = role === "md";
 
   const CATEGORY_VISIBLE: Record<AlertCategory, boolean> = {
     outstanding: canSeeOutstanding,
@@ -59,6 +65,7 @@ export function AlertCenterContent() {
     automation: canSeeAutomation,
     data_quality: canSeeAutomation,
     sales: canSeeSales,
+    data_accuracy: canSeeDataAccuracy,
   };
 
   const outstanding = useQuery({
@@ -97,6 +104,12 @@ export function AlertCenterContent() {
     enabled: canSeeSales,
     staleTime: 5 * 60_000,
   });
+  const dataAccuracy = useQuery({
+    queryKey: ["data-accuracy-report"],
+    queryFn: getDataAccuracyReport,
+    enabled: canSeeDataAccuracy,
+    staleTime: 5 * 60_000,
+  });
 
   const enabledQueries = [
     canSeeOutstanding ? outstanding : null,
@@ -105,6 +118,7 @@ export function AlertCenterContent() {
     canSeeAutomation ? automation : null,
     canSeeAutomation ? approvals : null,
     canSeeSales ? summary : null,
+    canSeeDataAccuracy ? dataAccuracy : null,
   ].filter((q): q is NonNullable<typeof q> => q !== null);
 
   const acknowledgements = useAcknowledgements(enabledQueries.length > 0);
@@ -139,6 +153,7 @@ export function AlertCenterContent() {
     automation: canSeeAutomation && automation.data ? automation.data : undefined,
     approvals: canSeeAutomation && approvals.data ? approvals.data.approvals : undefined,
     sales: canSeeSales && summary.data ? { result: summary.data.sales, generatedAt: summary.data.generated_at } : undefined,
+    dataAccuracy: canSeeDataAccuracy && dataAccuracy.data ? dataAccuracy.data : undefined,
     acknowledgements: acknowledgements.data?.acknowledgements,
   });
 
@@ -183,6 +198,7 @@ export function AlertCenterContent() {
           canSeeQuotation && "Smart Quotation Intelligence",
           canSeeSales && "Sales Intelligence",
           canSeeAutomation && "Agent Core monitoring + data-source discrepancy flags",
+          canSeeDataAccuracy && "Data Accuracy Agent",
         ]
           .filter(Boolean)
           .join(", ")}
