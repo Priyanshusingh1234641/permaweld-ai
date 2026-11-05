@@ -66,6 +66,7 @@ TOOL_ROLE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "get_financial_summary": ("md", "desk3"),  # Phase 79 — matches /ca-chat's own requireRole("md","desk3") on server/src/routes/accounts.routes.ts (Phase 78's own finding) and ACCOUNTS_ROLES; the migrated capability keeps the exact same access policy it already had.
     "record_task_progress": ("md", "desk1", "desk2", "desk3", "desk4"),  # Phase 92 — pure bookkeeping (agent_core/llm/conversation_context.py's TaskProgress, scoped to THIS conversation only), never a business-data lookup — same "any authenticated role" convention as get_conversation_memory/get_preferences (Phase 66).
     "get_daily_briefing": ("md",),  # Phase 94 — matches /daily-summary's own existing role gate and get_recommendations' own md-only restriction (same 4-agent dispatch). Executor lives in fastapi_service/routers/ai_chat.py (layering — see that file's own docstring), same as get_recommendations/get_collection_intelligence/get_financial_summary.
+    "query_metric": ("md",),  # MASTER TASK v3 Part 3 — the Data Analyst AI's general metrics tool spans every business domain (sales/purchase/outstanding/stock across any customer/product/state), broader than any single desk's own scope — same md-only gate as get_business_intelligence/get_tally_intelligence, the closest existing precedent for a cross-cutting data tool.
 }
 
 ALLOWED_TOOL_NAMES = frozenset(TOOL_ROLE_REQUIREMENTS.keys())
@@ -1100,6 +1101,38 @@ def tool_generate_stock_report_pdf(args: dict[str, Any], role: str, username: st
     return {"status": "PDF_READY", "download_url": download_url, "ui_action": ui_action}
 
 
+def tool_query_metric(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    """MASTER TASK v3, Part 3 — the Data Analyst AI's general metrics tool.
+    Thin wrapper around agent_core.analytics_store.query_metric.query_metric()
+    — every number here is computed by that function in code, never by
+    Claude; this wrapper only validates the enum inputs Claude supplies
+    and forwards them. filters is capped at 3 entries (never an
+    unbounded free-form query) and only accepts the same closed
+    dimension names query_metric() itself recognizes."""
+    from agent_core.analytics_store.query_metric import Dimension, Metric, query_metric
+
+    metric = args.get("metric")
+    if metric not in Metric.__args__:
+        return {"status": "error", "message": f"metric must be one of {Metric.__args__}"}
+
+    dimension = args.get("dimension", "none")
+    if dimension not in Dimension.__args__:
+        return {"status": "error", "message": f"dimension must be one of {Dimension.__args__}"}
+
+    filters = args.get("filters") or {}
+    if not isinstance(filters, dict) or len(filters) > 3:
+        return {"status": "error", "message": "filters must be an object with at most 3 entries"}
+
+    return query_metric(
+        metric=metric,
+        dimension=dimension,
+        from_date=args.get("from_date"),
+        to_date=args.get("to_date"),
+        fiscal_year=args.get("fiscal_year"),
+        filters=filters,
+    )
+
+
 # ---------------------------------------------------------------------------
 # The dispatch table run_chat() uses. get_recommendations and (Phase 63)
 # get_collection_intelligence are deliberately ABSENT here — their
@@ -1131,6 +1164,7 @@ AGENT_CORE_TOOL_EXECUTORS: dict[str, Callable[[dict[str, Any], str, str], dict[s
     "generate_sales_report_pdf": tool_generate_sales_report_pdf,
     "generate_stock_report_pdf": tool_generate_stock_report_pdf,
     "record_task_progress": tool_record_task_progress,
+    "query_metric": tool_query_metric,
 }
 
 
@@ -1636,6 +1670,47 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "needs_clarification": {"type": "string", "description": "Optional — a specific question still blocking progress, if any."},
             },
             "required": ["goal"],
+        },
+    },
+    {
+        "name": "query_metric",
+        "description": (
+            "Query a real business metric, broken down by a dimension, over a period — the general-purpose "
+            "data-analysis tool for a specific numeric question across sales, purchases, outstanding, or stock "
+            "(e.g. 'Omega sales by month this year', 'top 5 customers by purchase amount in FY2025-26', "
+            "'outstanding by state'). Every number comes from the analytics store in code — never computed by "
+            "you. sales_amount/purchase_amount read line-item (product-level) data and are generally GST-"
+            "exclusive; they can be slightly less than the Sales/Purchase Register total because service-only "
+            "invoices with no stock line aren't counted — read the returned 'caveat' field and mention it if the "
+            "user's question is about an exact company-wide total. outstanding_amount/stock_value are CURRENT-"
+            "only ledger/item-level detail, NOT the authoritative total shown on the dashboard (read their "
+            "'caveat' field — it names the authoritative source) — never state these as the official outstanding/"
+            "stock figure. Prefer the dedicated get_outstanding_intelligence/get_inventory_intelligence/"
+            "get_sales_intelligence tools for a general business summary; use this one specifically when the "
+            "question names a metric, a breakdown, and/or a period."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "metric": {
+                    "type": "string",
+                    "enum": ["sales_amount", "sales_qty", "purchase_amount", "purchase_qty", "outstanding_amount", "stock_value", "stock_qty"],
+                    "description": "The metric to query.",
+                },
+                "dimension": {
+                    "type": "string",
+                    "enum": ["none", "product_group", "customer", "state", "month", "fiscal_year"],
+                    "description": "How to break the metric down. 'none' (default) returns just the total. product_group means OMEGA/MAGNA/CTRL/TLV Traps/etc (Tally's own real stock-group hierarchy).",
+                },
+                "from_date": {"type": "string", "description": "Optional — period start, YYYY-MM-DD. Only meaningful for sales_amount/sales_qty/purchase_amount/purchase_qty (outstanding/stock are current-only, no period)."},
+                "to_date": {"type": "string", "description": "Optional — period end, YYYY-MM-DD."},
+                "fiscal_year": {"type": "string", "description": "Optional — e.g. '2025-26' for 1-Apr-2025 to 31-Mar-2026, instead of from_date/to_date. Indian FY convention (April-March)."},
+                "filters": {
+                    "type": "object",
+                    "description": "Optional, at most 3 entries — narrow to one value per dimension, e.g. {\"product_group\": \"OMEGA\"} or {\"state\": \"Maharashtra\"}. Keys must be one of: product_group, customer, state.",
+                },
+            },
+            "required": ["metric"],
         },
     },
 ]

@@ -221,5 +221,79 @@ class TestFiscalYearBounds(unittest.TestCase):
         self.assertEqual(qm.fiscal_year_bounds("2026-27"), ("2026-04-01", "2027-03-31"))
 
 
+class TestToolQueryMetricWrapper(unittest.TestCase):
+    """agent_core/llm/tools.py::tool_query_metric() — the JARVIS-facing
+    wrapper. Validates Claude's own inputs (enums, filter count) before
+    forwarding to query_metric() itself; registration/RBAC/voice-
+    eligibility are exercised directly against the real module below
+    (no fixture needed — these checks never touch the analytics store)."""
+
+    def test_registered_as_a_real_executor(self):
+        from agent_core.llm.tools import AGENT_CORE_TOOL_EXECUTORS
+
+        self.assertIn("query_metric", AGENT_CORE_TOOL_EXECUTORS)
+
+    def test_role_gated_to_md_only(self):
+        from agent_core.llm.tools import is_tool_allowed
+
+        self.assertTrue(is_tool_allowed("query_metric", "md"))
+        for role in ("desk1", "desk2", "desk3", "desk4"):
+            self.assertFalse(is_tool_allowed("query_metric", role))
+
+    def test_offered_on_the_voice_channel_read_only(self):
+        from agent_core.llm.tools import WRITE_CAPABLE_TOOL_NAMES, tool_schemas_for_channel
+
+        self.assertNotIn("query_metric", WRITE_CAPABLE_TOOL_NAMES)
+        self.assertIn("query_metric", {s["name"] for s in tool_schemas_for_channel("voice")})
+
+    def test_invalid_metric_is_a_clean_error_never_raises(self):
+        from agent_core.llm.tools import tool_query_metric
+
+        result = tool_query_metric({"metric": "not_real"}, role="md")
+        self.assertEqual(result["status"], "error")
+
+    def test_invalid_dimension_is_a_clean_error(self):
+        from agent_core.llm.tools import tool_query_metric
+
+        result = tool_query_metric({"metric": "sales_amount", "dimension": "not_real"}, role="md")
+        self.assertEqual(result["status"], "error")
+
+    def test_missing_metric_is_a_clean_error(self):
+        from agent_core.llm.tools import tool_query_metric
+
+        result = tool_query_metric({}, role="md")
+        self.assertEqual(result["status"], "error")
+
+    def test_too_many_filters_is_a_clean_error(self):
+        from agent_core.llm.tools import tool_query_metric
+
+        result = tool_query_metric(
+            {"metric": "sales_amount", "filters": {"product_group": "A", "customer": "B", "state": "C", "extra": "D"}},
+            role="md",
+        )
+        self.assertEqual(result["status"], "error")
+        self.assertIn("at most 3", result["message"])
+
+    def test_non_dict_filters_is_a_clean_error(self):
+        from agent_core.llm.tools import tool_query_metric
+
+        result = tool_query_metric({"metric": "sales_amount", "filters": "OMEGA"}, role="md")
+        self.assertEqual(result["status"], "error")
+
+    def test_valid_call_forwards_to_the_real_query_metric(self):
+        from agent_core.llm.tools import tool_query_metric
+
+        with patch("agent_core.analytics_store.query_metric.query_metric", return_value={"status": "success", "total": 42}) as mock_qm:
+            result = tool_query_metric(
+                {"metric": "sales_amount", "dimension": "fiscal_year", "fiscal_year": "2025-26", "filters": {"product_group": "OMEGA"}},
+                role="md",
+            )
+        self.assertEqual(result, {"status": "success", "total": 42})
+        mock_qm.assert_called_once_with(
+            metric="sales_amount", dimension="fiscal_year", from_date=None, to_date=None,
+            fiscal_year="2025-26", filters={"product_group": "OMEGA"},
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
