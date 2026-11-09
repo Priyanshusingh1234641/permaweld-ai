@@ -169,20 +169,62 @@ class TestGoldenEvalSales(unittest.TestCase):
 
 
 class TestGoldenEvalPurchase(unittest.TestCase):
-    def test_q14_total_purchases_all_time(self):
-        """'What have we purchased in total?'"""
-        result = query_metric("purchase_amount", dimension="none")
-        self.assertAlmostEqual(result["total"], 33360621.97, delta=1)
-        self.assertGreater(result["total"], 0)  # regression guard for the sign fix
+    """Real bug found and fixed 2026-11-10 (Part 3 review): the original
+    version of test_q14 asserted 33360621.97 (the OLD, broken
+    purchase_detail_lines-only sum) — this golden set PASSED with that
+    number wrong, which is exactly the gap the task's own review flagged.
+    A majority of real purchase vouchers have no stock/inventory line in
+    Tally at all (confirmed live), so query_metric's purchase_amount now
+    uses the voucher-level `purchase` table for every dimension except
+    product_group (see query_metric.py's own _METRICS comment) — every
+    number below is cross-checked against Tally's OWN Purchase Register
+    total directly, not just against this store (see each test's own
+    note for how)."""
 
-    def test_q15_purchases_by_product_group(self):
-        """'Break down our purchases by product group.'"""
+    def test_q14a_total_purchases_fy2024_25(self):
+        """'What did we purchase in FY2024-25?' — cross-checked by the
+        owner directly against a live Tally Purchase Register pull
+        (2026-11-10): Rs 3,85,49,684.94, exact."""
+        result = query_metric("purchase_amount", dimension="none", fiscal_year="2024-25")
+        self.assertAlmostEqual(result["total"], 38549684.94, delta=1)
+        self.assertFalse(result["is_partial_period"])
+
+    def test_q14b_total_purchases_fy2025_26(self):
+        result = query_metric("purchase_amount", dimension="none", fiscal_year="2025-26")
+        self.assertAlmostEqual(result["total"], 52562314.62, delta=1)
+        self.assertFalse(result["is_partial_period"])
+
+    def test_q14c_total_purchases_fy2026_27_ytd_is_flagged_partial(self):
+        """Independently re-verified live against Tally directly in this
+        same session (fetch_purchases_live('20260401','20260905') ->
+        17452738.94, exact match) — not just against the stored copy."""
+        result = query_metric("purchase_amount", dimension="none", fiscal_year="2026-27")
+        self.assertAlmostEqual(result["total"], 17452738.94, delta=1)
+        self.assertTrue(result["is_partial_period"])
+
+    def test_q14d_total_purchases_all_time_uses_the_reliable_totals_table(self):
+        """'What have we purchased in total?' — all-time sum of the
+        voucher-level table (38549684.94 + 52562314.62 + 17452738.94),
+        not the old, badly-undercounted line-item sum."""
+        result = query_metric("purchase_amount", dimension="none")
+        self.assertAlmostEqual(result["total"], 108564738.50, delta=1)
+        self.assertGreater(result["total"], 0)  # regression guard for the sign fix
+        self.assertIn("matches Tally's own Purchase Register", result["caveat"])
+
+    def test_q15_purchases_by_product_group_is_a_real_but_smaller_subset_not_the_full_total(self):
+        """'Break down our purchases by product group.' — product_group
+        has no column on the voucher-level table, so this MUST fall back
+        to the line-item table; its own total (33360621.97) is a real
+        subset, clearly caveated as such, never silently presented as the
+        full Rs 1,08,564,738.50 total above."""
         result = query_metric("purchase_amount", dimension="product_group")
         by_group = {r["product_group"]: r["value"] for r in result["rows"]}
         self.assertAlmostEqual(by_group["VALVES"], 25805006.16, delta=1)
         self.assertAlmostEqual(by_group["TLV Traps"], 7137479.41, delta=1)
         for v in by_group.values():
             self.assertGreaterEqual(v, 0)
+        self.assertAlmostEqual(sum(by_group.values()), 33360621.97, delta=1)
+        self.assertIn("noticeably LESS than the real Purchase Register total", result["caveat"])
 
 
 class TestGoldenEvalOutstandingAndStock(unittest.TestCase):

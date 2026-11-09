@@ -48,6 +48,25 @@ def _fixture_connection() -> duckdb.DuckDBPyConnection:
         INSERT INTO purchase_detail_lines VALUES
         ('2025-04-10', 'P1', 'Purchase', 'Supplier A', NULL, 'OMEGA 85 5KG', 100, '80/KGS', -8000.0, 'OMEGA')
     """)
+    # Real bug fix 2026-11-10 (Part 3 review): voucher-level `purchase`
+    # table, the one query_metric's purchase_amount now uses as its
+    # totals_table (see query_metric.py's own comment on _METRICS). P2
+    # has NO corresponding row in purchase_detail_lines at all — mirrors
+    # the real, confirmed-live finding that most of this business's
+    # purchase vouchers carry no stock/inventory line, so the old
+    # line-item-only sum undercounted badly.
+    con.execute("""
+        CREATE TABLE purchase (
+            date VARCHAR, voucher_no VARCHAR, party VARCHAR, vch_type VARCHAR,
+            amount DOUBLE, source_company VARCHAR, canonical_customer_id VARCHAR
+        )
+    """)
+    con.execute("""
+        INSERT INTO purchase VALUES
+        ('2025-04-10', 'P1', 'Supplier A', 'Purchase', 8000.0, 'Co', NULL),
+        ('2025-04-20', 'P2', 'Supplier B', 'Purchase', 15000.0, 'Co', NULL),
+        ('2026-04-05', 'P3', 'Supplier A', 'Purchase', 3000.0, 'Co', NULL)
+    """)
     con.execute("""
         CREATE TABLE ledger_master (
             name VARCHAR, parent VARCHAR, opening_balance VARCHAR, closing_balance VARCHAR,
@@ -58,7 +77,9 @@ def _fixture_connection() -> duckdb.DuckDBPyConnection:
     con.execute("""
         INSERT INTO ledger_master VALUES
         ('Acme Ltd', 'Sundry Debtors', '0', '0', NULL, 'Maharashtra', 'Co', 0.0, 0.0),
-        ('Beta Traders', 'Sundry Debtors', '0', '0', NULL, 'Karnataka', 'Co', 0.0, 0.0)
+        ('Beta Traders', 'Sundry Debtors', '0', '0', NULL, 'Karnataka', 'Co', 0.0, 0.0),
+        ('Supplier A', 'Sundry Creditors', '0', '0', NULL, 'Gujarat', 'Co', 0.0, 0.0),
+        ('Supplier B', 'Sundry Creditors', '0', '0', NULL, 'Tamil Nadu', 'Co', 0.0, 0.0)
     """)
     con.execute("""
         CREATE TABLE ledger_outstanding (
@@ -162,19 +183,60 @@ class TestQueryMetricBasics(unittest.TestCase):
         self.assertEqual(result["status"], "success")
         self.assertEqual([r["customer"] for r in result["rows"]], ["Beta Traders"])
 
-    def test_purchase_amount_is_reported_positive_despite_tallys_own_negative_sign(self):
-        """Confirmed live against the real analytics store: Tally stores
-        purchase_detail_lines.amount as ALWAYS negative (its own internal
-        expense-side sign convention) — this fixture mirrors that (-8000.0)
-        so the fix (use_abs=True on this one metric) is actually exercised,
-        not accidentally passing because the fixture used a positive value."""
+    def test_purchase_amount_none_dimension_uses_the_voucher_level_totals_table(self):
+        """Real bug fix, 2026-11-10 (Part 3 review): the OLD behavior
+        (summing purchase_detail_lines) would have returned 8000.0 here —
+        P2 has no inventory line at all, mirroring the real, live-confirmed
+        finding that most real purchase vouchers carry no stock line. The
+        fixed behavior must use the voucher-level `purchase` table
+        (8000 + 15000 + 3000 = 26000), matching what Tally's own Purchase
+        Register total would be."""
         result = qm.query_metric("purchase_amount", dimension="none")
-        self.assertEqual(result["total"], 8000.0)
+        self.assertEqual(result["total"], 26000.0)
+        self.assertEqual(result["caveat"], qm._METRICS["purchase_amount"].totals_caveat)
+        self.assertIn("matches Tally's own Purchase Register", result["caveat"])
 
-    def test_purchase_amount_by_product_group_is_also_positive(self):
+    def test_purchase_amount_fiscal_year_uses_the_totals_table_too(self):
+        result = qm.query_metric("purchase_amount", dimension="none", fiscal_year="2025-26")
+        self.assertEqual(result["total"], 8000.0 + 15000.0)  # P3 is FY2026-27, excluded
+        result_fy27 = qm.query_metric("purchase_amount", dimension="none", fiscal_year="2026-27")
+        self.assertEqual(result_fy27["total"], 3000.0)
+
+    def test_purchase_amount_customer_and_state_dimensions_use_the_totals_table(self):
+        by_cust = {r["customer"]: r["value"] for r in qm.query_metric("purchase_amount", dimension="customer")["rows"]}
+        self.assertEqual(by_cust["Supplier A"], 8000.0 + 3000.0)
+        self.assertEqual(by_cust["Supplier B"], 15000.0)
+        by_state = {r["state"]: r["value"] for r in qm.query_metric("purchase_amount", dimension="state")["rows"]}
+        self.assertEqual(by_state["Gujarat"], 8000.0 + 3000.0)
+        self.assertEqual(by_state["Tamil Nadu"], 15000.0)
+
+    def test_purchase_amount_by_product_group_still_uses_the_line_item_table_and_is_caveated_lower(self):
+        """product_group has no column on the voucher-level `purchase`
+        table — this dimension must fall back to purchase_detail_lines
+        (the only table that was ever correct here, still a real subset:
+        8000.0, not the full 26000.0), with the detail-table caveat
+        explaining the gap rather than the reliable totals_caveat."""
         result = qm.query_metric("purchase_amount", dimension="product_group")
         self.assertEqual(result["rows"][0]["value"], 8000.0)
         self.assertEqual(result["rows"][0]["product_group"], "OMEGA")
+        self.assertEqual(result["caveat"], qm._METRICS["purchase_amount"].caveat)
+        self.assertIn("noticeably LESS than the real Purchase Register total", result["caveat"])
+
+    def test_purchase_amount_product_group_filter_also_forces_the_line_item_table(self):
+        """Even with dimension='none', a product_group FILTER needs the
+        line-item table (only it has that column) — must not silently
+        try to filter the voucher-level `purchase` table, which has no
+        such column."""
+        result = qm.query_metric("purchase_amount", dimension="none", filters={"product_group": "OMEGA"})
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["total"], 8000.0)
+        self.assertEqual(result["caveat"], qm._METRICS["purchase_amount"].caveat)
+
+    def test_purchase_amount_data_as_of_reflects_the_table_actually_used(self):
+        totals_result = qm.query_metric("purchase_amount", dimension="none")
+        self.assertEqual(totals_result["data_as_of"], "2026-04-05")  # MAX(date) on `purchase`
+        detail_result = qm.query_metric("purchase_amount", dimension="product_group")
+        self.assertEqual(detail_result["data_as_of"], "2025-04-10")  # MAX(date) on purchase_detail_lines
 
     def test_outstanding_amount_is_ledger_level_with_an_honest_caveat(self):
         result = qm.query_metric("outstanding_amount", dimension="none")

@@ -6,11 +6,20 @@ analytics_store`, DuckDB) — metric × dimension × period, partial-period-
 safe, FY Apr-Mar. Every real finding from the Part 2/STEP-2/STEP-3 work
 this builds on is respected here, not re-litigated:
 
-- **Sales/purchase figures are reliable at the line-item level** (Sales
-  Register/Purchase Register totals were independently verified exact
-  matches against Tally's own live reports this session) — `sales_amount`/
-  `purchase_amount` read `sales_detail_lines`/`purchase_detail_lines`
+- **Sales figures are reliable at the line-item level** (the Sales
+  Register total was independently verified an exact match against
+  Tally's own live report) — `sales_amount` reads `sales_detail_lines`
   directly.
+- **Purchase figures are NOT reliable at the line-item level** — real bug
+  found and fixed 2026-11-10 (Part 3 review): a majority of this
+  business's real purchase vouchers have no stock/inventory line in Tally
+  at all (confirmed live), so summing `purchase_detail_lines` undercounted
+  a full fiscal year by ~77%. `purchase_amount` now uses the voucher-level
+  `purchase` table (the real party-ledger amount per voucher — exactly
+  what Tally's own Purchase Register total is built from) for every
+  dimension except `product_group`, which structurally needs the
+  line-item table and is caveated accordingly. See `_METRICS["purchase_
+  amount"]`'s own comment for the full story.
 - **Outstanding/stock totals are NOT rebuilt from records** — the owner's
   explicit decision (STEP 2/3) was that Tally's own Balance Sheet/Stock
   Summary report totals are authoritative, and a ledger/item-level sum
@@ -46,8 +55,27 @@ class _MetricDef:
     table: str
     value_column: str
     agg: str  # "SUM" — every metric here is a sum; kept explicit for future non-sum metrics
-    caveat: str | None  # None = reliable total; otherwise shown verbatim in every response
+    caveat: str | None  # shown whenever `table` (the line-item/detail table) is the one actually used
     use_abs: bool = False  # see purchase_amount below for why this exists
+    # Real bug found 2026-11-10 (Part 3 review): purchase_amount summed
+    # from purchase_detail_lines undercounted FY2024-25 by ~77% (₹87.37L
+    # vs Tally's own Purchase Register total ₹3,85,49,684.94, independently
+    # verified by the owner) — confirmed live, not a stale-data artifact:
+    # 53 of 89 real purchase vouchers across every FY have ZERO inventory
+    # lines in Tally itself (re-fetched one live, got the same empty
+    # result Tally's own Voucher Register detail report returns), because
+    # a majority of this business's real purchase vouchers are booked as
+    # plain ledger entries with no stock-item allocation — unlike sales,
+    # where this same "no stock line" case is rare (<1% of value, already
+    # covered by the existing caveat text). `totals_table`, when set, is a
+    # VOUCHER-LEVEL table (one row per voucher, the real party-ledger
+    # amount — exactly what Tally's own Register total is built from) used
+    # for every dimension except `product_group` (and any `product_group`
+    # FILTER), which structurally needs line-item granularity that only
+    # `table` has. `totals_caveat` is shown instead of `caveat` whenever
+    # `totals_table` is the one actually used.
+    totals_table: str | None = None
+    totals_caveat: str | None = None
 
 
 _METRICS: dict[str, _MetricDef] = {
@@ -67,15 +95,33 @@ _METRICS: dict[str, _MetricDef] = {
     ),
     "purchase_amount": _MetricDef(
         "purchase_detail_lines", "amount", "SUM",
-        caveat="Line-item value from vouchers that have a stock/inventory line — same limitation as sales_amount.",
+        caveat=(
+            "Line-item value from vouchers that DO have a stock/inventory line — a product_group "
+            "breakdown (or filter) can only use this line-item table, and a majority of this "
+            "business's real purchase vouchers have NO stock line at all (booked as plain ledger "
+            "entries), so this breakdown's own total will be noticeably LESS than the real "
+            "Purchase Register total for the same period/customer. For the exact total purchases "
+            "figure (matches Tally's own Purchase Register exactly), query with no product_group "
+            "dimension or filter."
+        ),
         # Confirmed live: purchase_detail_lines.amount is ALWAYS negative in
         # the real data (Tally's own internal sign convention for a
         # purchase/expense-side inventory line — range found: -47,40,690 to
         # -5,958, never positive), while sales_detail_lines.amount is
         # always positive. Without this, "how much did we purchase" would
         # answer with a confusing negative number. actual_qty for both
-        # tables is always positive (no use_abs needed there).
+        # tables is always positive (no use_abs needed there). `purchase`
+        # (the totals_table below) is already positive, so ABS is a
+        # harmless no-op there — kept unconditional rather than special-cased.
         use_abs=True,
+        totals_table="purchase",
+        totals_caveat=(
+            "Voucher-level party-ledger amount — matches Tally's own Purchase Register total "
+            "exactly for this period/customer/state (independently verified by the owner against "
+            "a live Tally Purchase Register pull, 2026-11-10). This is the figure to use for "
+            "'total purchases' questions; it has no product-group breakdown (see the caveat shown "
+            "when a product_group dimension/filter is used instead)."
+        ),
     ),
     "purchase_qty": _MetricDef(
         "purchase_detail_lines", "actual_qty", "SUM",
@@ -122,8 +168,8 @@ _PRODUCT_GROUP_COLUMN: dict[str, str] = {
     "purchase_detail_lines": "product_group",
     "stock_item_current": "parent",
 }
-_PARTY_COLUMN_TABLES = {"sales_detail_lines", "purchase_detail_lines", "ledger_outstanding"}
-_DATE_COLUMN_TABLES = {"sales_detail_lines", "purchase_detail_lines"}
+_PARTY_COLUMN_TABLES = {"sales_detail_lines", "purchase_detail_lines", "ledger_outstanding", "purchase"}
+_DATE_COLUMN_TABLES = {"sales_detail_lines", "purchase_detail_lines", "purchase"}
 
 
 class UnsupportedDimensionError(ValueError):
@@ -132,13 +178,27 @@ class UnsupportedDimensionError(ValueError):
     stock_value. Never silently ignored or substituted."""
 
 
-def _dimension_sql(metric: Metric, dimension: Dimension) -> tuple[str, str, str]:
-    """Returns (select_expr, group_by_expr, display_label) for this
-    metric's table. Raises UnsupportedDimensionError if this table has no
-    real column for the requested dimension."""
-    m = _METRICS[metric]
-    table = m.table
+def _needs_line_item_table(dimension: Dimension, filters: dict[str, str] | None) -> bool:
+    """True when the call needs `product_group` as either the group-by
+    dimension or a filter — the only case that requires the line-item
+    table even when a metric also has a reliable voucher-level
+    `totals_table` (see purchase_amount's own real-bug comment above),
+    since only the line-item table carries a `product_group` column."""
+    return dimension == "product_group" or bool(filters and "product_group" in filters)
 
+
+def _effective_table(metric: Metric, dimension: Dimension, filters: dict[str, str] | None) -> str:
+    m = _METRICS[metric]
+    if m.totals_table and not _needs_line_item_table(dimension, filters):
+        return m.totals_table
+    return m.table
+
+
+def _dimension_sql(table: str, dimension: Dimension) -> tuple[str, str, str]:
+    """Returns (select_expr, group_by_expr, display_label) for the given
+    (already-resolved — see _effective_table) table. Raises
+    UnsupportedDimensionError if this table has no real column for the
+    requested dimension."""
     if dimension == "none":
         return "'all'", "'all'", "total"
 
@@ -213,15 +273,16 @@ def query_metric(
         return {"status": "error", "message": f"Unknown metric {metric!r}. Valid: {sorted(_METRICS)}"}
 
     m = _METRICS[metric]
+    table = _effective_table(metric, dimension, filters)
     try:
-        select_expr, group_by_expr, label = _dimension_sql(metric, dimension)
+        select_expr, group_by_expr, label = _dimension_sql(table, dimension)
     except UnsupportedDimensionError as e:
         return {"status": "error", "message": str(e)}
 
     if fiscal_year is not None:
         from_date, to_date = fiscal_year_bounds(fiscal_year)
 
-    needs_date = m.table in _DATE_COLUMN_TABLES
+    needs_date = table in _DATE_COLUMN_TABLES
     if (from_date or to_date) and not needs_date:
         return {
             "status": "error",
@@ -229,7 +290,7 @@ def query_metric(
         }
 
     needs_state_join = dimension == "state"
-    party_col_for_join = "name" if m.table == "ledger_outstanding" else "party"
+    party_col_for_join = "name" if table == "ledger_outstanding" else "party"
 
     where_clauses: list[str] = []
     params: list[Any] = []
@@ -243,12 +304,12 @@ def query_metric(
 
     for filter_dim, filter_value in (filters or {}).items():
         if filter_dim == "product_group":
-            if m.table not in _PRODUCT_GROUP_COLUMN:
+            if table not in _PRODUCT_GROUP_COLUMN:
                 return {"status": "error", "message": f"{metric} has no product-group column to filter on"}
-            where_clauses.append(f"COALESCE(t.{_PRODUCT_GROUP_COLUMN[m.table]}, 'Unclassified') = ?")
+            where_clauses.append(f"COALESCE(t.{_PRODUCT_GROUP_COLUMN[table]}, 'Unclassified') = ?")
             params.append(filter_value)
         elif filter_dim == "customer":
-            if m.table not in _PARTY_COLUMN_TABLES:
+            if table not in _PARTY_COLUMN_TABLES:
                 return {"status": "error", "message": f"{metric} has no party/customer column to filter on"}
             where_clauses.append(f"t.{party_col_for_join} = ?")
             params.append(filter_value)
@@ -259,11 +320,11 @@ def query_metric(
         else:
             return {"status": "error", "message": f"Unknown filter dimension {filter_dim!r}"}
 
-    from_sql = f'"{m.table}" t'
+    from_sql = f'"{table}" t'
     if needs_state_join:
-        if m.table not in _PARTY_COLUMN_TABLES:
+        if table not in _PARTY_COLUMN_TABLES:
             return {"status": "error", "message": f"{metric} has no party/customer column to join against ledger_master.state"}
-        from_sql = f'"{m.table}" t LEFT JOIN ledger_master lm ON lm.name = t.{party_col_for_join}'
+        from_sql = f'"{table}" t LEFT JOIN ledger_master lm ON lm.name = t.{party_col_for_join}'
 
     where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
     value_ref = f"ABS(t.{m.value_column})" if m.use_abs else f"t.{m.value_column}"
@@ -282,8 +343,14 @@ def query_metric(
         rows = df.to_dict("records")
         total = float(df["value"].sum()) if not df.empty else 0.0
 
-    data_as_of = _data_as_of_for(m.table)
+    data_as_of = _data_as_of_for(table)
     is_partial = bool(needs_date and to_date and data_as_of and to_date > data_as_of)
+    # Real bug fix 2026-11-10: the caveat must track WHICH table actually
+    # answered this call, not the metric's own default — a product_group
+    # dimension/filter uses the line-item table (m.caveat) even for a
+    # metric whose totals_table makes every OTHER call fully reliable
+    # (m.totals_caveat, possibly None).
+    caveat = m.totals_caveat if table == m.totals_table else m.caveat
 
     return {
         "status": "success",
@@ -294,7 +361,7 @@ def query_metric(
         "period": {"from_date": from_date, "to_date": to_date, "fiscal_year": fiscal_year},
         "is_partial_period": is_partial,
         "data_as_of": data_as_of,
-        "caveat": m.caveat,
+        "caveat": caveat,
     }
 
 
