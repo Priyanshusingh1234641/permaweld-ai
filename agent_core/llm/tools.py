@@ -1686,12 +1686,17 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "Purchase Register total exactly; only a product_group dimension or filter falls back to line-item "
             "data, which is a real but noticeably SMALLER subset (most purchase vouchers here carry no stock "
             "line at all) — always read the returned 'caveat' field, which states which of the two applies, and "
-            "mention it if the user's question is about an exact company-wide total. outstanding_amount/stock_value are CURRENT-"
-            "only ledger/item-level detail, NOT the authoritative total shown on the dashboard (read their "
-            "'caveat' field — it names the authoritative source) — never state these as the official outstanding/"
-            "stock figure. Prefer the dedicated get_outstanding_intelligence/get_inventory_intelligence/"
-            "get_sales_intelligence tools for a general business summary; use this one specifically when the "
-            "question names a metric, a breakdown, and/or a period."
+            "mention it if the user's question is about an exact company-wide total. outstanding_amount is already "
+            "scoped to Sundry Debtors ledgers only (a real creditor/payable never appears). outstanding_amount/"
+            "stock_value are CURRENT-only ledger/item-level detail, NOT the authoritative total shown on the "
+            "dashboard (read their 'caveat' field — it names the authoritative source) — never state these as the "
+            "official outstanding/stock figure. The returned 'data_as_of' is the latest date in THIS metric's own "
+            "data (e.g. the latest SALES voucher for sales_amount) — read 'data_as_of_basis' (when present) before "
+            "stating this date, since it can genuinely differ from Tally's broader 'last synced' date shown "
+            "elsewhere in the app (which covers every voucher type, not just this metric's) — never present one as "
+            "if it contradicts or supersedes the other. Prefer the dedicated get_outstanding_intelligence/"
+            "get_inventory_intelligence/get_sales_intelligence tools for a general business summary; use this one "
+            "specifically when the question names a metric, a breakdown, and/or a period."
         ),
         "input_schema": {
             "type": "object",

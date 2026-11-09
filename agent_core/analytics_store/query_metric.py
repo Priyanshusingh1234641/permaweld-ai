@@ -383,6 +383,7 @@ def query_metric(
         "period": {"from_date": from_date, "to_date": to_date, "fiscal_year": fiscal_year},
         "is_partial_period": is_partial,
         "data_as_of": data_as_of,
+        "data_as_of_basis": _data_as_of_basis(table) if data_as_of else None,
         "caveat": caveat,
     }
 
@@ -398,3 +399,41 @@ def _data_as_of_for(table: str) -> str | None:
     con = get_connection()
     result = con.execute(f'SELECT MAX(date) FROM "{table}"').fetchone()
     return result[0] if result else None
+
+
+# Real inconsistency found 2026-11-10 (Part 3 review): `data_as_of` above
+# is deliberately narrow — the latest date in THIS metric's own table
+# (e.g. the latest real SALES voucher for sales_amount). This is NOT the
+# same thing as `agent_core.tally_history.data_as_of.get_tally_data_as_
+# of_date()` (used for the sales/outstanding freshness badges shown
+# elsewhere in the app, e.g. the dashboard) — THAT function takes the
+# latest date across EVERY voucher-shaped entity type (sales, receipt,
+# payment, journal, ...), so it can be, and in real data confirmed IS,
+# a LATER date than the latest sales voucher specifically (2026-10-09
+# "any voucher" vs. 2026-10-05 "latest sales voucher", confirmed live).
+# Neither number is wrong — they answer different questions — but
+# showing query_metric's narrower date with no explanation, next to the
+# broader badge elsewhere, reads as a contradiction. This text makes the
+# distinction explicit so a caller (the MD, or Claude on their behalf)
+# never conflates the two.
+_DATA_AS_OF_BASIS: dict[str, str] = {
+    "sales_detail_lines": (
+        "Latest recorded SALES voucher date. Tally's own overall last-synced-voucher date "
+        "(shown elsewhere in the app, e.g. the dashboard) can be LATER than this if a "
+        "non-sales voucher (a receipt, payment, journal entry, etc.) was recorded more recently "
+        "— that is not a sign this sales figure is stale, the two dates answer different questions."
+    ),
+    "purchase_detail_lines": (
+        "Latest recorded PURCHASE voucher date among vouchers that have a stock/inventory line "
+        "only — see this metric's own caveat for why that is a real subset, not every purchase voucher."
+    ),
+    "purchase": (
+        "Latest recorded PURCHASE voucher date (voucher-level, every purchase voucher). Tally's own "
+        "overall last-synced-voucher date (shown elsewhere in the app) can be LATER than this if a "
+        "non-purchase voucher was recorded more recently — not a sign this figure is stale."
+    ),
+}
+
+
+def _data_as_of_basis(table: str) -> str | None:
+    return _DATA_AS_OF_BASIS.get(table)

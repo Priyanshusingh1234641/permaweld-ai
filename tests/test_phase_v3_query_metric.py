@@ -313,6 +313,27 @@ class TestQueryMetricBasics(unittest.TestCase):
         self.assertTrue(result["is_partial_period"])
         self.assertEqual(result["data_as_of"], "2026-04-01")  # real MAX(date) in the fixture
 
+    def test_data_as_of_basis_explains_what_data_as_of_actually_means(self):
+        """Real inconsistency found 2026-11-10 (Part 3 review): a bare
+        data_as_of date, shown with no explanation, reads as a
+        contradiction next to the app's own broader 'Tally last synced'
+        badge elsewhere (which can be a LATER date, since it covers every
+        voucher type, not just this metric's own). This field must say so."""
+        result = qm.query_metric("sales_amount", dimension="none")
+        self.assertIn("SALES voucher", result["data_as_of_basis"])
+        self.assertIn("can be LATER", result["data_as_of_basis"])
+
+    def test_data_as_of_basis_is_none_for_a_current_only_snapshot_metric(self):
+        result = qm.query_metric("outstanding_amount", dimension="none")
+        self.assertIsNone(result["data_as_of"])
+        self.assertIsNone(result["data_as_of_basis"])
+
+    def test_data_as_of_basis_differs_for_purchase_amount_totals_vs_line_item_path(self):
+        totals_result = qm.query_metric("purchase_amount", dimension="none")
+        self.assertIn("voucher-level", totals_result["data_as_of_basis"])
+        detail_result = qm.query_metric("purchase_amount", dimension="product_group")
+        self.assertIn("stock/inventory line only", detail_result["data_as_of_basis"])
+
     def test_filter_values_are_parameterized_not_string_interpolated(self):
         """A value containing a SQL-meaningful character must be treated
         as a literal value, never break out of the parameter — proves
