@@ -12,6 +12,7 @@ import { getStockProductDetail } from "@/lib/api/stock";
 import { useCreateInvoiceMutation, useInvoiceAwarded, useNextInvoiceNumber } from "@/hooks/use-invoices";
 import { isLowStock } from "@/lib/domain/invoices";
 import { formatInr } from "@/lib/utils/format";
+import { ApiError } from "@/lib/api/client";
 import { describeError } from "@/lib/utils/error";
 import type { InvoiceItem } from "@/types/invoices";
 
@@ -41,6 +42,11 @@ export function NewInvoiceTab() {
   const [gstApplicable, setGstApplicable] = React.useState(true);
   const [gstRate, setGstRate] = React.useState(18);
   const [status, setStatus] = React.useState<SaveStatus>(null);
+  // MASTER TASK v3, Part 7 — duplicate-invoice guard. Set only when the
+  // backend rejects a real duplicate invoice_no with 409; cleared on any
+  // field edit below so a stale confirmation can never silently apply to
+  // a since-changed form.
+  const [duplicateConfirm, setDuplicateConfirm] = React.useState<{ invoiceNo: string; message: string } | null>(null);
 
   const awardedWithPo = (awarded.data?.rows ?? []).filter((a) => a.po_no);
 
@@ -76,7 +82,7 @@ export function NewInvoiceTab() {
   const subtotal = items.reduce((s, i) => s + i.qty * i.rate, 0);
   const effectiveGstPct = gstApplicable ? gstRate : 0;
 
-  async function handleSubmit() {
+  async function handleSubmit(confirmDuplicate = false) {
     if (!clientName) return setStatus({ type: "error", text: "Client name is required" });
     if (subtotal <= 0) return setStatus({ type: "error", text: "Add at least one item with price" });
 
@@ -90,13 +96,27 @@ export function NewInvoiceTab() {
         po_no: poNo,
         items: items.map(({ desc, qty, unit, rate }) => ({ desc, qty, unit, rate })),
         gst_rate: effectiveGstPct,
+        confirm_duplicate: confirmDuplicate,
       });
-      setStatus({ type: "success", text: `Invoice saved! Grand Total: ${formatInr(res.grand_total)} — stock auto-deducted.` });
+      setDuplicateConfirm(null);
+      setStatus({
+        type: "success",
+        text: res.stock_deduction_skipped
+          ? `Invoice saved! Grand Total: ${formatInr(res.grand_total)} — ${res.stock_deduction_note}`
+          : `Invoice saved! Grand Total: ${formatInr(res.grand_total)} — stock auto-deducted.`,
+      });
       setClientName("");
       setPoNo("");
       setSelectedPo("None");
       setItems([emptyItem()]);
     } catch (err) {
+      // MASTER TASK v3, Part 7 — a real duplicate invoice_no (409) offers
+      // an explicit confirm step instead of a dead-end error; any other
+      // failure (validation, server error) still shows as a plain error.
+      if (err instanceof ApiError && err.status === 409) {
+        setDuplicateConfirm({ invoiceNo, message: describeError(err).description });
+        return;
+      }
       setStatus({ type: "error", text: describeError(err).description });
     }
   }
@@ -216,9 +236,24 @@ export function NewInvoiceTab() {
         <p className="mb-4 max-w-md text-sm font-semibold text-foreground">Subtotal (No GST): {formatInr(subtotal)}</p>
       )}
 
-      <Button onClick={handleSubmit} disabled={mutation.isPending} className="mt-2 w-full max-w-md">
+      <Button onClick={() => handleSubmit(false)} disabled={mutation.isPending} className="mt-2 w-full max-w-md">
         {mutation.isPending ? "Saving…" : "Save Invoice"}
       </Button>
+
+      {duplicateConfirm && (
+        <div className="mt-3 max-w-md rounded-[var(--radius-control)] border border-warning/40 bg-warning-soft p-3 text-sm text-foreground">
+          <p>{duplicateConfirm.message}</p>
+          <div className="mt-2 flex gap-2">
+            <Button size="sm" variant="outline" onClick={() => handleSubmit(true)} disabled={mutation.isPending}>
+              Confirm &amp; Overwrite (stock will NOT be re-deducted)
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setDuplicateConfirm(null)}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      )}
+
       <FormStatus status={status} />
     </div>
   );

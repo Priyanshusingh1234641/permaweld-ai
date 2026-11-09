@@ -28,6 +28,22 @@ class InvoiceRequest(BaseModel):
     po_no: str = ""
     items: list[InvoiceItem]
     gst_rate: float = 18.0
+    # MASTER TASK v3, Part 7 — duplicate-invoice / double-stock-deduction
+    # fix. False (the default) means "reject a real duplicate invoice_no,
+    # never silently overwrite + re-deduct" — the human must explicitly
+    # resubmit with this set True to confirm an intentional overwrite.
+    confirm_duplicate: bool = False
+
+
+def _find_existing_invoice(invoice_no: str) -> dict | None:
+    from modules_data import load_sales_invoices
+
+    if not invoice_no:
+        return None
+    for inv in load_sales_invoices():
+        if inv.get("invoice_no") == invoice_no:
+            return inv
+    return None
 
 
 @router.get("/next-number")
@@ -86,6 +102,23 @@ def create_invoice(body: InvoiceRequest):
         raise HTTPException(status_code=400, detail="Items must have qty*rate > 0")
 
     invoice_no = body.invoice_no or get_next_invoice_no()
+
+    # MASTER TASK v3, Part 7 — the real risk named in DATA_ENTRY_AUDIT.md:
+    # modules_data.save_sales_invoice() silently overwrites by invoice_no,
+    # and stock was always re-deducted afterward regardless — a retried/
+    # re-submitted request (or a second, independent sync of the same
+    # real-world invoice) would double-deduct stock for the same dispatch.
+    existing = _find_existing_invoice(invoice_no)
+    if existing is not None and not body.confirm_duplicate:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Invoice {invoice_no!r} already exists (client {existing.get('client_name')!r}, "
+                f"grand_total {existing.get('grand_total')}, saved {existing.get('created_at')}). "
+                "Resubmit with confirm_duplicate=true to overwrite — stock will NOT be re-deducted."
+            ),
+        )
+
     gst_calc = calculate_gst(subtotal, body.gst_rate, body.state)
 
     record = {
@@ -109,8 +142,23 @@ def create_invoice(body: InvoiceRequest):
     if not save_sales_invoice(record):
         raise HTTPException(status_code=500, detail="Failed to save invoice")
 
-    _deduct_stock(body.items, invoice_no, body.invoice_date, body.client_name)
+    # A confirmed overwrite of a real duplicate never re-deducts stock —
+    # the original invoice's deduction already stands, and re-running it
+    # would double-count the same physical dispatch. If the item list
+    # genuinely changed, that's a manual stock reconciliation the human
+    # confirming the overwrite is explicitly told about, never silently
+    # skipped without saying so.
+    stock_deduction_skipped = existing is not None
+    if not stock_deduction_skipped:
+        _deduct_stock(body.items, invoice_no, body.invoice_date, body.client_name)
     invalidate("stock:")
     invalidate("overview:")
 
+    if stock_deduction_skipped:
+        record["stock_deduction_skipped"] = True
+        record["stock_deduction_note"] = (
+            "This invoice number already existed — the overwrite was confirmed, but stock was NOT "
+            "re-deducted (it was already deducted for the original invoice). Reconcile stock by hand "
+            "if the item list actually changed."
+        )
     return record

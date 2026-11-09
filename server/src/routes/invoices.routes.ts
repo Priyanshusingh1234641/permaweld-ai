@@ -45,6 +45,11 @@ const invoiceSchema = z.object({
   po_no: z.string().optional(),
   items: z.array(itemSchema).min(1),
   gst_rate: z.number().optional(),
+  // MASTER TASK v3, Part 7 — duplicate-invoice guard (fastapi_service/
+  // routers/invoices.py). Omitted/false means "reject a real duplicate
+  // invoice_no" — the human must explicitly resend with this true to
+  // confirm an intentional overwrite.
+  confirm_duplicate: z.boolean().optional(),
 });
 
 router.post("", validate(invoiceSchema), async (req, res, next) => {

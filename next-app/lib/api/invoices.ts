@@ -23,10 +23,22 @@ export interface CreateInvoicePayload {
   po_no: string;
   items: Pick<InvoiceItem, "desc" | "qty" | "unit" | "rate">[];
   gst_rate: number;
+  // MASTER TASK v3, Part 7 — duplicate-invoice guard. Omit/false to let a
+  // real duplicate invoice_no be rejected (409); true only on an explicit
+  // human confirmation to overwrite.
+  confirm_duplicate?: boolean;
+}
+
+export interface CreateInvoiceResult {
+  grand_total: number;
+  // Present only when a confirmed duplicate overwrite skipped the
+  // auto-deduction to avoid double-counting the same dispatch.
+  stock_deduction_skipped?: boolean;
+  stock_deduction_note?: string;
 }
 
 // Auto-deducts stock server-side — the frontend never touches stock
 // quantities directly (Part 5: no duplicated backend business logic).
 export function createInvoice(payload: CreateInvoicePayload) {
-  return apiPost<{ grand_total: number }>("/api/invoices", payload);
+  return apiPost<CreateInvoiceResult>("/api/invoices", payload);
 }
