@@ -153,3 +153,20 @@ export interface OutstandingPendingClient {
   client: string;
   amount: number;
 }
+
+// MASTER TASK v3, Part 7 — "voice entry with tap-to-save." Mirrors
+// fastapi_service/routers/data_entry.py's voice_parse_sales() verbatim.
+// Never a write — only a draft the human must review and tap Save on.
+export interface VoiceSalesEntryDraft {
+  client_name?: string;
+  product?: string;
+  quantity?: number;
+  rate?: number;
+  voucher_no?: string;
+  state?: string;
+  narration?: string;
+}
+
+export type VoiceParseSalesResult =
+  | { status: "OK"; draft: VoiceSalesEntryDraft; transcript: string }
+  | { status: "UNAVAILABLE"; reason: string };

@@ -1,5 +1,6 @@
 "use client";
 import * as React from "react";
+import { Mic, Square } from "lucide-react";
 import { Field, FormStatus, nativeSelectClass, type SaveStatus } from "@/components/shared/form-field";
 import { ClientCombobox } from "@/components/shared/client-combobox";
 import { GstBreakdown } from "@/components/shared/gst-breakdown";
@@ -7,6 +8,8 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { useDuplicateCheck } from "@/hooks/use-duplicate-check";
 import { useSalesEntryMutation } from "@/hooks/use-data-entry";
+import { useVoiceRecognition } from "@/hooks/use-voice-recognition";
+import { voiceParseSales } from "@/lib/api/data-entry";
 import type { DataEntryMeta, SalesEntryFormState } from "@/types/data-entry";
 import { describeError } from "@/lib/utils/error";
 
@@ -36,6 +39,41 @@ export function SalesEntryForm({ meta }: { meta: DataEntryMeta }) {
   const [status, setStatus] = React.useState<SaveStatus>(null);
   const mutation = useSalesEntryMutation();
 
+  // MASTER TASK v3, Part 7 — "voice entry with tap-to-save." Voice only
+  // ever PRE-FILLS these same `form` fields the desk can already edit by
+  // hand — the existing "Save Sales Entry" button below (unchanged) is
+  // the only path that ever writes anything. Satisfies "voice never
+  // writes" structurally: handleVoiceResult below calls setForm only.
+  const [voiceNotice, setVoiceNotice] = React.useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [isParsingVoice, setIsParsingVoice] = React.useState(false);
+  const voice = useVoiceRecognition(
+    React.useCallback((transcript: string) => {
+      setIsParsingVoice(true);
+      setVoiceNotice(null);
+      voiceParseSales(transcript)
+        .then((result) => {
+          if (result.status !== "OK") {
+            setVoiceNotice({ type: "error", text: result.reason });
+            return;
+          }
+          const d = result.draft;
+          setForm((f) => ({
+            ...f,
+            client_name: d.client_name || f.client_name,
+            product: d.product || f.product,
+            quantity: d.quantity || f.quantity,
+            rate: d.rate || f.rate,
+            voucher_no: d.voucher_no || f.voucher_no,
+            state: d.state || f.state,
+            narration: d.narration || f.narration,
+          }));
+          setVoiceNotice({ type: "success", text: `Filled from: "${result.transcript}" — review before saving.` });
+        })
+        .catch((err) => setVoiceNotice({ type: "error", text: describeError(err).description }))
+        .finally(() => setIsParsingVoice(false));
+    }, [])
+  );
+
   const dup = useDuplicateCheck(
     "sales",
     { voucher_no: form.voucher_no, client_name: form.client_name, entry_date: form.date },
@@ -58,6 +96,34 @@ export function SalesEntryForm({ meta }: { meta: DataEntryMeta }) {
 
   return (
     <form onSubmit={handleSubmit} className="max-w-2xl">
+      {voice.isSupported && (
+        <div className="mb-3 flex items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant={voice.status === "listening" ? "destructive" : "outline"}
+            onClick={() => (voice.status === "listening" ? voice.stop() : voice.start())}
+            disabled={isParsingVoice}
+          >
+            {voice.status === "listening" ? (
+              <>
+                <Square className="mr-1 size-3.5" /> Stop
+              </>
+            ) : (
+              <>
+                <Mic className="mr-1 size-3.5" /> Fill by Voice
+              </>
+            )}
+          </Button>
+          {isParsingVoice && <span className="text-xs text-muted-foreground">Understanding what was said…</span>}
+        </div>
+      )}
+      {voiceNotice && (
+        <p className={`mb-3 rounded-[var(--radius-control)] px-3 py-2 text-xs ${voiceNotice.type === "success" ? "bg-accent-soft text-accent-foreground" : "bg-danger-soft text-danger"}`}>
+          {voiceNotice.type === "success" ? "🎤 " : "⚠️ "}
+          {voiceNotice.text}
+        </p>
+      )}
       {dup && dup.messages.length > 0 && (
         <div className="mb-3 space-y-1">
           {dup.messages.map((m, i) => (

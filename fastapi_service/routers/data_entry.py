@@ -462,6 +462,72 @@ def sales_entry(body: SalesEntry):
     return {"status": "ok", "grand_total": grand_total, "gst_amount": gst_amount}
 
 
+class VoiceSalesEntryParseRequest(BaseModel):
+    transcript: str
+
+
+# MASTER TASK v3, Part 7 — "voice entry with tap-to-save." This endpoint
+# NEVER writes anything — it only turns a spoken sentence into a DRAFT
+# set of Sales Entry fields for the frontend to pre-fill. The human must
+# still review the pre-filled form and tap the existing "Save Sales
+# Entry" button, which goes through the unchanged POST /sales endpoint
+# above (same duplicate-check, same GST calculation, same save path) -
+# satisfying the hard safety rule "voice never writes" structurally,
+# not just by convention: there is no write call anywhere in this
+# function. Reuses utils.ai_helper.ask_claude() — the SAME one-shot
+# Claude wrapper document_reader.py's own PDF/photo extraction already
+# uses (Document Intake Agent), just text instead of vision input - not
+# a new AI integration.
+@router.post("/voice-parse/sales")
+def voice_parse_sales(body: VoiceSalesEntryParseRequest):
+    if not body.transcript or not body.transcript.strip():
+        raise HTTPException(status_code=400, detail="transcript is required")
+
+    import json
+
+    from utils.ai_helper import ask_claude
+
+    system = (
+        "You are a data-entry assistant for an Indian industrial company's sales register. "
+        "Extract fields from one spoken sentence (English, Hindi, or Hinglish) into ONLY a "
+        "valid JSON object, nothing else - no markdown fences, no commentary."
+    )
+    prompt = (
+        "Extract Sales Entry fields from this spoken sentence:\n"
+        f'"{body.transcript}"\n\n'
+        "Return ONLY this JSON shape, with an empty string/0 for anything not mentioned - "
+        "never guess a value that was not actually said:\n"
+        "{\n"
+        '  "client_name": "string",\n'
+        '  "product": "string",\n'
+        '  "quantity": number,\n'
+        '  "rate": number,\n'
+        '  "voucher_no": "string",\n'
+        '  "state": "string",\n'
+        '  "narration": "string"\n'
+        "}"
+    )
+    raw = ask_claude(prompt, system=system)
+    if raw.startswith("AI Error"):
+        return {"status": "UNAVAILABLE", "reason": raw}
+
+    cleaned = raw.strip()
+    if "```json" in cleaned:
+        cleaned = cleaned.split("```json")[1].split("```")[0]
+    elif "```" in cleaned:
+        cleaned = cleaned.split("```")[1].split("```")[0]
+
+    try:
+        draft = json.loads(cleaned.strip())
+    except (json.JSONDecodeError, ValueError):
+        return {"status": "UNAVAILABLE", "reason": "Could not understand a sales entry from what was said — please fill the form manually."}
+
+    if not isinstance(draft, dict):
+        return {"status": "UNAVAILABLE", "reason": "Could not understand a sales entry from what was said — please fill the form manually."}
+
+    return {"status": "OK", "draft": draft, "transcript": body.transcript}
+
+
 @router.post("/billing")
 def billing_entry(body: BillingEntry):
     from utils.data_entry import add_billing_entry

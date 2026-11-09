@@ -179,6 +179,21 @@ router.post("/sales", validate(salesEntry), async (req, res, next) => {
   }
 });
 
+// MASTER TASK v3, Part 7 — "voice entry with tap-to-save." Never writes
+// anything — only returns a draft set of fields for the frontend to
+// pre-fill. Saving still only ever happens via the real human tapping
+// the existing "Save Sales Entry" button (POST /sales above).
+const voiceParseSales = z.object({ transcript: z.string().min(1) });
+
+router.post("/voice-parse/sales", validate(voiceParseSales), async (req, res, next) => {
+  try {
+    const data = await pyClient.post("/data-entry/voice-parse/sales", req.body);
+    res.json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
 const billingEntry = z.object({
   date: z.string().min(1),
   job_from: z.string().min(1),

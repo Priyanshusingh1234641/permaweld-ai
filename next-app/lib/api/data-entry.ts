@@ -12,6 +12,7 @@ import type {
   TenderEntryFormState,
   TenderSubmissionFormState,
   TenderSubmissionsView,
+  VoiceParseSalesResult,
 } from "@/types/data-entry";
 
 export function getDataEntryMeta() {
@@ -21,6 +22,12 @@ export function getDataEntryMeta() {
 export function checkDuplicate(kind: "sales" | "billing" | "tender" | "quotation" | "outstanding", params: Record<string, string>) {
   const qs = new URLSearchParams(params).toString();
   return apiGet<DuplicateCheckResult>(`/api/data-entry/check-duplicate/${kind}?${qs}`);
+}
+
+// MASTER TASK v3, Part 7 — "voice entry with tap-to-save." Never a write
+// — only returns a draft for the caller to pre-fill into form state.
+export function voiceParseSales(transcript: string) {
+  return apiPost<VoiceParseSalesResult>("/api/data-entry/voice-parse/sales", { transcript });
 }
 
 export function getEntries(show: string[]) {
