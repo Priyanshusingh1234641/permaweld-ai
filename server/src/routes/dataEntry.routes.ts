@@ -170,7 +170,7 @@ const salesEntry = z.object({
 
 router.post("/sales", validate(salesEntry), async (req, res, next) => {
   try {
-    const data = await pyClient.post("/data-entry/sales", req.body);
+    const data = await pyClient.post("/data-entry/sales", { ...req.body, username: req.user!.username });
     invalidate("data-entry:entries:");
     invalidate("data-entry:meta");
     res.json(data);
@@ -197,7 +197,7 @@ const billingEntry = z.object({
 
 router.post("/billing", validate(billingEntry), async (req, res, next) => {
   try {
-    const data = await pyClient.post("/data-entry/billing", req.body);
+    const data = await pyClient.post("/data-entry/billing", { ...req.body, username: req.user!.username });
     invalidate("data-entry:entries:");
     invalidate("data-entry:meta");
     invalidate("data-entry:outstanding-summary");
@@ -225,7 +225,7 @@ const tenderEntry = z.object({
 
 router.post("/tender", validate(tenderEntry), async (req, res, next) => {
   try {
-    const data = await pyClient.post("/data-entry/tender", req.body);
+    const data = await pyClient.post("/data-entry/tender", { ...req.body, username: req.user!.username });
     invalidate("data-entry:entries:");
     invalidate("data-entry:meta");
     res.json(data);
@@ -247,7 +247,7 @@ const stockInEntry = z.object({
 
 router.post("/stock-in", validate(stockInEntry), async (req, res, next) => {
   try {
-    const data = await pyClient.post("/data-entry/stock-in", req.body);
+    const data = await pyClient.post("/data-entry/stock-in", { ...req.body, username: req.user!.username });
     invalidate("data-entry:entries:");
     res.json(data);
   } catch (err) {
@@ -270,7 +270,7 @@ const stockDispatchEntry = z.object({
 
 router.post("/stock-dispatch", validate(stockDispatchEntry), async (req, res, next) => {
   try {
-    const data = await pyClient.post("/data-entry/stock-dispatch", req.body);
+    const data = await pyClient.post("/data-entry/stock-dispatch", { ...req.body, username: req.user!.username });
     invalidate("data-entry:entries:");
     res.json(data);
   } catch (err) {
@@ -293,7 +293,7 @@ const tenderSubmissionEntry = z.object({
 
 router.post("/tender-submission", validate(tenderSubmissionEntry), async (req, res, next) => {
   try {
-    const data = await pyClient.post("/data-entry/tender-submission", req.body);
+    const data = await pyClient.post("/data-entry/tender-submission", { ...req.body, username: req.user!.username });
     invalidate("data-entry:entries:");
     invalidate("data-entry:tender-submissions");
     res.json(data);

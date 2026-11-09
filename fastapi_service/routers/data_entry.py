@@ -32,6 +32,42 @@ SUBMISSION_MODE_OPTIONS = ["Online Portal", "Email", "Physical", "Courier", "Han
 PAYMENT_MODE_OPTIONS = ["NEFT", "RTGS", "Cheque", "Cash", "UPI", "DD"]
 
 
+# MASTER TASK v3, Part 7 — audit trail for manual Data Entry saves
+# (Sales/Billing/Tender/Stock In/Stock Dispatch/Tender Submission Log).
+# Reuses the SAME established convention services/sales_excel_import.py's
+# own _log_import() already uses (agent_core/integrations/
+# activity_logging.py — the same append+truncate JSON file approach
+# login_history.json already uses) — not a new logging mechanism, and
+# never touches the Excel schemas those forms save to (which the legacy
+# Streamlit app also reads/writes — adding a column there is a real,
+# separate risk this deliberately avoids). Logs who/when/entry-type plus
+# a few real, already-validated identifying fields only — never full
+# free-text fields like narration/remarks/notes.
+def _log_manual_entry(entry_type: str, username: str, identifying_fields: dict[str, object]) -> None:
+    try:
+        from agent_core.base.agent_result import AgentResult, AgentStatus, RiskLevel
+        from agent_core.integrations.activity_logging import build_activity_log, persist_activity_log
+
+        who = username or "unknown"
+        result = AgentResult(
+            status=AgentStatus.SUCCESS,
+            summary=f"{entry_type} entry saved by {who}",
+            data={"entry_type": entry_type, "entered_by": who, **identifying_fields},
+            risk_level=RiskLevel.LOW,
+        )
+        log = build_activity_log(
+            agent_name="ManualDataEntry",
+            trigger=entry_type,
+            context_summary=f"entered_by={who}",
+            result=result,
+        )
+        persist_activity_log(log)
+    except Exception:
+        # Audit logging must never fail the actual save — same rule
+        # _log_import() already follows.
+        pass
+
+
 def _get_client_list() -> list:
     """Mirrors login_dashboard.py's get_client_list() — aggregates unique client
     names from Sales, Tender, Outstanding, Quotation logs."""
@@ -96,6 +132,11 @@ class SalesEntry(BaseModel):
     rate: float = 0
     state: str = "Karnataka"
     gst_pct: float = 18.0
+    # MASTER TASK v3, Part 7 — audit trail. Forwarded from the real
+    # authenticated session by Express (never client-trusted) — same
+    # convention sales_excel_import.py's own commit_import() already
+    # established for "who did this."
+    username: str = ""
 
 
 class BillingEntry(BaseModel):
@@ -112,6 +153,7 @@ class BillingEntry(BaseModel):
     days: int = 1
     payment_status: str = "Pending"
     payment_received_date: date_type | None = None
+    username: str = ""
 
 
 class TenderEntry(BaseModel):
@@ -127,6 +169,7 @@ class TenderEntry(BaseModel):
     po_date: date_type | None = None
     employee: str = ""
     notes: str = ""
+    username: str = ""
 
 
 class StockInEntry(BaseModel):
@@ -138,6 +181,7 @@ class StockInEntry(BaseModel):
     supplier: str = ""
     invoice_no: str = ""
     remarks: str = ""
+    username: str = ""
 
 
 class StockDispatchEntry(BaseModel):
@@ -151,6 +195,7 @@ class StockDispatchEntry(BaseModel):
     courier: str = ""
     docket_no: str = ""
     remarks: str = ""
+    username: str = ""
 
 
 class TenderSubmissionEntry(BaseModel):
@@ -164,6 +209,7 @@ class TenderSubmissionEntry(BaseModel):
     submission_mode: str = "Online"
     submitted_by: str = ""
     remarks: str = ""
+    username: str = ""
 
 
 class OutstandingUpdateEntry(BaseModel):
@@ -412,6 +458,7 @@ def sales_entry(body: SalesEntry):
         raise HTTPException(status_code=500, detail="Failed to save sales entry")
     invalidate("sales:")
     invalidate("overview:")
+    _log_manual_entry("sales", body.username, {"client_name": body.client_name, "voucher_no": body.voucher_no, "grand_total": grand_total})
     return {"status": "ok", "grand_total": grand_total, "gst_amount": gst_amount}
 
 
@@ -443,6 +490,7 @@ def billing_entry(body: BillingEntry):
         raise HTTPException(status_code=500, detail="Failed to save billing entry")
     invalidate("accounts:")
     invalidate("overview:")
+    _log_manual_entry("billing", body.username, {"client_name": body.client_name, "invoice_no": body.invoice_no, "amount": body.amount})
     return {"status": "ok"}
 
 
@@ -472,6 +520,7 @@ def tender_entry(body: TenderEntry):
         raise HTTPException(status_code=500, detail="Failed to save tender entry")
     invalidate("tender:")
     invalidate("overview:")
+    _log_manual_entry("tender", body.username, {"client_name": body.client_name, "ref_no": body.ref_no, "tender_value": body.tender_value})
     return {"status": "ok"}
 
 
@@ -489,6 +538,7 @@ def stock_in(body: StockInEntry):
     append_row_creating_file(STOCK_ENTRIES_FILE, STOCK_ENTRIES_SHEET, STOCK_ENTRIES_COLUMNS, row)
     invalidate("stock:")
     invalidate("overview:")
+    _log_manual_entry("stock_in", body.username, {"product": body.product, "qty_received": body.qty_received})
     return {"status": "ok"}
 
 
@@ -507,6 +557,7 @@ def stock_dispatch(body: StockDispatchEntry):
     append_row_creating_file(STOCK_ENTRIES_FILE, STOCK_ENTRIES_SHEET, STOCK_ENTRIES_COLUMNS, row)
     invalidate("stock:")
     invalidate("overview:")
+    _log_manual_entry("stock_dispatch", body.username, {"product": body.product, "client_name": body.client_name, "qty_dispatched": body.qty_dispatched})
     return {"status": "ok"}
 
 
@@ -558,6 +609,7 @@ def tender_submission(body: TenderSubmissionEntry):
     columns = list(row.keys())
     append_row_creating_file(TENDER_SUBMISSION_FILE, TENDER_SUBMISSION_SHEET, columns, row)
     invalidate("tender:")
+    _log_manual_entry("tender_submission", body.username, {"client_name": body.client_name, "tender_ref": body.tender_ref})
     return {"status": "ok"}
 
 
