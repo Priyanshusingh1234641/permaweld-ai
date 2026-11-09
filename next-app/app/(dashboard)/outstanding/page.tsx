@@ -15,6 +15,7 @@ import { DataTable } from "@/components/shared/data-table";
 import { OutstandingAlertsList } from "@/components/outstanding/outstanding-alerts-list";
 import { CustomerIntelligenceTable } from "@/components/outstanding/customer-intelligence-table";
 import { CollectionDetailDialog } from "@/components/outstanding/collection-detail-dialog";
+import { CollectionFollowupDraftsCard } from "@/components/outstanding/collection-followup-drafts-card";
 import { RiskBadge, SourceBadge, Badge } from "@/components/ui/badge";
 import { ACCOUNTS_ROLES } from "@/lib/domain/roles";
 import { useOutstanding } from "@/hooks/use-accounts";
@@ -522,6 +523,12 @@ export function OutstandingContent() {
           )}
         </CardContent>
       </Card>
+
+      {/* MASTER TASK v3, Part 8 — Collections Agent, draft mode only.
+          Allowed for every role that can reach this page (ACCOUNTS_ROLES
+          is exactly md/desk3, the same gate draft-followups enforces
+          server-side) — no extra isMd check needed. */}
+      <CollectionFollowupDraftsCard />
 
       {isMd && (
         <Card>

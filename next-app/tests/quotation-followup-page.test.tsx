@@ -51,6 +51,8 @@ beforeEach(() => {
   vi.spyOn(api, "getFollowUpDashboard").mockResolvedValue(makeDashboard());
   vi.spyOn(api, "getTasks").mockResolvedValue({ tasks: [] });
   vi.spyOn(api, "getFollowUpConfig").mockResolvedValue(makeConfig());
+  // MASTER TASK v3, Part 8 — the new drafts card mounted on this page.
+  vi.spyOn(api, "getQuotationFollowupDrafts").mockResolvedValue({ status: "OK", drafts: [] });
 });
 
 afterEach(() => {
@@ -158,5 +160,31 @@ describe("Customer Follow-up & Quotations page", () => {
     vi.spyOn(api, "getFollowUpDashboard").mockRejectedValue(new Error("network down"));
     renderWithQueryClient(<QuotationFollowUpPage />);
     expect(await screen.findByText("Could not load the follow-up dashboard.")).toBeInTheDocument();
+  });
+
+  // MASTER TASK v3, Part 8 — Tender & Quotation Agent, draft mode only.
+  it("shows the quotation follow-up drafts card, with an honest empty state when there are none", async () => {
+    renderWithQueryClient(<QuotationFollowUpPage />);
+    expect(await screen.findByText("Quotation Follow-up Drafts (TEST MODE)")).toBeInTheDocument();
+    expect(await screen.findByText("No drafts right now")).toBeInTheDocument();
+  });
+
+  it("shows real drafts and queues them to the TEST MODE outbox only, never a real send", async () => {
+    vi.spyOn(api, "getQuotationFollowupDrafts").mockResolvedValue({
+      status: "OK",
+      drafts: [{ quote_no: "Q-1/09", client_name: "Acme Ltd", quote_date: "2026-09-01", subject: "s", body: "Dear Acme Ltd, ..." }],
+    });
+    const queueSpy = vi.spyOn(api, "queueQuotationFollowupDrafts").mockResolvedValue({
+      status: "OK",
+      queued: [{ quote_no: "Q-1/09", client_name: "Acme Ltd", outbox_id: "abc123" }],
+    });
+    const { default: userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    renderWithQueryClient(<QuotationFollowUpPage />);
+
+    expect(await screen.findByRole("button", { name: "Queue all 1 draft(s) (TEST MODE)" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Queue all 1 draft(s) (TEST MODE)" }));
+    await waitFor(() => expect(queueSpy).toHaveBeenCalled());
+    expect(await screen.findByText(/Queued 1 notification\(s\) to the local TEST MODE outbox/)).toBeInTheDocument();
   });
 });

@@ -164,4 +164,32 @@ describe("Collection Intelligence routes — md/desk3 (Phase 59)", () => {
       .set("Authorization", `Bearer ${tokenFor("md")}`);
     expect(pyClientGet).toHaveBeenCalledWith(`/collection-intelligence/receipts/${encodeURIComponent("A & B Traders")}`, { role: "md" });
   });
+
+  // MASTER TASK v3, Part 8 — Collections Agent, draft mode only.
+  describe("draft-followups / queue-followup-drafts", () => {
+    it("desk3 can preview drafts (read-only)", async () => {
+      pyClientGet.mockResolvedValue({ status: "OK", drafts: [{ client_name: "Acme Co", subject: "s", body: "b" }] });
+      const app = await makeApp();
+      const res = await request(app).get("/api/collection-intelligence/draft-followups").set("Authorization", `Bearer ${tokenFor("desk3")}`);
+      expect(res.status).toBe(200);
+      expect(res.body.drafts[0].client_name).toBe("Acme Co");
+      expect(pyClientGet).toHaveBeenCalledWith("/collection-intelligence/draft-followups", { role: "desk3" });
+    });
+
+    it("md can queue the drafts to the TEST MODE outbox", async () => {
+      pyClientPost.mockResolvedValue({ status: "OK", queued: [{ client_name: "Acme Co", outbox_id: "abc" }] });
+      const app = await makeApp();
+      const res = await request(app).post("/api/collection-intelligence/queue-followup-drafts").set("Authorization", `Bearer ${tokenFor("md")}`);
+      expect(res.status).toBe(200);
+      expect(res.body.queued[0].outbox_id).toBe("abc");
+      expect(pyClientPost).toHaveBeenCalledWith("/collection-intelligence/queue-followup-drafts?role=md", {});
+    });
+
+    it("an unauthorized role is rejected before the route handler ever runs", async () => {
+      const app = await makeApp();
+      const res = await request(app).get("/api/collection-intelligence/draft-followups").set("Authorization", `Bearer ${tokenFor("desk1")}`);
+      expect(res.status).toBe(403);
+      expect(pyClientGet).not.toHaveBeenCalled();
+    });
+  });
 });

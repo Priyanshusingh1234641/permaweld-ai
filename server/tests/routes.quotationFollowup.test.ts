@@ -153,4 +153,32 @@ describe("Quotation Follow-up routes — md/desk1/desk2 (Phase 58)", () => {
     await request(app).get("/api/quotation-followup/quotations/Q-1%2F09").set("Authorization", `Bearer ${tokenFor("md")}`);
     expect(pyClientGet).toHaveBeenCalledWith("/quotation-followup/quotations/Q-1%2F09", { role: "md" });
   });
+
+  // MASTER TASK v3, Part 8 — Tender & Quotation Agent, draft mode only.
+  describe("draft-followups / queue-followup-drafts", () => {
+    it("desk1 can preview drafts (read-only)", async () => {
+      pyClientGet.mockResolvedValue({ status: "OK", drafts: [{ quote_no: "Q1", client_name: "Acme Co", subject: "s", body: "b" }] });
+      const app = await makeApp();
+      const res = await request(app).get("/api/quotation-followup/draft-followups").set("Authorization", `Bearer ${tokenFor("desk1")}`);
+      expect(res.status).toBe(200);
+      expect(res.body.drafts[0].quote_no).toBe("Q1");
+      expect(pyClientGet).toHaveBeenCalledWith("/quotation-followup/draft-followups", { role: "desk1" });
+    });
+
+    it("md can queue the drafts to the TEST MODE outbox", async () => {
+      pyClientPost.mockResolvedValue({ status: "OK", queued: [{ quote_no: "Q1", client_name: "Acme Co", outbox_id: "xyz" }] });
+      const app = await makeApp();
+      const res = await request(app).post("/api/quotation-followup/queue-followup-drafts").set("Authorization", `Bearer ${tokenFor("md")}`);
+      expect(res.status).toBe(200);
+      expect(res.body.queued[0].outbox_id).toBe("xyz");
+      expect(pyClientPost).toHaveBeenCalledWith("/quotation-followup/queue-followup-drafts?role=md", {});
+    });
+
+    it("an unauthorized role is rejected before the route handler ever runs", async () => {
+      const app = await makeApp();
+      const res = await request(app).get("/api/quotation-followup/draft-followups").set("Authorization", `Bearer ${tokenFor("desk3")}`);
+      expect(res.status).toBe(403);
+      expect(pyClientGet).not.toHaveBeenCalled();
+    });
+  });
 });

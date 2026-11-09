@@ -4,8 +4,10 @@ import {
   createCollectionTask,
   getCollectionConfig,
   getCollectionDashboard,
+  getCollectionFollowupDrafts,
   getCollectionTasks,
   getRecordedReceipts,
+  queueCollectionFollowupDrafts,
   runCollectionSweepNow,
   updateCollectionConfig,
   updateCollectionTask,
@@ -76,6 +78,21 @@ export function useRunCollectionSweepNow() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["collection-intelligence-dashboard"] });
       queryClient.invalidateQueries({ queryKey: ["collection-intelligence-tasks"] });
+    },
+  });
+}
+
+// MASTER TASK v3, Part 8 — Collections Agent, draft mode only.
+export function useCollectionFollowupDrafts() {
+  return useQuery({ queryKey: ["collection-followup-drafts"], queryFn: getCollectionFollowupDrafts, staleTime: 30_000 });
+}
+
+export function useQueueCollectionFollowupDrafts() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => queueCollectionFollowupDrafts(),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["test-outbox"] });
     },
   });
 }

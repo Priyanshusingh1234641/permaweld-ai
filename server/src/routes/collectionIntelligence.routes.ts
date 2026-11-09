@@ -116,4 +116,24 @@ router.post("/sweep", requireRole("md"), async (req, res, next) => {
   }
 });
 
+// MASTER TASK v3, Part 8 — Collections Agent, draft mode only. GET is
+// read-only; POST only ever queues to the local TEST MODE outbox (see
+// fastapi_service/services/collection_intelligence_service.py's own
+// docstrings) — neither path can ever reach a real sender.
+router.get("/draft-followups", async (req, res, next) => {
+  try {
+    res.json(await pyClient.get("/collection-intelligence/draft-followups", { role: req.user!.role }));
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post("/queue-followup-drafts", async (req, res, next) => {
+  try {
+    res.json(await pyClient.post(`/collection-intelligence/queue-followup-drafts?role=${encodeURIComponent(req.user!.role)}`, {}));
+  } catch (err) {
+    next(err);
+  }
+});
+
 export default router;

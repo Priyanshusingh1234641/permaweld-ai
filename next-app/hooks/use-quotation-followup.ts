@@ -6,7 +6,9 @@ import {
   getFollowUpConfig,
   getFollowUpDashboard,
   getQuotationDetail,
+  getQuotationFollowupDrafts,
   getTasks,
+  queueQuotationFollowupDrafts,
   runSweepNow,
   setQuotationStatus,
   updateFollowUpConfig,
@@ -99,6 +101,21 @@ export function useRunSweepNow() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["quotation-followup-dashboard"] });
       queryClient.invalidateQueries({ queryKey: ["quotation-followup-tasks"] });
+    },
+  });
+}
+
+// MASTER TASK v3, Part 8 — Tender & Quotation Agent, draft mode only.
+export function useQuotationFollowupDrafts() {
+  return useQuery({ queryKey: ["quotation-followup-drafts"], queryFn: getQuotationFollowupDrafts, staleTime: 30_000 });
+}
+
+export function useQueueQuotationFollowupDrafts() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => queueQuotationFollowupDrafts(),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["test-outbox"] });
     },
   });
 }

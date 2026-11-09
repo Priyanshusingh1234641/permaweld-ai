@@ -114,6 +114,39 @@ def update_collection_task(task_id: str, role: str, username: str, **changes: An
     return task.to_dict()
 
 
+def draft_followups(role: str) -> dict[str, Any]:
+    """MASTER TASK v3, Part 8 — Collections Agent. Read-only: reuses the
+    exact same real customer/risk/amount fields `get_current_outstanding_
+    intelligence()` already composes (the SAME list sweep_now() above
+    iterates) — no new risk calculation, no write, no send."""
+    _require_allowed(role, "draft collection follow-up messages")
+    from agent_core.collection_intelligence.followup_draft import build_collection_followup_drafts
+    from agent_core.outstanding_intelligence.outstanding_intelligence_service import (
+        get_current_outstanding_intelligence,
+    )
+
+    outstanding_intel = get_current_outstanding_intelligence(role)
+    drafts = build_collection_followup_drafts(outstanding_intel["customers"])
+    return {"status": "OK", "drafts": drafts}
+
+
+def queue_followup_drafts(role: str) -> dict[str, Any]:
+    """TEST MODE only — queues each draft to the local outbox via
+    agent_core.notifications.test_mode_outbox.send_test_mode(). Never a
+    real send: that module has no code path to one. `to` is the real
+    customer NAME, not a real email/phone — this app tracks no customer
+    contact info anywhere, so there is nothing real to send to even if a
+    send path existed."""
+    result = draft_followups(role)  # re-checks the role gate itself
+    from agent_core.notifications.test_mode_outbox import send_test_mode
+
+    queued = []
+    for d in result["drafts"]:
+        record = send_test_mode(channel="email", to=[d["client_name"]], subject=d["subject"], body=d["body"], source="collections_agent")
+        queued.append({"client_name": d["client_name"], "outbox_id": record["id"]})
+    return {"status": "OK", "queued": queued}
+
+
 def sweep_now(role: str, username: str) -> dict[str, Any]:
     """Section 8's automated rule. Kill-Switch gated. The task-creation
     loop only ever runs when `auto_task_creation_enabled` is true (default

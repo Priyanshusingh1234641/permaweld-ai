@@ -3,7 +3,9 @@ import type {
   FollowUpConfig,
   FollowUpDashboard,
   FollowUpTask,
+  QueueQuotationFollowupDraftsResult,
   QuotationDetail,
+  QuotationFollowupDraftsResult,
   QuotationFollowUpStatus,
   QuotationStatusRecord,
   SweepResult,
@@ -94,4 +96,15 @@ export function updateFollowUpConfig(changes: Partial<FollowUpConfig>) {
 
 export function runSweepNow() {
   return apiPost<SweepResult>("/api/quotation-followup/sweep");
+}
+
+// MASTER TASK v3, Part 8 — Tender & Quotation Agent, draft mode only.
+// Never a real send — queue-followup-drafts only ever writes to the
+// local TEST MODE outbox.
+export function getQuotationFollowupDrafts() {
+  return apiGet<QuotationFollowupDraftsResult>("/api/quotation-followup/draft-followups");
+}
+
+export function queueQuotationFollowupDrafts() {
+  return apiPost<QueueQuotationFollowupDraftsResult>("/api/quotation-followup/queue-followup-drafts");
 }

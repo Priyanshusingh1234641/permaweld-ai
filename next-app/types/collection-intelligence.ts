@@ -116,3 +116,23 @@ export interface SweepResult {
   tasks_created: string[];
   notifications_sent: string[];
 }
+
+// MASTER TASK v3, Part 8 — Collections Agent, draft mode only. Mirrors
+// agent_core/collection_intelligence/followup_draft.py verbatim.
+export interface CollectionFollowupDraft {
+  client_name: string;
+  risk: string;
+  total_outstanding: number;
+  subject: string;
+  body: string;
+}
+
+export interface CollectionFollowupDraftsResult {
+  status: "OK";
+  drafts: CollectionFollowupDraft[];
+}
+
+export interface QueueFollowupDraftsResult {
+  status: "OK";
+  queued: { client_name: string; outbox_id: string }[];
+}

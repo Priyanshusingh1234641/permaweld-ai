@@ -99,3 +99,23 @@ export interface SweepResult {
   tasks_created: string[];
   notifications_sent: string[];
 }
+
+// MASTER TASK v3, Part 8 — Tender & Quotation Agent, draft mode only.
+// Mirrors agent_core/quotation_followup/followup_draft.py verbatim.
+export interface QuotationFollowupDraft {
+  quote_no: string;
+  client_name: string;
+  quote_date: string;
+  subject: string;
+  body: string;
+}
+
+export interface QuotationFollowupDraftsResult {
+  status: "OK";
+  drafts: QuotationFollowupDraft[];
+}
+
+export interface QueueQuotationFollowupDraftsResult {
+  status: "OK";
+  queued: { quote_no: string; client_name: string; outbox_id: string }[];
+}

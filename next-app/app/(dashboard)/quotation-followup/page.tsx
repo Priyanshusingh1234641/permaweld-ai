@@ -33,6 +33,7 @@ import {
 import type { FollowUpTask, QuotationFollowUpStatus, QuotationSummary, TaskStatus } from "@/types/quotation-followup";
 import { describeError } from "@/lib/utils/error";
 import { ClipboardList, RefreshCw } from "lucide-react";
+import { QuotationFollowupDraftsCard } from "@/components/quotation/quotation-followup-drafts-card";
 
 function formatTimestamp(iso: string | null | undefined): string {
   if (!iso) return "—";
@@ -371,6 +372,12 @@ function QuotationFollowUpContent() {
           )}
         </CardContent>
       </Card>
+
+      {/* MASTER TASK v3, Part 8 — Tender & Quotation Agent, draft mode
+          only. Allowed for every role that can reach this page
+          (md/desk1/desk2, the same gate draft-followups enforces
+          server-side) — no extra isMd check needed. */}
+      <QuotationFollowupDraftsCard />
 
       <Card>
         <CardHeader>

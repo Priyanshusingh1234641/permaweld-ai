@@ -2,9 +2,11 @@ import { apiGet, apiPost } from "./client";
 import type {
   CollectionConfig,
   CollectionDashboard,
+  CollectionFollowupDraftsResult,
   CollectionTask,
   CollectionTaskPriority,
   CollectionTaskStatus,
+  QueueFollowupDraftsResult,
   RecordedReceipts,
   SweepResult,
 } from "@/types/collection-intelligence";
@@ -81,4 +83,15 @@ export function updateCollectionConfig(changes: Partial<CollectionConfig>) {
 
 export function runCollectionSweepNow() {
   return apiPost<SweepResult>("/api/collection-intelligence/sweep");
+}
+
+// MASTER TASK v3, Part 8 — Collections Agent, draft mode only. Never a
+// real send — queue-followup-drafts only ever writes to the local TEST
+// MODE outbox.
+export function getCollectionFollowupDrafts() {
+  return apiGet<CollectionFollowupDraftsResult>("/api/collection-intelligence/draft-followups");
+}
+
+export function queueCollectionFollowupDrafts() {
+  return apiPost<QueueFollowupDraftsResult>("/api/collection-intelligence/queue-followup-drafts");
 }

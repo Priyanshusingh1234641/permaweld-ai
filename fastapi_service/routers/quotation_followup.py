@@ -237,3 +237,27 @@ def sweep(body: SweepRequest) -> dict[str, Any]:
     from services.quotation_followup_service import sweep_now
 
     return sweep_now(body.role, body.username)
+
+
+# MASTER TASK v3, Part 8 — Tender & Quotation Agent. GET is read-only
+# (preview only); POST queues to the local TEST MODE outbox only — see
+# quotation_followup_service.py's own docstrings for the structural
+# guarantee that neither path can ever reach a real sender.
+@router.get("/draft-followups")
+def draft_followups(role: str = "desk1") -> dict[str, Any]:
+    from services.quotation_followup_service import draft_followups as _draft
+
+    try:
+        return _draft(role)
+    except PermissionError as exc:
+        raise _map_permission_error(exc) from exc
+
+
+@router.post("/queue-followup-drafts")
+def queue_followup_drafts(role: str = "desk1") -> dict[str, Any]:
+    from services.quotation_followup_service import queue_followup_drafts as _queue
+
+    try:
+        return _queue(role)
+    except PermissionError as exc:
+        raise _map_permission_error(exc) from exc

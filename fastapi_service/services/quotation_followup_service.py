@@ -75,6 +75,48 @@ def get_quotation_detail(quote_no: str, role: str) -> dict[str, Any]:
     }
 
 
+def draft_followups(role: str) -> dict[str, Any]:
+    """MASTER TASK v3, Part 8 — Tender & Quotation Agent. Read-only:
+    reuses the exact same "pending, no recorded follow-up within the
+    configured window" detection sweep_now() above already uses — no
+    new staleness rule, no write, no send."""
+    _require_allowed(role, "draft quotation follow-up messages")
+    from agent_core.quotation_followup import quotation_source
+    from agent_core.quotation_followup.followup_config_store import get_followup_config_store
+    from agent_core.quotation_followup.followup_draft import build_quotation_followup_drafts
+    from agent_core.quotation_followup.quotation_status_store import get_quotation_status_store
+    from agent_core.quotation_followup.report_date import today_ist
+
+    config = get_followup_config_store().get()
+    status_store = get_quotation_status_store()
+    all_quotations = quotation_source.load_quotations()
+    excluded = quotation_source.duplicate_quote_nos(all_quotations)
+    candidates = [q for q in all_quotations if q.get("quote_no") not in excluded]
+
+    def is_pending(quote_no: str) -> bool:
+        record = status_store.get(quote_no)
+        return record is None or record.status == "PENDING"
+
+    drafts = build_quotation_followup_drafts(
+        candidates, quotation_source.parse_date, today_ist(), config.auto_task_days_after_send, is_pending
+    )
+    return {"status": "OK", "drafts": drafts}
+
+
+def queue_followup_drafts(role: str) -> dict[str, Any]:
+    """TEST MODE only — same guarantee as collection_intelligence_
+    service.py's own queue_followup_drafts(): no code path to a real
+    sender, `to` is the real customer name, never a real address."""
+    result = draft_followups(role)  # re-checks the role gate itself
+    from agent_core.notifications.test_mode_outbox import send_test_mode
+
+    queued = []
+    for d in result["drafts"]:
+        record = send_test_mode(channel="email", to=[d["client_name"]], subject=d["subject"], body=d["body"], source="quotation_followup_agent")
+        queued.append({"quote_no": d["quote_no"], "client_name": d["client_name"], "outbox_id": record["id"]})
+    return {"status": "OK", "queued": queued}
+
+
 def sweep_now(role: str, username: str) -> dict[str, Any]:
     """Section 6's automated rule — expires stale quotations, creates
     eligible follow-up tasks, and fires internal (never customer-facing)
