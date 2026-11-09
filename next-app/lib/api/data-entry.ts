@@ -18,7 +18,7 @@ export function getDataEntryMeta() {
   return apiGet<DataEntryMeta>("/api/data-entry/meta");
 }
 
-export function checkDuplicate(kind: "sales" | "billing" | "tender" | "quotation", params: Record<string, string>) {
+export function checkDuplicate(kind: "sales" | "billing" | "tender" | "quotation" | "outstanding", params: Record<string, string>) {
   const qs = new URLSearchParams(params).toString();
   return apiGet<DuplicateCheckResult>(`/api/data-entry/check-duplicate/${kind}?${qs}`);
 }

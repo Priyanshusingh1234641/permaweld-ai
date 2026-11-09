@@ -7,10 +7,11 @@ import type { DuplicateCheckResult } from "@/types/data-entry";
 // (400ms, matching the legacy value) live duplicate warning before a
 // desk saves a new sales/billing/tender entry. Never blocks saving on its
 // own — it's an advisory warning the legacy app also only ever warns with.
-// "quotation" was added in Smart Features Phase 5, reusing this exact same
-// hook/endpoint shape rather than a new duplicate-detection mechanism.
+// "quotation" was added in Smart Features Phase 5, "outstanding" in
+// MASTER TASK v3 Part 7 — both reuse this exact same hook/endpoint shape
+// rather than a new duplicate-detection mechanism.
 export function useDuplicateCheck(
-  kind: "sales" | "billing" | "tender" | "quotation",
+  kind: "sales" | "billing" | "tender" | "quotation" | "outstanding",
   params: Record<string, string>,
   enabled: boolean
 ): DuplicateCheckResult | null {

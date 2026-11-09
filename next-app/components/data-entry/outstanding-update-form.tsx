@@ -4,6 +4,7 @@ import { Field, FormStatus, nativeSelectClass, type SaveStatus } from "@/compone
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { useClientListForOutstanding, useOutstandingSummary, useOutstandingUpdateMutation } from "@/hooks/use-data-entry";
+import { useDuplicateCheck } from "@/hooks/use-duplicate-check";
 import type { DataEntryMeta, OutstandingUpdateFormState } from "@/types/data-entry";
 import { describeError } from "@/lib/utils/error";
 
@@ -28,6 +29,16 @@ export function OutstandingUpdateForm({ meta }: { meta: DataEntryMeta }) {
   const clientList = useClientListForOutstanding();
   const pending = useOutstandingSummary();
   const mutation = useOutstandingUpdateMutation();
+
+  // MASTER TASK v3, Part 7 — the backend check already existed
+  // (check_duplicate_outstanding, Phase 73B) but no form used it yet.
+  // Same advisory-only shape as every other entry form's duplicate check
+  // — never blocks saving.
+  const dup = useDuplicateCheck(
+    "outstanding",
+    { client_name: form.client_name, payment_date: form.payment_date, amount_received: String(form.amount_received) },
+    Boolean(form.client_name && form.amount_received > 0)
+  );
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -57,6 +68,15 @@ export function OutstandingUpdateForm({ meta }: { meta: DataEntryMeta }) {
               </p>
             ))}
           </div>
+        </div>
+      )}
+      {dup && dup.messages.length > 0 && (
+        <div className="mb-3 space-y-1">
+          {dup.messages.map((m, i) => (
+            <p key={i} className="rounded-[var(--radius-control)] bg-warning-soft px-3 py-2 text-xs text-warning">
+              ⚠️ Possible duplicate: {m}
+            </p>
+          ))}
         </div>
       )}
       <form onSubmit={handleSubmit} className="grid grid-cols-2 gap-4">
