@@ -2,7 +2,8 @@ import os
 from datetime import date as date_type, datetime
 
 import pandas as pd
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from core import config  # noqa: F401 — sets sys.path to C:\Users\rajpu\Desktop\permaweld_ai
@@ -507,6 +508,37 @@ def stock_dispatch(body: StockDispatchEntry):
     invalidate("stock:")
     invalidate("overview:")
     return {"status": "ok"}
+
+
+@router.post("/sales-import/preview")
+async def sales_import_preview(file: UploadFile = File(...)):
+    """Stock module -> Sales tab -> "Import Sales/Dispatch Excel". Parses
+    and classifies rows (new/duplicate/conflict/rejected) against the real
+    existing data — writes NOTHING. See services/sales_excel_import.py's
+    own module docstring for the full design (append-only, duplicate/
+    conflict rules, what gets posted on commit)."""
+    from services.sales_excel_import import WorkbookError, build_preview, parse_workbook
+
+    data = await file.read()
+    try:
+        parsed = await run_in_threadpool(parse_workbook, data, file.filename or "")
+        return await run_in_threadpool(build_preview, parsed)
+    except WorkbookError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/sales-import/commit")
+async def sales_import_commit(file: UploadFile = File(...), username: str = Form("")):
+    """Re-parses and re-validates the SAME file fresh (never trusts a
+    prior preview) and writes only genuinely new rows. Returns the real,
+    final counts — never estimates."""
+    from services.sales_excel_import import WorkbookError, commit_import
+
+    data = await file.read()
+    try:
+        return await run_in_threadpool(commit_import, data, file.filename or "", username or "unknown")
+    except WorkbookError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.post("/tender-submission")

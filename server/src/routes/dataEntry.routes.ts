@@ -1,12 +1,67 @@
+import FormData from "form-data";
+import axios from "axios";
+import multer from "multer";
 import { Router } from "express";
 import { z } from "zod";
-import { requireAuth } from "../middleware/auth";
+import { env } from "../config/env";
+import { requireAuth, requireRole } from "../middleware/auth";
 import { validate } from "../middleware/validate";
 import { getOrSet, invalidate } from "../services/cache";
 import { pyClient } from "../services/pyClient";
 
 const router = Router();
 router.use(requireAuth);
+
+// Phase 98 — Stock module -> Sales tab -> "Import Sales/Dispatch Excel".
+// Same multer+FormData+axios proxy shape docReader.routes.ts's own
+// /extract already uses for a file upload — not a new upload mechanism.
+// Gated to the same roles that can already create a sales entry manually
+// (SALES_ROLES in next-app/lib/domain/roles.ts = md, desk1) — this import
+// writes the same kind of record /data-entry/sales already writes, so it
+// gets the same authority, not a broader one just because its UI entry
+// point lives on the Stock page.
+const requireSalesImportRole = requireRole("md", "desk1");
+const salesImportUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
+
+async function proxySalesImportFile(
+  path: string,
+  req: import("express").Request,
+  res: import("express").Response,
+  next: import("express").NextFunction,
+  extraFields?: Record<string, string>
+): Promise<boolean> {
+  try {
+    if (!req.file) {
+      res.status(400).json({ error: "No file uploaded" });
+      return false;
+    }
+    const form = new FormData();
+    form.append("file", req.file.buffer, { filename: req.file.originalname });
+    for (const [k, v] of Object.entries(extraFields ?? {})) form.append(k, v);
+
+    const response = await axios.post(`${env.fastapiUrl}${path}`, form, {
+      headers: { ...form.getHeaders(), "x-internal-secret": env.fastapiSharedSecret },
+      timeout: 120000, // a large workbook's parse+write can genuinely take longer than the default 60s
+    });
+    res.json(response.data);
+    return true;
+  } catch (err) {
+    next(err);
+    return false;
+  }
+}
+
+router.post("/sales-import/preview", requireSalesImportRole, salesImportUpload.single("file"), async (req, res, next) => {
+  await proxySalesImportFile("/data-entry/sales-import/preview", req, res, next);
+});
+
+router.post("/sales-import/commit", requireSalesImportRole, salesImportUpload.single("file"), async (req, res, next) => {
+  const ok = await proxySalesImportFile("/data-entry/sales-import/commit", req, res, next, { username: req.user!.username });
+  if (ok) {
+    invalidate("data-entry:entries:");
+    invalidate("data-entry:meta");
+  }
+});
 
 const entriesQuery = z.object({ show: z.string().min(1).optional() });
 

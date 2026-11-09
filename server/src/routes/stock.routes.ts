@@ -90,4 +90,83 @@ router.post("/dispatch", requireRole("md", "desk4"), validate(dispatchBody), asy
   }
 });
 
+// Confirmed Dispatch Stock Ledger (Stock Quantity Update, Phase 3/4) — same
+// STOCK_ROLES (md/desk4) convention as /dispatch above. This is where the
+// actor's identity is actually established; FastAPI trusts it exactly the
+// way it already trusts agentCoreApprovals.routes.ts's forwarded identity.
+const requireStockWrite = requireRole("md", "desk4");
+
+router.post("/dispatch-ledger/opening-snapshot", requireStockWrite, async (req, res, next) => {
+  try {
+    const data = await pyClient.post("/stock/dispatch-ledger/opening-snapshot", {
+      actor_username: req.user!.username,
+      actor_role: req.user!.role,
+    });
+    res.json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get("/dispatch-ledger/opening-snapshot", requireStockWrite, async (_req, res, next) => {
+  try {
+    const data = await pyClient.get("/stock/dispatch-ledger/opening-snapshot");
+    res.json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+const ledgerListQuery = z.object({ status: z.string().optional() });
+
+router.get("/dispatch-ledger", requireStockWrite, validate(ledgerListQuery, "query"), async (req, res, next) => {
+  try {
+    const { status } = req.query as unknown as z.infer<typeof ledgerListQuery>;
+    const data = await pyClient.get("/stock/dispatch-ledger", status ? { status } : undefined);
+    res.json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get("/dispatch-ledger/:id/calculated-stock", requireStockWrite, async (req, res, next) => {
+  try {
+    const data = await pyClient.get(`/stock/dispatch-ledger/${encodeURIComponent(req.params.id)}/calculated-stock`);
+    res.json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post("/dispatch-ledger/:id/confirm", requireStockWrite, async (req, res, next) => {
+  try {
+    const data = await pyClient.post(`/stock/dispatch-ledger/${encodeURIComponent(req.params.id)}/confirm`, {
+      actor_username: req.user!.username,
+      actor_role: req.user!.role,
+    });
+    invalidate("stock:");
+    res.json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get("/dispatch-quarantine", requireStockWrite, async (_req, res, next) => {
+  try {
+    const data = await pyClient.get("/stock/dispatch-quarantine");
+    res.json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get("/dispatch-log-raw", requireStockWrite, async (_req, res, next) => {
+  try {
+    const data = await pyClient.get("/stock/dispatch-log-raw");
+    res.json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
 export default router;
