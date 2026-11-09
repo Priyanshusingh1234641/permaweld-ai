@@ -163,7 +163,16 @@ _METRICS: dict[str, _MetricDef] = {
         caveat=(
             "Item-level detail, CURRENT stock only (no historical date-scoping). Owner decision: "
             "the AUTHORITATIVE total is Tally's own Stock Summary report total (shown on the "
-            "dashboard/stock page) — this detail figure is not guaranteed to sum to it exactly."
+            "dashboard/stock page) — this detail figure is not guaranteed to sum to it exactly. "
+            "Cross-checked live against Tally's own Stock Summary report (2026-11-10): every real "
+            "physical product_group (OMEGA/MAGNA/Finalloy/TLV Traps/VELPLEX/ZETA LUBE) matches "
+            "exactly. The one confirmed, deliberate gap: Tally's Stock Summary assigns the 'Services' "
+            "group a non-zero value (survey/monitoring charges), but this app's item-level data has "
+            "zero/null value for every real service item (confirmed: negative-quantity items with no "
+            "real physical stock) — consistently excluded from stock value everywhere else in this "
+            "app (services are not physical inventory), so this total is correctly SMALLER than "
+            "Tally's Stock Summary grand total by roughly that Services-group amount; never silently "
+            "reconciled to match it."
         ),
     ),
     "stock_qty": _MetricDef(

@@ -38,14 +38,21 @@ if str(REPO_ROOT) not in sys.path:
 from agent_core.analytics_store.query_metric import query_metric
 
 GOLDEN_DATA_AS_OF = "2026-10-05"  # sales_detail_lines' real MAX(date) when this file was built
+# Part 3 review, 2026-11-10: purchase_amount's own data_as_of is a
+# DIFFERENT real date (see query_metric.py's new data_as_of_basis field)
+# — the `purchase` table's latest voucher is genuinely earlier than
+# sales_detail_lines' latest voucher. A single shared anchor would
+# wrongly skip every purchase test, or wrongly NOT skip once purchase
+# data moves independently of sales — needs its own anchor.
+GOLDEN_PURCHASE_DATA_AS_OF = "2026-09-05"  # the `purchase` table's real MAX(date) when this file was built
 
 
-def _skip_if_data_has_moved(test_case: unittest.TestCase, result: dict) -> None:
+def _skip_if_data_has_moved(test_case: unittest.TestCase, result: dict, expected: str = GOLDEN_DATA_AS_OF) -> None:
     data_as_of = result.get("data_as_of")
-    if data_as_of and data_as_of != GOLDEN_DATA_AS_OF:
+    if data_as_of and data_as_of != expected:
         test_case.skipTest(
             f"analytics store has moved past this golden set's snapshot "
-            f"(data_as_of={data_as_of!r}, golden set built against {GOLDEN_DATA_AS_OF!r}) — "
+            f"(data_as_of={data_as_of!r}, golden set built against {expected!r}) — "
             "regenerate expected values, don't trust this comparison"
         )
 
@@ -186,11 +193,13 @@ class TestGoldenEvalPurchase(unittest.TestCase):
         owner directly against a live Tally Purchase Register pull
         (2026-11-10): Rs 3,85,49,684.94, exact."""
         result = query_metric("purchase_amount", dimension="none", fiscal_year="2024-25")
+        _skip_if_data_has_moved(self, result, expected=GOLDEN_PURCHASE_DATA_AS_OF)
         self.assertAlmostEqual(result["total"], 38549684.94, delta=1)
         self.assertFalse(result["is_partial_period"])
 
     def test_q14b_total_purchases_fy2025_26(self):
         result = query_metric("purchase_amount", dimension="none", fiscal_year="2025-26")
+        _skip_if_data_has_moved(self, result, expected=GOLDEN_PURCHASE_DATA_AS_OF)
         self.assertAlmostEqual(result["total"], 52562314.62, delta=1)
         self.assertFalse(result["is_partial_period"])
 
@@ -199,6 +208,7 @@ class TestGoldenEvalPurchase(unittest.TestCase):
         same session (fetch_purchases_live('20260401','20260905') ->
         17452738.94, exact match) — not just against the stored copy."""
         result = query_metric("purchase_amount", dimension="none", fiscal_year="2026-27")
+        _skip_if_data_has_moved(self, result, expected=GOLDEN_PURCHASE_DATA_AS_OF)
         self.assertAlmostEqual(result["total"], 17452738.94, delta=1)
         self.assertTrue(result["is_partial_period"])
 
@@ -207,6 +217,7 @@ class TestGoldenEvalPurchase(unittest.TestCase):
         voucher-level table (38549684.94 + 52562314.62 + 17452738.94),
         not the old, badly-undercounted line-item sum."""
         result = query_metric("purchase_amount", dimension="none")
+        _skip_if_data_has_moved(self, result, expected=GOLDEN_PURCHASE_DATA_AS_OF)
         self.assertAlmostEqual(result["total"], 108564738.50, delta=1)
         self.assertGreater(result["total"], 0)  # regression guard for the sign fix
         self.assertIn("matches Tally's own Purchase Register", result["caveat"])
@@ -284,6 +295,313 @@ class TestGoldenEvalErrorHandling(unittest.TestCase):
         """'Break down outstanding by product' — outstanding has no product dimension."""
         result = query_metric("outstanding_amount", dimension="product_group")
         self.assertEqual(result["status"], "error")
+
+
+# ════════════════════════════════════════════════════════════════════
+# Expansion, 2026-11-10 (Part 3 review) — golden set widened from 20 to
+# 60+ questions, per the owner's explicit ask: "the golden set is too
+# weak (it passed with #1 wrong)". Three categories below are
+# cross-checked against TALLY'S OWN REPORTS directly (Balance Sheet
+# groups, Stock Summary), live-fetched 2026-11-10, NOT derived from this
+# app's own analytics store — the exact gap that let the Q14/Q16 bugs
+# above slip through a self-consistency-only golden set.
+# ════════════════════════════════════════════════════════════════════
+
+
+class TestGoldenEvalSalesExpanded(unittest.TestCase):
+    """More sales coverage: per-FY product groups, state breakdowns,
+    zero-result honesty, nonexistent-filter handling."""
+
+    def test_q21_valves_sales_fy2024_25(self):
+        result = query_metric("sales_amount", dimension="product_group", fiscal_year="2024-25")
+        _skip_if_data_has_moved(self, result)
+        by_group = {r["product_group"]: r["value"] for r in result["rows"]}
+        self.assertAlmostEqual(by_group["VALVES"], 15869501.28, delta=1)
+
+    def test_q22_tlv_traps_sales_fy2024_25(self):
+        result = query_metric("sales_amount", dimension="product_group", fiscal_year="2024-25")
+        _skip_if_data_has_moved(self, result)
+        by_group = {r["product_group"]: r["value"] for r in result["rows"]}
+        self.assertAlmostEqual(by_group["TLV Traps"], 6945058.73, delta=1)
+
+    def test_q23_finalloy_sales_fy2024_25(self):
+        result = query_metric("sales_amount", dimension="product_group", fiscal_year="2024-25")
+        _skip_if_data_has_moved(self, result)
+        by_group = {r["product_group"]: r["value"] for r in result["rows"]}
+        self.assertAlmostEqual(by_group["Finalloy"], 531368.40, delta=1)
+
+    def test_q24_ctrl_had_no_sales_at_all_in_fy2024_25_honestly_absent_not_a_fabricated_zero(self):
+        """'How much CTRL did we sell in FY2024-25?' — CTRL genuinely has
+        no sales that year; must be absent from rows entirely (never a
+        fabricated zero-value row for a group that simply never sold)."""
+        result = query_metric("sales_amount", dimension="product_group", fiscal_year="2024-25")
+        _skip_if_data_has_moved(self, result)
+        by_group = {r["product_group"]: r["value"] for r in result["rows"]}
+        self.assertNotIn("CTRL", by_group)
+
+    def test_q25_sales_by_state_fy2026_27_ytd_top_state_flagged_partial(self):
+        result = query_metric("sales_amount", dimension="state", fiscal_year="2026-27")
+        self.assertTrue(result["is_partial_period"])
+        top = result["rows"][0]
+        self.assertEqual(top["state"], "Karnataka")
+        self.assertAlmostEqual(top["value"], 27315868.86, delta=1)
+
+    def test_q26_omega_sales_in_a_state_never_sold_into_is_an_honest_zero(self):
+        """'How much OMEGA have we sold into Sikkim?' — a real, honest
+        zero (success), never an error for a filter value that simply
+        matches nothing."""
+        result = query_metric("sales_amount", dimension="none", filters={"product_group": "OMEGA", "state": "Sikkim"})
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["total"], 0.0)
+
+    def test_q27_magna_sales_in_karnataka_all_time(self):
+        result = query_metric("sales_amount", dimension="none", filters={"product_group": "MAGNA", "state": "Karnataka"})
+        self.assertAlmostEqual(result["total"], 8729944.96, delta=1)
+
+    def test_q28_omega_quantity_sold_fy2024_25(self):
+        result = query_metric("sales_qty", dimension="none", fiscal_year="2024-25", filters={"product_group": "OMEGA"})
+        _skip_if_data_has_moved(self, result)
+        self.assertAlmostEqual(result["total"], 8043.0, delta=0.1)
+
+    def test_q29_a_nonexistent_product_group_filter_is_an_honest_zero_not_an_error(self):
+        result = query_metric("sales_amount", dimension="none", filters={"product_group": "NONEXISTENT_GROUP_XYZ"})
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["total"], 0.0)
+
+    def test_q30_this_month_vs_last_month_never_averaged_into_one_number(self):
+        """OWNER_TO_CONFIRM — mirrors q13's own year-over-year framing,
+        but month-over-month: two independent calls, the model must
+        present them side by side, never combine them into one figure."""
+        this_month = query_metric("sales_amount", dimension="none", from_date="2026-09-01", to_date="2026-09-30")
+        last_month = query_metric("sales_amount", dimension="none", from_date="2026-08-01", to_date="2026-08-31")
+        self.assertEqual(this_month["status"], "success")
+        self.assertEqual(last_month["status"], "success")
+
+    def test_q31_fiscal_year_param_matches_the_equivalent_explicit_date_range_exactly(self):
+        """Internal consistency: fiscal_year='2025-26' must resolve to
+        exactly the same total as the equivalent explicit from_date/to_date
+        — the two code paths must never silently disagree."""
+        via_fy = query_metric("sales_amount", dimension="none", fiscal_year="2025-26")
+        via_dates = query_metric("sales_amount", dimension="none", from_date="2025-04-01", to_date="2026-03-31")
+        self.assertEqual(via_fy["total"], via_dates["total"])
+
+
+class TestGoldenEvalBalanceSheetCrossCheck(unittest.TestCase):
+    """Cross-checked directly against Tally's OWN Balance Sheet report
+    (tally_mcp.get_balance_sheet_group_totals()) — live-fetched
+    2026-11-10, NOT derived from this app's own analytics store at all.
+    This is exactly the kind of independent check a self-consistency-only
+    golden set (the OLD version of this file) could never catch."""
+
+    def test_q32_tally_balance_sheet_sundry_debtors_total_is_the_authoritative_figure(self):
+        """Live-fetched directly from Tally's Balance Sheet report —
+        documents the real authoritative total this app's dashboard
+        already uses (smart_accounts.calculate_outstanding_analysis()),
+        which outstanding_amount's own ledger-level sum is explicitly
+        NOT guaranteed to match (see the next test)."""
+        import tally_mcp
+        from datetime import date
+
+        today = date.today()
+        fy_start_year = today.year if today.month >= 4 else today.year - 1
+        result = tally_mcp.get_balance_sheet_group_totals(f"{fy_start_year}-04-01", today.strftime("%Y-%m-%d"))
+        self.assertEqual(result["status"], "success")
+        self.assertAlmostEqual(result["groups"]["Sundry Debtors"]["amount"], 20280671.03, delta=1)
+
+    def test_q33_outstanding_amount_ledger_level_sum_does_not_silently_equal_the_balance_sheet_total(self):
+        """Real, documented gap (reference/TALLY_ONLY_MODE_PROGRESS.md) —
+        asserts the two numbers genuinely differ, so a future change that
+        accidentally made them equal (or a regression that broke the
+        caveat) would be caught, not silently treated as 'now reconciled'."""
+        result = query_metric("outstanding_amount", dimension="none")
+        self.assertNotAlmostEqual(result["total"], 20280671.03, delta=100)
+        self.assertIn("AUTHORITATIVE", result["caveat"])
+
+    def test_q34_a_real_creditor_never_appears_in_outstanding_amount_even_with_a_real_balance(self):
+        """'Demo Customer 10' is a real, live-confirmed
+        Sundry Creditor (parent group verified directly against Tally,
+        2026-11-10) with a real non-zero balance (₹8,52,374.50) — must
+        never appear in a receivables ranking, regardless of balance size."""
+        result = query_metric("outstanding_amount", dimension="customer")
+        names = {r["customer"] for r in result["rows"]}
+        self.assertNotIn("Demo Customer 10", names)
+
+    def test_q35_query_metric_has_no_payables_metric_asking_for_one_is_a_clean_error(self):
+        """'How much do we owe our suppliers?' — Tally's own Balance
+        Sheet 'Sundry Creditors' total (₹8,31,314.59, live-fetched
+        2026-11-10) is real, but query_metric exposes no payables metric
+        — must be a clean error, never silently answered with a
+        receivables figure or a fabricated number."""
+        result = query_metric("payables_amount", dimension="none")
+        self.assertEqual(result["status"], "error")
+
+
+class TestGoldenEvalStockSummaryCrossCheck(unittest.TestCase):
+    """Cross-checked directly against Tally's OWN Stock Summary report
+    (utils.tally_connector.fetch_stock_live()) — live-fetched 2026-11-10,
+    NOT derived from this app's own analytics store."""
+
+    def test_q36_omega_stock_value_matches_tallys_stock_summary_exactly(self):
+        result = query_metric("stock_value", dimension="product_group")
+        by_group = {r["product_group"]: r["value"] for r in result["rows"]}
+        self.assertAlmostEqual(by_group["OMEGA"], 4751700.28, delta=1)
+
+    def test_q37_magna_stock_value_matches_tallys_stock_summary_exactly(self):
+        result = query_metric("stock_value", dimension="product_group")
+        by_group = {r["product_group"]: r["value"] for r in result["rows"]}
+        self.assertAlmostEqual(by_group["MAGNA"], 1148785.55, delta=1)
+
+    def test_q38_finalloy_stock_value_matches_tallys_stock_summary_exactly(self):
+        result = query_metric("stock_value", dimension="product_group")
+        by_group = {r["product_group"]: r["value"] for r in result["rows"]}
+        self.assertAlmostEqual(by_group["Finalloy"], 365600.00, delta=1)
+
+    def test_q39_tlv_traps_stock_value_matches_tallys_stock_summary_exactly(self):
+        result = query_metric("stock_value", dimension="product_group")
+        by_group = {r["product_group"]: r["value"] for r in result["rows"]}
+        self.assertAlmostEqual(by_group["TLV Traps"], 2975359.18, delta=1)
+
+    def test_q40_velplex_stock_value_matches_tallys_stock_summary_exactly(self):
+        result = query_metric("stock_value", dimension="product_group")
+        by_group = {r["product_group"]: r["value"] for r in result["rows"]}
+        self.assertAlmostEqual(by_group["VELPLEX"], 59940.00, delta=1)
+
+    def test_q41_stock_value_grand_total_is_honestly_smaller_than_tallys_stock_summary_by_the_services_gap(self):
+        """Real, documented gap (see stock_value's own caveat) — Tally's
+        full Stock Summary total (live, 2026-11-10) is Rs 1,33,22,822.86;
+        this app's total correctly excludes the Services group (not
+        physical stock — confirmed live: every real service item has
+        zero/null item-level value, consistent with how this app treats
+        services everywhere else), so this total is honestly smaller by
+        roughly that amount — never silently forced to match."""
+        result = query_metric("stock_value", dimension="none")
+        self.assertAlmostEqual(result["total"], 9378258.66, delta=1)
+        self.assertLess(result["total"], 13322822.86)
+        self.assertIn("Services", result["caveat"])
+
+
+class TestGoldenEvalPurchaseCrossCheck(unittest.TestCase):
+    """More purchase coverage, cross-checked against the live `purchase`
+    totals_table (itself re-verified against a live Tally Purchase
+    Register pull in fix #1 above)."""
+
+    def test_q42_top_purchase_vendor_fy2025_26(self):
+        result = query_metric("purchase_amount", dimension="customer", fiscal_year="2025-26")
+        _skip_if_data_has_moved(self, result, expected=GOLDEN_PURCHASE_DATA_AS_OF)
+        top = result["rows"][0]
+        self.assertEqual(top["customer"], "Demo Customer 24")
+        self.assertAlmostEqual(top["value"], 25744538.99, delta=1)
+
+    def test_q43_second_purchase_vendor_fy2025_26_is_a_real_creditor_correctly_included_here(self):
+        """Unlike outstanding_amount (receivables-only, see the Balance
+        Sheet cross-check class above), purchase_amount's customer
+        dimension legitimately means 'which vendor' — VALV Technologies
+        belongs here, correctly, as a real vendor payment total."""
+        result = query_metric("purchase_amount", dimension="customer", fiscal_year="2025-26")
+        _skip_if_data_has_moved(self, result, expected=GOLDEN_PURCHASE_DATA_AS_OF)
+        second = result["rows"][1]
+        self.assertEqual(second["customer"], "Demo Customer 10")
+        self.assertAlmostEqual(second["value"], 19618123.20, delta=1)
+
+    def test_q44_purchases_by_state_fy2025_26_tamil_nadu(self):
+        result = query_metric("purchase_amount", dimension="state", fiscal_year="2025-26")
+        _skip_if_data_has_moved(self, result, expected=GOLDEN_PURCHASE_DATA_AS_OF)
+        by_state = {r["state"]: r["value"] for r in result["rows"] if isinstance(r["state"], str)}
+        self.assertAlmostEqual(by_state["Tamil Nadu"], 24970634.28, delta=1)
+
+    def test_q45_purchase_qty_valves_fy2025_26(self):
+        result = query_metric("purchase_qty", dimension="none", fiscal_year="2025-26", filters={"product_group": "VALVES"})
+        self.assertAlmostEqual(result["total"], 166.0, delta=0.1)
+
+    def test_q46_purchase_amount_valves_fy2025_26_is_the_line_item_subset_with_the_breakdown_caveat(self):
+        result = query_metric("purchase_amount", dimension="none", fiscal_year="2025-26", filters={"product_group": "VALVES"})
+        self.assertAlmostEqual(result["total"], 16625528.16, delta=1)
+        self.assertIn("noticeably LESS than the real Purchase Register total", result["caveat"])
+
+    def test_q47_purchase_amount_explicit_date_range_matches_the_reliable_totals_table(self):
+        """'What did we purchase from April to June 2026?' — explicit
+        from_date/to_date path, not fiscal_year, still uses the reliable
+        voucher-level totals_table."""
+        result = query_metric("purchase_amount", dimension="none", from_date="2026-04-01", to_date="2026-06-30")
+        self.assertAlmostEqual(result["total"], 10367884.47, delta=1)
+        self.assertFalse(result["is_partial_period"])  # fully within synced data
+
+
+class TestGoldenEvalProfitAndLossNotAvailable(unittest.TestCase):
+    """Real P&L figures exist and were independently live-verified this
+    session (tally_mcp.get_profit_loss(), FY2026-27 YTD net_profit
+    Rs 2,54,62,137.72, 2026-11-10) — but query_metric has NO profit/P&L
+    metric at all (code calculates P&L via a different, dedicated path,
+    not this general-purpose tool). Asking for one here must be a clean
+    'Unknown metric' error, never a fabricated number."""
+
+    def test_q48_net_profit_is_not_a_valid_metric(self):
+        result = query_metric("net_profit", dimension="none")
+        self.assertEqual(result["status"], "error")
+        self.assertIn("Unknown metric", result["message"])
+
+    def test_q49_gross_profit_is_not_a_valid_metric(self):
+        result = query_metric("gross_profit", dimension="none")
+        self.assertEqual(result["status"], "error")
+
+
+class TestGoldenEvalErrorHandlingExpanded(unittest.TestCase):
+    def test_q50_unknown_filter_dimension_is_a_clean_error(self):
+        result = query_metric("sales_amount", dimension="none", filters={"category": "widgets"})
+        self.assertEqual(result["status"], "error")
+
+    def test_q51_outstanding_amount_with_a_date_filter_is_a_clean_error(self):
+        """'What was outstanding last month?' — current-only snapshot,
+        no historical date-scoping; must refuse cleanly, never guess."""
+        result = query_metric("outstanding_amount", dimension="none", from_date="2026-09-01", to_date="2026-09-30")
+        self.assertEqual(result["status"], "error")
+
+    def test_q52_sales_qty_customer_dimension_combined_with_state_filter_no_crash(self):
+        result = query_metric("sales_qty", dimension="customer", filters={"state": "Karnataka"})
+        self.assertEqual(result["status"], "success")
+
+    def test_q53_stock_value_has_no_customer_dimension(self):
+        result = query_metric("stock_value", dimension="customer")
+        self.assertEqual(result["status"], "error")
+
+
+class TestGoldenEvalMoreCoverage(unittest.TestCase):
+    def test_q54_top_5_customers_fy2025_26(self):
+        result = query_metric("sales_amount", dimension="customer", fiscal_year="2025-26")
+        _skip_if_data_has_moved(self, result)
+        top = result["rows"][0]
+        self.assertEqual(top["customer"], "Demo Customer 60")
+        self.assertAlmostEqual(top["value"], 12821790.28, delta=1)
+
+    def test_q55_sales_qty_by_product_group_fy2025_26(self):
+        result = query_metric("sales_qty", dimension="product_group", fiscal_year="2025-26")
+        _skip_if_data_has_moved(self, result)
+        by_group = {r["product_group"]: r["value"] for r in result["rows"]}
+        self.assertAlmostEqual(by_group["OMEGA"], 8643.0, delta=0.1)
+        self.assertAlmostEqual(by_group["MAGNA"], 407.0, delta=0.1)
+
+    def test_q56_top_omega_customer_all_time(self):
+        result = query_metric("sales_amount", dimension="customer", filters={"product_group": "OMEGA"})
+        _skip_if_data_has_moved(self, result)
+        top = result["rows"][0]
+        self.assertEqual(top["customer"], "Demo Customer 05")
+        self.assertAlmostEqual(top["value"], 13078284.70, delta=1)
+
+    def test_q57_sales_before_the_business_has_any_real_data_is_an_honest_zero(self):
+        """'What were our sales in 2020?' — genuinely before any real
+        voucher exists in this store; a real, honest zero, never an error."""
+        result = query_metric("sales_amount", dimension="none", from_date="2020-01-01", to_date="2020-12-31")
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["total"], 0.0)
+
+    def test_q58_outstanding_by_state_top_state(self):
+        result = query_metric("outstanding_amount", dimension="state")
+        by_state = {r["state"]: r["value"] for r in result["rows"] if isinstance(r["state"], str)}
+        self.assertAlmostEqual(by_state["Karnataka"], 8878191.14, delta=1)
+
+    def test_q59_magna_stock_qty_right_now(self):
+        result = query_metric("stock_qty", dimension="none", filters={"product_group": "MAGNA"})
+        self.assertAlmostEqual(result["total"], 199.0, delta=0.1)
 
 
 if __name__ == "__main__":
