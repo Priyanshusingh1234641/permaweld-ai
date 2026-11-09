@@ -76,6 +76,19 @@ class _MetricDef:
     # `totals_table` is the one actually used.
     totals_table: str | None = None
     totals_caveat: str | None = None
+    # Real bug found 2026-11-10 (Part 3 review): outstanding_amount's own
+    # ledger_outstanding table deliberately holds BOTH Sundry Debtors AND
+    # Sundry Creditors in one place (see loaders.py's own docstring) —
+    # this metric's already-written caveat claims it's about receivables
+    # ("the AUTHORITATIVE total is Tally's own Balance Sheet 'Sundry
+    # Debtors' line"), but the SQL never actually filtered to debtors —
+    # confirmed live: "Demo Customer 10" (a real
+    # creditor, parent "Sundry Creditors") was appearing in a "top
+    # debtors" ranking. A caller-authored (never user-input) SQL
+    # fragment applied unconditionally, same safety guarantee as every
+    # other clause here — this is OUR OWN fixed string, never built from
+    # a caller value.
+    fixed_filter_sql: str | None = None
 
 
 _METRICS: dict[str, _MetricDef] = {
@@ -132,11 +145,18 @@ _METRICS: dict[str, _MetricDef] = {
         caveat=(
             "Ledger-level detail, CURRENT balance only (Tally's own ledger $ClosingBalance has "
             "no historical date-scoping — this can never answer 'outstanding as of a past date'). "
-            "Owner decision: the AUTHORITATIVE total is Tally's own Balance Sheet 'Sundry "
+            "Already scoped to Sundry Debtors ledgers ONLY (resolved through the real Tally group "
+            "hierarchy, so a debtor nested under an industry sub-group is still included, and a "
+            "real creditor/payable is always excluded — fixed 2026-11-10, see loaders.py's own "
+            "comment). Owner decision: the AUTHORITATIVE total is Tally's own Balance Sheet 'Sundry "
             "Debtors' line (shown on the dashboard/outstanding page) — this detail figure is not "
             "guaranteed to sum to it exactly; a real, confirmed gap has been found and documented "
             "in reference/TALLY_ONLY_MODE_PROGRESS.md."
         ),
+        # Real bug fix 2026-11-10 — see _MetricDef.fixed_filter_sql's own
+        # comment above for the full story (creditors were polluting a
+        # "who owes us" ranking).
+        fixed_filter_sql="t.debtor_creditor_bucket = 'Sundry Debtors'",
     ),
     "stock_value": _MetricDef(
         "stock_item_current", "closing_value_amount", "SUM",
@@ -294,6 +314,8 @@ def query_metric(
 
     where_clauses: list[str] = []
     params: list[Any] = []
+    if m.fixed_filter_sql:
+        where_clauses.append(m.fixed_filter_sql)
     if needs_date:
         if from_date:
             where_clauses.append("t.date >= ?")

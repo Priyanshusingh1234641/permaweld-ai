@@ -130,6 +130,60 @@ class TestLoaders(unittest.TestCase):
         self.assertEqual(rows, [])
         self.assertIsNone(freshness["updated_at"])
 
+    def test_load_ledger_outstanding_resolves_bucket_directly_under_sundry_debtors(self):
+        """Real bug fix, 2026-11-10 (Part 3 review): the new
+        debtor_creditor_bucket column, zero-hop case (no `group` records
+        needed at all)."""
+        _append(self._store, "ledger_outstanding", [
+            {"name": "Acme Ltd", "parent": "Sundry Debtors", "closing_balance": "1,000.00"},
+        ])
+        rows, _ = loaders.load_ledger_outstanding()
+        self.assertEqual(rows[0]["debtor_creditor_bucket"], "Sundry Debtors")
+
+    def test_load_ledger_outstanding_resolves_bucket_through_a_nested_industry_subgroup(self):
+        """Mirrors the real, live-confirmed finding: 'Demo Customer 42'
+        (parent 'Manufacturing') is a real Sundry Debtor, one hop up the
+        real Tally group hierarchy — must resolve correctly via the
+        stored `group` entity type, never by a flat parent=='Sundry
+        Debtors' string match."""
+        _append(self._store, "group", [
+            {"name": "Manufacturing", "parent": "Sundry Debtors", "is_revenue": "No", "is_deemedpositive": "Yes"},
+        ])
+        _append(self._store, "ledger_outstanding", [
+            {"name": "Demo Customer 42", "parent": "Manufacturing", "closing_balance": "7,09,111.00"},
+        ])
+        rows, _ = loaders.load_ledger_outstanding()
+        self.assertEqual(rows[0]["debtor_creditor_bucket"], "Sundry Debtors")
+
+    def test_load_ledger_outstanding_resolves_a_real_creditor_as_creditor_not_debtor(self):
+        """Mirrors the real, live-confirmed finding: 'VALV TECHNOLOGIES
+        PRIVATE LIMITED' (parent 'Sundry Creditors') was appearing in a
+        'top debtors' ranking before this fix — must resolve to the
+        Creditors bucket, never silently treated as a debtor."""
+        _append(self._store, "ledger_outstanding", [
+            {"name": "Demo Customer 10", "parent": "Sundry Creditors", "closing_balance": "8,52,374.50"},
+        ])
+        rows, _ = loaders.load_ledger_outstanding()
+        self.assertEqual(rows[0]["debtor_creditor_bucket"], "Sundry Creditors")
+
+    def test_load_ledger_outstanding_unrelated_group_resolves_to_none_never_guessed(self):
+        _append(self._store, "ledger_outstanding", [
+            {"name": "Demo Customer 52", "parent": "Bank Accounts", "closing_balance": "50,000.00"},
+        ])
+        rows, _ = loaders.load_ledger_outstanding()
+        self.assertIsNone(rows[0]["debtor_creditor_bucket"])
+
+    def test_load_ledger_outstanding_works_with_zero_group_records(self):
+        """No `group` entity type synced at all yet — must not crash;
+        zero-hop ledgers (the common case) still resolve correctly."""
+        rows, _ = loaders.load_ledger_outstanding()
+        self.assertEqual(rows, [])
+        _append(self._store, "ledger_outstanding", [
+            {"name": "Acme Ltd", "parent": "Sundry Debtors", "closing_balance": "1,000.00"},
+        ])
+        rows, _ = loaders.load_ledger_outstanding()
+        self.assertEqual(rows[0]["debtor_creditor_bucket"], "Sundry Debtors")
+
 
 class TestAppNativeLoaders(unittest.TestCase):
     """tenders/quotations/dispatch — fixture files only, never the real

@@ -81,16 +81,25 @@ def _fixture_connection() -> duckdb.DuckDBPyConnection:
         ('Supplier A', 'Sundry Creditors', '0', '0', NULL, 'Gujarat', 'Co', 0.0, 0.0),
         ('Supplier B', 'Sundry Creditors', '0', '0', NULL, 'Tamil Nadu', 'Co', 0.0, 0.0)
     """)
+    # Real bug fix, 2026-11-10 (Part 3 review): `debtor_creditor_bucket`
+    # is the resolved-group-hierarchy column loaders.py's load_ledger_
+    # outstanding() now attaches (see its own comment) — a real creditor
+    # row (Gamma Supplier) is included here specifically so the fix
+    # (outstanding_amount is scoped to Sundry Debtors only) is actually
+    # exercised, not accidentally passing because the fixture never had
+    # a creditor to wrongly include.
     con.execute("""
         CREATE TABLE ledger_outstanding (
             name VARCHAR, parent VARCHAR, opening_balance VARCHAR, closing_balance VARCHAR,
-            gstin VARCHAR, state VARCHAR, source_company VARCHAR, closing_balance_value DOUBLE
+            gstin VARCHAR, state VARCHAR, source_company VARCHAR, closing_balance_value DOUBLE,
+            debtor_creditor_bucket VARCHAR
         )
     """)
     con.execute("""
         INSERT INTO ledger_outstanding VALUES
-        ('Acme Ltd', 'Sundry Debtors', '5000', '5000', NULL, 'Maharashtra', 'Co', 5000.0),
-        ('Beta Traders', 'Sundry Debtors', '3000', '3000', NULL, 'Karnataka', 'Co', 3000.0)
+        ('Acme Ltd', 'Sundry Debtors', '5000', '5000', NULL, 'Maharashtra', 'Co', 5000.0, 'Sundry Debtors'),
+        ('Beta Traders', 'Sundry Debtors', '3000', '3000', NULL, 'Karnataka', 'Co', 3000.0, 'Sundry Debtors'),
+        ('Gamma Supplier', 'Sundry Creditors', '9000', '9000', NULL, 'Gujarat', 'Co', 9000.0, 'Sundry Creditors')
     """)
     con.execute("""
         CREATE TABLE stock_item_current (
@@ -239,10 +248,24 @@ class TestQueryMetricBasics(unittest.TestCase):
         self.assertEqual(detail_result["data_as_of"], "2025-04-10")  # MAX(date) on purchase_detail_lines
 
     def test_outstanding_amount_is_ledger_level_with_an_honest_caveat(self):
+        """Total is 8000.0 (Acme 5000 + Beta 3000) — Gamma Supplier's real
+        9000.0 creditor balance must NOT be included, see the dedicated
+        creditor-exclusion test below for the direct regression guard."""
         result = qm.query_metric("outstanding_amount", dimension="none")
         self.assertAlmostEqual(result["total"], 8000.0, delta=0.01)
         self.assertIn("AUTHORITATIVE", result["caveat"])
         self.assertIsNone(result["data_as_of"])  # current-only snapshot, no date concept
+
+    def test_outstanding_amount_excludes_a_real_creditor_from_a_who_owes_us_ranking(self):
+        """Real bug fix, 2026-11-10 (Part 3 review): mirrors the exact
+        live-confirmed finding — a real creditor (here, Gamma Supplier,
+        parent 'Sundry Creditors') was appearing in query_metric's own
+        "top debtors" customer ranking before this fix. Must never
+        appear, regardless of how large its balance is."""
+        result = qm.query_metric("outstanding_amount", dimension="customer")
+        names = [r["customer"] for r in result["rows"]]
+        self.assertNotIn("Gamma Supplier", names)
+        self.assertEqual(set(names), {"Acme Ltd", "Beta Traders"})
 
     def test_stock_value_is_item_level_with_an_honest_caveat(self):
         result = qm.query_metric("stock_value", dimension="none")

@@ -107,13 +107,38 @@ def load_ledger_outstanding() -> tuple[list[dict], dict]:
     "three different outstanding figures" finding. Kept alongside the
     bill-wise `outstanding` table below, not merged into it: these answer
     different questions and must not be silently collapsed into one
-    number."""
+    number.
+
+    Real bug found 2026-11-10 (Part 3 review): this table's own `parent`
+    column is each ledger's IMMEDIATE Tally group — NOT reliable on its
+    own for "who owes us" filtering, for two real reasons confirmed live:
+    (a) a real debtor can sit under a nested industry sub-group (e.g.
+    "Demo Customer 42" -> parent "Manufacturing", not "Sundry Debtors"
+    directly — the exact gap `resolve_debtor_creditor_bucket()` was
+    already built to close for smart_accounts.py's own authoritative
+    outstanding path, see its docstring); (b) this table deliberately
+    holds BOTH debtors AND creditors in one place (by design, per this
+    function's own docstring above), so a caller that doesn't
+    distinguish them can rank a real vendor payable alongside real
+    customer receivables (confirmed live: "VALV TECHNOLOGIES PRIVATE
+    LIMITED", parent "Sundry Creditors", was appearing in a "top debtors"
+    ranking). `debtor_creditor_bucket` resolves the full group hierarchy
+    the exact same way (`resolve_debtor_creditor_bucket()`, reused not
+    reinvented, fed from this same historical store's own `group` entity
+    type — no live Tally call needed here) so `query_metric.py`'s
+    outstanding_amount can finally filter on it instead of the raw,
+    unreliable `parent`."""
+    from agent_core.tally_history.outstanding_rollup import resolve_debtor_creditor_bucket
+
     store = get_tally_historical_store()
     records = store.list_all("ledger_outstanding")
+    group_records = store.list_all("group")
+    group_index = {g["data"]["name"]: g["data"].get("parent") for g in group_records if g["data"].get("name")}
     rows = []
     for rec in records:
         d = dict(rec["data"])
         d["closing_balance_value"] = parse_money(d.get("closing_balance"))
+        d["debtor_creditor_bucket"] = resolve_debtor_creditor_bucket(d.get("parent"), group_index)
         rows.append(d)
     return rows, _entity_freshness("ledger_outstanding", records)
 

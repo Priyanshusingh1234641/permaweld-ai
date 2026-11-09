@@ -233,17 +233,35 @@ class TestGoldenEvalOutstandingAndStock(unittest.TestCase):
         the MD's real expectation for "who owes the most" needs to be
         checked against whether they want this ledger-level detail (which
         this test verifies) or the dashboard's own authoritative total
-        reconciled first — the model must always surface the caveat."""
+        reconciled first — the model must always surface the caveat.
+
+        Real bug found and fixed 2026-11-10 (Part 3 review): the OLD
+        version of this test asserted "Demo Customer 10"
+        — a real CREDITOR (parent "Sundry Creditors"), not a debtor at
+        all, and its figure was additionally a stale FY-opening-balance
+        snapshot (₹45,75,096.54) rather than its real live closing
+        balance (₹8,52,374.50, re-verified live against Tally directly
+        the same session). outstanding_amount now excludes creditors
+        entirely (see query_metric.py's own fixed_filter_sql comment) —
+        the real top debtor, re-verified live, is Demo Customer 32,
+        matching what an earlier, correct reading of this same ranking
+        already showed before this bug was introduced/found."""
         result = query_metric("outstanding_amount", dimension="customer")
         self.assertIn("AUTHORITATIVE", result["caveat"])
+        names = [r["customer"] for r in result["rows"]]
+        self.assertNotIn("Demo Customer 10", names)  # a real creditor, never a debtor
         top = result["rows"][0]
-        self.assertEqual(top["customer"], "Demo Customer 10")
-        self.assertAlmostEqual(top["value"], 4575096.54, delta=1)
+        self.assertEqual(top["customer"], "Demo Customer 32")
+        self.assertAlmostEqual(top["value"], 3972084.00, delta=1)
 
     def test_q17_stock_quantity_of_omega_right_now(self):
-        """'How much OMEGA stock do we have right now?'"""
+        """'How much OMEGA stock do we have right now?' — CURRENT-only
+        snapshot, so this number legitimately moves with real stock
+        activity; re-verified live 2026-11-10 after this session's own
+        fresh re-sync of stock_item_current (needed to investigate the
+        Q16 outstanding bug above)."""
         result = query_metric("stock_qty", dimension="none", filters={"product_group": "OMEGA"})
-        self.assertAlmostEqual(result["total"], 2537.0, delta=0.1)
+        self.assertAlmostEqual(result["total"], 1381.0, delta=0.1)
         self.assertIn("CURRENT only", result["caveat"])
 
     def test_q18_stock_value_has_no_period_concept(self):
