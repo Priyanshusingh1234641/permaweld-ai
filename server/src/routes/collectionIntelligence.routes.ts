@@ -136,4 +136,112 @@ router.post("/queue-followup-drafts", async (req, res, next) => {
   }
 });
 
+// MASTER TASK v4, Phase 2 — Payment Chaser. Generate/view stay at
+// md/desk3 (the router-level requireRole above already enforces this);
+// approve/reject and dispute-flag changes are md-only. role/username
+// always come from the verified JWT, never trusted from the request
+// body even if the client supplies one.
+const requireMdOnly = requireRole("md");
+
+router.post("/payment-chaser/generate", async (req, res, next) => {
+  try {
+    res.json(
+      await pyClient.post("/collection-intelligence/payment-chaser/generate", {
+        role: req.user!.role,
+        username: req.user!.username,
+      })
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get("/payment-chaser/drafts", async (req, res, next) => {
+  try {
+    res.json(
+      await pyClient.get("/collection-intelligence/payment-chaser/drafts", {
+        role: req.user!.role,
+        status: req.query.status,
+      })
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get("/payment-chaser/drafts/:draftId", async (req, res, next) => {
+  try {
+    res.json(
+      await pyClient.get(`/collection-intelligence/payment-chaser/drafts/${encodeURIComponent(req.params.draftId)}`, {
+        role: req.user!.role,
+      })
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+const approveChaserSchema = z.object({
+  channel: z.enum(["email", "whatsapp"]),
+  language: z.enum(["en", "hi"]),
+});
+
+router.post("/payment-chaser/drafts/:draftId/approve", requireMdOnly, validate(approveChaserSchema), async (req, res, next) => {
+  try {
+    res.json(
+      await pyClient.post(`/collection-intelligence/payment-chaser/drafts/${encodeURIComponent(req.params.draftId)}/approve`, {
+        role: req.user!.role,
+        username: req.user!.username,
+        channel: req.body.channel,
+        language: req.body.language,
+      })
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post("/payment-chaser/drafts/:draftId/reject", requireMdOnly, async (req, res, next) => {
+  try {
+    res.json(
+      await pyClient.post(`/collection-intelligence/payment-chaser/drafts/${encodeURIComponent(req.params.draftId)}/reject`, {
+        role: req.user!.role,
+        username: req.user!.username,
+      })
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+const disputeFlagSchema = z.object({
+  client_name: z.string().trim().min(1),
+  flagged: z.boolean(),
+  reason: z.string().max(2000).optional().default(""),
+});
+
+router.post("/payment-chaser/dispute-flag", requireMdOnly, validate(disputeFlagSchema), async (req, res, next) => {
+  try {
+    res.json(
+      await pyClient.post("/collection-intelligence/payment-chaser/dispute-flag", {
+        role: req.user!.role,
+        username: req.user!.username,
+        client_name: req.body.client_name,
+        flagged: req.body.flagged,
+        reason: req.body.reason,
+      })
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get("/payment-chaser/dispute-flags", async (req, res, next) => {
+  try {
+    res.json(await pyClient.get("/collection-intelligence/payment-chaser/dispute-flags", { role: req.user!.role }));
+  } catch (err) {
+    next(err);
+  }
+});
+
 export default router;

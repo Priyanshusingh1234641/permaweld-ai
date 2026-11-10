@@ -192,4 +192,147 @@ describe("Collection Intelligence routes — md/desk3 (Phase 59)", () => {
       expect(pyClientGet).not.toHaveBeenCalled();
     });
   });
+
+  // MASTER TASK v4, Phase 2 — Payment Chaser. Generate/list stay at
+  // md/desk3; approve/reject and dispute-flag changes are md-only.
+  describe("payment-chaser", () => {
+    it("desk3 can generate drafts, with role/username from the real JWT", async () => {
+      pyClientPost.mockResolvedValue({ status: "OK", created: [], skipped: [] });
+      const app = await makeApp();
+      const res = await request(app)
+        .post("/api/collection-intelligence/payment-chaser/generate")
+        .set("Authorization", `Bearer ${tokenFor("desk3")}`)
+        .send({ role: "md", username: "attacker" });
+      expect(res.status).toBe(200);
+      expect(pyClientPost).toHaveBeenCalledWith("/collection-intelligence/payment-chaser/generate", {
+        role: "desk3",
+        username: "test_desk3",
+      });
+    });
+
+    it("desk3 can list drafts with an optional status filter", async () => {
+      pyClientGet.mockResolvedValue({ drafts: [] });
+      const app = await makeApp();
+      const res = await request(app)
+        .get("/api/collection-intelligence/payment-chaser/drafts?status=draft")
+        .set("Authorization", `Bearer ${tokenFor("desk3")}`);
+      expect(res.status).toBe(200);
+      expect(pyClientGet).toHaveBeenCalledWith("/collection-intelligence/payment-chaser/drafts", { role: "desk3", status: "draft" });
+    });
+
+    it("md can get a single draft", async () => {
+      pyClientGet.mockResolvedValue({ draft_id: "d1" });
+      const app = await makeApp();
+      const res = await request(app)
+        .get("/api/collection-intelligence/payment-chaser/drafts/d1")
+        .set("Authorization", `Bearer ${tokenFor("md")}`);
+      expect(res.status).toBe(200);
+      expect(pyClientGet).toHaveBeenCalledWith("/collection-intelligence/payment-chaser/drafts/d1", { role: "md" });
+    });
+
+    it("desk3 cannot approve a draft — md only", async () => {
+      const app = await makeApp();
+      const res = await request(app)
+        .post("/api/collection-intelligence/payment-chaser/drafts/d1/approve")
+        .set("Authorization", `Bearer ${tokenFor("desk3")}`)
+        .send({ channel: "email", language: "en" });
+      expect(res.status).toBe(403);
+      expect(pyClientPost).not.toHaveBeenCalled();
+    });
+
+    it("md approving forwards channel/language with role/username from the real JWT, never the body", async () => {
+      pyClientPost.mockResolvedValue({ status: "approved" });
+      const app = await makeApp();
+      const res = await request(app)
+        .post("/api/collection-intelligence/payment-chaser/drafts/d1/approve")
+        .set("Authorization", `Bearer ${tokenFor("md")}`)
+        .send({ channel: "whatsapp", language: "hi", role: "desk3", username: "attacker" });
+      expect(res.status).toBe(200);
+      expect(pyClientPost).toHaveBeenCalledWith("/collection-intelligence/payment-chaser/drafts/d1/approve", {
+        role: "md",
+        username: "test_md",
+        channel: "whatsapp",
+        language: "hi",
+      });
+    });
+
+    it("rejects an invalid channel at the schema level", async () => {
+      const app = await makeApp();
+      const res = await request(app)
+        .post("/api/collection-intelligence/payment-chaser/drafts/d1/approve")
+        .set("Authorization", `Bearer ${tokenFor("md")}`)
+        .send({ channel: "sms", language: "en" });
+      expect(res.status).toBe(400);
+      expect(pyClientPost).not.toHaveBeenCalled();
+    });
+
+    it("md can reject a draft", async () => {
+      pyClientPost.mockResolvedValue({ status: "rejected" });
+      const app = await makeApp();
+      const res = await request(app)
+        .post("/api/collection-intelligence/payment-chaser/drafts/d1/reject")
+        .set("Authorization", `Bearer ${tokenFor("md")}`);
+      expect(res.status).toBe(200);
+      expect(pyClientPost).toHaveBeenCalledWith("/collection-intelligence/payment-chaser/drafts/d1/reject", {
+        role: "md",
+        username: "test_md",
+      });
+    });
+
+    it("desk3 cannot reject a draft — md only", async () => {
+      const app = await makeApp();
+      const res = await request(app)
+        .post("/api/collection-intelligence/payment-chaser/drafts/d1/reject")
+        .set("Authorization", `Bearer ${tokenFor("desk3")}`);
+      expect(res.status).toBe(403);
+      expect(pyClientPost).not.toHaveBeenCalled();
+    });
+
+    it("desk3 cannot set a dispute flag — md only", async () => {
+      const app = await makeApp();
+      const res = await request(app)
+        .post("/api/collection-intelligence/payment-chaser/dispute-flag")
+        .set("Authorization", `Bearer ${tokenFor("desk3")}`)
+        .send({ client_name: "Acme Co", flagged: true });
+      expect(res.status).toBe(403);
+      expect(pyClientPost).not.toHaveBeenCalled();
+    });
+
+    it("md can set a dispute flag, with role/username from the real JWT", async () => {
+      pyClientPost.mockResolvedValue({ customer_key: "acme co", flagged: true });
+      const app = await makeApp();
+      const res = await request(app)
+        .post("/api/collection-intelligence/payment-chaser/dispute-flag")
+        .set("Authorization", `Bearer ${tokenFor("md")}`)
+        .send({ client_name: "Acme Co", flagged: true, reason: "disputed invoice", role: "desk3", username: "attacker" });
+      expect(res.status).toBe(200);
+      expect(pyClientPost).toHaveBeenCalledWith("/collection-intelligence/payment-chaser/dispute-flag", {
+        role: "md",
+        username: "test_md",
+        client_name: "Acme Co",
+        flagged: true,
+        reason: "disputed invoice",
+      });
+    });
+
+    it("rejects a blank client_name at the schema level", async () => {
+      const app = await makeApp();
+      const res = await request(app)
+        .post("/api/collection-intelligence/payment-chaser/dispute-flag")
+        .set("Authorization", `Bearer ${tokenFor("md")}`)
+        .send({ client_name: "", flagged: true });
+      expect(res.status).toBe(400);
+      expect(pyClientPost).not.toHaveBeenCalled();
+    });
+
+    it("desk3 can list dispute flags", async () => {
+      pyClientGet.mockResolvedValue({ flags: [] });
+      const app = await makeApp();
+      const res = await request(app)
+        .get("/api/collection-intelligence/payment-chaser/dispute-flags")
+        .set("Authorization", `Bearer ${tokenFor("desk3")}`);
+      expect(res.status).toBe(200);
+      expect(pyClientGet).toHaveBeenCalledWith("/collection-intelligence/payment-chaser/dispute-flags", { role: "desk3" });
+    });
+  });
 });

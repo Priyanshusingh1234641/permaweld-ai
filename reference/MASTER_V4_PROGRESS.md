@@ -20,7 +20,7 @@ text in UI; sentence case; match design.
 |---|---|---|
 | 0 — Email ingest go-live (scheduler + alert + mapping review file) | **done** | See log. Real finding: EMAIL_INGEST_ENABLED is still `false` in the real `.env`, despite the task saying it was "already set by me" — not changed by this session; flag to owner. |
 | 1 — Smart RFQ Quote Agent | **done** | See log. Reused `/generate` directly; approval is a simple draft-status store (full ApprovalEngine integration deferred to Phase 7 by design). |
-| 2 — Payment Chaser | not started | |
+| 2 — Payment Chaser | **done** | See log. Tiered/bilingual/multi-channel drafts gated through the same simple draft-status store pattern as Phase 1; sending stays TEST MODE only. |
 | 3 — Challan Vision OCR | not started | |
 | 4 — Tender Parser | not started | |
 | 5 — GeM Chrome Extension | not started | |
@@ -338,3 +338,84 @@ tender-PDF parser; RFQ-parsing layer feeding the existing quotation PDF generato
   simple draft-status store, not yet the unified `ApprovalEngine` (by design — Phase 7's scope);
   RFQ input is pasted/typed text only — no email or WhatsApp input channel yet (those are later/
   Phase 6 concerns).
+
+## Phase 2 — Payment Chaser — log
+
+- **Backend**: `agent_core/collection_intelligence/payment_chaser.py` — `determine_tier(overdue_days)`
+  bands into tier 1 (<=30 days), 2 (31-60), 3 (60+) — a wording escalation only, never a new risk
+  calculation (that stays `OutstandingAgent`'s own `collection_priority`/`risk`, reused verbatim).
+  `build_payment_chaser_variants()` renders all 4 (English/Hindi x email/WhatsApp) drafts for one
+  already-identified priority customer, reusing the same `apply_indian_number_grouping()` helper
+  the existing Collections Agent draft (`followup_draft.py`, MASTER TASK v3 Part 8) already uses —
+  never a second grouping implementation, and that older module/its own `/draft-followups` +
+  `/queue-followup-drafts` endpoints and UI card are untouched (this is additive, a separate, richer
+  flow, not a replacement). New `dispute_flag_store.py` (md/desk3-settable per-customer dispute
+  flag — never derived automatically from any other data) and `chaser_cooldown_store.py` (per-party
+  cooldown, default 7 days, recorded only when a draft is actually approved). New
+  `chaser_eligibility.py::check_chaser_eligibility()` composes three real exclusions in order —
+  dispute-flagged, a recent (14-day window) recorded receipt (reuses the EXISTING
+  `collection_intelligence.receipts_source.get_recorded_receipts()` verbatim — no new receipt
+  lookup), still-in-cooldown — each returning a real, shown reason, never a silent omission. New
+  `payment_chaser_draft_store.py` — same small JSON draft-status store pattern as Phase 1's
+  `RfqDraftStore` (`draft`/`approved`/`rejected`, one-way; deliberately not yet the unified
+  `ApprovalEngine`, same Phase-7-deferral reasoning as Phase 1), plus `has_open_draft_for_customer()`
+  so a second `generate` call never piles up a duplicate reminder for the same party.
+- **Service**: `fastapi_service/services/payment_chaser_service.py` — `generate_drafts()` iterates
+  the real `get_current_outstanding_intelligence()["customers"]` (same list the Outstanding page
+  itself renders), filters by risk and the eligibility gate above, and returns both what was
+  created AND what was skipped with its real reason (shown in the UI, never hidden). `approve_draft()`
+  (md-only) queues the MD-chosen (language, channel) variant to the existing, structurally
+  send-proof `agent_core.notifications.test_mode_outbox.send_test_mode()` — the exact same helper
+  the pre-existing Collections Agent draft flow already uses — then records the cooldown.
+  `reject_draft()`, `set_dispute_flag()`/`list_dispute_flags()` (set is md-only).
+- **FastAPI/Express**: new `/payment-chaser/*` endpoints added to the EXISTING
+  `collection_intelligence.py` router/`collectionIntelligence.routes.ts` (not a new router/file) —
+  generate+list+get at md/desk3 (the router's existing `requireRole("md","desk3")`), approve/reject/
+  dispute-flag at md-only (`requireRole("md")`, matching the FastAPI-side `_require_md` check).
+  role/username always the real JWT identity, never trusted from the request body.
+- **Frontend**: `types/payment-chaser.ts`, `lib/api/payment-chaser.ts`, `hooks/use-payment-chaser.ts`,
+  `components/outstanding/payment-chaser-card.tsx` (Generate button with created/skipped counts and
+  real skip reasons shown in plain language; each draft shows tier/risk/amount/overdue-days; MD gets
+  a channel+language selector with a live preview of exactly the variant that will be queued, plus
+  Approve/Reject; non-MD sees a waiting message; a separate md-only Dispute Flags section to flag/
+  clear a customer), added to the EXISTING `/outstanding` page (not a new page) right after the
+  pre-existing `CollectionFollowupDraftsCard`.
+- **Tests**: `tests/test_phase_v4_payment_chaser.py` (41 — tier bands, all-4-variant rendering,
+  Hindi text is genuinely different from English, the real amount is shown never fabricated, each
+  store), `tests/test_phase_v4_payment_chaser_service.py` (17), `tests/test_phase_v4_payment_chaser_router.py`
+  (10) — all passing, plus the full pre-existing `test_phase59_collection_intelligence.py` (30)
+  re-run clean alongside them (98 total, no regressions). `server/tests/routes.collectionIntelligence.test.ts`
+  extended with a new "payment-chaser" describe block (15 new cases, 29 total in the file, including
+  RBAC and real-JWT-identity-forwarding checks) — passing. `next-app/tests/payment-chaser-card.test.tsx`
+  (9) — passing on first run. Full regression: server vitest 488/488; next-app vitest 1126/1127 (the
+  one failure, `voice-transcript-suggestions.test.tsx`, reproduces in isolation and is unrelated,
+  same pre-existing failure noted in Phase 1's log). `tsc --noEmit` clean on both `server` and
+  `next-app`; `eslint` clean on the touched `next-app` files (confirmed this session that `server`
+  has no ESLint config at all — `tsc` is its only static check, already clean).
+- **Verified live**: rebuilt + restarted FastAPI/Express/Next (disabled `PermaweldHealthCheck`
+  first; `schtasks /end` again silently left the old processes holding their ports — confirmed via
+  `Get-CimInstance Win32_Process` and killed the real PIDs directly, matching Phase 1's own finding).
+  desk3, with a real JWT, called `POST /payment-chaser/generate` through Express → FastAPI against
+  the REAL live outstanding data: created 18 real drafts for real overdue customers (e.g. JSW ENERGY
+  LIMITED, tier 3, 72 days overdue, both English/Hindi and email/WhatsApp text rendered correctly
+  with the real grouped amount). This surfaced one real bug — `overdue_days` from the real source
+  data is a float (e.g. `72.0`), rendering as "overdue by 72.0 day(s)" in the message text — fixed
+  in `payment_chaser.py::_overdue_clause()` to show a whole number whenever the value genuinely is
+  one, covered by a new regression test, and re-verified by direct call after restarting FastAPI. A
+  second live `generate` call correctly skipped all 18 real customers with reason
+  `draft_already_pending`, proving the duplicate-draft guard works against real data. Left the 18
+  real pending drafts in place rather than deleting them — they are genuine, non-destructive,
+  pending-for-MD-review output (real customer, real amount, real tier), exactly the intended real
+  behavior of the "Generate drafts" button, not a test artifact (unlike Phase 1's "Test Co" quote,
+  which used a fake client name against a real sequential quote-number counter and was reverted).
+  Did not live-exercise approve/reject against this real data, since that would record a real
+  cooldown/outbox-write side effect as if an MD had made a real reminder decision — that path is
+  already fully covered by 10 FastAPI TestClient tests + 15 Express tests against isolated stores.
+- **Gaps to flag to the owner**: cooldown default is 7 days and the recent-receipt exclusion window
+  is 14 days — both are this session's own reasonable defaults, not numbers the owner specified;
+  worth confirming or adjusting. Dispute flags are set manually (md-only) and never expire/
+  auto-clear — an MD must remember to clear one once a dispute is resolved. Hindi translations are
+  this session's own plain-business-register renderings, not reviewed by a native/professional
+  translator — worth a native speaker's check before this is relied on for real customer-facing
+  text. Approval here is this phase's own draft-status store, not yet the unified `ApprovalEngine`
+  (same Phase-7 deferral as Phase 1).

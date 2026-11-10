@@ -200,3 +200,117 @@ def queue_followup_drafts(role: str = "desk3") -> dict[str, Any]:
         return _queue(role)
     except PermissionError as exc:
         raise _map_permission_error(exc) from exc
+
+
+# ---------------------------------------------------------------------------
+# Payment Chaser — MASTER TASK v4, Phase 2
+# ---------------------------------------------------------------------------
+
+
+class GenerateChaserDraftsRequest(BaseModel):
+    role: str
+    username: str
+    min_risk: str = "HIGH"
+    cooldown_days: int | None = None
+
+
+@router.post("/payment-chaser/generate")
+def generate_chaser_drafts(body: GenerateChaserDraftsRequest) -> dict[str, Any]:
+    from services.payment_chaser_service import generate_drafts
+
+    try:
+        return generate_drafts(body.role, body.username, body.min_risk, body.cooldown_days)
+    except PermissionError as exc:
+        raise _map_permission_error(exc) from exc
+
+
+@router.get("/payment-chaser/drafts")
+def list_chaser_drafts(role: str = "desk3", status: str | None = None) -> dict[str, Any]:
+    from services.payment_chaser_service import list_drafts
+
+    try:
+        return list_drafts(role, status)
+    except PermissionError as exc:
+        raise _map_permission_error(exc) from exc
+
+
+@router.get("/payment-chaser/drafts/{draft_id}")
+def get_chaser_draft(draft_id: str, role: str = "desk3") -> dict[str, Any]:
+    from services.payment_chaser_service import get_draft
+
+    try:
+        return get_draft(draft_id, role)
+    except PermissionError as exc:
+        raise _map_permission_error(exc) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+class ApproveChaserDraftRequest(BaseModel):
+    role: str
+    username: str
+    channel: str
+    language: str
+
+
+@router.post("/payment-chaser/drafts/{draft_id}/approve")
+def approve_chaser_draft(draft_id: str, body: ApproveChaserDraftRequest) -> dict[str, Any]:
+    from services.payment_chaser_service import approve_draft
+
+    try:
+        return approve_draft(draft_id, body.role, body.username, body.channel, body.language)
+    except PermissionError as exc:
+        raise _map_permission_error(exc) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+class RejectChaserDraftRequest(BaseModel):
+    role: str
+    username: str
+
+
+@router.post("/payment-chaser/drafts/{draft_id}/reject")
+def reject_chaser_draft(draft_id: str, body: RejectChaserDraftRequest) -> dict[str, Any]:
+    from services.payment_chaser_service import reject_draft
+
+    try:
+        return reject_draft(draft_id, body.role, body.username)
+    except PermissionError as exc:
+        raise _map_permission_error(exc) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+class SetDisputeFlagRequest(BaseModel):
+    role: str
+    username: str
+    client_name: str
+    flagged: bool
+    reason: str = ""
+
+
+@router.post("/payment-chaser/dispute-flag")
+def set_dispute_flag(body: SetDisputeFlagRequest) -> dict[str, Any]:
+    from services.payment_chaser_service import set_dispute_flag as _set
+
+    try:
+        return _set(body.role, body.username, body.client_name, body.flagged, body.reason)
+    except PermissionError as exc:
+        raise _map_permission_error(exc) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/payment-chaser/dispute-flags")
+def list_dispute_flags(role: str = "desk3") -> dict[str, Any]:
+    from services.payment_chaser_service import list_dispute_flags
+
+    try:
+        return list_dispute_flags(role)
+    except PermissionError as exc:
+        raise _map_permission_error(exc) from exc
