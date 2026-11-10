@@ -11,6 +11,7 @@ import {
   outstandingAlertsToUnified,
   quotationDuplicatesToUnified,
   salesAlertsToUnified,
+  smartStockAlertsToUnified,
   stockAlertsToUnified,
 } from "@/lib/domain/alert-center";
 import type { OutstandingAlert } from "@/types/outstanding-intelligence";
@@ -21,6 +22,7 @@ import type { ApprovalRecord } from "@/types/approvals";
 import type { SalesResult } from "@/types/daily-summary";
 import type { AcknowledgementRecord, UnifiedAlert } from "@/types/alerts";
 import type { DataAccuracyReport } from "@/types/data-accuracy";
+import type { SmartStockItem, SmartStockPlan } from "@/types/smart-stock";
 
 // Smart Features Phase 7 — Smart Alert Center: identity, deduplication,
 // data-authority, and severity-grouping tests (Part 12).
@@ -216,6 +218,64 @@ function makeDataAccuracyReport(overrides: Partial<DataAccuracyReport> = {}): Da
     ...overrides,
   } as DataAccuracyReport;
 }
+
+function makeSmartStockItem(overrides: Partial<SmartStockItem> = {}): SmartStockItem {
+  return {
+    product_name: "Omega 35",
+    current_stock: 0,
+    status: "OUT_OF_STOCK",
+    days_of_cover: 0,
+    movement_classification: null,
+    confidence: "HIGH",
+    avg_daily_qty: 1.5,
+    consumption_window_days: 90,
+    distinct_sale_days_in_window: 20,
+    lead_time_days: 14,
+    lead_time_is_default: true,
+    reorder_point: 21,
+    reorder_qty: 30,
+    pending_orders: { status: "DATA_NOT_AVAILABLE", reason: "not ingested" },
+    seasonality: { status: "DATA_NOT_AVAILABLE", reason: "no prior year" },
+    ...overrides,
+  };
+}
+
+function makeSmartStockPlan(items: SmartStockItem[]): SmartStockPlan {
+  return { status: "OK", data_as_of: "2026-10-05", service_item_count_excluded: 27, items, watch_count: 0, critical_count: 0, out_of_stock_count: items.length };
+}
+
+describe("smartStockAlertsToUnified — MASTER TASK v3 Item 8b", () => {
+  it("OK items are never surfaced as alerts", () => {
+    const plan = makeSmartStockPlan([makeSmartStockItem({ status: "OK", days_of_cover: 30 })]);
+    expect(smartStockAlertsToUnified(plan)).toHaveLength(0);
+  });
+
+  it("OUT_OF_STOCK maps to CRITICAL severity, category smart_stock, and the /stock-intelligence href", () => {
+    const plan = makeSmartStockPlan([makeSmartStockItem({ status: "OUT_OF_STOCK" })]);
+    const unified = smartStockAlertsToUnified(plan);
+    expect(unified).toHaveLength(1);
+    expect(unified[0].severity).toBe("CRITICAL");
+    expect(unified[0].category).toBe("smart_stock");
+    expect(unified[0].href).toBe("/stock-intelligence");
+    expect(unified[0].source).toBe("Omega 35");
+    expect(unified[0].id).toBe("smart_stock:out_of_stock:omega-35");
+  });
+
+  it("CRITICAL and WATCH statuses map to HIGH and MEDIUM severity", () => {
+    const plan = makeSmartStockPlan([
+      makeSmartStockItem({ product_name: "Omega 65", status: "CRITICAL", days_of_cover: 2 }),
+      makeSmartStockItem({ product_name: "Omega 95", status: "WATCH", days_of_cover: 6 }),
+    ]);
+    const unified = smartStockAlertsToUnified(plan);
+    const bySource = Object.fromEntries(unified.map((a) => [a.source, a.severity]));
+    expect(bySource["Omega 65"]).toBe("HIGH");
+    expect(bySource["Omega 95"]).toBe("MEDIUM");
+  });
+
+  it("a DATA_NOT_AVAILABLE plan produces zero alerts, never an error", () => {
+    expect(smartStockAlertsToUnified({ status: "DATA_NOT_AVAILABLE", reason: "no data-as-of date", items: [] })).toHaveLength(0);
+  });
+});
 
 describe("dataAccuracyAlertsToUnified", () => {
   it("reshapes every finding verbatim, never inventing a severity", () => {

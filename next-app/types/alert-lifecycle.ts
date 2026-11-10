@@ -14,7 +14,13 @@
 // (`ALL_CATEGORIES.includes` check) and would have rendered with an
 // undefined label/href anywhere else it was looked up by category.
 
-export type LifecycleCategory = "outstanding" | "stock" | "quotation" | "sales" | "automation" | "data_accuracy";
+// MASTER TASK v3, Item 8b (2026-11-10) added a 7th observer,
+// `_observe_smart_stock`, to alert_observation.py's `_OBSERVERS` tuple —
+// the NEW, Tally-based Smart Stock Calculator, distinct from the older
+// Excel-sourced "stock" category. Added here (and every lookup below)
+// in the SAME commit as the backend change, unlike data_accuracy's own
+// history above — never repeat that gap.
+export type LifecycleCategory = "outstanding" | "stock" | "smart_stock" | "quotation" | "sales" | "automation" | "data_accuracy";
 export type LifecycleStatus = "ACTIVE" | "RESOLVED";
 export type LifecycleAcknowledgementStatus = "ACTIVE" | "ACKNOWLEDGED";
 

@@ -82,6 +82,67 @@ class TestAlertObservation(unittest.TestCase):
             self.assertEqual(alert["severity"], "MEDIUM")  # fixed, disclosed — never computed
 
 
+class TestObserveSmartStock(unittest.TestCase):
+    """MASTER TASK v3, Item 8b (2026-11-10) — wires Part 4's Smart Stock
+    Calculator into this pipeline for the first time. Mocked at
+    build_smart_stock_plan_from_store() — never the real store."""
+
+    def _plan(self, items):
+        return {"status": "OK", "data_as_of": "2026-10-05", "service_item_count_excluded": 0, "items": items}
+
+    def test_ok_items_are_never_surfaced_as_alerts(self):
+        from agent_core.alerts.alert_observation import _observe_smart_stock
+
+        plan = self._plan([{"product_name": "Omega 85", "status": "OK", "days_of_cover": 30.0, "confidence": "HIGH"}])
+        with mock.patch("agent_core.stock_intelligence.smart_stock_calculator.build_smart_stock_plan_from_store", return_value=plan):
+            self.assertEqual(_observe_smart_stock(), [])
+
+    def test_out_of_stock_is_critical_severity(self):
+        from agent_core.alerts.alert_observation import _observe_smart_stock
+
+        plan = self._plan([{"product_name": "Omega 35", "status": "OUT_OF_STOCK", "days_of_cover": 0.0, "confidence": "HIGH"}])
+        with mock.patch("agent_core.stock_intelligence.smart_stock_calculator.build_smart_stock_plan_from_store", return_value=plan):
+            alerts = _observe_smart_stock()
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]["severity"], "CRITICAL")
+        self.assertEqual(alerts[0]["category"], "smart_stock")
+        self.assertEqual(alerts[0]["source"], "Omega 35")
+
+    def test_critical_and_watch_statuses_map_to_high_and_medium(self):
+        from agent_core.alerts.alert_observation import _observe_smart_stock
+
+        plan = self._plan([
+            {"product_name": "Omega 65", "status": "CRITICAL", "days_of_cover": 2.0, "confidence": "MEDIUM"},
+            {"product_name": "Omega 95", "status": "WATCH", "days_of_cover": 6.0, "confidence": "LOW"},
+        ])
+        with mock.patch("agent_core.stock_intelligence.smart_stock_calculator.build_smart_stock_plan_from_store", return_value=plan):
+            alerts = _observe_smart_stock()
+        by_source = {a["source"]: a["severity"] for a in alerts}
+        self.assertEqual(by_source["Omega 65"], "HIGH")
+        self.assertEqual(by_source["Omega 95"], "MEDIUM")
+
+    def test_data_not_available_plan_is_an_empty_list_never_an_error(self):
+        from agent_core.alerts.alert_observation import _observe_smart_stock
+
+        plan = {"status": "DATA_NOT_AVAILABLE", "reason": "no Tally data-as-of date available", "items": []}
+        with mock.patch("agent_core.stock_intelligence.smart_stock_calculator.build_smart_stock_plan_from_store", return_value=plan):
+            self.assertEqual(_observe_smart_stock(), [])
+
+    def test_ids_are_deterministic_and_distinct_from_the_legacy_stock_category(self):
+        from agent_core.alerts.alert_observation import _observe_smart_stock
+
+        plan = self._plan([{"product_name": "Omega 35", "status": "OUT_OF_STOCK", "days_of_cover": 0.0, "confidence": "HIGH"}])
+        with mock.patch("agent_core.stock_intelligence.smart_stock_calculator.build_smart_stock_plan_from_store", return_value=plan):
+            alerts = _observe_smart_stock()
+        self.assertTrue(alerts[0]["id"].startswith("smart_stock:"))
+
+    def test_registered_in_the_real_observer_tuple_and_approved_categories(self):
+        from agent_core.alerts.alert_observation import APPROVED_LIFECYCLE_CATEGORIES, _OBSERVERS, _observe_smart_stock
+
+        self.assertIn(_observe_smart_stock, _OBSERVERS)
+        self.assertIn("smart_stock", APPROVED_LIFECYCLE_CATEGORIES)
+
+
 # ======================================================================
 # Alert Lifecycle Store
 # ======================================================================

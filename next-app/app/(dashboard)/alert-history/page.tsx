@@ -12,11 +12,12 @@ import { formatDateTime } from "@/lib/utils/format";
 import { History } from "lucide-react";
 import type { AlertLifecycleRecord, LifecycleCategory } from "@/types/alert-lifecycle";
 
-const ALL_CATEGORIES: LifecycleCategory[] = ["outstanding", "stock", "quotation", "sales", "automation", "data_accuracy"];
+const ALL_CATEGORIES: LifecycleCategory[] = ["outstanding", "stock", "smart_stock", "quotation", "sales", "automation", "data_accuracy"];
 const ALL_SEVERITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW"] as const;
 const CATEGORY_LABEL: Record<LifecycleCategory, string> = {
   outstanding: "Outstanding",
   stock: "Stock",
+  smart_stock: "Smart Stock",
   quotation: "Quotation",
   sales: "Sales",
   automation: "Automation",

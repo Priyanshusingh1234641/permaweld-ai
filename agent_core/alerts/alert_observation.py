@@ -50,7 +50,7 @@ from typing import Any
 # real cwd during this phase's own testing, see PHASE9_KNOWN_LIMITATIONS.md).
 QUOTE_LOG_PATH = Path(r"C:\Users\rajpu\Desktop\permaweld_ai\data\quotations\quote_log.json")
 
-APPROVED_LIFECYCLE_CATEGORIES = ("outstanding", "stock", "quotation", "sales", "automation", "data_accuracy")
+APPROVED_LIFECYCLE_CATEGORIES = ("outstanding", "stock", "smart_stock", "quotation", "sales", "automation", "data_accuracy")
 
 
 def _slug(value: str) -> str:
@@ -246,9 +246,57 @@ def _observe_data_accuracy() -> list[dict[str, Any]]:
     return observed
 
 
+_SMART_STOCK_SEVERITY = {"OUT_OF_STOCK": "CRITICAL", "CRITICAL": "HIGH", "WATCH": "MEDIUM"}
+
+
+def _observe_smart_stock() -> list[dict[str, Any]]:
+    """MASTER TASK v3, Item 8b (2026-11-10) — Part 4's Smart Stock
+    Calculator (the Tally-based days-of-cover/reorder engine,
+    `agent_core.stock_intelligence.smart_stock_calculator`) was
+    deliberately left out of this pipeline when it was built, over a
+    real-SMTP risk (Part 4's own "Known gaps" #1): `_notify_new_critical_
+    alerts()` above sends a REAL email via `AlertAgent.send_email()` on
+    any newly-ACTIVE CRITICAL record. That risk no longer applies —
+    `AlertAgent.send_email()` is now gated behind `LIVE_SEND_ENABLED`
+    (default false, writes to the TEST MODE outbox instead; see
+    `agent_core/notifications/live_send_gate.py`, added this same
+    session) — so a CRITICAL record from this observer can never trigger
+    a real send regardless of this pipeline's own notification logic.
+    Distinct from the pre-existing "stock" category above, which is the
+    OLDER, Excel-sourced `stock_intelligence_service` — this is the NEW,
+    Tally-based calculator; both now feed the Alert Center independently,
+    display only (no sender is called from this file, directly or
+    otherwise)."""
+    from agent_core.stock_intelligence.smart_stock_calculator import build_smart_stock_plan_from_store
+
+    result = build_smart_stock_plan_from_store()
+    if result.get("status") != "OK":
+        return []
+
+    observed: list[dict[str, Any]] = []
+    for item in result.get("items") or []:
+        status = item.get("status")
+        severity = _SMART_STOCK_SEVERITY.get(status)
+        if severity is None:
+            continue  # OK — not a risk, never surfaced as an alert
+        name = item["product_name"]
+        days_of_cover = item.get("days_of_cover")
+        cover_text = f"{days_of_cover:.1f} day(s) of cover left" if isinstance(days_of_cover, (int, float)) else "no recent movement to estimate cover from"
+        observed.append({
+            "id": f"smart_stock:{_slug(status)}:{_slug(name)}",
+            "category": "smart_stock",
+            "type": status.lower(),
+            "source": name,
+            "severity": severity,
+            "explanation": f"{name}: {status.replace('_', ' ').title()} — {cover_text} (confidence: {item.get('confidence')}).",
+        })
+    return observed
+
+
 _OBSERVERS = (
     _observe_outstanding,
     _observe_stock,
+    _observe_smart_stock,
     _observe_quotation,
     _observe_sales,
     _observe_automation,

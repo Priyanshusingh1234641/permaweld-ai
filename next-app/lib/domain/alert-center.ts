@@ -8,6 +8,7 @@ import type { AcknowledgementRecord, AlertCategory, AlertSeverity, UnifiedAlert 
 import { SEVERITY_ORDER } from "@/types/alerts";
 import { hasDataSourceDiscrepancy } from "@/components/shared/discrepancy-warning";
 import type { DataAccuracyReport } from "@/types/data-accuracy";
+import type { SmartStockPlan, StockPlanStatus } from "@/types/smart-stock";
 
 // Smart Features Phase 7 — Smart Alert Center aggregation. Every function
 // below is a pure reshape of an already-fetched, already-authoritative API
@@ -31,6 +32,7 @@ function slug(value: string): string {
 const RECOMMENDED_ACTION: Record<AlertCategory, string> = {
   outstanding: "Review customer collection status.",
   stock: "Review stock levels and reconcile if needed.",
+  smart_stock: "Review days-of-cover and reorder quantity on the Smart Stock Calculator tab.",
   quotation: "Review possible duplicate quotations before sending.",
   automation: "Investigate the automation failure or circuit breaker.",
   data_quality: "Review the flagged data-source discrepancy before acting on this figure.",
@@ -44,6 +46,7 @@ const RECOMMENDED_ACTION: Record<AlertCategory, string> = {
 const CATEGORY_FRESHNESS: Record<AlertCategory, UnifiedAlert["dataFreshness"]> = {
   outstanding: "real",
   stock: "real",
+  smart_stock: "real",
   quotation: "real",
   automation: "real",
   data_quality: "unknown",
@@ -57,6 +60,7 @@ const CATEGORY_FRESHNESS: Record<AlertCategory, UnifiedAlert["dataFreshness"]> =
 const CATEGORY_HREF: Record<Exclude<AlertCategory, "data_quality">, string> = {
   outstanding: "/outstanding",
   stock: "/stock-intelligence",
+  smart_stock: "/stock-intelligence",
   quotation: "/quotations",
   automation: "/automation",
   sales: "/command-center",
@@ -91,6 +95,43 @@ export function stockAlertsToUnified(alerts: StockAlert[]): UnifiedAlert[] {
     href: CATEGORY_HREF.stock,
     status: "ACTIVE",
   }));
+}
+
+// MASTER TASK v3, Item 8b (2026-11-10) — the NEW, Tally-based Smart Stock
+// Calculator (agent_core/stock_intelligence/smart_stock_calculator.py),
+// wired into the Alert Center for the first time (Part 4's own "Known
+// gaps" #1 — deferred then over a real-SMTP risk that no longer applies,
+// see agent_core/alerts/alert_observation.py::_observe_smart_stock()'s
+// own comment for why). OK items never appear here — only WATCH/CRITICAL/
+// OUT_OF_STOCK, same severity mapping the backend observer uses.
+const SMART_STOCK_SEVERITY: Partial<Record<StockPlanStatus, AlertSeverity>> = {
+  OUT_OF_STOCK: "CRITICAL",
+  CRITICAL: "HIGH",
+  WATCH: "MEDIUM",
+};
+
+export function smartStockAlertsToUnified(plan: SmartStockPlan): UnifiedAlert[] {
+  if (plan.status !== "OK") return [];
+  const alerts: UnifiedAlert[] = [];
+  for (const item of plan.items) {
+    const severity = SMART_STOCK_SEVERITY[item.status];
+    if (!severity) continue; // OK — not a risk, never surfaced as an alert
+    const coverText =
+      typeof item.days_of_cover === "number" ? `${item.days_of_cover.toFixed(1)} day(s) of cover left` : "no recent movement to estimate cover from";
+    alerts.push({
+      id: `smart_stock:${slug(item.status)}:${slug(item.product_name)}`,
+      category: "smart_stock",
+      severity,
+      source: item.product_name,
+      timestamp: plan.data_as_of,
+      dataFreshness: CATEGORY_FRESHNESS.smart_stock,
+      explanation: `${item.product_name}: ${item.status.replace(/_/g, " ")} — ${coverText} (confidence: ${item.confidence}).`,
+      recommendedAction: RECOMMENDED_ACTION.smart_stock,
+      href: CATEGORY_HREF.smart_stock,
+      status: "ACTIVE",
+    });
+  }
+  return alerts;
 }
 
 // Smart Features Phase 8 Part 2 — Sales Intelligence Alerts. Every finding
@@ -320,6 +361,7 @@ export function applyAcknowledgements(alerts: UnifiedAlert[], acknowledgements: 
 export function buildUnifiedAlerts(sources: {
   outstanding?: OutstandingAlert[];
   stock?: StockAlert[];
+  smartStock?: SmartStockPlan;
   quotation?: QuotationIntelligenceSummary;
   automation?: AutomationStatus;
   approvals?: ApprovalRecord[];
@@ -330,6 +372,7 @@ export function buildUnifiedAlerts(sources: {
   const all: UnifiedAlert[] = [
     ...(sources.outstanding ? outstandingAlertsToUnified(sources.outstanding) : []),
     ...(sources.stock ? stockAlertsToUnified(sources.stock) : []),
+    ...(sources.smartStock ? smartStockAlertsToUnified(sources.smartStock) : []),
     ...(sources.quotation ? quotationDuplicatesToUnified(sources.quotation) : []),
     ...(sources.automation ? automationAlertsToUnified(sources.automation) : []),
     ...(sources.approvals ? discrepancyAlertsToUnified(sources.approvals) : []),

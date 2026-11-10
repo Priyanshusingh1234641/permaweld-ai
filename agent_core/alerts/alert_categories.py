@@ -31,6 +31,13 @@ ALERT_CATEGORY_ROLES: dict[str, frozenset[str]] = {
     # docstring for why "data_quality" is excluded from the persisted
     # lifecycle categories while "data_accuracy" is not.
     "data_accuracy": frozenset({"md"}),
+    # MASTER TASK v3, Item 8b (2026-11-10) — the NEW, Tally-based Smart
+    # Stock Calculator (agent_core/stock_intelligence/smart_stock_
+    # calculator.py), distinct from the OLDER, Excel-sourced "stock"
+    # category above. Same role gate as its own dedicated endpoint
+    # (fastapi_service/routers/smart_stock.py) and the pre-existing
+    # "stock" category — both stock-domain alert sources are md/desk4.
+    "smart_stock": frozenset({"md", "desk4"}),
 }
 
 KNOWN_ROLES = frozenset({"md", "desk1", "desk2", "desk3", "desk4"})

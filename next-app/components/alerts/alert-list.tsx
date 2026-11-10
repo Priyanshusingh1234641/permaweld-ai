@@ -11,6 +11,7 @@ import type { UnifiedAlert } from "@/types/alerts";
 const CATEGORY_LABEL: Record<UnifiedAlert["category"], string> = {
   outstanding: "Outstanding",
   stock: "Stock",
+  smart_stock: "Smart Stock",
   quotation: "Quotation",
   automation: "Automation",
   data_quality: "Data Quality",

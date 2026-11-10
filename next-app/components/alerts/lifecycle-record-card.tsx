@@ -8,6 +8,7 @@ import type { AlertLifecycleRecord } from "@/types/alert-lifecycle";
 const CATEGORY_LABEL: Record<AlertLifecycleRecord["category"], string> = {
   outstanding: "Outstanding",
   stock: "Stock",
+  smart_stock: "Smart Stock",
   quotation: "Quotation",
   sales: "Sales",
   automation: "Automation",
@@ -17,6 +18,7 @@ const CATEGORY_LABEL: Record<AlertLifecycleRecord["category"], string> = {
 const CATEGORY_HREF: Record<AlertLifecycleRecord["category"], string> = {
   outstanding: "/outstanding",
   stock: "/stock-intelligence",
+  smart_stock: "/stock-intelligence",
   quotation: "/quotations",
   sales: "/command-center",
   automation: "/automation",

@@ -15,7 +15,11 @@
 // SAME md-only ["data-accuracy-report"] response the /data-accuracy page
 // already fetches. A DIFFERENT category from the pre-existing "data_quality"
 // (Approval Engine discrepancy flags) — see alert_categories.py's own note.
-export type AlertCategory = "outstanding" | "stock" | "quotation" | "automation" | "data_quality" | "sales" | "data_accuracy";
+// MASTER TASK v3, Item 8b — "smart_stock" added, sourced from the NEW
+// Tally-based Smart Stock Calculator (GET /api/smart-stock/report) —
+// a DIFFERENT category from the pre-existing "stock" (the OLDER,
+// Excel-sourced stock_intelligence_service).
+export type AlertCategory = "outstanding" | "stock" | "smart_stock" | "quotation" | "automation" | "data_quality" | "sales" | "data_accuracy";
 export type AlertSeverity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
 export type AlertFreshness = "real" | "stale" | "unknown";
 

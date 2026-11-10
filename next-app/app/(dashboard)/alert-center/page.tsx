@@ -11,6 +11,7 @@ import { buildUnifiedAlerts } from "@/lib/domain/alert-center";
 import { nativeSelectClass } from "@/components/shared/form-field";
 import { getOutstandingIntelligence } from "@/lib/api/outstanding-intelligence";
 import { getStockIntelligence } from "@/lib/api/stock-intelligence";
+import { getSmartStockReport } from "@/lib/api/smart-stock";
 import { getQuotationIntelligenceSummary } from "@/lib/api/quotation";
 import { getAutomationStatus } from "@/lib/api/automation";
 import { listApprovals } from "@/lib/api/approvals";
@@ -23,6 +24,7 @@ const ALL_SEVERITIES: AlertSeverity[] = ["CRITICAL", "HIGH", "MEDIUM", "LOW"];
 const CATEGORY_LABEL: Record<AlertCategory, string> = {
   outstanding: "Outstanding",
   stock: "Stock",
+  smart_stock: "Smart Stock",
   quotation: "Quotation",
   automation: "Automation",
   data_quality: "Data Quality",
@@ -61,6 +63,7 @@ export function AlertCenterContent() {
   const CATEGORY_VISIBLE: Record<AlertCategory, boolean> = {
     outstanding: canSeeOutstanding,
     stock: canSeeStock,
+    smart_stock: canSeeStock,
     quotation: canSeeQuotation,
     automation: canSeeAutomation,
     data_quality: canSeeAutomation,
@@ -77,6 +80,12 @@ export function AlertCenterContent() {
   const stock = useQuery({
     queryKey: ["stock-intelligence"],
     queryFn: getStockIntelligence,
+    enabled: canSeeStock,
+    staleTime: 5 * 60_000,
+  });
+  const smartStock = useQuery({
+    queryKey: ["smart-stock-report"],
+    queryFn: getSmartStockReport,
     enabled: canSeeStock,
     staleTime: 5 * 60_000,
   });
@@ -114,6 +123,7 @@ export function AlertCenterContent() {
   const enabledQueries = [
     canSeeOutstanding ? outstanding : null,
     canSeeStock ? stock : null,
+    canSeeStock ? smartStock : null,
     canSeeQuotation ? quotation : null,
     canSeeAutomation ? automation : null,
     canSeeAutomation ? approvals : null,
@@ -149,6 +159,7 @@ export function AlertCenterContent() {
   const allAlerts = buildUnifiedAlerts({
     outstanding: canSeeOutstanding && outstanding.data ? outstanding.data.alerts : undefined,
     stock: canSeeStock && stock.data ? stock.data.alerts : undefined,
+    smartStock: canSeeStock && smartStock.data ? smartStock.data : undefined,
     quotation: canSeeQuotation && quotation.data ? quotation.data : undefined,
     automation: canSeeAutomation && automation.data ? automation.data : undefined,
     approvals: canSeeAutomation && approvals.data ? approvals.data.approvals : undefined,
