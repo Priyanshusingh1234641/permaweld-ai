@@ -198,6 +198,14 @@ _PRODUCT_GROUP_COLUMN: dict[str, str] = {
     "stock_item_current": "parent",
 }
 _PARTY_COLUMN_TABLES = {"sales_detail_lines", "purchase_detail_lines", "ledger_outstanding", "purchase"}
+
+# MASTER TASK v3, Item 8a (2026-11-10): tables confirmed (live, via
+# DESCRIBE) to carry a real canonical_customer_id column — populated at
+# ingestion time by agent_core.customer_identity's own normalization
+# mapping, never guessed here. ledger_outstanding is deliberately
+# excluded — it genuinely has no such column (confirmed live), so its
+# "customer" dimension keeps grouping by raw ledger name, unchanged.
+_CANONICAL_ID_TABLES = {"sales_detail_lines", "purchase_detail_lines", "purchase"}
 _DATE_COLUMN_TABLES = {"sales_detail_lines", "purchase_detail_lines", "purchase"}
 
 # Owner decision, 2026-11-10: "Omega Magna" means OMEGA + MAGNA combined
@@ -263,6 +271,15 @@ def _dimension_sql(table: str, dimension: Dimension) -> tuple[str, str, str]:
     if dimension == "customer":
         if table not in _PARTY_COLUMN_TABLES:
             raise UnsupportedDimensionError(f"{table} has no party/customer column")
+        if table in _CANONICAL_ID_TABLES:
+            # Group by the real normalization mapping's canonical ID, not
+            # the raw party-name string, so two different spellings of the
+            # same real customer merge into one row. A row with no
+            # resolved canonical ID (not yet matched) falls back to its
+            # OWN raw name, never merged into a shared "unresolved"
+            # bucket with a different customer's unresolved rows.
+            expr = "COALESCE(t.canonical_customer_id, t.party)"
+            return expr, expr, "customer"
         expr = "t.party" if table != "ledger_outstanding" else "t.name"
         return expr, expr, "customer"
 
@@ -296,6 +313,32 @@ def fiscal_year_bounds(fiscal_year: str) -> tuple[str, str]:
     sales_loader.py's _fiscal_year_string(), not re-invented."""
     start_yr = int(str(fiscal_year).split("-")[0])
     return f"{start_yr}-04-01", f"{start_yr + 1}-03-31"
+
+
+_CANONICAL_ID_PREFIX = "cust_"  # agent_core.customer_identity.service._new_canonical_id()'s own format
+
+
+def _resolve_customer_display_names(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each row's "customer" key is either a real canonical_customer_id
+    (groupable, but not human-readable on its own) or a raw party name
+    (the COALESCE fallback for a not-yet-resolved customer, already
+    human-readable). Replaces only the former with that canonical
+    customer's own display_name (customer_identity's own "first raw name
+    ever seen" field) — never invents a name, and a row whose ID has
+    somehow gone missing from the store keeps the raw ID rather than
+    silently dropping or erroring."""
+    if not rows:
+        return rows
+    from agent_core.customer_identity.store import get_customer_identity_store
+
+    store = get_customer_identity_store()
+    for row in rows:
+        value = row.get("customer")
+        if isinstance(value, str) and value.startswith(_CANONICAL_ID_PREFIX):
+            record = store.get_canonical(value)
+            if record is not None:
+                row["customer"] = record.display_name
+    return rows
 
 
 def query_metric(
@@ -398,6 +441,8 @@ def query_metric(
         df = con.execute(sql, params).fetchdf()
         rows = df.to_dict("records")
         total = float(df["value"].sum()) if not df.empty else 0.0
+        if dimension == "customer" and table in _CANONICAL_ID_TABLES:
+            rows = _resolve_customer_display_names(rows)
 
     data_as_of = _data_as_of_for(table)
     is_partial = bool(needs_date and to_date and data_as_of and to_date > data_as_of)

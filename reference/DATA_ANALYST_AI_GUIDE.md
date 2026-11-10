@@ -66,14 +66,16 @@ a date to the MD, and never present one of these dates as if it contradicts anot
    Summary report: the "Services" group (survey/monitoring charges) has real value in that report
    but zero/null item-level value here (consistent with how this app treats services as not
    physical stock everywhere else) — never silently forced to reconcile.
-3. **`customer` dimension groups by raw party name string, not canonical_customer_id** — two
-   spellings of the same real customer (e.g. "Demo Customer 41" vs "HIKAL LTD") appear as two
-   separate rows. `sales_detail_lines` DOES carry a `canonical_customer_id` column (already
-   resolved at ingestion time) that a future version of this tool could group by instead — not
-   done in this pass; flagged here rather than silently producing a split total. For now, a
-   question specifically about ONE customer should use the existing, identity-aware
-   `get_customer_360`/`get_sales_intelligence` tools instead, which already resolve this
-   correctly.
+3. **`customer` dimension groups by canonical customer identity (fixed, MASTER TASK v3 Item 8a,
+   2026-11-10)** — two spellings of the same real customer (e.g. "Demo Customer 41" vs "HIKAL LTD")
+   now merge into one row for `sales_amount`/`purchase_amount` (`sales_detail_lines`/`purchase_
+   detail_lines`/the voucher-level `purchase` table all carry `canonical_customer_id`, resolved
+   at ingestion time by `agent_core.customer_identity`'s own normalization mapping — the
+   returned `customer` label is that canonical customer's real display name, never the internal
+   `cust_xxxxxxxx` id string). `outstanding_amount` (`ledger_outstanding`) is the one exception —
+   it genuinely has no `canonical_customer_id` column, so it still groups by the raw ledger name
+   as before; a question specifically about ONE customer's outstanding position should still
+   prefer the existing, identity-aware `get_customer_360`/`get_outstanding_intelligence` tools.
 4. **No cross-FY "partial period comparison" built in** — comparing a partial FY2026-27 YTD
    against a FULL FY2025-26 is misleading unless BOTH periods are explicitly narrowed to the
    same date range. `query_metric` does not do this automatically; the model must notice

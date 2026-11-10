@@ -669,5 +669,46 @@ class TestGoldenEvalOmegaMagnaAlias(unittest.TestCase):
         self.assertNotIn("Omega Magna", groups)
 
 
+class TestGoldenEvalCanonicalCustomerIdGrouping(unittest.TestCase):
+    """MASTER TASK v3, Item 8a (2026-11-10): the customer dimension now
+    groups by canonical_customer_id (the real customer_identity
+    normalization mapping), not the raw party-name string, for every
+    table that carries that column (sales_detail_lines, purchase_
+    detail_lines, the voucher-level purchase table) — ledger_outstanding
+    genuinely has no such column and is unaffected. Expected values
+    independently computed via direct SQL grouped by COALESCE(canonical_
+    customer_id, party), then display names independently resolved via
+    the real customer_identity store — never by running query_metric()
+    first and copying its own answer."""
+
+    def test_q65_top_5_customers_fy2025_26_by_canonical_id_with_real_display_names(self):
+        """'Who are our top 5 customers this year?' — independently
+        verified against a direct GROUP BY canonical_customer_id query,
+        with each canonical ID's real display name resolved separately."""
+        result = query_metric("sales_amount", dimension="customer", fiscal_year="2025-26")
+        _skip_if_data_has_moved(self, result)
+        top5 = [(r["customer"], r["value"]) for r in result["rows"][:5]]
+        self.assertEqual(
+            [name for name, _ in top5],
+            [
+                "Demo Customer 60",
+                "Demo Customer 05",
+                "Demo Customer 61",
+                "Demo Customer 08",
+                "Demo Customer 01",
+            ],
+        )
+        self.assertAlmostEqual(top5[0][1], 12821790.28, delta=1)
+        self.assertAlmostEqual(top5[1][1], 5337540.30, delta=1)
+        self.assertAlmostEqual(top5[2][1], 4597575.00, delta=1)
+        self.assertAlmostEqual(top5[3][1], 4096176.47, delta=1)
+        self.assertAlmostEqual(top5[4][1], 3744839.88, delta=1)
+        # None of these are a raw internal ID — every label is a real,
+        # human-readable name, proving display-name resolution actually
+        # ran rather than silently leaking "cust_xxxxxxxx" into the answer.
+        for name, _ in top5:
+            self.assertFalse(name.startswith("cust_"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -116,6 +116,25 @@ def _fixture_connection() -> duckdb.DuckDBPyConnection:
     return con
 
 
+class _FakeCanonicalRecord:
+    def __init__(self, display_name: str) -> None:
+        self.display_name = display_name
+
+
+class _FakeIdentityStore:
+    """MASTER TASK v3, Item 8a (2026-11-10): mirrors exactly the
+    cust_1/cust_2/cust_3 -> real-name mapping the fixture's own
+    sales_detail_lines rows already encode, standing in for the real
+    customer_identity store (which the live app would have genuinely
+    populated at ingestion time)."""
+
+    _NAMES = {"cust_1": "Acme Ltd", "cust_2": "Beta Traders", "cust_3": "Gamma Co"}
+
+    def get_canonical(self, canonical_customer_id: str):
+        name = self._NAMES.get(canonical_customer_id)
+        return _FakeCanonicalRecord(name) if name else None
+
+
 class TestQueryMetricBasics(unittest.TestCase):
     def setUp(self):
         self._con = _fixture_connection()
@@ -123,6 +142,13 @@ class TestQueryMetricBasics(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.addCleanup(self._con.close)
+
+        identity_patcher = patch(
+            "agent_core.customer_identity.store.get_customer_identity_store",
+            return_value=_FakeIdentityStore(),
+        )
+        identity_patcher.start()
+        self.addCleanup(identity_patcher.stop)
 
     def test_unknown_metric_is_a_clean_error_never_raises(self):
         result = qm.query_metric("not_a_real_metric")
@@ -202,6 +228,57 @@ class TestQueryMetricBasics(unittest.TestCase):
         by_cust = {r["customer"]: r["value"] for r in result["rows"]}
         self.assertAlmostEqual(by_cust["Acme Ltd"], 2000.0, delta=0.01)
         self.assertAlmostEqual(by_cust["Beta Traders"], 2100.0, delta=0.01)
+
+    def test_customer_dimension_merges_two_different_raw_spellings_of_the_same_canonical_customer(self):
+        """MASTER TASK v3, Item 8a (2026-11-10): the whole point of
+        grouping by canonical_customer_id — two sales rows under
+        DIFFERENT raw party-name spellings but the SAME real customer
+        (same canonical_customer_id) must merge into one row, not two."""
+        self._con.execute("""
+            INSERT INTO sales_detail_lines VALUES
+            ('2025-08-01', 'V6', 'Sales', 'ACME LIMITED (TYPO SPELLING)', 'cust_1', 'OMEGA 85 5KG', 1, '100/KGS', 500.0, 'OMEGA')
+        """)
+        result = qm.query_metric("sales_amount", dimension="customer")
+        by_cust = {r["customer"]: r["value"] for r in result["rows"]}
+        self.assertNotIn("ACME LIMITED (TYPO SPELLING)", by_cust)
+        self.assertAlmostEqual(by_cust["Acme Ltd"], 2000.0 + 500.0, delta=0.01)
+        self.assertEqual(sum(1 for name in by_cust if name.startswith("Acme")), 1)
+
+    def test_customer_dimension_unresolved_customer_keeps_its_own_raw_name_never_merged(self):
+        """A row with no real canonical_customer_id (not yet matched) must
+        fall back to ITS OWN raw party name — never silently merged into
+        a shared "unresolved" bucket with a different unresolved customer
+        (purchase_detail_lines' fixture row, 'Supplier A', has NULL here
+        too, confirming two different NULL-canonical rows on two
+        different tables each keep their own distinct name)."""
+        self._con.execute("""
+            INSERT INTO sales_detail_lines VALUES
+            ('2025-08-02', 'V7', 'Sales', 'Brand New Customer Co', NULL, 'OMEGA 85 5KG', 1, '100/KGS', 700.0, 'OMEGA')
+        """)
+        result = qm.query_metric("sales_amount", dimension="customer")
+        by_cust = {r["customer"]: r["value"] for r in result["rows"]}
+        self.assertAlmostEqual(by_cust["Brand New Customer Co"], 700.0, delta=0.01)
+
+    def test_customer_dimension_display_name_resolution_never_errors_on_an_id_missing_from_the_store(self):
+        """A canonical_customer_id that exists on a row but has somehow
+        gone missing from the identity store (e.g. a store reset) must
+        keep showing the raw ID rather than erroring or dropping the row."""
+        self._con.execute("""
+            INSERT INTO sales_detail_lines VALUES
+            ('2025-08-03', 'V8', 'Sales', 'Orphaned ID Co', 'cust_does_not_exist', 'OMEGA 85 5KG', 1, '100/KGS', 300.0, 'OMEGA')
+        """)
+        result = qm.query_metric("sales_amount", dimension="customer")
+        by_cust = {r["customer"]: r["value"] for r in result["rows"]}
+        self.assertAlmostEqual(by_cust["cust_does_not_exist"], 300.0, delta=0.01)
+
+    def test_ledger_outstanding_customer_dimension_is_unaffected_no_canonical_id_column(self):
+        """outstanding_amount's customer dimension (ledger_outstanding) has
+        no canonical_customer_id column at all — must keep grouping by the
+        raw ledger name exactly as before, not attempt to resolve a
+        display name for it (which would be meaningless here)."""
+        result = qm.query_metric("outstanding_amount", dimension="customer")
+        names = {r["customer"] for r in result["rows"]}
+        self.assertEqual(names, {"Acme Ltd", "Beta Traders"})
 
     def test_state_dimension_joins_ledger_master(self):
         result = qm.query_metric("sales_amount", dimension="state")

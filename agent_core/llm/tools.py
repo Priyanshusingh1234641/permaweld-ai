@@ -1694,7 +1694,11 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "data (e.g. the latest SALES voucher for sales_amount) — read 'data_as_of_basis' (when present) before "
             "stating this date, since it can genuinely differ from Tally's broader 'last synced' date shown "
             "elsewhere in the app (which covers every voucher type, not just this metric's) — never present one as "
-            "if it contradicts or supersedes the other. Prefer the dedicated get_outstanding_intelligence/"
+            "if it contradicts or supersedes the other. The 'customer' dimension groups by each customer's real "
+            "canonical identity (the same normalization mapping get_customer_360 uses), not the raw ledger-name "
+            "string, so two differently-spelled vouchers for the same real customer are already combined into one "
+            "row for sales_amount/purchase_amount — outstanding_amount (ledger_outstanding) has no such mapping "
+            "and groups by the raw ledger name as-is. Prefer the dedicated get_outstanding_intelligence/"
             "get_inventory_intelligence/get_sales_intelligence tools for a general business summary; use this one "
             "specifically when the question names a metric, a breakdown, and/or a period."
         ),
