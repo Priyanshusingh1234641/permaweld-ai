@@ -41,6 +41,73 @@ class TestFeedbackCreation(unittest.TestCase):
         self.assertIsNone(record.updated_at)
 
 
+class TestItem9AnswerAndDataAsOf(unittest.TestCase):
+    """MASTER TASK v3, Item 9 (2026-11-10) — the 👍/👎 widget's own
+    additions: the real answer text and an optional data_as_of date,
+    both additive/optional on FeedbackRecord."""
+
+    def setUp(self):
+        from agent_core.llm.feedback import AiFeedbackStore
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.store = AiFeedbackStore(store_dir=self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_answer_and_data_as_of_are_stored_verbatim(self):
+        record = self.store.record(
+            username="alice", role="md", question="Omega sales this year?",
+            tools_used=["query_metric"], grounded_answer_status="ok", accepted=True,
+            answer="Omega sales this year are Rs 4.6 crore.", data_as_of="2026-10-05",
+        )
+        self.assertEqual(record.answer, "Omega sales this year are Rs 4.6 crore.")
+        self.assertEqual(record.data_as_of, "2026-10-05")
+
+    def test_both_fields_default_to_empty_not_required(self):
+        record = self.store.record(
+            username="bob", role="desk1", question="q", tools_used=[], grounded_answer_status="ok", accepted=False,
+        )
+        self.assertEqual(record.answer, "")
+        self.assertIsNone(record.data_as_of)
+
+    def test_a_pre_existing_record_with_neither_field_loads_correctly(self):
+        """Backward compatibility: every record written before this item
+        has no `answer`/`data_as_of` key on disk at all."""
+        import json
+
+        legacy_record = {
+            "feedback_id": "fb_legacy", "created_at": "2026-01-01T00:00:00+00:00",
+            "username": "carol", "role": "md", "question": "q", "tools_used": [],
+            "grounded_answer_status": "ok", "accepted": True,
+        }
+        path = self.store._path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump([legacy_record], f)
+
+        loaded = self.store.list_all()
+        self.assertEqual(len(loaded), 1)
+        self.assertEqual(loaded[0].answer, "")
+        self.assertIsNone(loaded[0].data_as_of)
+
+    def test_answer_is_truncated_at_the_max_length_never_rejected(self):
+        long_answer = "x" * 10000
+        record = self.store.record(
+            username="alice", role="md", question="q", tools_used=[], grounded_answer_status="ok",
+            accepted=True, answer=long_answer,
+        )
+        self.assertLess(len(record.answer), 10000)
+
+    def test_list_recent_returns_newest_first_capped_at_limit(self):
+        for i in range(5):
+            self.store.record(username="alice", role="md", question=f"q{i}", tools_used=[], grounded_answer_status="ok", accepted=True)
+        recent = self.store.list_recent(limit=3)
+        self.assertEqual(len(recent), 3)
+        self.assertEqual(recent[0].question, "q4")
+        self.assertEqual(recent[2].question, "q2")
+
+
 class TestDuplicateFeedbackIdempotency(unittest.TestCase):
     """B. Duplicate feedback / Section 19 idempotency."""
 

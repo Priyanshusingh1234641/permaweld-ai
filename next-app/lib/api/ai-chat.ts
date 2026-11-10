@@ -1,4 +1,4 @@
-import { apiPost } from "./client";
+import { apiGet, apiPost } from "./client";
 import type { AiChatResult } from "@/types/ai-chat";
 
 // Phase 42 — any authenticated role may call this; per-tool authorization
@@ -75,6 +75,12 @@ export interface SubmitAiFeedbackInput {
   toolCallCount?: number;
   inputTokens?: number | null;
   outputTokens?: number | null;
+  // MASTER TASK v3, Item 9 (2026-11-10) — the 👍/👎 widget's own fields.
+  // answer is the real AiChatResult.answer text; dataAsOf stays
+  // undefined whenever the UI has no single unambiguous as-of date for
+  // this turn (never guessed).
+  answer?: string;
+  dataAsOf?: string | null;
 }
 
 export function submitAiFeedback(input: SubmitAiFeedbackInput) {
@@ -90,5 +96,26 @@ export function submitAiFeedback(input: SubmitAiFeedbackInput) {
     tool_call_count: input.toolCallCount,
     input_tokens: input.inputTokens ?? undefined,
     output_tokens: input.outputTokens ?? undefined,
+    answer: input.answer,
+    data_as_of: input.dataAsOf ?? undefined,
   });
+}
+
+// MASTER TASK v3, Item 9 (2026-11-10) — md-only review list.
+export interface AiFeedbackListItem {
+  feedback_id: string;
+  created_at: string;
+  username: string;
+  role: string;
+  question: string;
+  answer: string;
+  tools_used: string[];
+  accepted: boolean;
+  issue_category?: AiFeedbackCategory | null;
+  explanation?: string | null;
+  data_as_of?: string | null;
+}
+
+export function getAiFeedbackList(limit = 50) {
+  return apiGet<{ feedback: AiFeedbackListItem[] }>(`/api/ai/feedback/list?limit=${encodeURIComponent(limit)}`);
 }

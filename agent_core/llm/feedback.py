@@ -121,6 +121,7 @@ VALID_ISSUE_CATEGORIES = frozenset(
 
 _MAX_QUESTION_CHARS = 500
 _MAX_EXPLANATION_CHARS = 1000
+_MAX_ANSWER_CHARS = 4000  # MASTER TASK v3, Item 9 — generous cap; a real JARVIS answer can run long
 
 # Phase 51 Section 10 — the 8 categories the phase asks to track coverage
 # for. "quotations" is deliberately NOT separately detectable from tool
@@ -238,6 +239,18 @@ class FeedbackRecord:
     # classify_question_category()) — never guessed from question text,
     # never re-derived differently later.
     question_category: str | None = None
+    # MASTER TASK v3, Item 9 (2026-11-10) — the 👍/👎 widget stores the
+    # real answer text verbatim (never re-generated or summarized) so a
+    # reviewer can actually read what was rated, and the real data-as-of
+    # date when the chat turn's own tool result(s) carry one unambiguous
+    # value. Both additive/optional, same backward-compat guarantee as
+    # every other field in this dataclass — every pre-existing record on
+    # disk has neither and loads correctly via from_dict's .get() default.
+    # data_as_of is None, not fabricated, whenever the turn used no tool,
+    # mixed tools with different as-of dates, or the UI simply has no
+    # single date to report for this answer — never guessed.
+    answer: str = ""
+    data_as_of: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -266,6 +279,8 @@ class FeedbackRecord:
             canonical_customer_id=data.get("canonical_customer_id"),
             customer_scope_status=data.get("customer_scope_status"),
             question_category=data.get("question_category"),
+            answer=data.get("answer") or "",
+            data_as_of=data.get("data_as_of"),
         )
 
 
@@ -326,6 +341,8 @@ class AiFeedbackStore:
         canonical_customer_id: str | None = None,
         customer_scope_status: str | None = None,
         is_synthetic: bool = False,
+        answer: str = "",
+        data_as_of: str | None = None,
     ) -> FeedbackRecord:
         normalized_category = issue_category if issue_category in VALID_ISSUE_CATEGORIES else ("OTHER" if issue_category else None)
         if customer_scope_status is not None and customer_scope_status not in VALID_CUSTOMER_SCOPE_STATUSES:
@@ -367,6 +384,8 @@ class AiFeedbackStore:
                 canonical_customer_id=canonical_customer_id,
                 customer_scope_status=customer_scope_status,
                 question_category=classify_question_category(tools_used),
+                answer=(answer or "")[:_MAX_ANSWER_CHARS],
+                data_as_of=data_as_of,
             )
 
             if existing_idx is not None:
@@ -403,6 +422,17 @@ class AiFeedbackStore:
         with self._lock:
             self._load()
             return list(self._records)
+
+    def list_recent(self, limit: int = 50) -> list[FeedbackRecord]:
+        """MASTER TASK v3, Item 9 (2026-11-10) — the MD-only review list's
+        own backing call. Deliberately DOES return raw question/answer/
+        explanation text (unlike summary() above, which never returns
+        bulk raw text) — this is a new, explicitly-requested capability,
+        not an accidental reuse of that boundary. Newest first, capped at
+        `limit` (never unbounded)."""
+        with self._lock:
+            self._load()
+            return list(reversed(self._records))[:limit]
 
     def summary(self) -> dict[str, Any]:
         """Aggregate counts only — never returns raw question text or

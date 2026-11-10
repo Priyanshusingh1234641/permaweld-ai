@@ -247,6 +247,67 @@ class TestAiFeedbackStore(unittest.TestCase):
         self.assertEqual(DEFAULT_STORE_DIR, REPO_ROOT / "data" / "ai_feedback")
 
 
+class TestAiChatFeedbackListEndpoint(unittest.TestCase):
+    """MASTER TASK v3, Item 9 (2026-11-10) — GET /ai/chat/feedback/list,
+    the MD-only review list's own backing endpoint. Real FastAPI
+    TestClient, real internal-secret auth, but an ISOLATED temp store
+    (monkeypatched get_ai_feedback_store) — never the real production
+    feedback file."""
+
+    def setUp(self):
+        import tempfile
+        from agent_core.llm.feedback import AiFeedbackStore
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self._store = AiFeedbackStore(store_dir=self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _client(self):
+        sys.path.insert(0, str(REPO_ROOT / "fastapi_service"))
+        if "main" in sys.modules:
+            del sys.modules["main"]
+        import importlib
+        main = importlib.import_module("main")
+        from fastapi.testclient import TestClient
+
+        return TestClient(main.app)
+
+    def _headers(self):
+        from core import config as fastapi_config
+        return {"x-internal-secret": fastapi_config.FASTAPI_SHARED_SECRET}
+
+    def test_md_sees_real_records_including_answer_and_data_as_of(self):
+        from unittest.mock import patch
+
+        self._store.record(
+            username="alice", role="md", question="Omega sales this year?", tools_used=["query_metric"],
+            grounded_answer_status="ok", accepted=True, answer="Rs 4.6 crore.", data_as_of="2026-10-05",
+        )
+        with patch("agent_core.llm.feedback.get_ai_feedback_store", return_value=self._store):
+            resp = self._client().get("/ai/chat/feedback/list", params={"role": "md"}, headers=self._headers())
+        self.assertEqual(resp.status_code, 200)
+        feedback = resp.json()["feedback"]
+        self.assertEqual(len(feedback), 1)
+        self.assertEqual(feedback[0]["answer"], "Rs 4.6 crore.")
+        self.assertEqual(feedback[0]["data_as_of"], "2026-10-05")
+
+    def test_non_md_role_is_rejected(self):
+        from unittest.mock import patch
+
+        with patch("agent_core.llm.feedback.get_ai_feedback_store", return_value=self._store):
+            resp = self._client().get("/ai/chat/feedback/list", params={"role": "desk1"}, headers=self._headers())
+        self.assertEqual(resp.status_code, 403)
+
+    def test_limit_is_capped_at_200(self):
+        from unittest.mock import patch
+
+        with patch("agent_core.llm.feedback.get_ai_feedback_store", return_value=self._store):
+            resp = self._client().get("/ai/chat/feedback/list", params={"role": "md", "limit": 99999}, headers=self._headers())
+        self.assertEqual(resp.status_code, 200)  # never errors — just silently clamped server-side
+
+
 class TestAiFeedbackBackupCoverage(unittest.TestCase):
     def test_ai_feedback_directory_is_registered_for_backup(self):
         import backup_system

@@ -750,6 +750,13 @@ class AiChatFeedbackRequest(BaseModel):
     tool_call_count: int | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    # MASTER TASK v3, Item 9 (2026-11-10) — the 👍/👎 widget's own fields;
+    # answer is the real AiChatResult.answer text, carried through
+    # verbatim (never re-generated). data_as_of stays None/omitted
+    # whenever the chat UI has no single unambiguous as-of date for this
+    # turn — never guessed.
+    answer: str = ""
+    data_as_of: str | None = None
 
 
 @router.post("/feedback")
@@ -777,6 +784,8 @@ def ai_chat_feedback(body: AiChatFeedbackRequest) -> dict[str, Any]:
         tool_call_count=body.tool_call_count,
         input_tokens=body.input_tokens,
         output_tokens=body.output_tokens,
+        answer=body.answer,
+        data_as_of=body.data_as_of,
     )
     return {"status": "recorded", "feedback_id": record.feedback_id}
 
@@ -790,6 +799,21 @@ def ai_chat_feedback_summary(role: str = "md") -> dict[str, Any]:
     from agent_core.llm.feedback import get_ai_feedback_store
 
     return get_ai_feedback_store().summary()
+
+
+@router.get("/feedback/list")
+def ai_chat_feedback_list(role: str = "md", limit: int = 50) -> dict[str, Any]:
+    """MASTER TASK v3, Item 9 (2026-11-10) — md-only review list: the real
+    individual records (question/answer/comment included), newest first.
+    Deliberately a new, separate capability from /feedback/summary above
+    (which never returns bulk raw text by design) — explicitly asked for
+    this pass so a human reviewer can actually read what was rated."""
+    if role != "md":
+        raise HTTPException(status_code=403, detail=f"role {role!r} is not authorized to view AI feedback")
+    from agent_core.llm.feedback import get_ai_feedback_store
+
+    limit = max(1, min(limit, 200))
+    return {"feedback": [r.to_dict() for r in get_ai_feedback_store().list_recent(limit=limit)]}
 
 
 class InsufficientDataReviewRequest(BaseModel):

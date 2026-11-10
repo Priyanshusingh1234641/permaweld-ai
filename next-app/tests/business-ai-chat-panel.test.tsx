@@ -44,6 +44,52 @@ describe("BusinessAiChatPanel", () => {
     expect(screen.getByText("get_outstanding_intelligence")).toBeInTheDocument();
   });
 
+  it("MASTER TASK v3, Item 9 — thumbs-up feedback includes the real answer text", async () => {
+    const { default: userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(makeResult());
+    const feedbackSpy = vi.spyOn(aiChatApi, "submitAiFeedback").mockResolvedValue({ status: "recorded", feedback_id: "fb_1" });
+
+    renderWithQueryClient(<BusinessAiChatPanel />);
+    const input = screen.getByPlaceholderText(/Steer Engineering/);
+    await user.type(input, "What is Acme Ltd's outstanding?");
+    await user.click(screen.getByRole("button", { name: /ask/i }));
+    await screen.findByText("Outstanding for Acme Ltd is Rs 5,00,000 as of the latest data.");
+
+    await user.click(screen.getByRole("button", { name: "Correct" }));
+
+    expect(feedbackSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ answer: "Outstanding for Acme Ltd is Rs 5,00,000 as of the latest data.", accepted: true })
+    );
+  });
+
+  it("MASTER TASK v3, Item 9 — thumbs-down with a comment sends both the answer and the explanation", async () => {
+    const { default: userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(makeResult());
+    const feedbackSpy = vi.spyOn(aiChatApi, "submitAiFeedback").mockResolvedValue({ status: "recorded", feedback_id: "fb_2" });
+
+    renderWithQueryClient(<BusinessAiChatPanel />);
+    const input = screen.getByPlaceholderText(/Steer Engineering/);
+    await user.type(input, "What is Acme Ltd's outstanding?");
+    await user.click(screen.getByRole("button", { name: /ask/i }));
+    await screen.findByText("Outstanding for Acme Ltd is Rs 5,00,000 as of the latest data.");
+
+    await user.click(screen.getByRole("button", { name: "Incorrect" }));
+    const commentBox = screen.getByPlaceholderText(/what was wrong/i);
+    await user.type(commentBox, "Named the wrong customer");
+    await user.click(screen.getByRole("button", { name: /send/i }));
+
+    expect(feedbackSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        answer: "Outstanding for Acme Ltd is Rs 5,00,000 as of the latest data.",
+        accepted: false,
+        explanation: "Named the wrong customer",
+      })
+    );
+    expect(await screen.findByText(/thank you/i)).toBeInTheDocument();
+  });
+
   it("shows the honest unavailable message without crashing when the AI is down", async () => {
     const { default: userEvent } = await import("@testing-library/user-event");
     const user = userEvent.setup();

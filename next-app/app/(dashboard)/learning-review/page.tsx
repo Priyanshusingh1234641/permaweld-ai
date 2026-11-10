@@ -1,6 +1,6 @@
 "use client";
 import * as React from "react";
-import { ClipboardCheck, Database, Cpu } from "lucide-react";
+import { ClipboardCheck, Database, Cpu, MessageSquare } from "lucide-react";
 import { usePageHeader } from "@/hooks/use-page-header";
 import { RequireRole } from "@/components/shared/auth-guard";
 import { SectionSkeleton, ErrorState, EmptyState } from "@/components/shared/state-views";
@@ -12,6 +12,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { ProposalActions } from "@/components/learning/proposal-actions";
 import { ProposalSourceView } from "@/components/learning/proposal-source-view";
 import { useCreateDatasetSnapshotMutation, useDatasetSnapshots, useExampleProposals, useModelVersions } from "@/hooks/use-learning-review";
+import { useAiFeedbackList } from "@/hooks/use-ai-feedback";
 import type { ProposalStatus } from "@/lib/api/learning-review";
 import { formatDateTime } from "@/lib/utils/format";
 import { describeError } from "@/lib/utils/error";
@@ -221,6 +222,66 @@ function ModelVersionsSection() {
   );
 }
 
+// MASTER TASK v3, Item 9 (2026-11-10) — the 👍/👎 widget on JARVIS
+// answers (the chat panel, shared by Command Center and Command Deck)
+// stores its feedback via the existing endpoint; this is the simple,
+// MD-only list of what was recorded, so a reviewer can actually read
+// it. Same read-only, no-new-logic convention as the three sections
+// above — every field here is shown exactly as the backend returns it.
+function FeedbackReviewSection() {
+  const { data, isLoading, isError, refetch } = useAiFeedbackList(50);
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>JARVIS Answer Feedback</CardTitle>
+        <CardDescription>
+          The most recent 👍/👎 ratings on JARVIS answers, newest first. Nothing here changes JARVIS&apos;s behaviour —
+          this is a read-only record of what people rated.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        {isLoading && <SectionSkeleton rows={3} />}
+        {isError && <ErrorState description="Could not load feedback." onRetry={() => refetch()} />}
+        {data && data.feedback.length === 0 && (
+          <EmptyState
+            icon={MessageSquare}
+            title="No feedback yet"
+            description="Feedback appears here once someone rates a JARVIS answer with the thumbs up or down buttons."
+          />
+        )}
+        {data && data.feedback.length > 0 && (
+          <ul className="divide-y divide-border rounded-[var(--radius-card)] border border-border bg-surface">
+            {data.feedback.map((f) => (
+              <li key={f.feedback_id} className="space-y-1.5 px-4 py-3 text-sm">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant={f.accepted ? "success" : "danger"}>{f.accepted ? "Helpful" : "Not helpful"}</Badge>
+                  <span className="text-xs text-muted-foreground">
+                    {f.username} ({f.role}) · {formatDateTime(f.created_at)}
+                    {f.data_as_of && ` · data as of ${f.data_as_of}`}
+                  </span>
+                </div>
+                <p className="font-medium text-foreground">{f.question}</p>
+                {f.answer && <p className="text-muted-foreground">{f.answer}</p>}
+                {f.explanation && <p className="italic text-muted-foreground">Comment: &quot;{f.explanation}&quot;</p>}
+                {f.tools_used.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {f.tools_used.map((t) => (
+                      <Badge key={t} variant="neutral">
+                        {t}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 function LearningReviewContent() {
   usePageHeader("Learning Data Review", "Review proposed training examples, inspect dataset snapshots, and view model versions");
   return (
@@ -230,6 +291,7 @@ function LearningReviewContent() {
     // and the MD-only RBAC gate below are untouched.
     <div className="ai-workspace space-y-6">
       <ProposalsSection />
+      <FeedbackReviewSection />
       <DatasetSnapshotsSection />
       <ModelVersionsSection />
     </div>

@@ -288,6 +288,12 @@ export function BusinessAiChatPanel({ initialQuestion }: { initialQuestion?: str
       toolCallCount: turn.result.tool_calls.length,
       inputTokens: turn.result.input_tokens,
       outputTokens: turn.result.output_tokens,
+      // MASTER TASK v3, Item 9 (2026-11-10) — the real answer text,
+      // verbatim, so a reviewer can read what was actually rated.
+      // dataAsOf is omitted: AiChatResult carries no single per-turn
+      // as-of date (a multi-tool answer can combine sources with
+      // different real dates) — never guessed or fabricated here.
+      answer: turn.result.answer,
     }).catch(() => {
       // Silently ignored — feedback is a courtesy signal, not a required
       // step in the business-question workflow (Section 4: "Do not

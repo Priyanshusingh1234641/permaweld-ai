@@ -159,6 +159,9 @@ const feedbackSchema = z.object({
   tool_call_count: z.number().optional(),
   input_tokens: z.number().optional(),
   output_tokens: z.number().optional(),
+  // MASTER TASK v3, Item 9 (2026-11-10) — the 👍/👎 widget's own fields.
+  answer: z.string().max(4000).optional(),
+  data_as_of: z.string().nullable().optional(),
 });
 
 // Phase 46 Section 5 — lightweight operational user-acceptance feedback
@@ -185,6 +188,17 @@ router.post("/feedback", validate(feedbackSchema), async (req, res, next) => {
 router.get("/feedback/summary", requireRole("md"), async (_req, res, next) => {
   try {
     res.json(await pyClient.get("/ai/chat/feedback/summary", { role: "md" }));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// MASTER TASK v3, Item 9 (2026-11-10) — md-only review list: the real
+// individual records, newest first, for a human reviewer to read.
+router.get("/feedback/list", requireRole("md"), async (req, res, next) => {
+  try {
+    const limit = typeof req.query.limit === "string" ? Number(req.query.limit) : undefined;
+    res.json(await pyClient.get("/ai/chat/feedback/list", { role: "md", limit }));
   } catch (err) {
     next(err);
   }

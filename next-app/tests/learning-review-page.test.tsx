@@ -5,6 +5,8 @@ import { useAuthStore } from "@/stores/auth-store";
 import LearningReviewPage from "@/app/(dashboard)/learning-review/page";
 import * as learningReviewApi from "@/lib/api/learning-review";
 import type { ExampleProposal, ModelVersion } from "@/lib/api/learning-review";
+import * as aiChatApi from "@/lib/api/ai-chat";
+import type { AiFeedbackListItem } from "@/lib/api/ai-chat";
 
 // Phase 67 — the previously-deferred Phase 66 Part 5 frontend. Confirms:
 // md-only gate, honest empty states, never a fabricated "trained"/"active"
@@ -30,6 +32,20 @@ function makeProposal(overrides: Partial<ExampleProposal> = {}): ExampleProposal
   };
 }
 
+function makeFeedbackItem(overrides: Partial<AiFeedbackListItem> = {}): AiFeedbackListItem {
+  return {
+    feedback_id: "fb_abc123",
+    created_at: "2026-11-10T09:00:00Z",
+    username: "priya",
+    role: "desk1",
+    question: "What is Acme Ltd's outstanding?",
+    answer: "Outstanding for Acme Ltd is Rs 5,00,000.",
+    tools_used: ["get_outstanding_intelligence"],
+    accepted: true,
+    ...overrides,
+  };
+}
+
 beforeEach(() => {
   useAuthStore.setState({ accessToken: "t", user: { username: "md.user", role: "md", name: "MD" } });
   vi.spyOn(learningReviewApi, "listExampleProposals").mockResolvedValue({ proposals: [] });
@@ -42,6 +58,8 @@ beforeEach(() => {
     turn_role: "user",
     content: "what is my outstanding",
   });
+  // MASTER TASK v3, Item 9 (2026-11-10) — the Feedback review section.
+  vi.spyOn(aiChatApi, "getAiFeedbackList").mockResolvedValue({ feedback: [] });
 });
 
 afterEach(() => {
@@ -56,11 +74,45 @@ describe("Learning Data Review page", () => {
     expect(screen.queryByText("Training Example Proposals")).not.toBeInTheDocument();
   });
 
-  it("shows an honest empty state for proposals, snapshots, and model versions", async () => {
+  it("shows an honest empty state for proposals, snapshots, feedback, and model versions", async () => {
     renderWithQueryClient(<LearningReviewPage />);
     expect(await screen.findByText("Nothing to review")).toBeInTheDocument();
     expect(await screen.findByText("No snapshots yet")).toBeInTheDocument();
     expect(await screen.findByText("No model versions registered")).toBeInTheDocument();
+    expect(await screen.findByText("No feedback yet")).toBeInTheDocument();
+  });
+
+  describe("Feedback review section (MASTER TASK v3, Item 9)", () => {
+    it("lists a real feedback entry with its question, answer, and helpful badge", async () => {
+      vi.spyOn(aiChatApi, "getAiFeedbackList").mockResolvedValue({ feedback: [makeFeedbackItem()] });
+      renderWithQueryClient(<LearningReviewPage />);
+      expect(await screen.findByText("What is Acme Ltd's outstanding?")).toBeInTheDocument();
+      expect(screen.getByText("Outstanding for Acme Ltd is Rs 5,00,000.")).toBeInTheDocument();
+      expect(screen.getByText("Helpful")).toBeInTheDocument();
+      expect(screen.getByText("get_outstanding_intelligence")).toBeInTheDocument();
+    });
+
+    it("shows a thumbs-down entry's comment", async () => {
+      vi.spyOn(aiChatApi, "getAiFeedbackList").mockResolvedValue({
+        feedback: [makeFeedbackItem({ accepted: false, explanation: "Named the wrong customer" })],
+      });
+      renderWithQueryClient(<LearningReviewPage />);
+      expect(await screen.findByText("Not helpful")).toBeInTheDocument();
+      expect(screen.getByText(/Named the wrong customer/)).toBeInTheDocument();
+    });
+
+    it("never renders raw developer text like the internal feedback_id", async () => {
+      vi.spyOn(aiChatApi, "getAiFeedbackList").mockResolvedValue({ feedback: [makeFeedbackItem()] });
+      renderWithQueryClient(<LearningReviewPage />);
+      await screen.findByText("What is Acme Ltd's outstanding?");
+      expect(screen.queryByText(/fb_abc123/)).not.toBeInTheDocument();
+    });
+
+    it("a desk role never sees the feedback review section", () => {
+      useAuthStore.setState({ accessToken: "t", user: { username: "desk1.user", role: "desk1", name: "Desk One" } });
+      renderWithQueryClient(<LearningReviewPage />);
+      expect(screen.queryByText("JARVIS Answer Feedback")).not.toBeInTheDocument();
+    });
   });
 
   it("defaults to the Pending tab and lists a real pending proposal", async () => {
