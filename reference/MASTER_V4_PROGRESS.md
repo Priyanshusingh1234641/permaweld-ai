@@ -26,7 +26,7 @@ text in UI; sentence case; match design.
 | 5 — GeM Chrome Extension | **done** | See log. The extension already existed (untracked); fixed real gaps against the task spec — editable keywords, "lead" terminology, CORS, matcher tests. |
 | 6 — WhatsApp Cloud API (disabled) | **done** | See log. Built in full, structurally disabled (WHATSAPP_ENABLED=false); routes inbound text/photos into the real Phase 1/3 agents. |
 | 7 — Approval Center, Action Firewall, Audit Log | **done** | See log. Unified /approvals aggregation over the existing ApprovalEngine + every Phase 1-6 draft store; new action firewall with real static-scan tests; new hash-chained audit log wired into every approve/reject. |
-| 8 — Schedules (central config) | not started | |
+| 8 — Schedules (central config) | **done** | See log. One synchronous, file-based config (`scheduleConfig.ts`) reusing `automation_config.py`'s own job-key vocabulary; override takes effect on next restart, not live, by design. Found and fixed a real pre-existing gap: 2 real schedulers were invisible in the Automation Center before this phase. |
 | 9 — Fixes (Smart Stock re-run, wording mismatch, golden eval, test fixes, perf) | not started | |
 | 10 — Hosting Stage 1 prep (no execution) | not started | |
 | 11 — Architecture diagram | not started | |
@@ -895,3 +895,119 @@ tender-PDF parser; RFQ-parsing layer feeding the existing quotation PDF generato
   made them visible in one more place. `management_action` items (the pre-existing Action Center)
   keep using their own existing review/approve/reject flow on this same page — the unified list
   only ever shows them and links back, never duplicating their approval semantics.
+
+## Phase 8 — Schedules — log
+
+- **Survey first**: read every real scheduler file under `server/src/services/*Scheduler.ts` plus
+  `scheduler.ts`'s own 3-job `SCHEDULE` object to find every real, currently-hardcoded cron
+  expression. All 5 of the task's own named defaults (briefing 8:30, alerts 9:00, stock ingest
+  10:30, daily report 19:00 Mon-Sat, weekly stock Mon 8:00) already matched the real running
+  values — this phase centralizes them, it does not change any of them.
+- **A real pre-existing gap found while surveying**: `morningBriefingScheduler.ts` and
+  `businessReportDigestScheduler.ts` — carrying 2 of those 5 named defaults — were completely
+  missing from `agent_core/operations/automation_config.py`'s `KNOWN_JOB_KEYS` and from
+  `server/src/routes/scheduler.routes.ts`'s `GET /status/all` + `RUN_NOW_BY_KEY`, even though both
+  already called `isJobEnabled()`/ran correctly. Real consequence: neither had a status row, a
+  manual "Run Now", or a pause/resume toggle anywhere in the Automation Center — not a bug in
+  either scheduler itself, just zero visibility. Fixed by adding both to `KNOWN_JOB_KEYS` and to
+  the Express router's imports/jobs-array/`RUN_NOW_BY_KEY` map.
+- **Centralized config**: `server/src/config/scheduleConfig.ts` — a new, synchronous, file-based
+  module (`DEFAULT_SCHEDULES`, `getScheduleFor()`, `listSchedules()`, `setScheduleOverride()`,
+  `clearScheduleOverride()`), reusing the exact same job-key vocabulary
+  `automation_config.py`'s `KNOWN_JOB_KEYS` already uses for enable/disable — the schedule-TIME
+  half of that same per-job config, not a second, competing key space. An override
+  (`data/automation_config/schedule_overrides.json`) is read synchronously once, at module load
+  time — deliberately NOT making any `start*Scheduler()` async to await a network/file check live,
+  which was judged too architecturally risky across 10+ already-independently-verified-live
+  schedulers. A saved override therefore takes effect on the server's NEXT RESTART, not
+  immediately; every mutation response says so (`restartRequired: true`), and the frontend dialog
+  says so in plain language. Fails open to the real default on any read/parse/validation problem,
+  the same philosophy `automation_config.py`'s own `is_enabled()` already uses.
+- **`dailyReport` deliberately excluded**: `dailyReportScheduler.ts`'s send time is already
+  MD-configurable at runtime through its own, separate, pre-existing mechanism (a persisted
+  `send_time` + a 5-minute internal tick checking "has that time arrived yet", not a single fixed
+  cron expression) — adding a second, competing schedule concept for the same job would contradict,
+  not centralize, that existing control. Documented with a comment in `scheduleConfig.ts` rather
+  than silently omitted.
+- **`dataIngestion` deliberately read-only here**: listed in `DEFAULT_SCHEDULES` for the Automation
+  Center's own display only — `dataIngestionScheduler.ts` keeps its own pre-existing env-var
+  override (`DATA_INGESTION_REFRESH_CRON`) and is NOT wired to `getScheduleFor()`, so there remains
+  exactly one real mechanism controlling it, not two. The frontend's "Edit schedule" button is
+  disabled specifically for this one job key so the UI never implies an override that would
+  silently do nothing.
+- **Wired into every other real scheduler**: `tenderDeadlineReminderScheduler.ts`,
+  `alertObservationScheduler.ts` (flagged with a CAUTION comment: an override here needs
+  `agent_core.alerts.alert_lifecycle_service.EXPECTED_INTERVAL_MINUTES` kept in sync by hand, or
+  gap detection reports false gaps), `quotationFollowupScheduler.ts`, `scheduler.ts` (all 3
+  `core.*` keys), `collectionFollowupScheduler.ts`, `tallyIngestionScheduler.ts`,
+  `businessReportDigestScheduler.ts`, `stockManagerEmailFetchScheduler.ts` (both its main and retry
+  schedules), `morningBriefingScheduler.ts`, `snapshotScheduler.ts` — each a one-line,
+  byte-identical-when-unconfigured change (`const SCHEDULE = getScheduleFor(JOB_KEY);`), verified
+  not to change any existing test's expected string value.
+- **New endpoints, Express-side only**: `GET /api/scheduler/schedules`,
+  `POST /api/scheduler/schedules/:jobKey` (body: `{cron}`, validated via `node-cron`'s own
+  `cron.validate()`), `DELETE /api/scheduler/schedules/:jobKey` — all md-only, added to the
+  existing `scheduler.routes.ts` (not a new router) since `scheduleConfig.ts` and the override file
+  it reads/writes are entirely local to this Express process; no FastAPI round-trip needed.
+- **Frontend**: `next-app/components/automation/scheduled-jobs-list.tsx` gets a new "Edit
+  schedule" button per job (disabled when no schedule info is available, or for `dataIngestion` —
+  see above), a "Custom" badge when an override is active, and a dialog with a cron-expression
+  input, a "Reset to default" action when an override exists, and a plain-language note that the
+  change takes effect on next restart — reusing the exact same confirm-dialog pattern the existing
+  pause/resume and "Run Now" controls already use. `useSchedules()` /
+  `useSetScheduleOverrideMutation()` / `useClearScheduleOverrideMutation()` added to
+  `hooks/use-settings.ts`; `getSchedules()` / `setScheduleOverride()` / `clearScheduleOverride()`
+  added to `lib/api/settings.ts`; `JobSchedule` / `SchedulesResponse` added to `types/settings.ts`.
+  Wired into the existing `/automation` page as a third, independent query (same "a failure here
+  must never block the rest of the page" treatment the two pre-existing queries already get).
+- **Tests**: `server/tests/config.scheduleConfig.test.ts` (11, new) — default fallback, valid
+  override, invalid-syntax override (fail open), corrupt-JSON file (fail open), unknown job key
+  throws, `listSchedules()` shape, `setScheduleOverride()`/`clearScheduleOverride()` writes and
+  validation. `server/tests/routes.scheduler.test.ts` extended (27 → 34 tests): the two newly-wired
+  schedulers added throughout the existing `/status/all` and `/run-job/:key` coverage, plus 6 new
+  tests for the 3 schedule routes (401/403 on all 3, list, set, invalid-cron 400, clear). 
+  `next-app/tests/scheduled-jobs-list.test.tsx` extended (6 → 11 tests): edit disabled with no
+  schedule info, edit disabled for `dataIngestion` even with schedule info, save calls
+  `setScheduleOverride` with the exact job key/value only after the dialog is confirmed, a
+  "Custom" badge + working "Reset to default", and a failed save surfaces the real error without
+  closing the dialog. One real React Query v5 gotcha hit again while writing the reset-to-default
+  test (`useClearScheduleOverrideMutation`'s unwrapped `mutationFn` receives a second
+  context-object argument from `mutateAsync()` — fixed by asserting on `mock.calls[0][0]` instead
+  of a strict `toHaveBeenCalledWith`). Full regression: Python `pytest
+  tests/test_phase64_automation_center.py tests/test_phase76_purchase_history_and_automation_audit.py
+  tests/test_phase_v4_action_firewall.py` (83, all passing — confirming the `KNOWN_JOB_KEYS`
+  addition and the new routes introduced no regression, and the action-firewall static scan still
+  passes against the new route file); server vitest 61 files / 575 passing; next-app vitest 118/120
+  files passing on the full run (1171/1173 tests) — the 2 file-level failures are
+  `data-freshness-panel.test.tsx` (confirmed a pure concurrency flake: passes cleanly re-run in
+  isolation, unrelated to this phase) and the same pre-existing, unrelated
+  `voice-transcript-suggestions.test.tsx` noted in every prior phase's log. `tsc --noEmit` clean on
+  both `server` and `next-app`; `eslint` clean on every touched `next-app` file. Both `npm run
+  build` (server) and `next build` (next-app) succeed cleanly.
+- **Verified live**: rebuilt + restarted FastAPI/Express/Next (disabled/re-enabled
+  `PermaweldHealthCheck`; `schtasks /end` again silently left 6 stale real PIDs running under their
+  original `CreationDate` — killed them directly via `Stop-Process -Force`, confirmed clean via a
+  second `Get-CimInstance` check, then `schtasks /run` and confirmed fresh PIDs/`CreationDate` on
+  all 3 services). With a real md JWT: `GET /status/all` now lists `morningBriefing` and
+  `businessReportDigest` (previously absent); `GET /schedules` lists all 14 real jobs with
+  `defaultCron`/`overrideCron`/`effectiveCron`; set a real override on `tenderDeadlineReminder`
+  (`0 10 * * *`), confirmed it came back from a re-read, confirmed an invalid cron string was
+  rejected with a clean 400 and never written, then cleared it and confirmed the override file
+  returned to `{"overrides": {}}`. With a real desk JWT: both `GET /schedules` and
+  `POST /schedules/:jobKey` correctly returned 403. Manually ran `morningBriefing` and
+  `businessReportDigest` via the now-exposed `POST /run-job/:key` — both reported `success` in a
+  follow-up `GET /status/all`, and the digest's real output landed in the real TEST MODE outbox
+  (`data/_test_outbox/email.json`, a genuine "Permaweld Daily Business Report" entry) — never a
+  real send, confirming "all outputs to outbox only" holds. Confirmed the live Next.js `/automation`
+  page itself renders (200). Left the one real TEST MODE outbox entry in place (genuine output from
+  exercising a real, structurally-TEST-MODE-only feature, not synthetic test data — same category
+  as Phase 2's own real Payment Chaser drafts); left no stray schedule-override state behind.
+- **Gaps to flag to the owner**: a schedule change made from the Automation Center does not take
+  effect until the server is next restarted — this is a deliberate, documented trade-off (see
+  above), not a bug, but the owner should know a change doesn't apply "live." The `dailyReport`
+  send time and the `dataIngestion` refresh interval are each still configured through their own,
+  separate, pre-existing mechanisms — intentionally not merged into this one config (see above) —
+  so an owner looking for either of those two specifically should not expect to find them in the
+  new "Edit schedule" dialog. The `alertObservation` schedule's default must stay in sync with
+  `agent_core.alerts.alert_lifecycle_service.EXPECTED_INTERVAL_MINUTES` if ever overridden — this
+  phase did not build an automatic sync between the two, only a code comment warning about it.

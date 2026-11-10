@@ -1,16 +1,19 @@
 "use client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  clearScheduleOverride,
   getAllSchedulerStatus,
   getAutomationConfig,
   getEmailSettings,
   getSchedulerStatus,
+  getSchedules,
   getWhatsappSettings,
   runSchedulerJobNow,
   runScheduledJobByKey,
   saveEmailSettings,
   saveWhatsappSettings,
   setAutomationConfig,
+  setScheduleOverride,
 } from "@/lib/api/settings";
 
 export function useWhatsappSettings() {
@@ -73,5 +76,29 @@ export function useRunScheduledJobByKeyMutation() {
   return useMutation({
     mutationFn: runScheduledJobByKey,
     onSuccess: () => qc.invalidateQueries({ queryKey: ["scheduler-status-all"] }),
+  });
+}
+
+// MASTER TASK v4, Phase 8 — centralized schedule-time config. An override
+// takes effect on the server's next restart, not live, so these only
+// invalidate the "schedules" list itself — never scheduler-status-all,
+// whose displayed `schedule` string won't actually change until then.
+export function useSchedules() {
+  return useQuery({ queryKey: ["schedules"], queryFn: getSchedules });
+}
+
+export function useSetScheduleOverrideMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ jobKey, cron }: { jobKey: string; cron: string }) => setScheduleOverride(jobKey, cron),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["schedules"] }),
+  });
+}
+
+export function useClearScheduleOverrideMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: clearScheduleOverride,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["schedules"] }),
   });
 }

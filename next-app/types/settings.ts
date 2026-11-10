@@ -45,3 +45,17 @@ export interface AutomationJobConfig {
 export interface AutomationConfigResponse {
   jobs: Record<string, AutomationJobConfig>;
 }
+
+// MASTER TASK v4, Phase 8 — centralized schedule-time config
+// (server/src/config/scheduleConfig.ts). Keyed by the exact same job key
+// /status/all and the automation enable/disable config already use.
+export interface JobSchedule {
+  jobKey: string;
+  defaultCron: string;
+  overrideCron: string | null;
+  effectiveCron: string;
+}
+
+export interface SchedulesResponse {
+  schedules: JobSchedule[];
+}

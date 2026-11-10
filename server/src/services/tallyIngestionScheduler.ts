@@ -2,6 +2,7 @@ import cron from "node-cron";
 import { pyClient } from "./pyClient";
 import { isJobEnabled } from "./automationConfigClient";
 import { OverlapGuard, pushRunHistory } from "./automationJobGuards";
+import { getScheduleFor } from "../config/scheduleConfig";
 
 const JOB_KEY = "tallyIngestion";
 
@@ -37,7 +38,7 @@ const JOB_KEY = "tallyIngestion";
  * successful or failed — those live in different files with their own
  * status objects, and this file calls none of them.
  */
-const SCHEDULE = "30 5 * * *"; // 5:30 AM daily — ahead of the 7am snapshot job
+const SCHEDULE = getScheduleFor(JOB_KEY); // default: 5:30 AM daily — ahead of the 7am snapshot job
 
 type TallyIngestionResult = "success" | "partial_error" | "unavailable" | "error" | "skipped" | "company_mismatch";
 

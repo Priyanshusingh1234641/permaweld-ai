@@ -2,6 +2,7 @@ import cron from "node-cron";
 import { pyClient } from "./pyClient";
 import { isJobEnabled } from "./automationConfigClient";
 import { OverlapGuard, pushRunHistory } from "./automationJobGuards";
+import { getScheduleFor } from "../config/scheduleConfig";
 
 // Phase 64 — the automation_config.py / scheduler.routes.ts "/status/all"
 // job keys for these 3 jobs are prefixed "core." (they're flattened out
@@ -15,13 +16,14 @@ const JOB_KEYS: Record<string, string> = {
 };
 
 // Replaces the old Windows Task Scheduler + .bat file approach (daily alert
-// email, evening summary, auto PDF report) with in-process cron jobs. Times
-// are fixed for now (24h format, server-local time) — could be made
-// configurable via .env later if needed.
+// email, evening summary, auto PDF report) with in-process cron jobs.
+// MASTER TASK v4, Phase 8: times now sourced from the centralized schedule
+// config (same "core.*" keys scheduler.routes.ts already uses), defaults
+// unchanged — 9:00 AM / 6:00 PM daily, 8:00 AM every Monday.
 const SCHEDULE = {
-  dailyAlertCheck: "0 9 * * *", // 9:00 AM daily
-  eveningSummary: "0 18 * * *", // 6:00 PM daily
-  autoStockReport: "0 8 * * 1", // 8:00 AM every Monday
+  dailyAlertCheck: getScheduleFor(JOB_KEYS.dailyAlertCheck),
+  eveningSummary: getScheduleFor(JOB_KEYS.eveningSummary),
+  autoStockReport: getScheduleFor(JOB_KEYS.autoStockReport),
 };
 
 interface RunHistoryEntry {

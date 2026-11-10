@@ -2,6 +2,7 @@ import cron from "node-cron";
 import { pyClient } from "./pyClient";
 import { isJobEnabled } from "./automationConfigClient";
 import { OverlapGuard, pushRunHistory } from "./automationJobGuards";
+import { getScheduleFor } from "../config/scheduleConfig";
 
 const JOB_KEY = "snapshot";
 
@@ -33,7 +34,7 @@ const JOB_KEY = "snapshot";
  * a real logged-in user — it identifies this as a trusted, full-authority
  * server-side caller, not a literal authenticated session.
  */
-const SCHEDULE = "0 7 * * *"; // 7:00 AM daily — ahead of the existing 9:00 AM alert check
+const SCHEDULE = getScheduleFor(JOB_KEY); // default: 7:00 AM daily — ahead of the existing 9:00 AM alert check
 
 interface RunHistoryEntry {
   startedAt: string;

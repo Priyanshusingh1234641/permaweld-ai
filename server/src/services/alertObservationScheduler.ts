@@ -2,6 +2,7 @@ import cron from "node-cron";
 import { pyClient } from "./pyClient";
 import { isJobEnabled } from "./automationConfigClient";
 import { OverlapGuard, pushRunHistory } from "./automationJobGuards";
+import { getScheduleFor } from "../config/scheduleConfig";
 
 const JOB_KEY = "alertObservation";
 
@@ -43,8 +44,15 @@ const JOB_KEY = "alertObservation";
  * Framework — this job never writes anything but its own isolated
  * alert_lifecycle.json file (via FastAPI), the same risk class as the
  * Daily Snapshot job and activity logging.
+ *
+ * MASTER TASK v4, Phase 8: schedule now sourced from the centralized
+ * config, default unchanged ("0 * * * *" hourly). CAUTION if the owner
+ * ever overrides this one specifically: agent_core.alerts.
+ * alert_lifecycle_service.EXPECTED_INTERVAL_MINUTES (60) must be kept in
+ * sync by hand — an override here does not update that Python constant,
+ * and a mismatch would make gap detection report false gaps.
  */
-const SCHEDULE = "0 * * * *"; // hourly, on the hour
+const SCHEDULE = getScheduleFor(JOB_KEY);
 
 interface AlertObservationJobStatus {
   lastRun: string | null;

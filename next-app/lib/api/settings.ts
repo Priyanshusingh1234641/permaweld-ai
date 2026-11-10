@@ -1,5 +1,5 @@
-import { apiGet, apiPost } from "./client";
-import type { AllSchedulerStatusResponse, AutomationConfigResponse, SchedulerStatusResponse, WhatsappSettingsResponse } from "@/types/settings";
+import { apiDelete, apiGet, apiPost } from "./client";
+import type { AllSchedulerStatusResponse, AutomationConfigResponse, SchedulerStatusResponse, SchedulesResponse, WhatsappSettingsResponse } from "@/types/settings";
 
 // Reuses the identical Express routes web/src/pages/Settings.tsx calls
 // (server/src/routes/settings.routes.ts, server/src/routes/scheduler.routes.ts) —
@@ -55,4 +55,20 @@ export function setAutomationConfig(jobKey: string, enabled: boolean) {
     job_key: jobKey,
     enabled,
   });
+}
+
+// MASTER TASK v4, Phase 8 — centralized schedule-time config, md-only.
+// Setting/clearing an override takes effect on the server's NEXT RESTART,
+// not live — server/src/config/scheduleConfig.ts reads it once at module
+// load time, so every mutation response flags restartRequired: true.
+export function getSchedules() {
+  return apiGet<SchedulesResponse>("/api/scheduler/schedules");
+}
+
+export function setScheduleOverride(jobKey: string, cron: string) {
+  return apiPost<{ status: string; restartRequired: boolean }>(`/api/scheduler/schedules/${encodeURIComponent(jobKey)}`, { cron });
+}
+
+export function clearScheduleOverride(jobKey: string) {
+  return apiDelete<{ status: string; restartRequired: boolean }>(`/api/scheduler/schedules/${encodeURIComponent(jobKey)}`);
 }

@@ -1,15 +1,21 @@
 "use client";
 import * as React from "react";
-import { CalendarClock, ChevronDown, ChevronRight, Play } from "lucide-react";
+import { CalendarClock, ChevronDown, ChevronRight, Pencil, Play } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogClose } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/shared/state-views";
-import { useRunScheduledJobByKeyMutation, useSetAutomationConfigMutation } from "@/hooks/use-settings";
+import {
+  useClearScheduleOverrideMutation,
+  useRunScheduledJobByKeyMutation,
+  useSetAutomationConfigMutation,
+  useSetScheduleOverrideMutation,
+} from "@/hooks/use-settings";
 import { formatDateTime, formatRelativeTime } from "@/lib/utils/format";
 import { describeError } from "@/lib/utils/error";
-import type { AutomationJobConfig, SchedulerJobEntry } from "@/types/settings";
+import type { AutomationJobConfig, JobSchedule, SchedulerJobEntry } from "@/types/settings";
 
 // Phase 63 — the Automation Center's "Scheduled Jobs" section. Originally
 // purely a read-only display over GET /api/scheduler/status/all (8 real,
@@ -28,6 +34,13 @@ import type { AutomationJobConfig, SchedulerJobEntry } from "@/types/settings";
 // Both are consequential actions and both require an explicit confirm
 // dialog, the same pattern this page's own Kill Switch panel already uses
 // — never a bare click-and-done toggle or button.
+//
+// MASTER TASK v4, Phase 8 — adds an "Edit schedule" control wired to
+// GET/POST/DELETE /api/scheduler/schedules/:jobKey
+// (server/src/config/scheduleConfig.ts). A saved override does NOT take
+// effect until the server is next restarted — every scheduler file reads
+// its own cron expression once, synchronously, at module load — so the
+// dialog says so plainly rather than implying a live change.
 function resultVariant(lastResult: unknown): "success" | "danger" | "warning" | "neutral" {
   if (lastResult === "success" || lastResult === "completed") return "success";
   if (lastResult === "error") return "danger";
@@ -73,15 +86,25 @@ function JobHistory({ history }: { history: HistoryEntry[] }) {
   );
 }
 
-function JobRow({ job, config }: { job: SchedulerJobEntry; config?: AutomationJobConfig }) {
+function JobRow({ job, config, scheduleInfo }: { job: SchedulerJobEntry; config?: AutomationJobConfig; scheduleInfo?: JobSchedule }) {
   const setConfig = useSetAutomationConfigMutation();
   const runNow = useRunScheduledJobByKeyMutation();
+  const setSchedule = useSetScheduleOverrideMutation();
+  const clearSchedule = useClearScheduleOverrideMutation();
   const [toggleDialogOpen, setToggleDialogOpen] = React.useState(false);
   const [runDialogOpen, setRunDialogOpen] = React.useState(false);
+  const [editDialogOpen, setEditDialogOpen] = React.useState(false);
+  const [cronInput, setCronInput] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
 
   const enabled = config?.enabled ?? true; // fail-open, matching the backend's own default
   const history = Array.isArray(job.status.history) ? (job.status.history as HistoryEntry[]) : [];
+  // "dataIngestion" is listed by GET /schedules for display only — its
+  // scheduler keeps its own pre-existing env-var override
+  // (DATA_INGESTION_REFRESH_CRON), deliberately never reading this
+  // module's override file (scheduleConfig.ts's own comment on why: one
+  // real mechanism, not two). Editing it here would silently do nothing.
+  const canEditSchedule = scheduleInfo !== undefined && job.key !== "dataIngestion";
 
   async function handleToggleConfirm() {
     setError(null);
@@ -103,6 +126,26 @@ function JobRow({ job, config }: { job: SchedulerJobEntry; config?: AutomationJo
     }
   }
 
+  async function handleScheduleSave() {
+    setError(null);
+    try {
+      await setSchedule.mutateAsync({ jobKey: job.key, cron: cronInput.trim() });
+      setEditDialogOpen(false);
+    } catch (err) {
+      setError(describeError(err).description);
+    }
+  }
+
+  async function handleScheduleReset() {
+    setError(null);
+    try {
+      await clearSchedule.mutateAsync(job.key);
+      setEditDialogOpen(false);
+    } catch (err) {
+      setError(describeError(err).description);
+    }
+  }
+
   return (
     <div className="flex flex-col gap-2 px-4 py-3">
       <div className="flex items-center justify-between gap-4">
@@ -115,6 +158,7 @@ function JobRow({ job, config }: { job: SchedulerJobEntry; config?: AutomationJo
           </div>
           <p className="truncate text-xs text-muted-foreground">
             Schedule: <span className="font-mono">{job.schedule}</span>
+            {scheduleInfo?.overrideCron && <Badge variant="warning" className="ml-1">Custom</Badge>}
             {job.status.lastRun && <> · Last run {formatRelativeTime(job.status.lastRun)}</>}
             {job.status.lastError && <> · {job.status.lastError}</>}
           </p>
@@ -123,6 +167,47 @@ function JobRow({ job, config }: { job: SchedulerJobEntry; config?: AutomationJo
           <Badge variant={job.status.lastRun ? resultVariant(job.status.lastResult) : "neutral"}>
             {job.status.lastResult ? String(job.status.lastResult) : job.status.lastRun ? "ran" : "not yet run"}
           </Badge>
+
+          <Dialog open={editDialogOpen} onOpenChange={setEditDialogOpen}>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!canEditSchedule}
+              title={canEditSchedule ? "Edit this job's schedule" : "Schedule editing unavailable for this job"}
+              onClick={() => {
+                setError(null);
+                setCronInput(scheduleInfo?.overrideCron ?? scheduleInfo?.effectiveCron ?? job.schedule);
+                setEditDialogOpen(true);
+              }}
+            >
+              <Pencil className="size-3" />
+              Edit schedule
+            </Button>
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle>Edit schedule for &quot;{job.label}&quot;</DialogTitle>
+                <DialogDescription>
+                  Cron expression (5 fields: minute hour day month weekday). Default: <span className="font-mono">{scheduleInfo?.defaultCron}</span>.
+                  This change takes effect the next time the server restarts, not immediately.
+                </DialogDescription>
+              </DialogHeader>
+              <Input value={cronInput} onChange={(e) => setCronInput(e.target.value)} placeholder={scheduleInfo?.defaultCron} className="font-mono" />
+              {error && <p className="mt-2 text-sm text-danger">{error}</p>}
+              <DialogFooter>
+                {scheduleInfo?.overrideCron && (
+                  <Button variant="outline" onClick={handleScheduleReset} disabled={clearSchedule.isPending}>
+                    {clearSchedule.isPending ? "Resetting…" : "Reset to default"}
+                  </Button>
+                )}
+                <DialogClose asChild>
+                  <Button variant="outline">Cancel</Button>
+                </DialogClose>
+                <Button onClick={handleScheduleSave} disabled={setSchedule.isPending || !cronInput.trim()}>
+                  {setSchedule.isPending ? "Saving…" : "Save schedule"}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
 
           <Dialog open={runDialogOpen} onOpenChange={setRunDialogOpen}>
             <Button
@@ -206,17 +291,20 @@ function JobRow({ job, config }: { job: SchedulerJobEntry; config?: AutomationJo
 export function ScheduledJobsList({
   jobs,
   config,
+  schedules,
 }: {
   jobs: SchedulerJobEntry[];
   config?: Record<string, AutomationJobConfig>;
+  schedules?: JobSchedule[];
 }) {
   if (jobs.length === 0) {
     return <EmptyState icon={CalendarClock} title="No scheduled jobs reported" description="The scheduler status endpoint returned no jobs." />;
   }
+  const scheduleByKey = new Map((schedules ?? []).map((s) => [s.jobKey, s]));
   return (
     <div className="divide-y divide-border rounded-[var(--radius-card)] border border-border bg-surface">
       {jobs.map((job) => (
-        <JobRow key={job.key} job={job} config={config?.[job.key]} />
+        <JobRow key={job.key} job={job} config={config?.[job.key]} scheduleInfo={scheduleByKey.get(job.key)} />
       ))}
     </div>
   );

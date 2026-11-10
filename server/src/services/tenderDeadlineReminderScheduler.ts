@@ -2,6 +2,7 @@ import cron from "node-cron";
 import { pyClient } from "./pyClient";
 import { isJobEnabled } from "./automationConfigClient";
 import { OverlapGuard, pushRunHistory } from "./automationJobGuards";
+import { getScheduleFor } from "../config/scheduleConfig";
 
 const JOB_KEY = "tenderDeadlineReminder";
 
@@ -10,17 +11,17 @@ const JOB_KEY = "tenderDeadlineReminder";
  *
  * A SEPARATE file from every other scheduler, following the exact
  * isolation pattern the existing schedulers already use. Runs once
- * daily at 09:15 (a placeholder slot — MASTER TASK v4 Phase 8 centralizes
- * every schedule time into one config; this is not yet that config) and
- * calls the same idempotent `/tender/deadlines/run-reminder-sweep` a
- * manual "Run Now" would call. In-app only, never email/WhatsApp —
- * the sweep's own agent_core.tender_parser.deadline_reminders module has
- * no sending code path at all, only the existing internal cross-desk
- * notification channel (deduped per draft/deadline-type/day, so a
- * missed tick, a restart, or two overlapping ticks never double-notify
- * for the same day).
+ * daily at 09:15 by default, now sourced from the centralized schedule
+ * config (MASTER TASK v4, Phase 8) and calls the same idempotent
+ * `/tender/deadlines/run-reminder-sweep` a manual "Run Now" would call.
+ * In-app only, never email/WhatsApp — the sweep's own
+ * agent_core.tender_parser.deadline_reminders module has no sending code
+ * path at all, only the existing internal cross-desk notification
+ * channel (deduped per draft/deadline-type/day, so a missed tick, a
+ * restart, or two overlapping ticks never double-notify for the same
+ * day).
  */
-const SCHEDULE = "15 9 * * *"; // daily, 9:15am
+const SCHEDULE = getScheduleFor(JOB_KEY);
 
 interface SweepResult {
   status: "completed";

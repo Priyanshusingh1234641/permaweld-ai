@@ -32,6 +32,8 @@ const getQuotationFollowupSchedulerStatus = vi.fn();
 const getCollectionFollowupSchedulerStatus = vi.fn();
 const getStockManagerEmailFetchSchedulerStatus = vi.fn();
 const getTenderDeadlineReminderSchedulerStatus = vi.fn();
+const getMorningBriefingSchedulerStatus = vi.fn();
+const getBusinessReportDigestSchedulerStatus = vi.fn();
 
 // Phase 64 — POST /run-job/:key exposes every scheduler's own runXJobNow(),
 // previously only reachable for the 3 "core" jobs via the pre-existing
@@ -45,6 +47,8 @@ const runQuotationFollowUpSweepNow = vi.fn();
 const runCollectionFollowUpSweepNow = vi.fn();
 const runStockManagerEmailFetchJobNow = vi.fn();
 const runTenderDeadlineReminderSweepNow = vi.fn();
+const runMorningBriefingJobNow = vi.fn();
+const runBusinessReportDigestJobNow = vi.fn();
 
 vi.mock("../src/services/snapshotScheduler", () => ({
   getSnapshotSchedulerStatus: (...a: unknown[]) => getSnapshotSchedulerStatus(...a),
@@ -81,6 +85,26 @@ vi.mock("../src/services/stockManagerEmailFetchScheduler", () => ({
 vi.mock("../src/services/tenderDeadlineReminderScheduler", () => ({
   getTenderDeadlineReminderSchedulerStatus: (...a: unknown[]) => getTenderDeadlineReminderSchedulerStatus(...a),
   runTenderDeadlineReminderSweepNow: (...a: unknown[]) => runTenderDeadlineReminderSweepNow(...a),
+}));
+vi.mock("../src/services/morningBriefingScheduler", () => ({
+  getMorningBriefingSchedulerStatus: (...a: unknown[]) => getMorningBriefingSchedulerStatus(...a),
+  runMorningBriefingJobNow: (...a: unknown[]) => runMorningBriefingJobNow(...a),
+}));
+vi.mock("../src/services/businessReportDigestScheduler", () => ({
+  getBusinessReportDigestSchedulerStatus: (...a: unknown[]) => getBusinessReportDigestSchedulerStatus(...a),
+  runBusinessReportDigestJobNow: (...a: unknown[]) => runBusinessReportDigestJobNow(...a),
+}));
+
+// MASTER TASK v4, Phase 8 — GET/POST/DELETE /schedules proxy directly to
+// scheduleConfig.ts's own functions (no FastAPI round-trip), so these are
+// mocked the same way every other scheduler status/run function above is.
+const listSchedules = vi.fn();
+const setScheduleOverride = vi.fn();
+const clearScheduleOverride = vi.fn();
+vi.mock("../src/config/scheduleConfig", () => ({
+  listSchedules: (...a: unknown[]) => listSchedules(...a),
+  setScheduleOverride: (...a: unknown[]) => setScheduleOverride(...a),
+  clearScheduleOverride: (...a: unknown[]) => clearScheduleOverride(...a),
 }));
 
 function tokenFor(role: string) {
@@ -154,7 +178,7 @@ describe("scheduler routes — md-only, with real error handling (Phase R1 fix)"
 // function that no route ever imported — real status, invisible to the
 // Automation Center. This endpoint is purely additive aggregation; no new
 // scheduler, no new store.
-describe("GET /api/scheduler/status/all — all 10 schedulers, md-only", () => {
+describe("GET /api/scheduler/status/all — all 12 schedulers, md-only", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -185,6 +209,8 @@ describe("GET /api/scheduler/status/all — all 10 schedulers, md-only", () => {
     getAlertObservationSchedulerStatus.mockReturnValue({ schedule: "0 * * * *", status: { lastRun: "2026-10-01T10:00:00.000Z", lastResult: "success", lastSummary: { new: [], reactivated: [], resolved: [], total_active: 0, total_observed: 0, critical_notification_sent: false } } });
     getDataIngestionSchedulerStatus.mockReturnValue({ schedule: "*/15 * * * *", status: { lastRun: null, lastResult: null } });
     getDailyReportSchedulerStatus.mockReturnValue({ schedule: "0 7 * * *", status: { lastRun: null, lastResult: null } });
+    getMorningBriefingSchedulerStatus.mockReturnValue({ schedule: "30 8 * * *", status: { lastRun: null, lastResult: null } });
+    getBusinessReportDigestSchedulerStatus.mockReturnValue({ schedule: "0 19 * * 1-6", status: { lastRun: null, lastResult: null } });
     getQuotationFollowupSchedulerStatus.mockReturnValue({ schedule: "0 * * * *", status: { lastRun: null, lastResult: null } });
     getCollectionFollowupSchedulerStatus.mockReturnValue({ schedule: "15 * * * *", status: { lastRun: null, lastResult: null } });
     getStockManagerEmailFetchSchedulerStatus.mockReturnValue({ schedule: "30 10 * * 1-6 (retry 30 12 * * 1-6)", status: { lastRun: null, lastResult: null } });
@@ -204,12 +230,14 @@ describe("GET /api/scheduler/status/all — all 10 schedulers, md-only", () => {
       "alertObservation",
       "dataIngestion",
       "dailyReport",
+      "morningBriefing",
+      "businessReportDigest",
       "quotationFollowup",
       "collectionFollowup",
       "stockManagerEmailFetch",
       "tenderDeadlineReminder",
     ]);
-    expect(res.body.jobs).toHaveLength(12); // 3 flattened core jobs + 9 single-job schedulers
+    expect(res.body.jobs).toHaveLength(14); // 3 flattened core jobs + 11 single-job schedulers
 
     const core1 = res.body.jobs.find((j: { key: string }) => j.key === "core.dailyAlertCheck");
     expect(core1.schedule).toBe("0 9 * * *");
@@ -222,7 +250,7 @@ describe("GET /api/scheduler/status/all — all 10 schedulers, md-only", () => {
 
 // Phase 64 — POST /run-job/:key, md-only, covering all 8 jobs (not just
 // the 3 the pre-existing /run/:job already handled).
-describe("POST /api/scheduler/run-job/:key — manual run for all 10 schedulers, md-only", () => {
+describe("POST /api/scheduler/run-job/:key — manual run for all 12 schedulers, md-only", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -256,6 +284,8 @@ describe("POST /api/scheduler/run-job/:key — manual run for all 10 schedulers,
     ["alertObservation", () => runObservationJobNow],
     ["dataIngestion", () => runDataIngestionJobNow],
     ["dailyReport", () => runDailyReportTickNow],
+    ["morningBriefing", () => runMorningBriefingJobNow],
+    ["businessReportDigest", () => runBusinessReportDigestJobNow],
     ["quotationFollowup", () => runQuotationFollowUpSweepNow],
     ["collectionFollowup", () => runCollectionFollowUpSweepNow],
     ["stockManagerEmailFetch", () => runStockManagerEmailFetchJobNow],
@@ -281,5 +311,75 @@ describe("POST /api/scheduler/run-job/:key — manual run for all 10 schedulers,
 
     expect(res.status).toBe(500);
     expect(res.body).toEqual({ error: "boom — sweep threw unexpectedly" });
+  });
+});
+
+// MASTER TASK v4, Phase 8 — centralized schedule config, md-only read/write.
+describe("GET/POST/DELETE /api/scheduler/schedules — centralized schedule config, md-only", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("returns 401 with no token", async () => {
+    const app = await makeApp();
+    const res = await request(app).get("/api/scheduler/schedules");
+    expect(res.status).toBe(401);
+  });
+
+  it("returns 403 for a non-md role on all 3 routes", async () => {
+    const app = await makeApp();
+    const token = `Bearer ${tokenFor("desk1")}`;
+    expect((await request(app).get("/api/scheduler/schedules").set("Authorization", token)).status).toBe(403);
+    expect((await request(app).post("/api/scheduler/schedules/morningBriefing").set("Authorization", token).send({ cron: "0 9 * * *" })).status).toBe(403);
+    expect((await request(app).delete("/api/scheduler/schedules/morningBriefing").set("Authorization", token)).status).toBe(403);
+    expect(setScheduleOverride).not.toHaveBeenCalled();
+    expect(clearScheduleOverride).not.toHaveBeenCalled();
+  });
+
+  it("md can list every schedule with its default/override/effective cron", async () => {
+    listSchedules.mockReturnValue([{ jobKey: "morningBriefing", defaultCron: "30 8 * * *", overrideCron: null, effectiveCron: "30 8 * * *" }]);
+    const app = await makeApp();
+    const res = await request(app).get("/api/scheduler/schedules").set("Authorization", `Bearer ${tokenFor("md")}`);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ schedules: [{ jobKey: "morningBriefing", defaultCron: "30 8 * * *", overrideCron: null, effectiveCron: "30 8 * * *" }] });
+  });
+
+  it("md setting a valid override calls setScheduleOverride and flags a restart is required", async () => {
+    const app = await makeApp();
+    const res = await request(app)
+      .post("/api/scheduler/schedules/morningBriefing")
+      .set("Authorization", `Bearer ${tokenFor("md")}`)
+      .send({ cron: "0 9 * * *" });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ status: "ok", restartRequired: true });
+    expect(setScheduleOverride).toHaveBeenCalledWith("morningBriefing", "0 9 * * *");
+  });
+
+  it("a rejected setScheduleOverride (invalid cron / unknown key) returns a clean 400, not a crash", async () => {
+    setScheduleOverride.mockImplementation(() => {
+      throw new Error("not a valid cron expression");
+    });
+    const app = await makeApp();
+    const res = await request(app)
+      .post("/api/scheduler/schedules/morningBriefing")
+      .set("Authorization", `Bearer ${tokenFor("md")}`)
+      .send({ cron: "not a cron expression" });
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: "not a valid cron expression" });
+  });
+
+  it("rejects a missing cron body with a validation error, never reaching setScheduleOverride", async () => {
+    const app = await makeApp();
+    const res = await request(app).post("/api/scheduler/schedules/morningBriefing").set("Authorization", `Bearer ${tokenFor("md")}`).send({});
+    expect(res.status).toBe(400);
+    expect(setScheduleOverride).not.toHaveBeenCalled();
+  });
+
+  it("md clearing an override calls clearScheduleOverride and flags a restart is required", async () => {
+    const app = await makeApp();
+    const res = await request(app).delete("/api/scheduler/schedules/morningBriefing").set("Authorization", `Bearer ${tokenFor("md")}`);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ status: "ok", restartRequired: true });
+    expect(clearScheduleOverride).toHaveBeenCalledWith("morningBriefing");
   });
 });

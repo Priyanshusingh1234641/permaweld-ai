@@ -2,6 +2,7 @@ import cron from "node-cron";
 import { pyClient } from "./pyClient";
 import { isJobEnabled } from "./automationConfigClient";
 import { OverlapGuard, pushRunHistory } from "./automationJobGuards";
+import { getScheduleFor } from "../config/scheduleConfig";
 
 const JOB_KEY = "stockManagerEmailFetch";
 
@@ -38,8 +39,8 @@ const JOB_KEY = "stockManagerEmailFetch";
  * read + a local stock-report-store write, never an external message
  * or a Tally write).
  */
-const MAIN_SCHEDULE = "30 10 * * 1-6"; // 10:30 AM, Monday-Saturday
-const RETRY_SCHEDULE = "30 12 * * 1-6"; // 12:30 PM retry, same days
+const MAIN_SCHEDULE = getScheduleFor(JOB_KEY); // default: 10:30 AM, Monday-Saturday
+const RETRY_SCHEDULE = getScheduleFor("stockManagerEmailFetchRetry"); // default: 12:30 PM retry, same days
 
 interface RunHistoryEntry {
   startedAt: string;

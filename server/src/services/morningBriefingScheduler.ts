@@ -2,6 +2,7 @@ import cron from "node-cron";
 import { pyClient } from "./pyClient";
 import { isJobEnabled } from "./automationConfigClient";
 import { OverlapGuard, pushRunHistory } from "./automationJobGuards";
+import { getScheduleFor } from "../config/scheduleConfig";
 
 const JOB_KEY = "morningBriefing";
 
@@ -27,7 +28,7 @@ const JOB_KEY = "morningBriefing";
  * snapshotScheduler.ts's daily capture (a local read/compute/cache, never
  * an external message or a business-record write).
  */
-const SCHEDULE = "30 8 * * *"; // 8:30 AM daily
+const SCHEDULE = getScheduleFor(JOB_KEY); // default: 8:30 AM daily
 
 interface RunHistoryEntry {
   startedAt: string;

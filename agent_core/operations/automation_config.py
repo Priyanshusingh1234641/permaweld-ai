@@ -55,6 +55,14 @@ KNOWN_JOB_KEYS: tuple[str, ...] = (
     "dailyReport",
     "quotationFollowup",
     "collectionFollowup",
+    # MASTER TASK v4, Phase 8 — found missing while centralizing
+    # schedules: both schedulers already called isJobEnabled() with
+    # these exact keys and already failed open to enabled (never
+    # broken), but neither could ever be PAUSED from the Automation
+    # Center, since set_enabled() rejects any key not in this tuple and
+    # list_all() never surfaced them to the UI.
+    "morningBriefing",
+    "businessReportDigest",
     # MASTER TASK v4, Phase 0 — read-only stock manager email fetch
     # (server/src/services/stockManagerEmailFetchScheduler.ts).
     "stockManagerEmailFetch",

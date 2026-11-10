@@ -1,5 +1,8 @@
 import { Router } from "express";
+import { z } from "zod";
 import { requireAuth, requireMd } from "../middleware/auth";
+import { validate } from "../middleware/validate";
+import { listSchedules, setScheduleOverride, clearScheduleOverride } from "../config/scheduleConfig";
 import { getSchedulerStatus, runJobNow } from "../services/scheduler";
 import { getSnapshotSchedulerStatus, runSnapshotJobNow } from "../services/snapshotScheduler";
 import { getTallyIngestionSchedulerStatus, runTallyIngestionJobNow } from "../services/tallyIngestionScheduler";
@@ -10,6 +13,15 @@ import { getQuotationFollowupSchedulerStatus, runQuotationFollowUpSweepNow } fro
 import { getCollectionFollowupSchedulerStatus, runCollectionFollowUpSweepNow } from "../services/collectionFollowupScheduler";
 import { getStockManagerEmailFetchSchedulerStatus, runStockManagerEmailFetchJobNow } from "../services/stockManagerEmailFetchScheduler";
 import { getTenderDeadlineReminderSchedulerStatus, runTenderDeadlineReminderSweepNow } from "../services/tenderDeadlineReminderScheduler";
+// MASTER TASK v4, Phase 8 — found missing while centralizing
+// schedules: both real, already-running schedulers (carrying two of
+// the task's own named default schedule times) had no status row, no
+// manual "Run Now", and could never be paused from the Automation
+// Center — they called isJobEnabled() with keys that simply weren't
+// registered anywhere this page or automation_config.py's own
+// KNOWN_JOB_KEYS could see.
+import { getMorningBriefingSchedulerStatus, runMorningBriefingJobNow } from "../services/morningBriefingScheduler";
+import { getBusinessReportDigestSchedulerStatus, runBusinessReportDigestJobNow } from "../services/businessReportDigestScheduler";
 
 const router = Router();
 router.use(requireAuth);
@@ -52,6 +64,8 @@ router.get("/status/all", requireMd, (_req, res) => {
       { key: "alertObservation", label: "Alert Observation (Phase 9/61 critical alerts)", ...getAlertObservationSchedulerStatus() },
       { key: "dataIngestion", label: "Data Ingestion", ...getDataIngestionSchedulerStatus() },
       { key: "dailyReport", label: "Daily Business Report (Phase 57)", ...getDailyReportSchedulerStatus() },
+      { key: "morningBriefing", label: "Morning Briefing", ...getMorningBriefingSchedulerStatus() },
+      { key: "businessReportDigest", label: "Business Report Digest (TEST MODE outbox)", ...getBusinessReportDigestSchedulerStatus() },
       { key: "quotationFollowup", label: "Quotation Follow-up (Phase 58)", ...getQuotationFollowupSchedulerStatus() },
       { key: "collectionFollowup", label: "Collection Follow-up (Phase 59)", ...getCollectionFollowupSchedulerStatus() },
       { key: "stockManagerEmailFetch", label: "Stock Manager Email Fetch (MASTER TASK v4, Phase 0)", ...getStockManagerEmailFetchSchedulerStatus() },
@@ -100,6 +114,8 @@ const RUN_NOW_BY_KEY: Record<string, () => Promise<void>> = {
   alertObservation: runObservationJobNow,
   dataIngestion: runDataIngestionJobNow,
   dailyReport: runDailyReportTickNow,
+  morningBriefing: runMorningBriefingJobNow,
+  businessReportDigest: runBusinessReportDigestJobNow,
   quotationFollowup: runQuotationFollowUpSweepNow,
   collectionFollowup: runCollectionFollowUpSweepNow,
   stockManagerEmailFetch: runStockManagerEmailFetchJobNow,
@@ -115,6 +131,35 @@ router.post("/run-job/:key", requireMd, async (req, res, next) => {
   } catch (err) {
     next(err);
   }
+});
+
+// MASTER TASK v4, Phase 8 — "Put all schedule times in one config...
+// Owner/MD can change later." These 3 routes are the only place that
+// config is read/written over HTTP; they proxy directly to
+// server/src/config/scheduleConfig.ts's own functions — no FastAPI
+// round-trip, since that file (and the override it reads/writes) is
+// entirely local to this Express process. An override takes effect on
+// the NEXT RESTART of this server, not live — scheduleConfig.ts reads
+// the override file once, synchronously, at module-load time, and no
+// scheduler re-registers its cron.schedule() call mid-run.
+router.get("/schedules", requireMd, (_req, res) => {
+  res.json({ schedules: listSchedules() });
+});
+
+const scheduleSetSchema = z.object({ cron: z.string().min(1) });
+
+router.post("/schedules/:jobKey", requireMd, validate(scheduleSetSchema), (req, res, next) => {
+  try {
+    setScheduleOverride(req.params.jobKey, req.body.cron);
+    res.json({ status: "ok", restartRequired: true });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : "Invalid schedule" });
+  }
+});
+
+router.delete("/schedules/:jobKey", requireMd, (req, res) => {
+  clearScheduleOverride(req.params.jobKey);
+  res.json({ status: "ok", restartRequired: true });
 });
 
 export default router;

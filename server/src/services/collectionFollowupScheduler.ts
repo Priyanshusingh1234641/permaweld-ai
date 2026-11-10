@@ -2,6 +2,7 @@ import cron from "node-cron";
 import { pyClient } from "./pyClient";
 import { isJobEnabled } from "./automationConfigClient";
 import { OverlapGuard, pushRunHistory } from "./automationJobGuards";
+import { getScheduleFor } from "../config/scheduleConfig";
 
 const JOB_KEY = "collectionFollowup";
 
@@ -44,7 +45,7 @@ const JOB_KEY = "collectionFollowup";
  * no email/WhatsApp sending code at all, structurally, not merely by
  * configuration.
  */
-const SCHEDULE = "15 * * * *"; // hourly, 15 minutes past the hour
+const SCHEDULE = getScheduleFor(JOB_KEY); // default: hourly, 15 minutes past the hour
 
 interface SweepResult {
   status: "completed" | "skipped";
