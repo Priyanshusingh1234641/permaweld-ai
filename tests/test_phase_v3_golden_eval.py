@@ -398,7 +398,18 @@ class TestGoldenEvalBalanceSheetCrossCheck(unittest.TestCase):
         documents the real authoritative total this app's dashboard
         already uses (smart_accounts.calculate_outstanding_analysis()),
         which outstanding_amount's own ledger-level sum is explicitly
-        NOT guaranteed to match (see the next test)."""
+        NOT guaranteed to match (see the next test).
+
+        This is the one test in this file that makes a genuinely live
+        Tally call rather than reading the already-synced store — skips
+        honestly (never a mysterious failure) when Tally's HTTP server
+        isn't reachable right now (e.g. TallyPrime closed), same
+        philosophy as this file's own _skip_if_data_has_moved()."""
+        from utils.tally_connector import is_tally_running
+
+        if not is_tally_running():
+            self.skipTest("Tally HTTP server not reachable right now — this test needs a genuinely live call")
+
         import tally_mcp
         from datetime import date
 
@@ -602,6 +613,60 @@ class TestGoldenEvalMoreCoverage(unittest.TestCase):
     def test_q59_magna_stock_qty_right_now(self):
         result = query_metric("stock_qty", dimension="none", filters={"product_group": "MAGNA"})
         self.assertAlmostEqual(result["total"], 199.0, delta=0.1)
+
+
+class TestGoldenEvalOmegaMagnaAlias(unittest.TestCase):
+    """Owner decision, 2026-11-10: 'Omega Magna' = OMEGA + MAGNA combined
+    — see reference/PRODUCT_NORMALIZATION_MAPPING.md's own 'Alias' section
+    and query_metric.py's _PRODUCT_GROUP_ALIASES. Every expected value
+    below is independently cross-checked as OMEGA's own figure plus
+    MAGNA's own figure (both already golden-verified elsewhere in this
+    file), never just trusted from the alias path itself."""
+
+    def test_q60_omega_magna_sales_all_time(self):
+        """'What are our total Omega Magna sales?' — one combined
+        figure, not two separate numbers to add by hand."""
+        combined = query_metric("sales_amount", dimension="none", filters={"product_group": "Omega Magna"})
+        _skip_if_data_has_moved(self, combined)
+        omega = query_metric("sales_amount", dimension="none", filters={"product_group": "OMEGA"})
+        magna = query_metric("sales_amount", dimension="none", filters={"product_group": "MAGNA"})
+        self.assertAlmostEqual(combined["total"], omega["total"] + magna["total"], delta=1)
+        self.assertAlmostEqual(combined["total"], 132993513.96, delta=1)
+
+    def test_q61_omega_magna_sales_fy2025_26(self):
+        """'Omega Magna sales in FY2025-26?'"""
+        combined = query_metric("sales_amount", dimension="none", fiscal_year="2025-26", filters={"product_group": "Omega Magna"})
+        _skip_if_data_has_moved(self, combined)
+        self.assertAlmostEqual(combined["total"], 52036890.74, delta=1)
+
+    def test_q62_omega_magna_sales_year_wise(self):
+        """The exact combined form of the task's own named sample
+        question, 'Omega Magna sales year-wise' — one call, one figure
+        per fiscal year (contrast with test_the_exact_gate3_sample_
+        question_omega_magna_sales_year_wise in test_phase_v3_query_metric.py,
+        which exercises the pre-alias two-separate-calls path)."""
+        result = query_metric("sales_amount", dimension="fiscal_year", filters={"product_group": "Omega Magna"})
+        _skip_if_data_has_moved(self, result)
+        by_fy = {r["fiscal_year"]: r["value"] for r in result["rows"]}
+        self.assertAlmostEqual(by_fy["2024-25"], 47825794.92, delta=1)
+        self.assertAlmostEqual(by_fy["2025-26"], 52036890.74, delta=1)
+        self.assertAlmostEqual(by_fy["2026-27"], 33130828.30, delta=1)
+
+    def test_q63_omega_magna_quantity_sold_all_time(self):
+        result = query_metric("sales_qty", dimension="none", filters={"product_group": "Omega Magna"})
+        _skip_if_data_has_moved(self, result)
+        self.assertAlmostEqual(result["total"], 22020.0, delta=0.1)
+
+    def test_q64_the_product_group_breakdown_still_shows_omega_and_magna_separately(self):
+        """Filter-only alias — a plain 'sales by product group' question
+        must never show a combined 'Omega Magna' row; OMEGA and MAGNA
+        stay the two separate real Tally groups they are."""
+        result = query_metric("sales_amount", dimension="product_group")
+        groups = {r["product_group"] for r in result["rows"]}
+        self.assertIn("OMEGA", groups)
+        self.assertIn("MAGNA", groups)
+        self.assertNotIn("OMEGA MAGNA", groups)
+        self.assertNotIn("Omega Magna", groups)
 
 
 if __name__ == "__main__":

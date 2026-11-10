@@ -200,6 +200,29 @@ _PRODUCT_GROUP_COLUMN: dict[str, str] = {
 _PARTY_COLUMN_TABLES = {"sales_detail_lines", "purchase_detail_lines", "ledger_outstanding", "purchase"}
 _DATE_COLUMN_TABLES = {"sales_detail_lines", "purchase_detail_lines", "purchase"}
 
+# Owner decision, 2026-11-10: "Omega Magna" means OMEGA + MAGNA combined
+# (not a third real Tally stock group — there is no such group; see
+# reference/PRODUCT_NORMALIZATION_MAPPING.md's own "Omega Magna" note).
+# A `product_group` FILTER of any of these spellings is resolved to
+# BOTH real groups via SQL IN(...) instead of a single `=` match, which
+# would otherwise match nothing. Deliberately a filter-only alias, not a
+# new dimension bucket: `dimension="product_group"` still reports OMEGA
+# and MAGNA as the two real, separate Tally groups they are — combining
+# them there would double-count against a plain "by product group"
+# breakdown. Add further combined-group aliases here if the owner ever
+# names another one; never invented speculatively.
+_PRODUCT_GROUP_ALIASES: dict[str, tuple[str, ...]] = {
+    "OMEGA MAGNA": ("OMEGA", "MAGNA"),
+}
+
+
+def _resolve_product_group_filter_values(filter_value: str) -> tuple[str, ...]:
+    """A real alias (e.g. "Omega Magna") resolves to its real group
+    names; anything else passes through unchanged as the single real
+    group name it already is (e.g. "OMEGA", "VALVES")."""
+    normalized = " ".join(str(filter_value).strip().upper().split())
+    return _PRODUCT_GROUP_ALIASES.get(normalized, (filter_value,))
+
 
 class UnsupportedDimensionError(ValueError):
     """Raised when a (metric, dimension) combination has no real column
@@ -337,8 +360,10 @@ def query_metric(
         if filter_dim == "product_group":
             if table not in _PRODUCT_GROUP_COLUMN:
                 return {"status": "error", "message": f"{metric} has no product-group column to filter on"}
-            where_clauses.append(f"COALESCE(t.{_PRODUCT_GROUP_COLUMN[table]}, 'Unclassified') = ?")
-            params.append(filter_value)
+            resolved_groups = _resolve_product_group_filter_values(filter_value)
+            placeholders = ", ".join("?" for _ in resolved_groups)
+            where_clauses.append(f"COALESCE(t.{_PRODUCT_GROUP_COLUMN[table]}, 'Unclassified') IN ({placeholders})")
+            params.extend(resolved_groups)
         elif filter_dim == "customer":
             if table not in _PARTY_COLUMN_TABLES:
                 return {"status": "error", "message": f"{metric} has no party/customer column to filter on"}

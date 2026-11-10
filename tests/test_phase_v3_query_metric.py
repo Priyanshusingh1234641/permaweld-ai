@@ -155,6 +155,37 @@ class TestQueryMetricBasics(unittest.TestCase):
         by_fy_m = {r["fiscal_year"]: r["value"] for r in magna["rows"]}
         self.assertAlmostEqual(by_fy_m["2025-26"], 1000.0, delta=0.01)
 
+    def test_omega_magna_alias_combines_both_real_groups_in_one_filter(self):
+        """Owner decision, 2026-11-10: 'Omega Magna' = OMEGA + MAGNA
+        combined, as ONE filter — not the two-separate-calls pattern the
+        test above uses. 2025-04-15 (OMEGA, 1000) + 2025-05-20 (MAGNA,
+        1000) + 2025-06-10 (OMEGA, 2000) = 4000 for FY2025-26."""
+        result = qm.query_metric("sales_amount", dimension="none", fiscal_year="2025-26", filters={"product_group": "Omega Magna"})
+        self.assertAlmostEqual(result["total"], 4000.0, delta=0.01)
+
+    def test_omega_magna_alias_is_case_and_spacing_insensitive(self):
+        variants = ["Omega Magna", "OMEGA MAGNA", "omega magna", "  Omega   Magna  "]
+        totals = [qm.query_metric("sales_amount", dimension="none", filters={"product_group": v})["total"] for v in variants]
+        self.assertEqual(len(set(totals)), 1)  # all four spellings agree
+        self.assertGreater(totals[0], 0)
+
+    def test_omega_magna_alias_does_not_affect_the_product_group_dimension_breakdown(self):
+        """Filter-only alias — grouping BY product_group must still show
+        OMEGA and MAGNA as the two separate real Tally groups, never
+        collapsed into one combined row (that would double-count against
+        a plain 'by product group' breakdown)."""
+        result = qm.query_metric("sales_amount", dimension="product_group")
+        groups = {r["product_group"] for r in result["rows"]}
+        self.assertIn("OMEGA", groups)
+        self.assertIn("MAGNA", groups)
+        self.assertNotIn("OMEGA MAGNA", groups)
+
+    def test_a_single_real_group_name_is_unaffected_by_the_alias_table(self):
+        """Regression guard: resolving through _PRODUCT_GROUP_ALIASES must
+        be a no-op for any real group name that isn't an alias."""
+        result = qm.query_metric("sales_amount", dimension="none", filters={"product_group": "OMEGA"})
+        self.assertAlmostEqual(result["total"], 1000.0 + 2000.0 + 100.0, delta=0.01)
+
     def test_fiscal_year_param_resolves_to_april_march_bounds(self):
         result = qm.query_metric("sales_amount", dimension="none", fiscal_year="2025-26")
         self.assertEqual(result["period"]["from_date"], "2025-04-01")

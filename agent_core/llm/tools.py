@@ -1716,7 +1716,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "fiscal_year": {"type": "string", "description": "Optional — e.g. '2025-26' for 1-Apr-2025 to 31-Mar-2026, instead of from_date/to_date. Indian FY convention (April-March)."},
                 "filters": {
                     "type": "object",
-                    "description": "Optional, at most 3 entries — narrow to one value per dimension, e.g. {\"product_group\": \"OMEGA\"} or {\"state\": \"Maharashtra\"}. Keys must be one of: product_group, customer, state.",
+                    "description": "Optional, at most 3 entries — narrow to one value per dimension, e.g. {\"product_group\": \"OMEGA\"} or {\"state\": \"Maharashtra\"}. Keys must be one of: product_group, customer, state. product_group accepts \"Omega Magna\" as a combined alias for OMEGA+MAGNA together (owner decision, 2026-11-10) — use it whenever the user says \"Omega Magna\" as one figure; it is NOT a third real Tally group.",
                 },
             },
             "required": ["metric"],

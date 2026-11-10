@@ -19,6 +19,18 @@ the shape) after any `rebuild_analytics_store()` run if Tally's own groupings ch
 **Customer name normalization** has its own existing, dedicated review page —
 `/customer-identity-review` — not duplicated here; this file is product-grouping only.
 
+## Alias — "Omega Magna"
+
+**Owner decision, 2026-11-10: "Omega Magna" = OMEGA + MAGNA combined.** There is no third real
+Tally stock group by this name — it is a combined alias over the two real groups below, resolved
+in code by `agent_core/analytics_store/query_metric.py`'s `_PRODUCT_GROUP_ALIASES` (a
+`product_group` filter of "Omega Magna"/"OMEGA MAGNA"/etc. matches both real groups via SQL
+`IN(...)`, never a single `=` match that would otherwise match nothing). This is a **filter-only**
+alias — `dimension="product_group"` breakdowns still report OMEGA and MAGNA as the two separate
+real groups they are; combining them there would double-count against a plain "by product group"
+breakdown. Golden eval coverage: `tests/test_phase_v3_golden_eval.py`'s
+`TestGoldenEvalOmegaMagnaAlias`.
+
 ## CTRL (4 products)
 
 - Charges for Carrying Out Thermography Service
