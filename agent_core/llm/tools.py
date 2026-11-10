@@ -1123,6 +1123,23 @@ def tool_query_metric(args: dict[str, Any], role: str, username: str = "") -> di
     if not isinstance(filters, dict) or len(filters) > 3:
         return {"status": "error", "message": "filters must be an object with at most 3 entries"}
 
+    # MASTER TASK v3, Stock Manager Excel ingestion STEP 2 — "stock qty
+    # everywhere ... JARVIS ... = latest Excel report": stock_qty would
+    # otherwise read Tally's stock_item_current directly here, the one
+    # real stock-quantity surface in this app that STEP 2's other work
+    # never touched. Redirected at this LLM-tool boundary only —
+    # query_metric() itself, and every other metric it serves, is
+    # untouched. Returns None (falls through below) whenever no stock
+    # manager report has ever been received, or this isn't one of the
+    # two dimensions that module actually handles — the exact same
+    # Tally-sourced path this function always used before.
+    if metric == "stock_qty" and not (args.get("from_date") or args.get("to_date") or args.get("fiscal_year")):
+        from agent_core.stock_manager_reports.stock_qty_metric import stock_qty_from_latest_report
+
+        redirected = stock_qty_from_latest_report(dimension, filters)
+        if redirected is not None:
+            return redirected
+
     return query_metric(
         metric=metric,
         dimension=dimension,
