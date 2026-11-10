@@ -189,6 +189,85 @@ def load_all_billing(year: str = None) -> pd.DataFrame:
 
 
 def load_outstanding() -> pd.DataFrame:
+    """Per-bill outstanding (client_name, pending_amount, due_date, the
+    six ageing buckets) — the shape `classify_client_risk()`,
+    `cash_visibility.py`, and every other real consumer of this function
+    already expects.
+
+    Real bug found and fixed 2026-11-10 (Collections Agent audit):
+    `OUTSTANDING_FILE` was archived on 2026-11-05
+    (`data/_archive_excel/2026-11-05/desk3_accounts/outstanding_data.xlsx`)
+    — every caller of this function has been silently getting an empty
+    DataFrame ever since, with no error and no "not available" signal,
+    which `classify_client_risk([])` and friends then read as "zero risk
+    everywhere" (confirmed: this is why the Collections Agent returned
+    zero drafts). Now tries Tally first — `_load_outstanding_from_tally()`
+    below, same column shape, built from the real per-bill "outstanding"
+    records (Tally's own "Bills Receivable" report, via
+    agent_core.tally_history.outstanding_rollup — real data where that
+    report returns anything; empty, honestly, where it doesn't).
+    `DATA_SOURCE=excel` (explicit opt-in, never automatic) still runs the
+    original Excel path for a future owner-directed rollback.
+
+    `agent_core/data_accuracy/service.py::check_outstanding()` deliberately
+    calls `_load_outstanding_from_excel()` directly, not this function —
+    same precedent as `check_sales()`'s own `_load_all_years_from_excel()`
+    call; that check exists specifically to compare the app's own (now
+    honestly empty, since Excel is archived) figure against Tally's."""
+    from utils.data_source_mode import is_tally_only
+
+    tally_df = _load_outstanding_from_tally()
+    if not tally_df.empty:
+        return tally_df
+    if is_tally_only():
+        return pd.DataFrame()
+    return _load_outstanding_from_excel()
+
+
+def _load_outstanding_from_tally() -> pd.DataFrame:
+    """Same shape as `_load_outstanding_from_excel()`'s real output:
+    one row per BILL, `client_name`/`pending_amount`/`due_date`/
+    `overdue_days`/`ref_no` plus exactly one populated ageing-bucket
+    column — reuses the exact bucket/aging-category logic `agent_core.
+    tally_history.outstanding_rollup` already built and tested for this
+    same shape (never re-derived). Real, but genuinely partial: Tally's
+    "Bills Receivable" report returns real data for some companies
+    (confirmed: 84 real bills) and a bare empty envelope for others —
+    an empty result here is honest, not a bug, and `load_outstanding()`
+    above falls back to Excel (if not Tally-only) or returns empty."""
+    from agent_core.tally_history.outstanding_rollup import _aging_category, _bucket_for
+    from agent_core.tally_history.store import get_tally_historical_store
+
+    records = get_tally_historical_store().list_all("outstanding")
+    if not records:
+        return pd.DataFrame()
+
+    rows = []
+    for rec in records:
+        d = rec.get("data") or {}
+        pending = float(d.get("pending") or 0)
+        overdue_days = int(d.get("overdue_days") or 0)
+        bucket_name = _bucket_for(overdue_days)
+        row = {
+            "client_name": str(d.get("party") or "").strip(),
+            "pending_amount": pending,
+            "ref_no": d.get("ref_no"),
+            "overdue_days": max(0, overdue_days),
+            "canonical_customer_id": d.get("canonical_customer_id"),
+        }
+        due_date = d.get("due_date")
+        row["due_date"] = pd.to_datetime(due_date, errors="coerce") if due_date else pd.NaT
+        for name in ("days_0_30", "days_30_60", "days_60_90", "days_90_180", "days_180_360", "days_360_plus"):
+            row[name] = pending if name == bucket_name else 0.0
+        row["aging_category"] = _aging_category({bucket_name: pending})
+        rows.append(row)
+
+    df = pd.DataFrame(rows)
+    df = df[df["client_name"] != ""]
+    return df.reset_index(drop=True)
+
+
+def _load_outstanding_from_excel() -> pd.DataFrame:
     global _outstanding_cache
     if _outstanding_cache is not None:
         return _outstanding_cache
@@ -835,7 +914,14 @@ def calculate_outstanding_analysis() -> dict:
             "reason": "Tally has no ledger_outstanding data (never synced for the open company).",
         }
 
-    df = load_outstanding()
+    # Real bug fix 2026-11-10: this branch is only reached when the owner
+    # has explicitly opted into DATA_SOURCE=excel AND Tally's own ledger/
+    # group totals are unavailable — its whole point is "use Excel," so
+    # it must call the explicit Excel-only loader, not the now-Tally-
+    # bill-wise-first load_outstanding() (which would otherwise return
+    # real Tally bill-wise data here even in an explicit Excel fallback,
+    # defeating the DATA_SOURCE=excel opt-in).
+    df = _load_outstanding_from_excel()
 
     if df.empty:
         bill_df = load_all_billing()

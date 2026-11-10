@@ -157,7 +157,13 @@ class TestCheckOutstanding(DataAccuracyTestBase):
         self._append("outstanding", [{"party": "Acme", "ref_no": "INV-1", "pending": 20000.0, "due_date": "2026-05-01", "overdue_days": 5}])
         self._rebuild()
         app_df = pd.DataFrame({"pending_amount": [75000.0]})
-        with patch("smart_accounts.load_outstanding", return_value=app_df):
+        # Real bug fix 2026-11-10 (Collections Agent audit): check_outstanding()
+        # now deliberately calls _load_outstanding_from_excel() directly
+        # (not the now-Tally-primary load_outstanding()) — same precedent
+        # as check_sales()'s own _load_all_years_from_excel() call — so
+        # this test patches that specific function to keep controlling
+        # the "app_excel" figure directly.
+        with patch("smart_accounts._load_outstanding_from_excel", return_value=app_df):
             result = data_accuracy.check_outstanding()
         self.assertEqual(result["status"], data_accuracy.MULTIPLE_SOURCES_DISAGREE)
         self.assertEqual(result["figures"]["app_excel"]["total"], 75000.0)
@@ -165,7 +171,7 @@ class TestCheckOutstanding(DataAccuracyTestBase):
         self.assertEqual(result["figures"]["bill_wise_outstanding"]["total"], 20000.0)
 
     def test_missing_app_source_reports_error_not_zero(self):
-        with patch("smart_accounts.load_outstanding", side_effect=RuntimeError("boom")):
+        with patch("smart_accounts._load_outstanding_from_excel", side_effect=RuntimeError("boom")):
             result = data_accuracy.check_outstanding()
         self.assertIsNone(result["figures"]["app_excel"]["total"])
         self.assertIn("error", result["figures"]["app_excel"])
@@ -178,7 +184,7 @@ class TestCheckStock(DataAccuracyTestBase):
         ])
         self._rebuild()
         app_df = pd.DataFrame([{"product_name": "Omega 22", "pack": "5 KGS", "current_stock": 20.0}])
-        with patch("utils.stock_loader.get_combined_stock_df", return_value=app_df):
+        with patch("utils.stock_loader._load_stock_data_from_excel", return_value=app_df):
             result = data_accuracy.check_stock()
         self.assertEqual(result["matched_count"], 1)
         self.assertEqual(result["discrepancy_count"], 0)
@@ -192,7 +198,7 @@ class TestCheckStock(DataAccuracyTestBase):
         ])
         self._rebuild()
         app_df = pd.DataFrame([{"product_name": "Omega 85", "pack": "5 KGS", "current_stock": 50.0}])
-        with patch("utils.stock_loader.get_combined_stock_df", return_value=app_df):
+        with patch("utils.stock_loader._load_stock_data_from_excel", return_value=app_df):
             result = data_accuracy.check_stock()
         self.assertEqual(result["products_checked"], 1)
         self.assertEqual(result["discrepancy_count"], 1)  # 50 vs 10 — a real, matched discrepancy
@@ -203,7 +209,7 @@ class TestCheckStock(DataAccuracyTestBase):
         ])
         self._rebuild()
         app_df = pd.DataFrame([{"product_name": "Totally Different Product", "pack": "", "current_stock": 5.0}])
-        with patch("utils.stock_loader.get_combined_stock_df", return_value=app_df):
+        with patch("utils.stock_loader._load_stock_data_from_excel", return_value=app_df):
             result = data_accuracy.check_stock()
         self.assertEqual(result["products_checked"], 0)
         self.assertEqual(result["unmatched_count"], 1)
@@ -211,7 +217,7 @@ class TestCheckStock(DataAccuracyTestBase):
     def test_no_stock_table_is_data_not_available(self):
         self._rebuild()  # no stock_item_current rows appended — table never created
         app_df = pd.DataFrame([{"product_name": "X", "pack": "", "current_stock": 1.0}])
-        with patch("utils.stock_loader.get_combined_stock_df", return_value=app_df):
+        with patch("utils.stock_loader._load_stock_data_from_excel", return_value=app_df):
             result = data_accuracy.check_stock()
         self.assertEqual(result["status"], data_accuracy.DATA_NOT_AVAILABLE)
 
@@ -260,7 +266,7 @@ class TestRunDataAccuracyCheck(DataAccuracyTestBase):
         app_sales_df = pd.DataFrame({"date": [pd.Timestamp("2026-04-01")], "gross_total": [5000.0]})  # forces a real discrepancy, well beyond the Rs 1000 floor
         with patch("utils.sales_loader._load_all_years_from_excel", return_value=app_sales_df), \
              patch("smart_accounts.load_outstanding", return_value=pd.DataFrame()), \
-             patch("utils.stock_loader.get_combined_stock_df", return_value=pd.DataFrame()), \
+             patch("utils.stock_loader._load_stock_data_from_excel", return_value=pd.DataFrame()), \
              patch("agent_core.data_accuracy.service.SALES_INVOICES_PATH", r"C:\does\not\exist.json"), \
              patch("agent_core.data_accuracy.service.STOCK_TRANSACTIONS_PATH", r"C:\does\not\exist2.json"):
             result = data_accuracy.run_data_accuracy_check()
@@ -284,7 +290,7 @@ class TestRunDataAccuracyCheck(DataAccuracyTestBase):
         self._rebuild()
         with patch("utils.sales_loader._load_all_years_from_excel", return_value=pd.DataFrame()), \
              patch("smart_accounts.load_outstanding", return_value=pd.DataFrame()), \
-             patch("utils.stock_loader.get_combined_stock_df", return_value=pd.DataFrame()), \
+             patch("utils.stock_loader._load_stock_data_from_excel", return_value=pd.DataFrame()), \
              patch("agent_core.data_accuracy.service.SALES_INVOICES_PATH", r"C:\does\not\exist.json"), \
              patch("agent_core.data_accuracy.service.STOCK_TRANSACTIONS_PATH", r"C:\does\not\exist2.json"):
             result = data_accuracy.run_data_accuracy_check()
@@ -299,7 +305,7 @@ class TestRunDataAccuracyCheck(DataAccuracyTestBase):
     def test_a_failed_check_is_recorded_as_an_error_not_silently_dropped(self):
         with patch("utils.sales_loader._load_all_years_from_excel", side_effect=RuntimeError("boom")), \
              patch("smart_accounts.load_outstanding", return_value=pd.DataFrame()), \
-             patch("utils.stock_loader.get_combined_stock_df", side_effect=RuntimeError("boom2")), \
+             patch("utils.stock_loader._load_stock_data_from_excel", side_effect=RuntimeError("boom2")), \
              patch("agent_core.data_accuracy.service.SALES_INVOICES_PATH", r"C:\does\not\exist.json"), \
              patch("agent_core.data_accuracy.service.STOCK_TRANSACTIONS_PATH", r"C:\does\not\exist2.json"):
             result = data_accuracy.run_data_accuracy_check()

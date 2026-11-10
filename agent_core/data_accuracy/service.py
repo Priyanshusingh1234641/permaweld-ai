@@ -196,10 +196,18 @@ def check_outstanding() -> dict[str, Any]:
     figures: dict[str, Any] = {}
 
     try:
-        from smart_accounts import load_outstanding
-        app_df = load_outstanding()
+        # Real bug fix 2026-11-10 (Collections Agent audit): this figure
+        # exists specifically to compare the app's own Excel source
+        # against Tally's (the whole point of this check) — calling the
+        # now-Tally-primary load_outstanding() here would silently
+        # compare Tally against Tally. Same precedent as check_sales()'s
+        # own _load_all_years_from_excel() call. The file is archived
+        # (2026-11-05), so this now honestly returns None, not a
+        # fabricated/stale figure.
+        from smart_accounts import _load_outstanding_from_excel
+        app_df = _load_outstanding_from_excel()
         figures["app_excel"] = {
-            "source": "data/desk3_accounts/outstanding_data.xlsx (smart_accounts.load_outstanding)",
+            "source": "data/desk3_accounts/outstanding_data.xlsx (archived 2026-11-05 — smart_accounts._load_outstanding_from_excel)",
             "total": round(float(app_df["pending_amount"].sum()), 2) if app_df is not None and not app_df.empty and "pending_amount" in app_df.columns else None,
         }
     except Exception as e:  # noqa: BLE001
@@ -215,11 +223,21 @@ def check_outstanding() -> dict[str, Any]:
     try:
         tables = {row[0] for row in con.execute("SHOW TABLES").fetchall()}
         if "ledger_outstanding" in tables:
+            # Real bug fix 2026-11-10 (Collections Agent audit): this own
+            # hand-rolled query was still using the flat parent='Sundry
+            # Debtors' string match — the exact bug already fixed
+            # elsewhere this session (query_metric's outstanding_amount,
+            # 2026-11-10) — which misses a debtor nested under an
+            # industry sub-group (e.g. "Demo Customer 42" -> parent
+            # "Manufacturing") and would wrongly include any ledger
+            # literally parented "Sundry Debtors" with no resolution.
+            # debtor_creditor_bucket (loaders.py) resolves the real group
+            # hierarchy — reused here, not re-derived.
             total = con.execute(
-                "SELECT SUM(closing_balance_value) FROM ledger_outstanding WHERE parent = 'Sundry Debtors'"
+                "SELECT SUM(closing_balance_value) FROM ledger_outstanding WHERE debtor_creditor_bucket = 'Sundry Debtors'"
             ).fetchone()[0]
             figures["ledger_outstanding"] = {
-                "source": "tally_history:ledger_outstanding (ledger-level $ClosingBalance, Sundry Debtors)",
+                "source": "tally_history:ledger_outstanding (ledger-level $ClosingBalance, Sundry Debtors, resolved through the real group hierarchy)",
                 "total": round(float(total), 2) if total is not None else None,
             }
         else:

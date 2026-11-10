@@ -11,10 +11,55 @@ OUTSTANDING_FILE = "C:/Users/rajpu/Desktop/permaweld_ai/data/desk3_accounts/outs
 _outstanding_cache = None
 
 def load_outstanding() -> dict:
+    """Sheet 1 (client-wise outstanding + aging): Tally-primary — see
+    `_load_sheet1_from_tally()` below, built from Tally's own "Bills
+    Receivable" records via `agent_core.tally_history.outstanding_rollup`,
+    deliberately the SAME column shape (client_name, total_outstanding,
+    the six ageing buckets, aging_category) that module's own docstring
+    says it was built to match — no caller below needs to change. Sheet 2
+    (category-wise pivot by business unit) has NO Tally equivalent —
+    stays an honestly empty DataFrame once Excel is gone, never a
+    fabricated pivot.
+
+    Real bug found and fixed 2026-11-10 (Collections Agent audit):
+    `OUTSTANDING_FILE` was archived 2026-11-05
+    (`data/_archive_excel/2026-11-05/desk3_accounts/outstanding_data.xlsx`)
+    — every real caller (`fastapi_service/routers/client.py`,
+    `fastapi_service/routers/predictions.py`) has been silently reading
+    `{"sheet1": empty, "sheet2": empty}` ever since, and
+    `get_outstanding_summary()` below made it worse by turning that into
+    a FABRICATED ZERO (`{"total_outstanding": 0, ...}`) instead of
+    reporting unavailability. `DATA_SOURCE=excel` (explicit opt-in, never
+    automatic) still runs the original Excel path for a future
+    owner-directed rollback — same precedent as `smart_accounts.
+    load_outstanding()`'s own fix, same session."""
     global _outstanding_cache
     if _outstanding_cache is not None:
         return _outstanding_cache
 
+    from utils.data_source_mode import is_tally_only
+
+    sheet1 = _load_sheet1_from_tally()
+    if not sheet1.empty:
+        _outstanding_cache = {"sheet1": sheet1, "sheet2": pd.DataFrame()}
+        return _outstanding_cache
+    if is_tally_only():
+        return {"sheet1": pd.DataFrame(), "sheet2": pd.DataFrame()}
+    return _load_from_excel()
+
+
+def _load_sheet1_from_tally() -> pd.DataFrame:
+    """Real per-customer rollup from Tally's own per-bill "outstanding"
+    records — genuinely partial (empty where Tally's own "Bills
+    Receivable" report itself returns nothing for the open company;
+    honest, not a bug)."""
+    from agent_core.tally_history.outstanding_rollup import build_outstanding_rollup_from_store
+
+    rows = build_outstanding_rollup_from_store()
+    return pd.DataFrame(rows) if rows else pd.DataFrame()
+
+
+def _load_from_excel() -> dict:
     if not os.path.exists(OUTSTANDING_FILE):
         print(f"Outstanding file not found: {OUTSTANDING_FILE}")
         return {"sheet1": pd.DataFrame(), "sheet2": pd.DataFrame()}
@@ -129,10 +174,21 @@ def reset_cache() -> None:
 
 
 def get_outstanding_summary() -> dict:
+    """Real bug fixed 2026-11-10 (Collections Agent audit): this used to
+    return a FABRICATED ZERO ({"total_outstanding": 0, ...}) whenever
+    `load_outstanding()` was empty — worse than the loader's own honest
+    empty DataFrame, since a ₹0 total reads as "genuinely nothing owed"
+    rather than "no data". No real caller exists for this function
+    today (confirmed via repo-wide grep) — fixed anyway, for whoever
+    calls it next."""
     data = load_outstanding()
     df = data["sheet1"]
     if df.empty:
-        return {"total_outstanding":0,"critical_clients":0,"high_risk_clients":0}
+        return {
+            "status": "DATA_NOT_AVAILABLE",
+            "total_outstanding": None, "critical_clients": None,
+            "high_risk_clients": None, "total_clients": None,
+        }
 
     total = df["total_outstanding"].sum() if "total_outstanding" in df.columns else 0
     critical = len(df[df.get("aging_category","")=="Critical (>360 days)"]) if "aging_category" in df.columns else 0
