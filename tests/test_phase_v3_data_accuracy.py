@@ -13,7 +13,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 
@@ -69,6 +69,16 @@ class DataAccuracyTestBase(unittest.TestCase):
 
         p4 = patch("agent_core.tally_history.store.get_tally_historical_store", return_value=self._tally_store)
         p4.start(); self.addCleanup(p4.stop)
+
+        # check_stock_manager_report_vs_tally() reads the REAL, global
+        # stock-manager-report store singleton if left unpatched — never
+        # a real on-disk report here. Defaults to "none received yet";
+        # TestCheckStockManagerReportVsTally's own tests re-patch this
+        # per-test with their own specific fixture report.
+        self._stock_report_store_mock = MagicMock()
+        self._stock_report_store_mock.get_latest_report.return_value = None
+        p5 = patch("agent_core.stock_manager_reports.store.get_stock_report_store", return_value=self._stock_report_store_mock)
+        p5.start(); self.addCleanup(p5.stop)
 
     def _rebuild(self):
         return analytics_build.rebuild_analytics_store(db_path=self._db_path)
@@ -222,6 +232,113 @@ class TestCheckStock(DataAccuracyTestBase):
         self.assertEqual(result["status"], data_accuracy.DATA_NOT_AVAILABLE)
 
 
+class TestCheckStockManagerReportVsTally(DataAccuracyTestBase):
+    """MASTER TASK v3, Stock Manager Excel ingestion STEP 2 — unlike
+    TestCheckStock above (which re-matches product names with honestly
+    low coverage), this check reuses the resolved tally_item_name a
+    stock report item was already matched to during ingestion, so
+    every test here patches get_stock_report_store() directly rather
+    than feeding in raw Excel rows."""
+
+    def _report(self, items, report_date="2026-11-09"):
+        return {"report_date": report_date, "items": items}
+
+    def test_matched_within_epsilon(self):
+        self._append("stock_item_current", [
+            {"name": "OMEGA 77 5KG STD", "parent": "OMEGA", "base_units": "KGS", "closing_balance": "20.00 KGS", "closing_value": "0.00", "closing_rate": None},
+        ])
+        self._rebuild()
+        report = self._report([{"tally_item_name": "OMEGA 77 5KG STD", "current_qty": 20.0, "is_service_item": False}])
+        with patch("agent_core.stock_manager_reports.store.get_stock_report_store") as mock_store:
+            mock_store.return_value.get_latest_report.return_value = report
+            result = data_accuracy.check_stock_manager_report_vs_tally()
+        self.assertEqual(result["matched_count"], 1)
+        self.assertEqual(result["discrepancy_count"], 0)
+        self.assertEqual(result["report_date"], "2026-11-09")
+
+    def test_discrepancy_beyond_epsilon(self):
+        self._append("stock_item_current", [
+            {"name": "OMEGA 85 5KG", "parent": "OMEGA", "base_units": "KGS", "closing_balance": "350.00 KGS", "closing_value": "0.00", "closing_rate": None},
+        ])
+        self._rebuild()
+        report = self._report([{"tally_item_name": "OMEGA 85 5KG", "current_qty": 240.0, "is_service_item": False}])
+        with patch("agent_core.stock_manager_reports.store.get_stock_report_store") as mock_store:
+            mock_store.return_value.get_latest_report.return_value = report
+            result = data_accuracy.check_stock_manager_report_vs_tally()
+        self.assertEqual(result["discrepancy_count"], 1)
+        row = result["discrepancies"][0]
+        self.assertEqual(row["report_quantity"], 240.0)
+        self.assertEqual(row["tally_quantity"], 350.0)
+        self.assertEqual(row["difference"], -110.0)
+
+    def test_item_the_report_could_not_resolve_is_unmatched_not_dropped(self):
+        self._append("stock_item_current", [
+            {"name": "SOME OTHER REAL ITEM", "parent": "OMEGA", "base_units": "KGS", "closing_balance": "1.00 KGS", "closing_value": "0.00", "closing_rate": None},
+        ])
+        self._rebuild()
+        report = self._report([{"tally_item_name": None, "excel_label": "TLV MYSTERY ITEM", "current_qty": 5.0, "is_service_item": False}])
+        with patch("agent_core.stock_manager_reports.store.get_stock_report_store") as mock_store:
+            mock_store.return_value.get_latest_report.return_value = report
+            result = data_accuracy.check_stock_manager_report_vs_tally()
+        self.assertEqual(result["products_checked"], 0)
+        self.assertEqual(result["unmatched_count"], 1)
+        self.assertIn("TLV MYSTERY ITEM", result["unmatched_items"])
+
+    def test_resolved_name_with_no_matching_tally_record_is_unmatched_not_dropped(self):
+        self._append("stock_item_current", [
+            {"name": "SOME OTHER REAL ITEM", "parent": "OMEGA", "base_units": "KGS", "closing_balance": "1.00 KGS", "closing_value": "0.00", "closing_rate": None},
+        ])
+        self._rebuild()
+        report = self._report([{"tally_item_name": "A DIFFERENT TALLY NAME NOT IN THE TABLE", "current_qty": 5.0, "is_service_item": False}])
+        with patch("agent_core.stock_manager_reports.store.get_stock_report_store") as mock_store:
+            mock_store.return_value.get_latest_report.return_value = report
+            result = data_accuracy.check_stock_manager_report_vs_tally()
+        self.assertEqual(result["products_checked"], 0)
+        self.assertEqual(result["unmatched_count"], 1)
+        self.assertIn("A DIFFERENT TALLY NAME NOT IN THE TABLE", result["unmatched_items"])
+
+    def test_service_items_excluded(self):
+        self._append("stock_item_current", [
+            {"name": "Air Leak Survey", "parent": "Services", "base_units": "Nos", "closing_balance": "5.00 Nos", "closing_value": "0.00", "closing_rate": None},
+        ])
+        self._rebuild()
+        report = self._report([{"tally_item_name": "Air Leak Survey", "current_qty": 999.0, "is_service_item": True}])
+        with patch("agent_core.stock_manager_reports.store.get_stock_report_store") as mock_store:
+            mock_store.return_value.get_latest_report.return_value = report
+            result = data_accuracy.check_stock_manager_report_vs_tally()
+        self.assertEqual(result["products_checked"], 0)
+        self.assertEqual(result["unmatched_count"], 0)  # excluded entirely, not even counted as unmatched
+
+    def test_no_report_ever_received_is_data_not_available(self):
+        self._rebuild()
+        with patch("agent_core.stock_manager_reports.store.get_stock_report_store") as mock_store:
+            mock_store.return_value.get_latest_report.return_value = None
+            result = data_accuracy.check_stock_manager_report_vs_tally()
+        self.assertEqual(result["status"], data_accuracy.DATA_NOT_AVAILABLE)
+        self.assertIn("no stock manager report", result["reason"])
+
+    def test_analytics_store_not_built_yet_is_data_not_available(self):
+        # Deliberately skips self._rebuild() — no db file exists yet at
+        # the isolated DEFAULT_DB_PATH, so get_connection() itself raises
+        # FileNotFoundError; this check must turn that into an honest
+        # DATA_NOT_AVAILABLE, never let it escape as a raw exception.
+        report = self._report([{"tally_item_name": "X", "current_qty": 1.0, "is_service_item": False}])
+        with patch("agent_core.stock_manager_reports.store.get_stock_report_store") as mock_store:
+            mock_store.return_value.get_latest_report.return_value = report
+            result = data_accuracy.check_stock_manager_report_vs_tally()
+        self.assertEqual(result["status"], data_accuracy.DATA_NOT_AVAILABLE)
+        self.assertIn("not built", result["reason"])
+
+    def test_no_stock_item_current_table_is_data_not_available(self):
+        self._rebuild()  # builds the db file, but with zero stock_item_current rows -> table never created
+        report = self._report([{"tally_item_name": "X", "current_qty": 1.0, "is_service_item": False}])
+        with patch("agent_core.stock_manager_reports.store.get_stock_report_store") as mock_store:
+            mock_store.return_value.get_latest_report.return_value = report
+            result = data_accuracy.check_stock_manager_report_vs_tally()
+        self.assertEqual(result["status"], data_accuracy.DATA_NOT_AVAILABLE)
+        self.assertIn("stock_item_current", result["reason"])
+
+
 class TestCheckDispatchInvoiceRisk(unittest.TestCase):
     def test_zero_real_invoices_reports_zero_impact(self):
         import tempfile
@@ -301,6 +418,26 @@ class TestRunDataAccuracyCheck(DataAccuracyTestBase):
         self.assertNotIn("Air Leak Survey", negative_findings[0]["message"])
         self.assertEqual(result.data["tally_stock_summary"]["negative_stock_count"], 1)
         self.assertEqual(result.data["tally_stock_summary"]["service_item_count"], 1)
+
+    def test_stock_manager_report_mismatch_surfaces_as_a_finding(self):
+        self._append("stock_item_current", [
+            {"name": "OMEGA 85 5KG", "parent": "OMEGA", "closing_balance": "350.00 KGS", "closing_value": "0.00"},
+        ])
+        self._rebuild()
+        self._stock_report_store_mock.get_latest_report.return_value = {
+            "report_date": "2026-11-09",
+            "items": [{"tally_item_name": "OMEGA 85 5KG", "current_qty": 240.0, "is_service_item": False}],
+        }
+        with patch("utils.sales_loader._load_all_years_from_excel", return_value=pd.DataFrame()), \
+             patch("smart_accounts.load_outstanding", return_value=pd.DataFrame()), \
+             patch("utils.stock_loader._load_stock_data_from_excel", return_value=pd.DataFrame()), \
+             patch("agent_core.data_accuracy.service.SALES_INVOICES_PATH", r"C:\does\not\exist.json"), \
+             patch("agent_core.data_accuracy.service.STOCK_TRANSACTIONS_PATH", r"C:\does\not\exist2.json"):
+            result = data_accuracy.run_data_accuracy_check()
+        mismatch_findings = [f for f in result.findings if f["type"] == "stock_manager_report_mismatch"]
+        self.assertEqual(len(mismatch_findings), 1)
+        self.assertIn("OMEGA 85 5KG", mismatch_findings[0]["message"])
+        self.assertEqual(result.data["stock_manager_report_vs_tally"]["discrepancy_count"], 1)
 
     def test_a_failed_check_is_recorded_as_an_error_not_silently_dropped(self):
         with patch("utils.sales_loader._load_all_years_from_excel", side_effect=RuntimeError("boom")), \

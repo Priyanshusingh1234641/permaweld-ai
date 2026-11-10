@@ -383,6 +383,82 @@ def check_stock() -> dict[str, Any]:
     }
 
 
+def check_stock_manager_report_vs_tally() -> dict[str, Any]:
+    """Compares the stock manager's latest Excel report quantity against
+    Tally's own stock_item_current, item-for-item — MASTER TASK v3, Stock
+    Manager Excel ingestion STEP 2's own explicit ask. Unlike check_stock()
+    above (which must re-match product names between two independently
+    named sources, with honestly low coverage), this check reuses the
+    EXACT tally_item_name each report item was already resolved to during
+    ingestion (agent_core.stock_manager_reports.item_mapping) — no
+    re-matching, no fuzzy guessing here at all. An item the report itself
+    could not resolve to a real Tally name — or one Tally has no current-
+    stock record for — is reported separately as unmatched, never
+    silently compared against a guessed name."""
+    from agent_core.analytics_store.build import get_connection
+    from agent_core.stock_manager_reports.store import get_stock_report_store
+
+    report = get_stock_report_store().get_latest_report()
+    if report is None:
+        return {"status": DATA_NOT_AVAILABLE, "reason": "no stock manager report has ever been received"}
+
+    try:
+        con = get_connection()
+    except FileNotFoundError:
+        return {"status": DATA_NOT_AVAILABLE, "reason": "analytics store not built yet"}
+    try:
+        tables = {row[0] for row in con.execute("SHOW TABLES").fetchall()}
+        if "stock_item_current" not in tables:
+            return {"status": DATA_NOT_AVAILABLE, "reason": "stock_item_current table not built — no Tally stock records yet"}
+        tally_rows = con.execute("SELECT name, closing_balance_qty FROM stock_item_current WHERE closing_balance_qty IS NOT NULL").fetchall()
+    finally:
+        con.close()
+    tally_qty_by_name = {name: qty for name, qty in tally_rows}
+
+    rows = []
+    unmatched: list[str] = []
+    for item in report.get("items", []):
+        if item.get("is_service_item"):
+            continue  # service items have no physical qty to reconcile
+        tally_name = item.get("tally_item_name")
+        if tally_name is None:
+            unmatched.append(item.get("excel_label") or "")
+            continue
+        tally_qty = tally_qty_by_name.get(tally_name)
+        if tally_qty is None:
+            unmatched.append(tally_name)  # resolved to a real name, but Tally has no current-stock record for it
+            continue
+        report_qty = float(item.get("current_qty") or 0.0)
+        difference = report_qty - tally_qty
+        status = MATCHED if abs(difference) <= STOCK_DISCREPANCY_QTY_EPSILON else DISCREPANCY_DETECTED
+        rows.append({
+            "product": tally_name, "report_quantity": round(report_qty, 2),
+            "tally_quantity": round(tally_qty, 2), "difference": round(difference, 2), "status": status,
+        })
+
+    discrepancies = [r for r in rows if r["status"] == DISCREPANCY_DETECTED]
+    discrepancies.sort(key=lambda r: abs(r["difference"]), reverse=True)
+    return {
+        "status": "real",
+        "report_date": report.get("report_date"),
+        "note": (
+            "Compares the stock manager's daily Excel report quantity against Tally's "
+            "stock_item_current, using the exact tally_item_name each item was already "
+            "resolved to during ingestion (no re-matching here) — see "
+            "reference/stock_manager_item_mapping.json for how that resolution works. The "
+            "owner's own decision is that the Excel figure is authoritative for current stock; "
+            "a discrepancy here means Tally's ledger has drifted, not that the Excel figure is "
+            "wrong — still surfaced, never silently resolved either way."
+        ),
+        "products_checked": len(rows),
+        "matched_count": len(rows) - len(discrepancies),
+        "discrepancy_count": len(discrepancies),
+        "unmatched_count": len(unmatched),
+        "unmatched_items": sorted({u for u in unmatched if u})[:50],
+        "discrepancies": discrepancies[:50],
+    }
+
+
 def check_dispatch_invoice_risk() -> dict[str, Any]:
     """Quantifies (does NOT fix — see GATE-1 answers, the fix belongs to
     Part 7) the double-stock-deduction risk the user flagged:
@@ -501,6 +577,7 @@ def run_data_accuracy_check() -> AgentResult:
     sales = check_sales()
     outstanding = check_outstanding()
     stock = check_stock()
+    stock_manager_vs_tally = check_stock_manager_report_vs_tally()
     # MASTER TASK v3 — owner decision: a direct Tally stock summary
     # (count/value, service items separated, negative stock flagged) —
     # additive to check_stock()'s own app-vs-Tally reconciliation above,
@@ -568,6 +645,20 @@ def run_data_accuracy_check() -> AgentResult:
                 "message": f"{row['product']}: app shows {row['app_quantity']}, Tally shows {row['tally_quantity']} (diff {row['difference']}).",
             })
 
+    if stock_manager_vs_tally.get("status") == DATA_NOT_AVAILABLE:
+        errors.append(f"stock_manager_report_vs_tally: {stock_manager_vs_tally.get('reason')}")
+    else:
+        for row in stock_manager_vs_tally.get("discrepancies", [])[:10]:
+            findings.append({
+                "id": f"data_accuracy:stock_manager_report_mismatch:{row['product']}",
+                "type": "stock_manager_report_mismatch",
+                "severity": "medium",
+                "message": (
+                    f"{row['product']}: stock manager's report shows {row['report_quantity']}, "
+                    f"Tally shows {row['tally_quantity']} (diff {row['difference']})."
+                ),
+            })
+
     # MASTER TASK v3 — owner decision: flag negative physical stock,
     # never hide it. Service items (Services stock group) are already
     # excluded from this count by build_stock_summary() itself — a
@@ -613,6 +704,7 @@ def run_data_accuracy_check() -> AgentResult:
             "sales": sales,
             "outstanding": outstanding,
             "stock": stock,
+            "stock_manager_report_vs_tally": stock_manager_vs_tally,
             "tally_stock_summary": tally_stock_summary,
             "dispatch_invoice_risk": dispatch_risk,
         },
