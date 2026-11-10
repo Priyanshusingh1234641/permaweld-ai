@@ -70,6 +70,7 @@ from routers import (
     test_outbox,
     visit_tracker,
     voice_tts,
+    whatsapp_cloud,
 )
 
 app = FastAPI(title="Permaweld AI Service")
@@ -125,6 +126,9 @@ app.include_router(visit_tracker.router, prefix="/visit-tracker")
 # username come from the verified-JWT-derived request body, same as
 # every other ai_chat-adjacent endpoint).
 app.include_router(voice_tts.router, prefix="/voice/tts")
+# MASTER TASK v4, Phase 6 — WhatsApp Cloud API, built but kept
+# structurally disabled (WHATSAPP_ENABLED=false by default).
+app.include_router(whatsapp_cloud.router, prefix="/whatsapp-cloud")
 app.include_router(backup.router, prefix="/backup")
 app.include_router(reports.router, prefix="/reports")
 app.include_router(tally_connect.router, prefix="/tally-connect")

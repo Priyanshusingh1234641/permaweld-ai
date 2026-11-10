@@ -24,7 +24,7 @@ text in UI; sentence case; match design.
 | 3 — Challan Vision OCR | **done** | See log. Extends document_reader.py + the existing /data-entry/stock-dispatch save path — no new write path. |
 | 4 — Tender Parser | **done** | See log. Extends document_reader.py + the existing tender module's own save path; deadline reminders reuse the existing internal notification channel. |
 | 5 — GeM Chrome Extension | **done** | See log. The extension already existed (untracked); fixed real gaps against the task spec — editable keywords, "lead" terminology, CORS, matcher tests. |
-| 6 — WhatsApp Cloud API (disabled) | not started | |
+| 6 — WhatsApp Cloud API (disabled) | **done** | See log. Built in full, structurally disabled (WHATSAPP_ENABLED=false); routes inbound text/photos into the real Phase 1/3 agents. |
 | 7 — Approval Center, Action Firewall, Audit Log | not started | |
 | 8 — Schedules (central config) | not started | |
 | 9 — Fixes (Smart Stock re-run, wording mismatch, golden eval, test fixes, perf) | not started | |
@@ -685,3 +685,94 @@ tender-PDF parser; RFQ-parsing layer feeding the existing quotation PDF generato
   context can get one. The username field's hardcoded default value ("Demo Person 02," a real-looking
   placeholder from before this phase) was left untouched — out of this phase's scope, but worth the
   owner's own cleanup pass.
+
+## Phase 6 — WhatsApp Cloud API — log
+
+- **New package**: `agent_core/whatsapp_cloud/` — `signature.py` (two real, separate Meta checks:
+  the one-time GET subscription handshake against `WHATSAPP_VERIFY_TOKEN`, and every POST
+  delivery's `X-Hub-Signature-256` HMAC-SHA256 against `WHATSAPP_APP_SECRET`, computed over the
+  EXACT raw bytes Meta sent — never a re-serialized JSON body, which can legitimately differ
+  byte-for-byte). `inbound_store.py` (idempotent by Meta's own message id — at-least-once delivery
+  is real and handled here, confirmed live below). `media.py` (the real two-step Graph API media
+  fetch, built for completeness but only ever reached once the webhook itself is reachable).
+  `inbound_router.py` — routes a text message to the EXISTING Smart RFQ Quote Agent
+  (`agent_core.quotation.rfq_agent.build_rfq_draft` + `rfq_draft_store`, Phase 1) and an image
+  message to the EXISTING Challan Vision OCR (`document_reader.extract_challan_from_image` +
+  `challan_matcher` + `challan_draft_store`, Phase 3) — zero third, duplicate RFQ/OCR
+  implementation; every resulting draft is `created_by: whatsapp:<their number>`, reviewed exactly
+  like any other channel's draft. `outbound_templates.py` — a small, explicit, code-level registry
+  of 3 approved templates (never arbitrary free text); `send_approved_template()` checks the
+  existing automation kill switch AND the new `WHATSAPP_ENABLED` flag (separate from the pre-
+  existing `LIVE_SEND_ENABLED` that already gates the Twilio/Green API/CallMeBot sender in
+  `utils/whatsapp_sender.py`) — either blocks it and records a TEST MODE outbox entry instead, the
+  same structural guarantee every other outbound path in this app already has; the real Meta send
+  call exists in code for completeness but is structurally unreachable while either gate holds
+  (always, today). `outbound_draft_store.py` — the same small draft/approved/rejected pattern as
+  every other MASTER TASK v4 store, giving this phase its own "through approvals" requirement.
+- **FastAPI/Express**: new `fastapi_service/routers/whatsapp_cloud.py` (registered at
+  `/whatsapp-cloud`) and `server/src/routes/whatsappCloud.routes.ts` (registered at
+  `/api/whatsapp-cloud`). The two webhook routes have no JWT gate (Meta cannot present one) —
+  **found and fixed a real architectural requirement while building this**: Express's global
+  `express.json()` (in `app.ts`) would otherwise consume and re-encode the request body before the
+  signature check could run on it, so `app.ts` now explicitly skips global JSON parsing for exactly
+  `POST /api/whatsapp-cloud/webhook`, whose own router applies `express.raw()` instead to capture
+  the untouched bytes, verifies the HMAC itself (Node `crypto`, `timingSafeEqual` — never duplicated
+  in Python), and only then parses + forwards the JSON to FastAPI. Confirmed live and via a full
+  regression run that this change does not affect ordinary JSON parsing anywhere else (see below).
+  Every other route is md-only.
+- **Docs**: `reference/WHATSAPP_CLOUD_SETUP.md` — what a real Meta App needs (App, test number,
+  access token, Phone Number ID, Business Account ID, App Secret, a self-chosen verify token), the
+  explicit "requires a public HTTPS URL" dependency on MASTER TASK v4 Phase 10, and that
+  `WHATSAPP_ENABLED=true` is the owner's own decision to make once everything else is confirmed
+  working — never flipped automatically. `.env.example` carries all 6 new var names (plus
+  `WHATSAPP_ENABLED=false` as a safe default, matching the existing `EMAIL_INGEST_ENABLED=false`
+  convention), no real values.
+- **Frontend**: `types/whatsapp-cloud.ts`, `lib/api/whatsapp-cloud.ts`, `hooks/use-whatsapp-cloud.ts`,
+  `components/settings/whatsapp-cloud-section.tsx` (status badges, a template+recipient queue form,
+  pending-draft list with Approve/Reject) — added as a new section on the EXISTING Settings →
+  WhatsApp tab (`whatsapp-tab.tsx`), below the pre-existing Twilio/Green API/CallMeBot config form —
+  a clearly separate integration, not a replacement.
+- **Tests**: `tests/test_phase_v4_whatsapp_cloud.py` (36 — signature verification with real HMAC
+  computations, inbound parsing/routing reusing mocked Phase 1/3 agents, idempotency, outbound
+  template rendering/gating/blocking, both draft stores), `tests/
+  test_phase_v4_whatsapp_cloud_router.py` (11) — 47 total, all passing. `server/tests/
+  routes.whatsappCloud.test.ts` (11, including a REAL HMAC signature computed in the test itself —
+  this caught a real test-authoring bug: supertest/superagent silently JSON-re-wraps a `Buffer`
+  passed to `.send()` as `{"type":"Buffer","data":[...]}`  when the content-type is
+  `application/json`, corrupting the exact bytes the signature was computed over; fixed by sending
+  the equivalent string instead) — passing. `next-app/tests/whatsapp-cloud-section.test.tsx` (7) —
+  caught and fixed a real lint error (`react-hooks/set-state-in-effect`) by deriving the default
+  selected template at render time instead of via a `useEffect` + `setState`. Full regression:
+  server vitest 542/542; next-app vitest 1158/1159 (the one failure is the same pre-existing,
+  unrelated `voice-transcript-suggestions.test.tsx` noted in every prior phase's log); the broader
+  Python `-k "phase_v4"` sweep 279/279. `tsc --noEmit` clean on both `server` and `next-app`;
+  `eslint` clean on the touched `next-app` files.
+- **Verified live**: rebuilt + restarted FastAPI/Express/Next (disabled/re-enabled
+  `PermaweldHealthCheck`). First confirmed the `app.ts` JSON-middleware change causes NO regression
+  anywhere else — a real login attempt against the live server still parsed its JSON body correctly
+  (got the expected "Invalid username or password" 401, not a body-parsing error). Then temporarily
+  set `WHATSAPP_APP_SECRET`/`WHATSAPP_VERIFY_TOKEN` to clearly-test-labeled values in the real
+  `.env` (restarting Express/FastAPI to pick them up) to exercise the real signature-check code
+  path end-to-end — a correctly-signed delivery returned 200 and was forwarded; a tampered signature
+  returned 403 and was never forwarded; the subscription handshake correctly echoed the challenge
+  for the right token and rejected the wrong one. Sent a real inbound text message
+  (`"quote 5 KG OMEGA 77"`) through the webhook and confirmed it was genuinely routed into the real
+  Phase 1 RFQ agent — a real draft was created with real Tally item matching, real price, and real
+  stock, tagged `created_by: "whatsapp:919999999999"`; redelivering the identical message id
+  confirmed it was skipped as a duplicate, not reprocessed. With a real md JWT, confirmed `GET
+  /status`, `GET /inbound`, and the full queue → approve outbound flow — approval correctly came
+  back `"status": "blocked", "reason": "WHATSAPP_ENABLED is not true."` and wrote a real TEST MODE
+  outbox entry, never attempting a real send. Removed the one test RFQ draft, the one test inbound-
+  message record, the one test outbound draft, and the one test outbox entry afterward, then
+  reverted `WHATSAPP_APP_SECRET`/`WHATSAPP_VERIFY_TOKEN` out of the real `.env` entirely and
+  restarted Express/FastAPI once more — confirmed live that `GET /status` again shows both as
+  unconfigured and the webhook again rejects every delivery by default.
+- **Gaps to flag to the owner**: this cannot do anything real until Phase 10 (Hosting Stage 1)
+  provides a public HTTPS URL for Meta to reach — until then, everything here is exercised only via
+  this session's own live-verification calls, never a real WhatsApp message from a real phone.
+  `WHATSAPP_ENABLED` should stay `false` until the owner has gone through
+  `reference/WHATSAPP_CLOUD_SETUP.md`'s own setup steps and is ready for real send/receive. The 3
+  approved outbound templates are this session's own first draft, not reviewed/approved Meta
+  message templates — Meta's own Cloud API additionally requires templates to be pre-approved on
+  their side for business-initiated conversations, which is a separate registration step the owner
+  will need to do in the Meta Business Manager once ready to go live.

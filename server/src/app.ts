@@ -38,6 +38,7 @@ import quotationFollowupRoutes from "./routes/quotationFollowup.routes";
 import collectionIntelligenceRoutes from "./routes/collectionIntelligence.routes";
 import docReaderRoutes from "./routes/docReader.routes";
 import gemExtensionRoutes from "./routes/gemExtension.routes";
+import whatsappCloudRoutes from "./routes/whatsappCloud.routes";
 import forecastingRoutes from "./routes/forecasting.routes";
 import gmailRoutes from "./routes/gmail.routes";
 import importPlanningRoutes from "./routes/importPlanning.routes";
@@ -95,7 +96,18 @@ app.use(
     credentials: true,
   })
 );
-app.use(express.json());
+// MASTER TASK v4, Phase 6 — the WhatsApp Cloud API webhook needs the
+// EXACT raw request bytes Meta sent to verify X-Hub-Signature-256 (a
+// re-serialized, parsed-and-rebuilt JSON body can legitimately differ
+// byte-for-byte and would make a genuine delivery look invalid) — its
+// own router captures that raw buffer itself (express.raw(), scoped to
+// just that one path), so the global JSON parser below must skip it
+// rather than consuming the stream first.
+const WHATSAPP_WEBHOOK_PATH = "/api/whatsapp-cloud/webhook";
+app.use((req, res, next) => {
+  if (req.path === WHATSAPP_WEBHOOK_PATH && req.method === "POST") return next();
+  express.json()(req, res, next);
+});
 app.use(cookieParser());
 
 const globalLimiter = rateLimit({ windowMs: 60 * 1000, limit: 120 });
@@ -150,6 +162,9 @@ app.use("/api/presentation", presentationRoutes);
 app.use("/api/doc-reader", docReaderRoutes);
 // MASTER TASK v4, Phase 5 — GeM Chrome Extension backend.
 app.use("/api/gem-extension", gemExtensionRoutes);
+// MASTER TASK v4, Phase 6 — WhatsApp Cloud API, built but kept
+// structurally disabled (WHATSAPP_ENABLED=false by default).
+app.use("/api/whatsapp-cloud", whatsappCloudRoutes);
 app.use("/api/gmail", gmailRoutes);
 app.use("/api/notifications", notificationsRoutes);
 app.use("/api/live-sync", liveSyncRoutes);

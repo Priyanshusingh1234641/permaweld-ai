@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { SectionSkeleton, ErrorState } from "@/components/shared/state-views";
 import { useSaveWhatsappSettingsMutation, useWhatsappSettings } from "@/hooks/use-settings";
+import { WhatsAppCloudSection } from "./whatsapp-cloud-section";
 
 const FIELDS = [
   { key: "WHATSAPP_TO", label: "Recipient Phone (with country code)" },
@@ -57,6 +58,11 @@ export function WhatsAppTab() {
         {mutation.isPending ? "Saving…" : "Save"}
       </Button>
       <FormStatus status={status} />
+
+      {/* MASTER TASK v4, Phase 6 — a separate integration (Meta's own
+          WhatsApp Cloud API, not the Twilio/Green API/CallMeBot sender
+          configured above) — built in full but kept disabled. */}
+      <WhatsAppCloudSection />
     </div>
   );
 }
