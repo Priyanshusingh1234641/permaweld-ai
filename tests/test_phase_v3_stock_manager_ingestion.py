@@ -201,9 +201,16 @@ class ParserTests(unittest.TestCase):
         self.assertEqual([r.inv_no for r in rows], ["1234", "1235", "1236", "1237"])
 
     def test_dispatch_tally_voucher_no_derivation(self):
+        # 2-digit fiscal-year form ("26-27") — Tally's own real voucher-
+        # series code, confirmed against all 1,558 real ingested sales
+        # vouchers (STEP 2 verification); NOT this codebase's other
+        # "2026-27"-style fiscal-year LABEL convention, which looked
+        # right by analogy but was never actually confirmed for this
+        # specific string until a live tally_link_confirmed check caught
+        # it.
         rows = parser.parse_dispatch_sheet(str(self.path))
         row = next(r for r in rows if r.inv_no == "1234")
-        self.assertEqual(row.tally_voucher_no, "PMB/2026-27/1234")
+        self.assertEqual(row.tally_voucher_no, "PMB/26-27/1234")
 
     def test_dispatch_clean_multi_product_split(self):
         rows = parser.parse_dispatch_sheet(str(self.path))

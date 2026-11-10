@@ -28,14 +28,33 @@ def fiscal_year_of(d: _date) -> str:
     return f"{start_year}-{str(start_year + 1)[-2:]}"
 
 
+def _tally_voucher_fiscal_year_of(d: _date) -> str:
+    """"26-27" style — Tally's own real voucher-number SERIES code, a
+    genuinely different, shorter format than this module's own
+    fiscal_year_of()/the rest of this codebase's "2026-27"-style fiscal-
+    year LABEL convention. Confirmed live against every one of the
+    1,558 real sales vouchers this app has ever ingested (STEP 2
+    verification, 2026-11-10): ALL of them use the 2-digit form
+    (PMB/24-25/..., PMB/25-26/..., PMB/26-27/... — zero exceptions,
+    zero non-matching), never the 4-digit one. A STEP 1 analysis had
+    claimed the 4-digit form worked, but that was never actually
+    verified end-to-end against the real population — doing so live
+    here (via agent_core.stock_manager_reports.tally_link's
+    tally_link_confirmed check) found every single derived link coming
+    back unconfirmed until this was fixed."""
+    start_year = d.year if d.month >= 4 else d.year - 1
+    return f"{str(start_year)[-2:]}-{str(start_year + 1)[-2:]}"
+
+
 def derive_tally_voucher_no(inv_date: _date, inv_no: str) -> str:
-    """Confirmed live, STEP 1: every real Tally sales voucher this app
-    has ever ingested follows PMB/<fiscal-year>/<suffix>, and <suffix>
+    """Confirmed live, STEP 1/STEP 2: every real Tally sales voucher this
+    app has ever ingested follows PMB/<2-digit-FY>/<suffix>, and <suffix>
     is exactly the stock manager's own "Inv. No." — this is a
     DETERMINISTIC derivation, never a fuzzy guess. The caller is
     responsible for checking this voucher_no actually exists in the
-    real analytics store before treating the link as confirmed."""
-    return f"PMB/{fiscal_year_of(inv_date)}/{inv_no}"
+    real analytics store before treating the link as confirmed (see
+    agent_core.stock_manager_reports.tally_link)."""
+    return f"PMB/{_tally_voucher_fiscal_year_of(inv_date)}/{inv_no}"
 
 
 @dataclass(frozen=True)

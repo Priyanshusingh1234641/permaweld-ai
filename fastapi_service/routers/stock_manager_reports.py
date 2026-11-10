@@ -67,8 +67,10 @@ def latest_report() -> dict[str, Any]:
 @router.get("/dispatch")
 def dispatch_rows(needs_review: bool | None = None) -> dict[str, Any]:
     from agent_core.stock_manager_reports.dispatch_store import get_dispatch_store
+    from agent_core.stock_manager_reports.tally_link import annotate_tally_link_status
 
     rows = get_dispatch_store().list_all()
     if needs_review is not None:
         rows = [r for r in rows if r.get("needs_review") == needs_review]
+    rows = annotate_tally_link_status(rows)
     return {"rows": rows, "count": len(rows)}

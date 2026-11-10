@@ -15,6 +15,7 @@ import { formatNumber } from "@/lib/utils/format";
 import { categoricalColor } from "@/lib/utils/chart-colors";
 import { SalesImportPanel } from "@/components/stock/sales-import-panel";
 import { DispatchLedgerPanel } from "@/components/stock/dispatch-ledger-panel";
+import { StockManagerDispatchPanel } from "@/components/stock/stock-manager-dispatch-panel";
 import { HeroStackCard } from "@/components/dashboard/hero-stack-card";
 import { Reveal } from "@/components/motion/stagger";
 
@@ -221,6 +222,7 @@ function StockContent() {
           <TabsTrigger value="overview">Overview</TabsTrigger>
           {canImportSales && <TabsTrigger value="sales">Sales</TabsTrigger>}
           {canConfirmDispatch && <TabsTrigger value="dispatch-review">Dispatch Review</TabsTrigger>}
+          {canConfirmDispatch && <TabsTrigger value="daily-report">Daily Report</TabsTrigger>}
         </TabsList>
         <TabsContent value="overview">
           <StockOverview />
@@ -233,6 +235,11 @@ function StockContent() {
         {canConfirmDispatch && (
           <TabsContent value="dispatch-review">
             <DispatchLedgerPanel />
+          </TabsContent>
+        )}
+        {canConfirmDispatch && (
+          <TabsContent value="daily-report">
+            <StockManagerDispatchPanel />
           </TabsContent>
         )}
       </Tabs>

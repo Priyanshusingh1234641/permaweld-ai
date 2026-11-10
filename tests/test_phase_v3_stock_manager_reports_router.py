@@ -143,9 +143,24 @@ class StockManagerReportsRouterTests(unittest.TestCase):
         self.assertEqual(resp_flagged.json()["count"], 1)
         self.assertEqual(resp_flagged.json()["rows"][0]["inv_no"], "2")
 
+    def test_dispatch_endpoint_confirms_tally_link_against_real_sales_vouchers(self):
+        dispatch_store_mod.get_dispatch_store().ingest_rows(
+            [
+                {"inv_date": "2026-11-05", "inv_no": "1234", "needs_review": False, "tally_voucher_no": "PMB/2026-27/1234"},
+                {"inv_date": "2026-11-05", "inv_no": "9999", "needs_review": False, "tally_voucher_no": "PMB/2026-27/9999"},
+            ],
+            source_report_date="2026-11-09",
+        )
+        resp = self.client.get("/stock-manager-reports/dispatch")
+        rows_by_inv = {r["inv_no"]: r for r in resp.json()["rows"]}
+        self.assertTrue(rows_by_inv["1234"]["tally_link_confirmed"])  # matches a real ingested voucher
+        self.assertFalse(rows_by_inv["9999"]["tally_link_confirmed"])  # derivable string, but never actually ingested
+
 
 class _FakeTallyStore:
     def list_all(self, entity_type=None):
+        if entity_type == "sales":
+            return [{"data": {"voucher_no": "PMB/2026-27/1234"}}]
         return [{"data": {"name": "OMEGA 77", "parent": "OMEGA"}}]
 
 

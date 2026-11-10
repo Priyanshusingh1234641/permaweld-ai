@@ -164,9 +164,19 @@ a numeric LR in that case. A parser must accept either, never assume numeric).
      needed on top of this join, never a shortcut around it).
    - Excel `M-01`, 09.04.2026, "KPCL-RTPS" → Tally `PMB/26-27/M-01`, same date, party
      "Demo Customer 13" (same real customer, different abbreviation again).
-   **Step 2's dispatch-to-invoice link**: `voucher_no = 'PMB/' || fiscal_year_of(date) ||
-   '/' || inv_no` (fiscal_year_of uses the exact same Apr-Mar convention already
-   established everywhere else in this codebase) — an exact, deterministic join, not a
+   **Step 2's dispatch-to-invoice link**: `voucher_no = 'PMB/' || <2-digit-FY> || '/' ||
+   inv_no`, where `<2-digit-FY>` is "26-27"-style (NOT this codebase's other "2026-27"-style
+   fiscal-year LABEL convention, e.g. smart_accounts.py's `_fiscal_year_bounds()` — a real,
+   different format for a different purpose). STEP 2's first implementation copied that
+   4-digit helper by analogy without re-verifying it against this specific string, and every
+   derived link came back unconfirmed (0/275) against the real `tally_link_confirmed` check
+   until this was caught and fixed — a reminder that "the same Apr-Mar convention" does not
+   mean "the same string format" without checking. After the fix: 220/275 (80%) of the real
+   2026-11-09 sample's dispatch rows confirm against a real ingested Tally sales voucher; the
+   remaining ~20% are real dispatches not yet posted as a Tally sales voucher (shipped but not
+   invoiced yet) or otherwise outside the currently-ingested date range — not a bug, an honest
+   "not yet in Tally" state, correctly shown as "Not linked" rather than a false positive. An
+   exact, deterministic join, not a
    fuzzy one. The same short code recurs across different fiscal years (confirmed: `TLV-01`
    exists in FY24-25, FY25-26, AND FY26-27, for three different real customers) — the
    fiscal-year segment is what disambiguates; never join on the suffix alone.
