@@ -5,7 +5,7 @@ import { CardSkeleton, ErrorState } from "@/components/shared/state-views";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { MetricCard } from "@/components/dashboard/metric-card";
 import { AttentionList, sortByUrgency, type AttentionItem } from "@/components/dashboard/attention-list";
-import { Badge, SourceBadge } from "@/components/ui/badge";
+import { Badge, SourceBadge, StockFreshnessBadge } from "@/components/ui/badge";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { STOCK_ROLES, SALES_ROLES } from "@/lib/domain/roles";
 import { useStockSummary } from "@/hooks/use-stock";
@@ -71,9 +71,13 @@ function StockOverview() {
     <div className="space-y-6">
       <div className="flex items-center gap-2">
         <SourceBadge kind="REAL" />
-        <p className="text-xs text-muted-foreground">
-          Live from the stock workbook (`data/stock/*.xlsx`) — as fresh as the last export.
-        </p>
+        {data.quantity_freshness ? (
+          <StockFreshnessBadge status={data.quantity_freshness.status} label={data.quantity_freshness.label} />
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            Live from the stock workbook (`data/stock/*.xlsx`) — as fresh as the last export.
+          </p>
+        )}
       </div>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">

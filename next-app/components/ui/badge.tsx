@@ -155,6 +155,22 @@ export function CircuitBadge({ state }: { state: keyof typeof CIRCUIT_TO_VARIANT
   return <Badge variant={CIRCUIT_TO_VARIANT[state]}>{state.replace("_", "-").toUpperCase()}</Badge>;
 }
 
+// MASTER TASK v3, Stock Manager Excel ingestion STEP 2 — the "Stock
+// report: <date>" freshness badge, mirroring agent_core/stock_manager_
+// reports/freshness.py's own status thresholds (amber >24h, red >7
+// days) exactly. "unavailable" (neutral) means no stock manager report
+// has ever been received yet — never shown as if it were fresh.
+const STOCK_FRESHNESS_TO_VARIANT = {
+  ok: "success",
+  amber: "warning",
+  red: "danger",
+  unavailable: "neutral",
+} as const;
+
+export function StockFreshnessBadge({ status, label }: { status: keyof typeof STOCK_FRESHNESS_TO_VARIANT; label: string }) {
+  return <Badge variant={STOCK_FRESHNESS_TO_VARIANT[status]}>{label}</Badge>;
+}
+
 // Smart Features Phase 8 Part 3 — ACTIVE/ACKNOWLEDGED only. Never a
 // RESOLVED variant: acknowledgement never means the business issue is
 // fixed, so this badge deliberately has no "success" state.

@@ -16,10 +16,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from unittest.mock import patch
+
 from agent_core.stock_intelligence.smart_stock_calculator import BUCKET_CRITICAL, BUCKET_OK
 from agent_core.stock_manager_reports.smart_stock_bridge import (
     build_smart_stock_plan_from_latest_report,
     build_smart_stock_plan_from_report,
+    get_production_smart_stock_plan,
 )
 
 
@@ -104,6 +107,48 @@ class BuildSmartStockPlanFromLatestReportTests(unittest.TestCase):
                 self.assertIn("no stock manager report", plan["reason"])
             finally:
                 store_mod.reset_stock_report_store()
+
+
+class GetProductionSmartStockPlanTests(unittest.TestCase):
+    """The one function fastapi_service/routers/smart_stock.py's /report
+    and /check-alerts now call — "stock qty everywhere = latest Excel
+    report"."""
+
+    def setUp(self):
+        import tempfile
+
+        import agent_core.stock_manager_reports.store as store_mod
+        from agent_core.stock_manager_reports.store import StockReportStore
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        store_mod._STORE = StockReportStore(store_dir=self._tmp.name)
+        self.addCleanup(store_mod.reset_stock_report_store)
+
+    def test_falls_back_to_tally_when_no_report_ever_received(self):
+        fake_tally_plan = {"status": "OK", "data_as_of": "2026-10-09", "items": []}
+        with patch("agent_core.stock_intelligence.smart_stock_calculator.build_smart_stock_plan_from_store", return_value=fake_tally_plan):
+            plan = get_production_smart_stock_plan()
+        self.assertEqual(plan["source"], "tally_stock_item_current")
+        self.assertEqual(plan["freshness"]["status"], "unavailable")
+        self.assertIn("No stock manager report", plan["source_note"])
+
+    def test_uses_latest_excel_report_once_one_exists(self):
+        import agent_core.stock_manager_reports.store as store_mod
+        from datetime import date
+
+        store_mod.get_stock_report_store().save_report(
+            date(2026, 11, 9),
+            [{"tally_item_name": "OMEGA 77", "current_qty": 50, "is_service_item": False}],
+            "report.xlsx",
+        )
+        with patch("agent_core.analytics_store.loaders.load_sales_detail_lines", return_value=([], {})):
+            plan = get_production_smart_stock_plan()
+        self.assertEqual(plan["status"], "OK")
+        self.assertEqual(plan["data_as_of"], "2026-11-09")
+        self.assertIn("freshness", plan)
+        self.assertEqual(plan["freshness"]["report_date"], "2026-11-09")
+        self.assertEqual(plan["source"], "stock_manager_report")
 
 
 if __name__ == "__main__":

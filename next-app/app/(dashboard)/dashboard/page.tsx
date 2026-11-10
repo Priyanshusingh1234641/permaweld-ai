@@ -8,6 +8,7 @@ import { useApprovals } from "@/hooks/use-approvals";
 import { useSavedTenders } from "@/hooks/use-tender";
 import { useOutstandingIntelligence } from "@/hooks/use-outstanding-intelligence";
 import { useStockIntelligence } from "@/hooks/use-stock-intelligence";
+import { useStockSummary } from "@/hooks/use-stock";
 import { useSnapshotHistory } from "@/hooks/use-daily-snapshot";
 import { usePl } from "@/hooks/use-accounts";
 import { RequireRole } from "@/components/shared/auth-guard";
@@ -17,7 +18,7 @@ import { MetricCard } from "@/components/dashboard/metric-card";
 import { MiniSparkline } from "@/components/dashboard/mini-sparkline";
 import { MiniBars, MiniRing } from "@/components/dashboard/kpi-mini-charts";
 import { RevenueTrendChart } from "@/components/charts/revenue-trend-chart";
-import { Badge } from "@/components/ui/badge";
+import { Badge, StockFreshnessBadge } from "@/components/ui/badge";
 import { formatCompactInr, formatLongDate, daysSince } from "@/lib/utils/format";
 import { Reveal } from "@/components/motion/stagger";
 import { TenderStackCard } from "@/components/dashboard/tender-stack-card";
@@ -40,6 +41,11 @@ export function DashboardContent() {
   const tenders = useSavedTenders();
   const outstandingIntel = useOutstandingIntelligence();
   const stockIntel = useStockIntelligence();
+  // MASTER TASK v3, Stock Manager Excel ingestion STEP 2 — just the
+  // freshness badge for the Low Stock card below; shares its cache with
+  // /stock's own useStockSummary() call (same queryKey), so this adds no
+  // extra network traffic when both are mounted.
+  const stockSummary = useStockSummary();
   const snapshotHistory = useSnapshotHistory();
   // MASTER TASK v3, Item 7 (2026-11-10) — net profit appears on the MD
   // dashboard ONLY once the current period's P&L is accountant-confirmed
@@ -349,7 +355,15 @@ export function DashboardContent() {
           <Reveal index={8}>
             <Card className="h-full">
               <CardHeader>
-                <CardTitle className="text-sm">Low stock</CardTitle>
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle className="text-sm">Low stock</CardTitle>
+                  {stockSummary.data?.quantity_freshness && (
+                    <StockFreshnessBadge
+                      status={stockSummary.data.quantity_freshness.status}
+                      label={stockSummary.data.quantity_freshness.label}
+                    />
+                  )}
+                </div>
                 {/* Live-review fix — was "Real product-level stock
                     status" (developer-facing wording). */}
                 <CardDescription>Products running low or critical.</CardDescription>

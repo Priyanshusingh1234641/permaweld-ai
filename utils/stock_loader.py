@@ -403,17 +403,87 @@ def _load_stock_from_tally() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def _load_stock_from_stock_manager_report() -> pd.DataFrame:
+    """Owner decision (2026-11-10) — MASTER TASK v3, Stock Manager Excel
+    ingestion STEP 2: the stock manager's daily Excel report (manju@
+    permaweld.com) is now the PRIMARY source for current stock QUANTITY
+    everywhere (dashboard, /stock, Smart Stock, JARVIS, alerts) — Tally's
+    own stock_item_current was found to drift from the real physical
+    count (reference/STOCK_MANAGER_INGESTION_PROGRESS.md's OMEGA 85 5KG
+    240-vs-350 example). Stock VALUE is unaffected — get_stock_summary()
+    below still sources total_value from Tally's Stock Summary report
+    regardless of which quantity source this function feeds it."""
+    try:
+        from agent_core.stock_manager_reports.store import get_stock_report_store
+    except Exception:  # noqa: BLE001 — availability check must never raise
+        return pd.DataFrame()
+
+    report = get_stock_report_store().get_latest_report()
+    if report is None:
+        return pd.DataFrame()
+
+    rows = []
+    for item in report.get("items", []):
+        name = item.get("tally_item_name") or item.get("excel_label")
+        if not name:
+            continue
+        rows.append({
+            "product_name": name,
+            "category": item.get("business_unit") or "UNCLASSIFIED",
+            "sub_category": item.get("sub_group") or "",
+            "pack": item.get("pack") or "",
+            "grade": item.get("grade") or "",
+            "size": item.get("size") or "",
+            "qty_in": item.get("opening_qty", 0.0),
+            "dispatched": item.get("dispatched_qty", 0.0),
+            "current_stock": item.get("current_qty", 0.0),
+            "is_service_item": bool(item.get("is_service_item")),
+        })
+    if not rows:
+        return pd.DataFrame()
+    return pd.DataFrame(rows)
+
+
+def get_stock_quantity_freshness() -> dict:
+    """The freshness badge ("Stock report: <date>") for whichever stock
+    manager Excel report load_stock_data() is currently using as its
+    quantity source — amber past 24h, red past 7 days, "unavailable"
+    (never a fabricated date) if none has ever been received, even when
+    Tally/archived-Excel stock is being shown as a bootstrapping
+    fallback in that case."""
+    from agent_core.stock_manager_reports.freshness import compute_freshness, no_report_freshness
+
+    try:
+        from agent_core.stock_manager_reports.store import get_stock_report_store
+        from datetime import date as _date
+
+        report = get_stock_report_store().get_latest_report()
+        if report is None:
+            return no_report_freshness()
+        return compute_freshness(_date.fromisoformat(report["report_date"]), report.get("ingested_at"))
+    except Exception:  # noqa: BLE001 — a badge must never raise and break the page
+        return no_report_freshness()
+
+
 def load_stock_data(force_relearn: bool = False) -> pd.DataFrame:
     global _cache
     if "stock" in _cache and not force_relearn:
         return _cache["stock"]
 
-    # Owner decision (2026-11-05) — Tally-only mode. Tally having no
-    # stock_item_current data at all returns empty — never a silent
-    # read of the now-archived Excel stock register. DATA_SOURCE=excel
-    # (explicit opt-in only) still runs the original Excel logic below
-    # for a future owner-directed rollback.
+    # Owner decision (2026-11-10) — see _load_stock_from_stock_manager_
+    # report()'s own docstring. Used whenever a report has EVER been
+    # received, however old — never silently swapped back to Tally just
+    # because today's report hasn't arrived (the freshness badge above
+    # communicates staleness instead). Falls back to Tally, then the
+    # now-superseded "Tally-only mode" owner decision of 2026-11-05, then
+    # the archived Excel register, ONLY for the bootstrapping period
+    # before any stock manager report has ever been ingested at all.
     from utils.data_source_mode import is_tally_only
+
+    report_df = _load_stock_from_stock_manager_report()
+    if not report_df.empty:
+        _cache["stock"] = report_df
+        return report_df
 
     tally_df = _load_stock_from_tally()
     if not tally_df.empty:
@@ -584,11 +654,25 @@ def _tally_authoritative_stock_value() -> float | None:
         return None
 
 
+def _quantity_source_label() -> str:
+    try:
+        from agent_core.stock_manager_reports.store import get_stock_report_store
+
+        if get_stock_report_store().get_latest_report() is not None:
+            return "stock_manager_report"
+    except Exception:  # noqa: BLE001
+        pass
+    return "tally_stock_item_current" if _tally_stock_available() else "archived_excel_register"
+
+
 def get_stock_summary() -> dict:
     df = load_stock_data()
+    quantity_source = _quantity_source_label()
+    quantity_freshness = get_stock_quantity_freshness()
     if df.empty:
         return {"total_products": 0, "total_value": 0, "low_stock": 0,
-                "out_of_stock": 0, "categories": {}}
+                "out_of_stock": 0, "categories": {},
+                "quantity_source": quantity_source, "quantity_freshness": quantity_freshness}
 
     # MASTER TASK v3, Item 6 (2026-11-10): physical-stock counts/value must
     # exclude service items (Tally's real "Services" group, plus the
@@ -642,6 +726,8 @@ def get_stock_summary() -> dict:
         "value_source": "tally_stock_summary" if authoritative is not None else "item_level_fallback",
         "item_level_sum": item_level_sum,
         "reconciliation_diff": (total_value - item_level_sum) if authoritative is not None else None,
+        "quantity_source": quantity_source,
+        "quantity_freshness": quantity_freshness,
     }
 
 

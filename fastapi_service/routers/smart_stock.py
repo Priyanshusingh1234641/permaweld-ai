@@ -28,9 +28,14 @@ def _require_allowed(role: str) -> None:
 @router.get("/report")
 def report(role: str):
     _require_allowed(role)
-    from agent_core.stock_intelligence.smart_stock_calculator import build_smart_stock_plan_from_store
+    # MASTER TASK v3, Stock Manager Excel ingestion STEP 2 — "stock qty
+    # everywhere = latest Excel report": uses the stock manager's latest
+    # Excel report whenever one exists, falling back to Tally's
+    # stock_item_current only before any report has ever been received
+    # (see get_production_smart_stock_plan()'s own docstring).
+    from agent_core.stock_manager_reports.smart_stock_bridge import get_production_smart_stock_plan
 
-    return build_smart_stock_plan_from_store()
+    return get_production_smart_stock_plan()
 
 
 @router.post("/check-alerts")
@@ -42,8 +47,8 @@ def check_alerts(role: str):
     notification path yet). Called by the scheduler after the daily Tally
     sync, and available here for an on-demand re-check."""
     _require_allowed(role)
-    from agent_core.stock_intelligence.smart_stock_calculator import build_smart_stock_plan_from_store
     from agent_core.stock_intelligence.stock_alert_notifier import build_and_queue_stock_alerts
+    from agent_core.stock_manager_reports.smart_stock_bridge import get_production_smart_stock_plan
 
-    plan = build_smart_stock_plan_from_store()
+    plan = get_production_smart_stock_plan()
     return build_and_queue_stock_alerts(plan)

@@ -13,18 +13,33 @@ export interface StockCategorySummary {
   sub_categories: Record<string, StockSubCategory>;
 }
 
+// Mirrors agent_core/stock_manager_reports/freshness.py's
+// compute_freshness()/no_report_freshness() return shape exactly.
+export interface StockQuantityFreshness {
+  report_date: string | null;
+  ingested_at: string | null;
+  age_hours: number | null;
+  status: "ok" | "amber" | "red" | "unavailable";
+  label: string;
+}
+
 export interface StockSummary {
   total_products: number;
-  // ALWAYS 0 — get_stock_summary() hardcodes this field and never
-  // computes a real currency value (confirmed by reading
-  // utils/stock_loader.py:480 this batch). Deliberately not rendered
-  // anywhere in this app, matching web/src/pages/StockIntelligence.tsx,
-  // which also never displays it — never present a ₹0 as if it meant
-  // "stock is worthless."
+  // Owner decision 2026-11-05 — now sourced from Tally's own Stock
+  // Summary report (see value_source below); the "always 0" era this
+  // comment used to describe ended that date.
   total_value: number;
   low_stock: number;
   out_of_stock: number;
   categories: Record<string, StockCategorySummary>;
+  // MASTER TASK v3, Stock Manager Excel ingestion STEP 2 — which source
+  // get_stock_summary() actually used for CURRENT STOCK QUANTITY this
+  // call: "stock_manager_report" (the normal case once the stock
+  // manager's daily Excel report has been received at least once),
+  // "tally_stock_item_current" or "archived_excel_register" (bootstrap
+  // fallbacks, only before any report has ever arrived).
+  quantity_source?: "stock_manager_report" | "tally_stock_item_current" | "archived_excel_register";
+  quantity_freshness?: StockQuantityFreshness;
 }
 
 // One real dispatch/delivery event, parsed from the stock workbook's own

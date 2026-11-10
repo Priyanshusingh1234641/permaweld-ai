@@ -100,3 +100,34 @@ def build_smart_stock_plan_from_latest_report(override_path: str | None = None) 
     sales_rows, _ = load_sales_detail_lines()
     overrides = load_lead_time_overrides(override_path)
     return build_smart_stock_plan_from_report(report, sales_rows, overrides)
+
+
+def get_production_smart_stock_plan(override_path: str | None = None) -> dict[str, Any]:
+    """The one function every real caller (the Smart Stock API, the
+    alert notifier) should use — MASTER TASK v3, Stock Manager Excel
+    ingestion STEP 2's "stock qty everywhere = latest Excel report" rule.
+    Uses the stock manager's latest Excel report whenever one has EVER
+    been received, however old (the freshness badge communicates
+    staleness — this function never silently swaps back to Tally just
+    because today's report hasn't arrived yet, per the task's own "never
+    silently fall back to stale data" rule). Falls back to the
+    Tally-sourced plan ONLY for the bootstrapping period before any
+    report has ever been ingested at all — clearly flagged via `source`,
+    never a silent substitution."""
+    from agent_core.stock_intelligence.smart_stock_calculator import build_smart_stock_plan_from_store
+    from agent_core.stock_manager_reports.freshness import compute_freshness, no_report_freshness
+    from agent_core.stock_manager_reports.store import get_stock_report_store
+
+    report = get_stock_report_store().get_latest_report()
+    if report is None:
+        plan = build_smart_stock_plan_from_store(override_path)
+        plan["source"] = "tally_stock_item_current"
+        plan["source_note"] = "No stock manager report has ever been received — falling back to Tally's stock_item_current."
+        plan["freshness"] = no_report_freshness()
+        return plan
+
+    plan = build_smart_stock_plan_from_latest_report(override_path)
+    from datetime import date as _date
+
+    plan["freshness"] = compute_freshness(_date.fromisoformat(report["report_date"]), report.get("ingested_at"))
+    return plan
