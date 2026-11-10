@@ -92,57 +92,15 @@ def _send_twilio(message: str, to_number: str = None, media_url: str = None) -> 
 
 
 def _upload_pdf(filepath: str) -> str:
-    """Upload PDF to a free hosting service. Returns public URL or empty string."""
-    try:
-        import requests as _req
-    except ImportError:
-        return ""
-
-    fname = os.path.basename(filepath)
-
-    # Try file.io
-    try:
-        with open(filepath, "rb") as f:
-            r = _req.post(
-                "https://file.io",
-                files={"file": (fname, f, "application/pdf")},
-                data={"expires": "1d"},
-                timeout=30,
-            )
-        d = r.json()
-        if d.get("success") and d.get("link"):
-            return d["link"]
-    except:
-        pass
-
-    # Try 0x0.st
-    try:
-        with open(filepath, "rb") as f:
-            r = _req.post("https://0x0.st", files={"file": (fname, f, "application/pdf")}, timeout=30)
-        url = r.text.strip()
-        if url.startswith("http"):
-            return url
-    except:
-        pass
-
-    # Try gofile.io
-    try:
-        # Step 1: get upload server
-        srv = _req.get("https://api.gofile.io/getServer", timeout=10).json()
-        server = srv.get("data", {}).get("server", "store1")
-        # Step 2: upload
-        with open(filepath, "rb") as f:
-            r = _req.post(
-                f"https://{server}.gofile.io/uploadFile",
-                files={"file": (fname, f, "application/pdf")},
-                timeout=60,
-            )
-        d = r.json()
-        if d.get("status") == "ok":
-            return d.get("data", {}).get("downloadPage", "")
-    except:
-        pass
-
+    """Real safety fix, 2026-11-10 (owner's explicit instruction): this
+    used to upload the PDF to one of three PUBLIC, anonymous third-party
+    file hosts (file.io, 0x0.st, gofile.io) to get a shareable link —
+    real business data (stock/billing reports) going to a public host by
+    design. That capability is removed, not just disabled: there is no
+    code path left in this file that uploads a file anywhere. Always
+    returns "" (no public URL) — `send_whatsapp_with_pdf()`'s own
+    text-only fallback already handles a missing URL honestly ("PDF
+    upload failed — check dashboard to download.")."""
     return ""
 
 
@@ -151,10 +109,24 @@ def send_whatsapp_with_pdf(pdf_path: str, caption: str = "", to_number: str = No
     Generate a public URL for the PDF and send it via WhatsApp as an attachment.
     Falls back to sending a text message with download link if media fails.
     """
+    from agent_core.notifications.live_send_gate import is_live_send_enabled
+
+    _to_for_block = (to_number or WHATSAPP_TO or "").strip()
+    if not is_live_send_enabled():
+        try:
+            from agent_core.notifications.test_mode_outbox import send_test_mode
+
+            send_test_mode(channel="whatsapp", to=[_to_for_block] if _to_for_block else [], subject=None, body=caption or f"[PDF] {pdf_path}", source="whatsapp_sender", attachment_name=pdf_path)
+        except Exception:  # noqa: BLE001
+            pass
+        return {"success": False, "provider": "none", "message": "blocked: live send disabled", "pdf_url": ""}
+
     from datetime import datetime as _dt
     _now = _dt.now().strftime("%d %b %Y  |  %I:%M %p")
 
-    # Upload PDF
+    # Upload PDF — real safety fix, 2026-11-10: _upload_pdf() no longer
+    # uploads anywhere (used to go to a public third-party host); always
+    # returns "".
     pub_url = _upload_pdf(pdf_path)
 
     if not caption:
@@ -238,6 +210,22 @@ def send_whatsapp(message: str, to_number: str = None) -> dict:
     Returns {"success": bool, "message": str, "provider": str}
     """
     _to = (to_number or WHATSAPP_TO or CMB_PHONE).strip().lstrip("+") if (to_number or WHATSAPP_TO or CMB_PHONE) else ""
+
+    # Real incident, 2026-11-10 — see agent_core/notifications/
+    # live_send_gate.py's own docstring. This is the ONE shared WhatsApp
+    # send function (Twilio/Green API/CallMeBot) reused by
+    # run_daily_alerts.py, run_evening_summary.py, and run_pdf_report.py
+    # — gating here covers all three real callers at once.
+    from agent_core.notifications.live_send_gate import is_live_send_enabled
+
+    if not is_live_send_enabled():
+        try:
+            from agent_core.notifications.test_mode_outbox import send_test_mode
+
+            send_test_mode(channel="whatsapp", to=[_to] if _to else [], subject=None, body=message, source="whatsapp_sender")
+        except Exception:  # noqa: BLE001
+            pass
+        return {"success": False, "provider": "none", "message": "blocked: live send disabled"}
 
     # 1. Twilio (most reliable)
     if TWILIO_SID and TWILIO_TOKEN and _to:

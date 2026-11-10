@@ -88,7 +88,24 @@ class TestLoadOutstandingFromTally(unittest.TestCase):
 
 
 class TestLoadOutstandingDispatch(unittest.TestCase):
-    """load_outstanding() itself — the dispatcher real callers use."""
+    """load_outstanding() itself — the dispatcher real callers use.
+
+    Real test-isolation bug found and fixed 2026-11-10 (same day as the
+    live-send safety incident, unrelated to it): load_outstanding() now
+    correctly caches its result regardless of which path filled it (see
+    smart_accounts.py's own fix note) — but that means sa._outstanding_cache
+    is a real module-level global shared across every test in the whole
+    pytest process. Without resetting it here, whichever test runs FIRST
+    (in this file, or an earlier file in the same session) permanently
+    decides what every later call to load_outstanding() returns,
+    regardless of what THIS test mocks — exactly reproduced when this
+    file was run as part of the full suite rather than in isolation."""
+
+    def setUp(self):
+        sa.reset_outstanding_cache()
+
+    def tearDown(self):
+        sa.reset_outstanding_cache()
 
     def test_tally_data_present_is_used_regardless_of_data_source_env(self):
         tally_df = pd.DataFrame([{"client_name": "JSW", "pending_amount": 1000.0}])
@@ -118,7 +135,18 @@ class TestLoadOutstandingDispatch(unittest.TestCase):
 class TestClassifyClientRiskWithTallyData(unittest.TestCase):
     """End-to-end (still fully mocked store): load_outstanding() ->
     classify_client_risk() -> real risk rows, the exact chain the
-    Collections Agent and OutstandingAgent both depend on."""
+    Collections Agent and OutstandingAgent both depend on.
+
+    Also resets sa._outstanding_cache (see TestLoadOutstandingDispatch's
+    docstring) so this test's own load_outstanding() call always goes
+    through the mocked store rather than a cache left behind by whatever
+    test ran first in the process."""
+
+    def setUp(self):
+        sa.reset_outstanding_cache()
+
+    def tearDown(self):
+        sa.reset_outstanding_cache()
 
     def test_real_tally_bills_produce_real_risk_classification(self):
         from agent_core.agents._shared_outstanding_risk import classify_client_risk

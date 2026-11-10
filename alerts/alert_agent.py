@@ -95,6 +95,25 @@ class AlertAgent:
             return {}
 
     def send_email(self, subject: str, body: str, to_email: str = None) -> bool:
+        # Real incident, 2026-11-10 — see agent_core/notifications/
+        # live_send_gate.py's own docstring for the full story. This is
+        # the ONE AlertAgent.send_email() implementation, reused by
+        # health_monitor.py (every 5 minutes) and agent_core/alerts/
+        # alert_lifecycle_service.py's hourly observer — gating it here
+        # covers both automatically.
+        from agent_core.notifications.live_send_gate import is_live_send_enabled
+
+        to = to_email or ALERT_TO_EMAIL or GMAIL_USER
+        if not is_live_send_enabled():
+            print(f"blocked: live send disabled. Alert: {subject}")
+            try:
+                from agent_core.notifications.test_mode_outbox import send_test_mode
+
+                send_test_mode(channel="email", to=[to] if to else [], subject=subject, body=body, source="alert_agent")
+            except Exception:  # noqa: BLE001 — a blocked send must never itself raise
+                pass
+            self.alerts_sent.append({"subject": subject, "time": str(datetime.now()), "sent": False, "blocked": "live_send_disabled"})
+            return False
         if not GMAIL_USER or not GMAIL_PASSWORD:
             print(f"⚠️ Email not configured. Alert: {subject}")
             self.alerts_sent.append({"subject": subject, "time": str(datetime.now()), "sent": False})

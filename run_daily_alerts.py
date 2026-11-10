@@ -68,6 +68,22 @@ def load_stock():
 
 
 def send_email(subject: str, html_body: str) -> bool:
+    # Real incident, 2026-11-10 — see agent_core/notifications/
+    # live_send_gate.py's own docstring. This script sent 6 real emails
+    # overnight via pytest's own test-collection mechanism importing
+    # test_auto_alert.py; gating here is the belt-and-suspenders fix
+    # (the direct fix is test_auto_alert.py's own move/guard).
+    from agent_core.notifications.live_send_gate import is_live_send_enabled
+
+    if not is_live_send_enabled():
+        log(f"blocked: live send disabled. Alert: {subject}")
+        try:
+            from agent_core.notifications.test_mode_outbox import send_test_mode
+
+            send_test_mode(channel="email", to=[MD_EMAIL] if MD_EMAIL else [], subject=subject, body=html_body, source="run_daily_alerts")
+        except Exception:  # noqa: BLE001 — a blocked send must never itself raise
+            pass
+        return False
     try:
         msg = MIMEMultipart("alternative")
         msg["Subject"] = subject

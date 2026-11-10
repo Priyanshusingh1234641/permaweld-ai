@@ -1,7 +1,18 @@
 """
 Permaweld Auto PDF Report
 Runs daily via Windows Task Scheduler
-Generates Stock+Billing PDF, uploads to file.io, sends link via WhatsApp
+Generates a Stock+Billing PDF and sends a text summary via WhatsApp +
+the PDF via email (both real-send paths — see agent_core/notifications/
+live_send_gate.py; disabled unless LIVE_SEND_ENABLED=true).
+
+Real safety fix, 2026-11-10 (owner's explicit instruction): this
+docstring previously said "uploads to file.io" — that capability (also
+0x0.st and gofile.io, all public anonymous third-party hosts) has been
+removed from utils/whatsapp_sender.py entirely; this script's own
+WhatsApp send (send_whatsapp_report() below) never called the
+upload-and-share-a-link path to begin with (it sends a plain text
+summary only), so this correction is to the docstring's own stale
+claim, not a behavior change here.
 """
 import sys
 sys.path.insert(0, r'C:\Users\rajpu\Desktop\permaweld_ai')

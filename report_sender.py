@@ -37,6 +37,19 @@ def send_email_with_pdf(
     Send email with PDF attachment via Gmail SMTP.
     Returns {"success": bool, "message": str}
     """
+    # Real incident, 2026-11-10 — see agent_core/notifications/
+    # live_send_gate.py's own docstring.
+    from agent_core.notifications.live_send_gate import is_live_send_enabled
+
+    if not is_live_send_enabled():
+        try:
+            from agent_core.notifications.test_mode_outbox import send_test_mode
+
+            send_test_mode(channel="email", to=to_emails, subject=subject, body=body_html or body_text, source="report_sender", attachment_name=pdf_filename)
+        except Exception:  # noqa: BLE001 — a blocked send must never itself raise
+            pass
+        return {"success": False, "message": "blocked: live send disabled"}
+
     if not GMAIL_USER or not GMAIL_PASS:
         return {"success": False, "message": "GMAIL_USER or GMAIL_APP_PASSWORD not set in .env"}
 
@@ -98,6 +111,17 @@ def send_whatsapp(phone: str, message: str, apikey: str) -> dict:
     They reply with your API key.
     Returns {"success": bool, "message": str}
     """
+    from agent_core.notifications.live_send_gate import is_live_send_enabled
+
+    if not is_live_send_enabled():
+        try:
+            from agent_core.notifications.test_mode_outbox import send_test_mode
+
+            send_test_mode(channel="whatsapp", to=[phone] if phone else [], subject=None, body=message, source="report_sender_callmebot")
+        except Exception:  # noqa: BLE001
+            pass
+        return {"success": False, "message": "blocked: live send disabled"}
+
     if not phone or not apikey:
         return {"success": False, "message": "Phone or API key not set"}
 
@@ -135,6 +159,17 @@ def send_whatsapp_twilio(to_number: str, message: str) -> dict:
     Send WhatsApp via Twilio Sandbox.
     to_number: just digits, e.g. "916307228576" (country code + number)
     """
+    from agent_core.notifications.live_send_gate import is_live_send_enabled
+
+    if not is_live_send_enabled():
+        try:
+            from agent_core.notifications.test_mode_outbox import send_test_mode
+
+            send_test_mode(channel="whatsapp", to=[to_number] if to_number else [], subject=None, body=message, source="report_sender_twilio")
+        except Exception:  # noqa: BLE001
+            pass
+        return {"success": False, "message": "blocked: live send disabled"}
+
     if not TWILIO_SID or not TWILIO_TOKEN:
         return {"success": False, "message": "Twilio credentials not set in .env"}
 

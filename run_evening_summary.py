@@ -299,11 +299,24 @@ def send_whatsapp(text):
 
 
 def send_email(html_body, stats):
+    # Real incident, 2026-11-10 — see agent_core/notifications/
+    # live_send_gate.py's own docstring.
+    from agent_core.notifications.live_send_gate import is_live_send_enabled
+
+    subject = f"🌆 Permaweld Evening Report | {date.today().strftime('%d %b %Y')} | Sales: Rs {stats['sale_total']/100000:.1f}L | Outstanding: {stats['out_count']} clients"
+    if not is_live_send_enabled():
+        log(f"blocked: live send disabled. Report: {subject}")
+        try:
+            from agent_core.notifications.test_mode_outbox import send_test_mode
+
+            send_test_mode(channel="email", to=[MD_EMAIL] if MD_EMAIL else [], subject=subject, body=html_body, source="run_evening_summary")
+        except Exception:  # noqa: BLE001 — a blocked send must never itself raise
+            pass
+        return False
     if not GMAIL_USER or not GMAIL_PASSWORD or not MD_EMAIL:
         log("Email not configured")
         return False
     try:
-        subject = f"🌆 Permaweld Evening Report | {date.today().strftime('%d %b %Y')} | Sales: Rs {stats['sale_total']/100000:.1f}L | Outstanding: {stats['out_count']} clients"
 
         msg = MIMEMultipart("alternative")
         msg["Subject"] = subject
