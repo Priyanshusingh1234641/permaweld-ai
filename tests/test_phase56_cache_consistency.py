@@ -395,7 +395,16 @@ class TestConcurrency:
 
 
 class TestRestartRecovery:
-    def test_a_simulated_restart_state_reloads_correctly_from_disk(self, billing_fixture, outstanding_fixture, sales_fixture):
+    def test_a_simulated_restart_state_reloads_correctly_from_disk(self, billing_fixture, outstanding_fixture, sales_fixture, monkeypatch):
+        # MASTER TASK v3 — smart_accounts.load_outstanding() now tries
+        # Tally first (2026-11-10 Collections Agent audit fix); this test
+        # is specifically about the Excel fixture's own reload-from-disk
+        # behavior, so Tally is forced empty here to actually exercise
+        # that path — same technique already used elsewhere in this file
+        # (test_outstanding_analysis_reflects_a_real_change_after_reset).
+        monkeypatch.setattr(sa, "_load_outstanding_from_tally", lambda: pd.DataFrame())
+        monkeypatch.setenv("DATA_SOURCE", "excel")
+
         sa.load_all_billing()
         sa.load_outstanding()
         sa.load_sales_data()

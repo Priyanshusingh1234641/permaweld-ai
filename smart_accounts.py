@@ -213,11 +213,24 @@ def load_outstanding() -> pd.DataFrame:
     calls `_load_outstanding_from_excel()` directly, not this function —
     same precedent as `check_sales()`'s own `_load_all_years_from_excel()`
     call; that check exists specifically to compare the app's own (now
-    honestly empty, since Excel is archived) figure against Tally's."""
+    honestly empty, since Excel is archived) figure against Tally's.
+
+    Caching: `_outstanding_cache` is the one shared cache `reset_
+    outstanding_cache()` clears, regardless of which path (Tally or
+    Excel) actually filled it — a real bug caught by this file's own
+    test_phase56_cache_consistency.py suite: the first version of this
+    fix tried Tally and returned its result directly without ever
+    setting `_outstanding_cache`, so the cache-reset contract those
+    tests already pin down silently broke for the Tally path."""
+    global _outstanding_cache
+    if _outstanding_cache is not None:
+        return _outstanding_cache
+
     from utils.data_source_mode import is_tally_only
 
     tally_df = _load_outstanding_from_tally()
     if not tally_df.empty:
+        _outstanding_cache = tally_df
         return tally_df
     if is_tally_only():
         return pd.DataFrame()
