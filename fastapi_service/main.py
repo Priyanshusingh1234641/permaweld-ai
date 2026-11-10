@@ -62,6 +62,7 @@ from routers import (
     smart_stock,
     stock,
     stock_intelligence,
+    stock_manager_reports,
     tally,
     tally_connect,
     tender,
@@ -146,6 +147,7 @@ app.include_router(memory.router, prefix="/memory")
 app.include_router(learning.router, prefix="/learning")
 app.include_router(outstanding_intelligence.router, prefix="/outstanding-intelligence")
 app.include_router(stock_intelligence.router, prefix="/stock-intelligence")
+app.include_router(stock_manager_reports.router, prefix="/stock-manager-reports")
 app.include_router(smart_stock.router, prefix="/smart-stock")
 app.include_router(morning_briefing.router, prefix="/morning-briefing")
 app.include_router(business_report_digest.router, prefix="/business-report-digest")
