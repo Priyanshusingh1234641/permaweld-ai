@@ -41,17 +41,19 @@ def _tender_summary() -> dict[str, Any]:
         return {"total_tenders": 0}
 
 
-def _sales_by_state_for_most_recent_day() -> tuple[list[dict[str, Any]], str | None]:
-    from agent_core.analytics_store.query_metric import query_metric
+def _real_dispatch_rows_for_most_recent_day() -> tuple[list[dict[str, Any]], str | None]:
+    """MASTER TASK v3, Stock Manager Excel ingestion STEP 2 — replaces the
+    former sales-by-state proxy with the stock manager's own real
+    dispatch rows (DispatchStore), scoped to the most recent real
+    inv_date actually on file (never "today", which may have no real
+    dispatch rows yet)."""
+    from agent_core.stock_manager_reports.dispatch_store import get_dispatch_store
 
-    probe = query_metric("sales_amount", dimension="none")
-    as_of = probe.get("data_as_of")
-    if as_of is None:
+    rows = get_dispatch_store().list_all()
+    if not rows:
         return [], None
-    result = query_metric("sales_amount", dimension="state", from_date=as_of, to_date=as_of)
-    if result.get("status") != "success":
-        return [], as_of
-    return result.get("rows", []), as_of
+    most_recent_date = max(r["inv_date"] for r in rows if r.get("inv_date"))
+    return rows, most_recent_date
 
 
 def build_todays_digest(role: str) -> dict[str, Any]:
@@ -67,14 +69,14 @@ def build_todays_digest(role: str) -> dict[str, Any]:
     from routers.agent_core_test import DailySummaryRequest, daily_summary
 
     summary = daily_summary(DailySummaryRequest(role="md"))
-    state_rows, dispatch_as_of = _sales_by_state_for_most_recent_day()
+    dispatch_rows, dispatch_as_of = _real_dispatch_rows_for_most_recent_day()
 
     report = build_extended_daily_report(
         briefing=summary["briefing"],
         outstanding_data=(summary.get("outstanding") or {}).get("data") or {},
         tender_summary=_tender_summary(),
         pending_approval_reasons=_pending_approval_reasons(),
-        state_rows=state_rows,
+        dispatch_rows=dispatch_rows,
         dispatch_as_of_date=dispatch_as_of,
         recommendation_feed=summary.get("recommendation_feed") or [],
     )

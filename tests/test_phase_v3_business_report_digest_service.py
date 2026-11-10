@@ -38,11 +38,10 @@ class TestBuildTodaysDigest(unittest.TestCase):
         with patch("routers.agent_core_test.daily_summary", return_value=FAKE_SUMMARY), \
              patch("utils.tender_loader.get_tender_summary", return_value={"total_tenders": 10, "po_received": 1, "total_value": 1000, "top_client": "Y", "win_rate": 10.0}), \
              patch("agent_core.approval.approval_store.get_approval_record_store") as mock_store, \
-             patch("agent_core.analytics_store.query_metric.query_metric") as mock_qm:
+             patch("agent_core.stock_manager_reports.dispatch_store.get_dispatch_store") as mock_dispatch_store:
             mock_store.return_value.list_all.return_value = []
-            mock_qm.side_effect = [
-                {"status": "success", "data_as_of": "2026-10-09"},
-                {"status": "success", "rows": [{"state": "Karnataka", "value": 500}]},
+            mock_dispatch_store.return_value.list_all.return_value = [
+                {"inv_date": "2026-10-09", "destination": "Karnataka"},
             ]
             result = build_todays_digest("md")
 
@@ -60,9 +59,9 @@ class TestBuildTodaysDigest(unittest.TestCase):
         with patch("routers.agent_core_test.daily_summary", return_value=FAKE_SUMMARY), \
              patch("utils.tender_loader.get_tender_summary", side_effect=RuntimeError("boom")), \
              patch("agent_core.approval.approval_store.get_approval_record_store") as mock_store, \
-             patch("agent_core.analytics_store.query_metric.query_metric") as mock_qm:
+             patch("agent_core.stock_manager_reports.dispatch_store.get_dispatch_store") as mock_dispatch_store:
             mock_store.return_value.list_all.return_value = []
-            mock_qm.return_value = {"status": "success", "data_as_of": None}
+            mock_dispatch_store.return_value.list_all.return_value = []
             result = build_todays_digest("md")
 
         self.assertEqual(result["status"], "OK")
@@ -80,10 +79,10 @@ class TestQueueTestSend(unittest.TestCase):
         with patch("routers.agent_core_test.daily_summary", return_value=FAKE_SUMMARY), \
              patch("utils.tender_loader.get_tender_summary", return_value={"total_tenders": 0}), \
              patch("agent_core.approval.approval_store.get_approval_record_store") as mock_store, \
-             patch("agent_core.analytics_store.query_metric.query_metric") as mock_qm, \
+             patch("agent_core.stock_manager_reports.dispatch_store.get_dispatch_store") as mock_dispatch_store, \
              patch("agent_core.notifications.test_mode_outbox.send_test_mode") as mock_send:
             mock_store.return_value.list_all.return_value = []
-            mock_qm.return_value = {"status": "success", "data_as_of": None}
+            mock_dispatch_store.return_value.list_all.return_value = []
             mock_send.return_value = {"id": "abc123", "queued_at": "2026-10-09T13:30:00+00:00", "mode": "TEST_MODE"}
 
             result = queue_test_send("md")

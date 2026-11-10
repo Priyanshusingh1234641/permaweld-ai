@@ -70,15 +70,28 @@ class TestBuildDispatchWhereSection(unittest.TestCase):
         lines = build_dispatch_where_section([], None)
         self.assertIn("DATA NOT AVAILABLE", lines[0])
 
-    def test_discloses_the_proxy_never_claims_real_dispatch_location(self):
-        lines = build_dispatch_where_section([{"state": "Karnataka", "value": 281000}], "2026-10-09")
-        self.assertIn("proxy", lines[0].lower())
-        self.assertIn("Karnataka", lines[1])
+    def test_reports_real_destination_counts_for_the_as_of_date(self):
+        rows = [
+            {"inv_date": "2026-11-09", "destination": "Mumbai"},
+            {"inv_date": "2026-11-09", "destination": "Mumbai"},
+            {"inv_date": "2026-11-09", "destination": "Pune"},
+            {"inv_date": "2026-11-06", "destination": "Delhi"},  # a different date, must not be counted
+        ]
+        lines = build_dispatch_where_section(rows, "2026-11-09")
+        self.assertIn("2026-11-09", lines[0])
+        self.assertIn("3 dispatch", lines[0])
+        self.assertIn("Mumbai: 2 dispatch", lines[1])
+        self.assertIn("Pune: 1 dispatch", lines[2])
+        self.assertNotIn("Delhi", " ".join(lines))
 
-    def test_a_real_date_with_zero_sales_is_distinct_from_no_date_at_all(self):
+    def test_missing_destination_is_labeled_unknown_not_dropped(self):
+        lines = build_dispatch_where_section([{"inv_date": "2026-11-09", "destination": None}], "2026-11-09")
+        self.assertIn("Unknown: 1 dispatch", lines[1])
+
+    def test_a_real_date_with_no_rows_is_distinct_from_no_date_at_all(self):
         lines = build_dispatch_where_section([], "2026-10-09")
         self.assertIn("2026-10-09", lines[0])
-        self.assertIn("no sales recorded", lines[0])
+        self.assertIn("no dispatch recorded", lines[0])
 
 
 class TestBuildTop3TasksSection(unittest.TestCase):
@@ -100,7 +113,7 @@ class TestBuildExtendedDailyReportAndFormat(unittest.TestCase):
             outstanding_data={},
             tender_summary={"total_tenders": 0},
             pending_approval_reasons=[],
-            state_rows=[],
+            dispatch_rows=[],
             dispatch_as_of_date=None,
             recommendation_feed=[],
         )

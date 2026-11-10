@@ -8,17 +8,19 @@ location), tenders, approvals, and "Kal ke 3 kaam" (tomorrow's top 3
 tasks). Every section reuses an already-computed, already-real source —
 nothing here dispatches a new agent or invents a figure.
 
-Two sections are honestly scoped by real data limitations, stated inline
+One section is honestly scoped by a real data limitation, stated inline
 rather than silently worked around:
-- **Dispatch location ("WHERE")**: this app has no real dispatch-location
-  field anywhere — `data/dispatch_log.json` (the only real dispatch
-  register) has exactly 3 real rows and no location column at all
-  (confirmed by reading the file directly). The closest real, honest
-  proxy is sales revenue by customer STATE (via the analytics store's
-  own `state` dimension, joined off `ledger_master.state` — the same
-  join `agent_core.analytics_store.query_metric` already uses elsewhere)
-  for the most recent real sales day — labeled explicitly as a proxy,
-  never presented as literal dispatch data.
+- **Dispatch location ("WHERE")**: MASTER TASK v3, Stock Manager Excel
+  ingestion STEP 2 — this used to be a sales-by-state proxy (this app had
+  no real dispatch-location field anywhere: `data/dispatch_log.json`, the
+  only real dispatch register, has exactly 3 rows and no location column
+  at all). The stock manager's own daily Billing & Dispatch report has a
+  real "Place of Delivery" column (`agent_core.stock_manager_reports.
+  dispatch_store.DispatchStore`'s own `destination` field) — this section
+  now reports real dispatch COUNTS per destination for the most recent
+  real `inv_date` on file, never a summed quantity (the Qty column is
+  free text in mixed units — KG, Nos, Ltrs — summing those together would
+  be a fabricated number, not a real total).
 - **Tenders**: `po_status` values are real but inconsistently entered
   ("Not Procssed"/"Not Processed" — two different typos for the same
   status, confirmed live) — counts below normalize case/whitespace only,
@@ -86,22 +88,24 @@ def build_approvals_section(pending_approval_reasons: list[str]) -> list[str]:
     return lines
 
 
-def build_dispatch_where_section(state_rows: list[dict[str, Any]], as_of_date: str | None) -> list[str]:
-    """`state_rows` is query_metric("sales_amount", dimension="state",
-    from_date=as_of_date, to_date=as_of_date)["rows"] — see module
-    docstring for why this is a real sales-by-state proxy, not literal
-    dispatch-location data (which does not exist in this app)."""
+def build_dispatch_where_section(dispatch_rows: list[dict[str, Any]], as_of_date: str | None) -> list[str]:
+    """`dispatch_rows` is `DispatchStore.list_all()`'s own real rows (the
+    stock manager's daily Billing & Dispatch report, each carrying a real
+    `destination` — see module docstring). Reports real dispatch COUNTS
+    per destination for `as_of_date` (the most recent real `inv_date` on
+    file), never a summed quantity."""
     if as_of_date is None:
-        return ["Dispatch by location: DATA NOT AVAILABLE (no recent sales date to report against)."]
-    if not state_rows:
-        return [
-            f"Dispatch by location: no sales recorded for {as_of_date} to derive a location breakdown from "
-            "(proxy: sales revenue by customer state — this app has no real dispatch-location field)."
-        ]
-    lines = [f"Sales by state on {as_of_date} (proxy for dispatch location — no real dispatch-location field exists):"]
-    for row in state_rows[:5]:
-        state = row.get("state") or "Unknown"
-        lines.append(f"- {state}: {_fmt_inr(row.get('value', 0))}")
+        return ["Dispatch by location: DATA NOT AVAILABLE (no dispatch data received yet)."]
+    todays_rows = [r for r in dispatch_rows if r.get("inv_date") == as_of_date]
+    if not todays_rows:
+        return [f"Dispatch by location: no dispatch recorded for {as_of_date}."]
+    counts: dict[str, int] = {}
+    for row in todays_rows:
+        dest = row.get("destination") or "Unknown"
+        counts[dest] = counts.get(dest, 0) + 1
+    lines = [f"Dispatch by location on {as_of_date} ({len(todays_rows)} dispatch(es)):"]
+    for dest, count in sorted(counts.items(), key=lambda kv: -kv[1])[:5]:
+        lines.append(f"- {dest}: {count} dispatch(es)")
     return lines
 
 
@@ -124,7 +128,7 @@ def build_extended_daily_report(
     outstanding_data: dict[str, Any],
     tender_summary: dict[str, Any],
     pending_approval_reasons: list[str],
-    state_rows: list[dict[str, Any]],
+    dispatch_rows: list[dict[str, Any]],
     dispatch_as_of_date: str | None,
     recommendation_feed: list[dict[str, Any]],
 ) -> dict[str, Any]:
@@ -132,7 +136,7 @@ def build_extended_daily_report(
     new ones into one shape, same "dict[str, list[str]]" convention."""
     sections = dict(briefing.get("sections") or {})
     sections["collections"] = build_collections_section(outstanding_data)
-    sections["dispatch_where"] = build_dispatch_where_section(state_rows, dispatch_as_of_date)
+    sections["dispatch_where"] = build_dispatch_where_section(dispatch_rows, dispatch_as_of_date)
     sections["tenders"] = build_tenders_section(tender_summary)
     sections["approvals"] = build_approvals_section(pending_approval_reasons)
     sections["kal_ke_3_kaam"] = build_top_3_tasks_section(recommendation_feed)
