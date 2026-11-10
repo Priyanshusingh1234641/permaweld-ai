@@ -40,7 +40,7 @@ from agent_core.stock_intelligence.smart_stock_calculator import (
 
 # Role identifiers, NOT real email addresses — this app has no per-role
 # contact-email lookup for desk4 anywhere (confirmed by grep; only MD has
-# one, ALERT_TO_EMAIL, used by the separate legacy run_daily_alerts.py).
+# one, ALERT_TO_EMAIL, used by the separate legacy/run_daily_alerts.py).
 # Since every send here is TEST MODE only (local outbox, never dispatched),
 # using the role name itself is honest; wire to real addresses once the
 # owner provides them for both roles.

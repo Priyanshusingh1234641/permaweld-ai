@@ -11,7 +11,9 @@ exactly which alerts are newly new/reactivated each run
 human when one of those was CRITICAL severity — a human had to open the
 Alert Center to notice. The *legacy* alerts/alert_agent.py::
 check_outstanding_critical()/check_stock() do send email, but only via
-run_daily_alerts.py, a dead, unregistered task (PRODUCTION_READINESS_AUDIT.md).
+legacy/run_daily_alerts.py, a dead, unregistered task (confirmed again, Item 8e
+2026-11-10, via a live schtasks query — no such scheduled task exists; see
+PRODUCTION_READINESS_AUDIT.md).
 `_notify_new_critical_alerts()` below closes this on the real, live path
 instead: reuses the exact same AlertAgent.send_email() Gmail-SMTP
 mechanism health_monitor.py's active-recovery extension already uses (no

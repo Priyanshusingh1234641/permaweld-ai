@@ -214,8 +214,9 @@ def send_whatsapp(message: str, to_number: str = None) -> dict:
     # Real incident, 2026-11-10 — see agent_core/notifications/
     # live_send_gate.py's own docstring. This is the ONE shared WhatsApp
     # send function (Twilio/Green API/CallMeBot) reused by
-    # run_daily_alerts.py, run_evening_summary.py, and run_pdf_report.py
-    # — gating here covers all three real callers at once.
+    # legacy/run_daily_alerts.py, legacy/run_evening_summary.py, and
+    # legacy/run_pdf_report.py (moved there, Item 8e — dead/unregistered,
+    # kept for reference) — gating here covers all three real callers at once.
     from agent_core.notifications.live_send_gate import is_live_send_enabled
 
     if not is_live_send_enabled():

@@ -48,7 +48,9 @@ class TestAlertAgentSendEmailGated(unittest.TestCase):
 
 class TestRunDailyAlertsSendEmailGated(unittest.TestCase):
     def test_blocked_by_default(self):
-        import run_daily_alerts
+        # MASTER TASK v3, Item 8e (2026-11-10) — moved to legacy/
+        # (dead/unregistered, no scheduled task ever runs it).
+        from legacy import run_daily_alerts
 
         sent = run_daily_alerts.send_email("Test subject", "<p>body</p>")
         self.assertFalse(sent)
@@ -56,7 +58,9 @@ class TestRunDailyAlertsSendEmailGated(unittest.TestCase):
 
 class TestRunEveningSummarySendEmailGated(unittest.TestCase):
     def test_blocked_by_default(self):
-        import run_evening_summary
+        # MASTER TASK v3, Item 8e (2026-11-10) — moved to legacy/
+        # (dead/unregistered, no scheduled task ever runs it).
+        from legacy import run_evening_summary
 
         sent = run_evening_summary.send_email("<p>body</p>", {"sale_total": 0, "out_count": 0})
         self.assertFalse(sent)

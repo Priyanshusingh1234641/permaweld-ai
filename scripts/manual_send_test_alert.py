@@ -20,6 +20,10 @@ Belt-and-suspenders beneath both: `run_daily_alerts.run()` itself now
 goes through agent_core/notifications/live_send_gate.py — unless
 LIVE_SEND_ENABLED=true is explicitly set, running this script queues to
 the local TEST MODE outbox instead of sending anything real.
+
+MASTER TASK v3, Item 8e (2026-11-10): run_daily_alerts.py itself moved to
+legacy/ (confirmed dead/unregistered — no scheduled task runs it) — import
+updated to match; this script's own behavior/guard is unchanged.
 """
 import sys
 
@@ -30,7 +34,7 @@ def main() -> bool:
     print("Testing Permaweld Auto Alert...")
     print("=" * 40)
 
-    from run_daily_alerts import run
+    from legacy.run_daily_alerts import run
 
     success = run()
 
