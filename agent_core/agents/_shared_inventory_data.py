@@ -208,3 +208,35 @@ def compute_dispatch_totals_by_product() -> dict[str, float]:
     qty = pd.to_numeric(df["qty"], errors="coerce").fillna(0)
     totals = df.assign(qty=qty).groupby("product")["qty"].sum()
     return {str(k): float(v) for k, v in totals.items()}
+
+
+def stock_count_threshold_findings(low_stock: int, out_of_stock: int) -> list[dict[str, Any]]:
+    """MASTER TASK v3, Item 8d (2026-11-10) — the ONE place the out_of_
+    stock_high/low_stock_elevated threshold rule is computed.
+    InventoryAgent._check_low_stock() and BusinessMonitoringAgent._check_
+    inventory() each had their own byte-identical copy of this exact
+    comparison (confirmed identical — same thresholds, same message
+    wording, same value/threshold fields — before extracting it here);
+    both now call this instead. Returns at most one finding (out-of-stock
+    takes priority over low-stock, matching the original if/elif in both
+    callers) — never a "signal"/agent-specific key, since that bookkeeping
+    belongs to each caller, not to this shared rule."""
+    from agent_core.config.monitoring_thresholds import DEFAULT_THRESHOLDS
+
+    if out_of_stock >= DEFAULT_THRESHOLDS.OUT_OF_STOCK_COUNT_THRESHOLD:
+        return [{
+            "type": "out_of_stock_high",
+            "severity": "high",
+            "message": f"{out_of_stock} products are fully out of stock.",
+            "value": out_of_stock,
+            "threshold": DEFAULT_THRESHOLDS.OUT_OF_STOCK_COUNT_THRESHOLD,
+        }]
+    if low_stock >= DEFAULT_THRESHOLDS.LOW_STOCK_COUNT_THRESHOLD:
+        return [{
+            "type": "low_stock_elevated",
+            "severity": "medium",
+            "message": f"{low_stock} products are low on stock.",
+            "value": low_stock,
+            "threshold": DEFAULT_THRESHOLDS.LOW_STOCK_COUNT_THRESHOLD,
+        }]
+    return []

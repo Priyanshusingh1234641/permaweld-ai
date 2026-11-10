@@ -255,29 +255,23 @@ class BusinessMonitoringAgent(BaseAgent):
             "low_stock": stock.get("low_stock", 0),
             "out_of_stock": stock.get("out_of_stock", 0),
         }
+        # MASTER TASK v3, Item 8d (2026-11-10) — this exact threshold rule
+        # was independently duplicated here and in InventoryAgent._check_
+        # low_stock() (confirmed byte-identical except this agent's own
+        # "signal" bookkeeping key); both now call the one shared rule in
+        # _shared_inventory_data.py instead.
+        from agent_core.agents._shared_inventory_data import stock_count_threshold_findings
+
+        new_findings = stock_count_threshold_findings(stock.get("low_stock", 0), stock.get("out_of_stock", 0))
         risk = RiskLevel.LOW
-        if stock.get("out_of_stock", 0) >= DEFAULT_THRESHOLDS.OUT_OF_STOCK_COUNT_THRESHOLD:
-            findings.append({
-                "signal": "inventory",
-                "type": "out_of_stock_high",
-                "severity": "high",
-                "message": f"{stock['out_of_stock']} products are fully out of stock.",
-                "value": stock["out_of_stock"],
-                "threshold": DEFAULT_THRESHOLDS.OUT_OF_STOCK_COUNT_THRESHOLD,
-            })
-            recommendations.append("Review out-of-stock products for reorder.")
-            risk = RiskLevel.HIGH
-        elif stock.get("low_stock", 0) >= DEFAULT_THRESHOLDS.LOW_STOCK_COUNT_THRESHOLD:
-            findings.append({
-                "signal": "inventory",
-                "type": "low_stock_elevated",
-                "severity": "medium",
-                "message": f"{stock['low_stock']} products are low on stock.",
-                "value": stock["low_stock"],
-                "threshold": DEFAULT_THRESHOLDS.LOW_STOCK_COUNT_THRESHOLD,
-            })
-            recommendations.append("Review low-stock products for reorder planning.")
-            risk = RiskLevel.MEDIUM
+        for f in new_findings:
+            findings.append({"signal": "inventory", **f})
+            if f["type"] == "out_of_stock_high":
+                recommendations.append("Review out-of-stock products for reorder.")
+                risk = RiskLevel.HIGH
+            elif f["type"] == "low_stock_elevated":
+                recommendations.append("Review low-stock products for reorder planning.")
+                risk = RiskLevel.MEDIUM
         if risk != RiskLevel.LOW:
             automation_events.append(self._make_event(
                 "business_monitoring_agent.inventory",

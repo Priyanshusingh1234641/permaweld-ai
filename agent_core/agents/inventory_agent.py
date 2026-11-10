@@ -167,27 +167,19 @@ class InventoryAgent(BaseAgent):
     def _check_low_stock(summary: dict | None, findings: list[dict], risk_level: RiskLevel) -> tuple[list[dict], RiskLevel]:
         if summary is None:
             return findings, risk_level
-        out_of_stock = summary.get("out_of_stock", 0)
-        low_stock = summary.get("low_stock", 0)
+        # MASTER TASK v3, Item 8d (2026-11-10) — the threshold rule itself
+        # now lives in one shared place (_shared_inventory_data.py), reused
+        # verbatim by BusinessMonitoringAgent too; this method keeps only
+        # its own risk-level escalation, unchanged from before.
+        from agent_core.agents._shared_inventory_data import stock_count_threshold_findings
+
+        new_findings = stock_count_threshold_findings(summary.get("low_stock", 0), summary.get("out_of_stock", 0))
+        findings.extend(new_findings)
         new_risk = risk_level
-        if out_of_stock >= DEFAULT_THRESHOLDS.OUT_OF_STOCK_COUNT_THRESHOLD:
-            findings.append({
-                "type": "out_of_stock_high",
-                "severity": "high",
-                "message": f"{out_of_stock} products are fully out of stock.",
-                "value": out_of_stock,
-                "threshold": DEFAULT_THRESHOLDS.OUT_OF_STOCK_COUNT_THRESHOLD,
-            })
-            new_risk = RiskLevel.HIGH
-        elif low_stock >= DEFAULT_THRESHOLDS.LOW_STOCK_COUNT_THRESHOLD:
-            findings.append({
-                "type": "low_stock_elevated",
-                "severity": "medium",
-                "message": f"{low_stock} products are low on stock.",
-                "value": low_stock,
-                "threshold": DEFAULT_THRESHOLDS.LOW_STOCK_COUNT_THRESHOLD,
-            })
-            if new_risk == RiskLevel.LOW:
+        if new_findings:
+            if new_findings[0]["type"] == "out_of_stock_high":
+                new_risk = RiskLevel.HIGH
+            elif new_risk == RiskLevel.LOW:
                 new_risk = RiskLevel.MEDIUM
         return findings, new_risk
 
