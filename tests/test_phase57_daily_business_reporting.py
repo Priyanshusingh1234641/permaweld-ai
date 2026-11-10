@@ -297,6 +297,44 @@ class TestStockCalculation:
         assert report["stock"]["closing_total_units"] == "NOT_AVAILABLE"
 
 
+class TestStockCalculationExcludesServiceItems:
+    """MASTER TASK v3, Item 6 (2026-11-10): a service item (survey/audit/
+    demo/maintenance charge) showing 0 or negative Tally closing_balance
+    must never appear in the daily report's negative/low-stock sections —
+    is_service_item is already on the Tally-sourced df (see
+    utils/stock_loader.py's _load_stock_from_tally), this function just
+    never checked it."""
+
+    def test_negative_service_item_excluded_from_negative_stock(self, monkeypatch):
+        _mock_outstanding(monkeypatch, [])
+        _mock_sales(monkeypatch, [], {})
+        _mock_stock(monkeypatch, [
+            {"product_name": "Omega 95", "current_stock": -5.0, "is_service_item": False},
+            {"product_name": "System Sustenance Audit", "current_stock": -1.0, "is_service_item": True},
+        ], [])
+        report = compute_daily_report(date(2026, 9, 30), None, None, None)
+        names = {r["product_name"] for r in report["stock"]["negative_stock"]}
+        assert names == {"Omega 95"}
+
+    def test_low_stock_service_item_excluded_from_low_stock(self, monkeypatch):
+        _mock_outstanding(monkeypatch, [])
+        _mock_sales(monkeypatch, [], {})
+        _mock_stock(monkeypatch, [
+            {"product_name": "Omega 22", "current_stock": 3.0, "is_service_item": False},
+            {"product_name": "Charges for Mobilisation & Demo", "current_stock": 2.0, "is_service_item": True},
+        ], [])
+        report = compute_daily_report(date(2026, 9, 30), None, None, None, low_stock_threshold=10.0)
+        names = {r["product_name"] for r in report["stock"]["low_stock"]}
+        assert names == {"Omega 22"}
+
+    def test_no_is_service_item_column_behaves_exactly_as_before_the_fix(self, monkeypatch):
+        _mock_outstanding(monkeypatch, [])
+        _mock_sales(monkeypatch, [], {})
+        _mock_stock(monkeypatch, [{"product_name": "Omega 95", "current_stock": -5.0}], [])
+        report = compute_daily_report(date(2026, 9, 30), None, None, None)
+        assert len(report["stock"]["negative_stock"]) == 1
+
+
 # ---------------------------------------------------------------------------
 # F. Asia/Kolkata reporting date
 # ---------------------------------------------------------------------------

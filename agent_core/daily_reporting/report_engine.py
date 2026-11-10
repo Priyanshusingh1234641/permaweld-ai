@@ -225,7 +225,17 @@ def compute_stock_section(
         closing_by_product = {}
         low_stock = []
         negative_stock = []
-        for _, row in stock_df.iterrows():
+        # MASTER TASK v3, Item 6 (2026-11-10): service items (surveys,
+        # audits, demo, maintenance charges) are not physical inventory —
+        # excluded here too, same is_service_item field stock_summary.py's
+        # classifier already produces on the Tally path (load_stock_data()
+        # carries it through via utils/stock_loader.py's _load_stock_from_
+        # Tally()). The Excel path has no such column — unaffected, same
+        # pre-existing gap already documented elsewhere in this app.
+        physical_stock_df = (
+            stock_df[~stock_df["is_service_item"]] if "is_service_item" in stock_df.columns else stock_df
+        )
+        for _, row in physical_stock_df.iterrows():
             name = str(row.get("product_name", "")).strip()
             if not name:
                 continue

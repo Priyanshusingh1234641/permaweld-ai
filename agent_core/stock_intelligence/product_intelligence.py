@@ -95,6 +95,14 @@ def build_product_table() -> list[dict[str, Any]]:
             "current_stock": current_stock,
             "opening_stock": opening_stock,
             "verified_dispatched_qty": verified_dispatched,
+            # MASTER TASK v3, Item 6 (2026-11-10): passed through (never
+            # re-derived here — same classify_stock_item() evidence
+            # utils/stock_loader.py's Tally path already attaches) so
+            # callers can exclude service items from physical-stock
+            # counts while this table itself still lists every real
+            # product, services included ("still show them under
+            # Services where useful" — see stock_health_summary.py).
+            "is_service_item": bool(row.get("is_service_item", False)),
             "stock_status": classify_stock_status(current_stock),
             "movement_classification": movement,
             "data_source": {

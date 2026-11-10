@@ -73,5 +73,53 @@ class TestGetStockSummaryAuthoritativeValue(unittest.TestCase):
         self.assertEqual(result["item_level_sum"], 0)
 
 
+class TestGetStockSummaryExcludesServiceItems(unittest.TestCase):
+    """MASTER TASK v3, Item 6 (2026-11-10): oos/low-stock/item_level_sum
+    used to count every row in the Tally-sourced df, including service
+    items (surveys/audits/demo/maintenance), which is_service_item
+    already flags but this function never checked. categories/
+    total_products stay full-catalog (unaffected) — "still show them
+    under Services where useful"."""
+
+    def test_service_items_excluded_from_out_of_stock_and_low_stock_counts(self):
+        df = _df([
+            {"current_stock": 0, "value": 0.0, "category": "OMEGA", "is_service_item": False},
+            {"current_stock": -3, "value": 0.0, "category": "CTRL", "is_service_item": True},
+            {"current_stock": 2, "value": 100.0, "category": "MAGNA", "is_service_item": False},
+        ])
+        with patch.object(stock_loader, "load_stock_data", return_value=df), \
+             patch.object(stock_loader, "_tally_authoritative_stock_value", return_value=None):
+            result = stock_loader.get_stock_summary()
+
+        self.assertEqual(result["out_of_stock"], 1)  # only the real OMEGA item, not the service item
+        self.assertEqual(result["low_stock"], 1)  # the MAGNA item (0 < 2 < 5)
+        self.assertEqual(result["total_products"], 3)
+        self.assertEqual(result["physical_product_count"], 2)
+        self.assertEqual(result["service_item_count"], 1)
+
+    def test_service_item_value_excluded_from_item_level_fallback_sum(self):
+        df = _df([
+            {"current_stock": 10, "value": 1000.0, "category": "OMEGA", "is_service_item": False},
+            {"current_stock": 0, "value": 999999.0, "category": "CTRL", "is_service_item": True},
+        ])
+        with patch.object(stock_loader, "load_stock_data", return_value=df), \
+             patch.object(stock_loader, "_tally_authoritative_stock_value", return_value=None):
+            result = stock_loader.get_stock_summary()
+
+        self.assertEqual(result["item_level_sum"], 1000.0)
+
+    def test_no_is_service_item_column_behaves_exactly_as_before_the_fix(self):
+        """The Excel path has no is_service_item column at all — unaffected,
+        same pre-existing "no group data to classify by" gap."""
+        df = _df([{"current_stock": -5, "value": 10.0, "category": "OMEGA"}])
+        with patch.object(stock_loader, "load_stock_data", return_value=df), \
+             patch.object(stock_loader, "_tally_authoritative_stock_value", return_value=None):
+            result = stock_loader.get_stock_summary()
+
+        self.assertEqual(result["out_of_stock"], 1)
+        self.assertEqual(result["physical_product_count"], 1)
+        self.assertEqual(result["service_item_count"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

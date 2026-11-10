@@ -49,6 +49,48 @@ class TestStockStatus(unittest.TestCase):
         self.assertEqual(classify_stock_status(None), DATA_UNAVAILABLE)
 
 
+class TestProductIntelligenceServiceItemPassthrough(unittest.TestCase):
+    """MASTER TASK v3, Item 6 (2026-11-10) — mocked, never needs the real
+    Excel fixture. build_product_table() must pass is_service_item
+    through unchanged (never re-derive it) so downstream callers
+    (stock_health_summary.py) can exclude service rows from physical-
+    stock counts while this table itself keeps listing every real
+    product, services included."""
+
+    def test_is_service_item_is_passed_through_from_the_source_row(self):
+        import pandas as pd
+        from unittest.mock import patch
+
+        import agent_core.stock_intelligence.product_intelligence as pi
+
+        combined_df = pd.DataFrame([
+            {"product_name": "OMEGA 77", "category": "OMEGA", "current_stock": 10, "qty_in": 10, "is_service_item": False},
+            {"product_name": "System Sustenance Audit", "category": "CTRL", "current_stock": 0, "qty_in": 0, "is_service_item": True},
+        ])
+        with patch("agent_core.agents._shared_inventory_data.load_combined_stock_df", return_value=combined_df), \
+             patch("agent_core.agents._shared_inventory_data.compute_dispatch_totals_by_product", return_value={}), \
+             patch("agent_core.agents._shared_inventory_data.load_dispatch_df", return_value=pd.DataFrame()):
+            table = pi.build_product_table()
+
+        by_name = {row["product"]: row for row in table}
+        self.assertFalse(by_name["OMEGA 77"]["is_service_item"])
+        self.assertTrue(by_name["System Sustenance Audit"]["is_service_item"])
+
+    def test_missing_column_defaults_to_not_a_service_item(self):
+        import pandas as pd
+        from unittest.mock import patch
+
+        import agent_core.stock_intelligence.product_intelligence as pi
+
+        combined_df = pd.DataFrame([{"product_name": "Legacy Item", "category": "OMEGA", "current_stock": 10, "qty_in": 10}])
+        with patch("agent_core.agents._shared_inventory_data.load_combined_stock_df", return_value=combined_df), \
+             patch("agent_core.agents._shared_inventory_data.compute_dispatch_totals_by_product", return_value={}), \
+             patch("agent_core.agents._shared_inventory_data.load_dispatch_df", return_value=pd.DataFrame()):
+            table = pi.build_product_table()
+
+        self.assertFalse(table[0]["is_service_item"])
+
+
 @unittest.skipUnless(_real_stock_available(), "real stock data not present in this environment")
 class TestProductIntelligence(unittest.TestCase):
     def setUp(self):
@@ -67,9 +109,16 @@ class TestProductIntelligence(unittest.TestCase):
         existing, already-authoritative aggregate counts."""
         from utils.stock_loader import get_stock_summary
 
+        # MASTER TASK v3, Item 6 (2026-11-10): get_stock_summary()'s
+        # low_stock/out_of_stock are physical-only (service items —
+        # surveys/audits/demo/maintenance — excluded); self.table still
+        # lists every real product including services ("still show them
+        # under Services where useful"), so the comparison must exclude
+        # them here too, same is_service_item field both sides carry.
         summary = get_stock_summary()
-        low = sum(1 for r in self.table if r["stock_status"] == "LOW STOCK")
-        critical = sum(1 for r in self.table if r["stock_status"] == "CRITICAL STOCK")
+        physical_rows = [r for r in self.table if not r.get("is_service_item")]
+        low = sum(1 for r in physical_rows if r["stock_status"] == "LOW STOCK")
+        critical = sum(1 for r in physical_rows if r["stock_status"] == "CRITICAL STOCK")
         self.assertEqual(low, summary["low_stock"])
         self.assertEqual(critical, summary["out_of_stock"])
 
@@ -209,6 +258,25 @@ class TestStockHealthSummary(unittest.TestCase):
         self.assertEqual(result["critical_stock_products"], 1)
         self.assertEqual(result["fast_moving_products"], 1)
         self.assertEqual(result["no_recent_movement_products"], 2)
+
+    def test_service_items_counted_in_total_but_excluded_from_every_status_breakdown(self):
+        """MASTER TASK v3, Item 6 (2026-11-10): total_products stays the
+        full catalog count (parity with utils.stock_loader.get_stock_
+        summary()'s own total_products — both pipelines must agree on
+        "how many real products exist"), but a service item has no real
+        stock-status/movement concept and must never inflate
+        critical/low/healthy/movement counts."""
+        from agent_core.stock_intelligence.stock_health_summary import build_stock_health_summary
+
+        table = [
+            {"stock_status": "HEALTHY", "movement_classification": "FAST MOVING", "is_service_item": False},
+            {"stock_status": "CRITICAL STOCK", "movement_classification": "NO RECENT MOVEMENT", "is_service_item": False},
+            {"stock_status": "CRITICAL STOCK", "movement_classification": "NO RECENT MOVEMENT", "is_service_item": True},
+        ]
+        result = build_stock_health_summary(table, {})
+        self.assertEqual(result["total_products"], 3)  # full catalog, services included
+        self.assertEqual(result["critical_stock_products"], 1)  # only the real physical item
+        self.assertEqual(result["no_recent_movement_products"], 1)
 
 
 class TestDataAuthority(unittest.TestCase):

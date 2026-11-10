@@ -590,7 +590,18 @@ def get_stock_summary() -> dict:
         return {"total_products": 0, "total_value": 0, "low_stock": 0,
                 "out_of_stock": 0, "categories": {}}
 
-    cs = pd.to_numeric(df.get("current_stock", pd.Series(dtype=float)), errors="coerce").fillna(0)
+    # MASTER TASK v3, Item 6 (2026-11-10): physical-stock counts/value must
+    # exclude service items (Tally's real "Services" group, plus the
+    # reference/SERVICE_ITEMS.json override list) — this df carries
+    # is_service_item on the Tally path (see _load_stock_from_tally above)
+    # but had no filter here, so the real bug was oos/low/value counting
+    # survey/audit/demo/maintenance charges as physical stock. The Excel
+    # path has no is_service_item column at all (never had group data to
+    # classify by) — unchanged, same honest "no equivalent" gap already
+    # documented elsewhere in this file.
+    physical_df = df[~df["is_service_item"]] if "is_service_item" in df.columns else df
+
+    cs = pd.to_numeric(physical_df.get("current_stock", pd.Series(dtype=float)), errors="coerce").fillna(0)
     oos = int((cs <= 0).sum())
     low = int(((cs > 0) & (cs < 5)).sum())
     # Owner decision (2026-11-05) — AUTHORITATIVE total_value now comes
@@ -599,7 +610,7 @@ def get_stock_summary() -> dict:
     # individual item records. Falls back to the item-level sum only if
     # that report call fails; still 0 for the Excel path (no "value"
     # column there), which is honest — it never had a real value figure.
-    item_level_sum = float(pd.to_numeric(df["value"], errors="coerce").fillna(0).sum()) if "value" in df.columns else 0
+    item_level_sum = float(pd.to_numeric(physical_df["value"], errors="coerce").fillna(0).sum()) if "value" in physical_df.columns else 0
     authoritative = _tally_authoritative_stock_value()
     total_value = authoritative if authoritative is not None else item_level_sum
 
@@ -622,6 +633,8 @@ def get_stock_summary() -> dict:
 
     return {
         "total_products": len(df),
+        "physical_product_count": len(physical_df),
+        "service_item_count": len(df) - len(physical_df),
         "total_value":    total_value,
         "low_stock":      low,
         "out_of_stock":   oos,

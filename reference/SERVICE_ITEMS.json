@@ -1,0 +1,46 @@
+{
+  "_review_instructions": "MASTER TASK v3, Item 6 (2026-11-10). Each entry below is a real Tally stock item that is a service/labour charge (survey, audit, demo, maintenance), not a physical good -- but it is grouped under Tally's 'Primary' or 'CTRL' stock group in the real chart of accounts instead of the dedicated 'Services' group (19 other items already use 'Services' and are excluded from physical stock automatically, with no override needed -- see agent_core/tally_history/business_unit_classification.py). The app's classifier (classify_stock_item()) reads this file and treats every stock_item_name listed here as SERVICES everywhere physical stock is counted/valued/alerted on, overriding the real (but, per this review, likely wrong) Tally parent group. This is the single reviewable list driving that override -- add or remove an entry here to change the app's behavior; no other file needs to change. Status: pending the accountant's Y/N confirmation (see reference/ACCOUNTANT_QUESTIONS.xlsx, question 8). If the accountant says a listed item is NOT a service, delete its entry -- the item then classifies by its real Tally group again, same as before this file existed.",
+  "data_as_of": "09-Oct-2026",
+  "items": [
+    {
+      "stock_item_name": "Carrying Out Inert Gases N2 & Hydrocarbon Leak Survey",
+      "tally_parent_group": "Primary",
+      "reason": "Leak-survey labour charge, not a physical good"
+    },
+    {
+      "stock_item_name": "Charges for Acoustic Survey of Control Valve",
+      "tally_parent_group": "Primary",
+      "reason": "Acoustic-survey labour charge, not a physical good"
+    },
+    {
+      "stock_item_name": "Charges for Carrying Out Thermography Service",
+      "tally_parent_group": "CTRL",
+      "reason": "Thermography service charge, not a physical good"
+    },
+    {
+      "stock_item_name": "Charges for Condition Monitoring Service Using",
+      "tally_parent_group": "CTRL",
+      "reason": "Condition-monitoring service charge, not a physical good"
+    },
+    {
+      "stock_item_name": "Charges for Mobilisation & Demo",
+      "tally_parent_group": "Primary",
+      "reason": "Mobilisation/demo labour charge, not a physical good"
+    },
+    {
+      "stock_item_name": "Charges for Predictive Maintenance Services",
+      "tally_parent_group": "CTRL",
+      "reason": "Predictive-maintenance service charge, not a physical good"
+    },
+    {
+      "stock_item_name": "Maintenance and repair services",
+      "tally_parent_group": "Primary",
+      "reason": "Maintenance/repair labour charge, not a physical good"
+    },
+    {
+      "stock_item_name": "System Sustenance Audit",
+      "tally_parent_group": "CTRL",
+      "reason": "Audit service charge, not a physical good"
+    }
+  ]
+}

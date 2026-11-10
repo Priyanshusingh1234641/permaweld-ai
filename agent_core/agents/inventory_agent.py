@@ -198,6 +198,12 @@ class InventoryAgent(BaseAgent):
         import pandas as pd
 
         df = combined_df.copy()
+        # MASTER TASK v3, Item 6 (2026-11-10): service items (surveys,
+        # audits, demo, maintenance charges) are not physical inventory
+        # and must never be flagged as "excess stock" — this df carries
+        # is_service_item on the Tally path.
+        if "is_service_item" in df.columns:
+            df = df[~df["is_service_item"]]
         df["current_stock"] = pd.to_numeric(df["current_stock"], errors="coerce").fillna(0)
         df["dispatched_qty"] = df["product_name"].map(dispatch_totals).fillna(0)
         excess = df[
@@ -338,6 +344,11 @@ class InventoryAgent(BaseAgent):
         import pandas as pd
 
         df = combined_df.copy()
+        # MASTER TASK v3, Item 6 (2026-11-10): reorder recommendations are
+        # a physical-stock concept — a service item showing "out of stock"
+        # is meaningless and must never generate a reorder candidate.
+        if "is_service_item" in df.columns:
+            df = df[~df["is_service_item"]]
         df["current_stock"] = pd.to_numeric(df["current_stock"], errors="coerce").fillna(0)
         out_of_stock = df[df["current_stock"] <= 0]
         has_recent_activity = out_of_stock["product_name"].isin(dispatch_totals.keys())

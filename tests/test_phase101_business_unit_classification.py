@@ -11,14 +11,18 @@ data. No test here touches live Tally or the real store.
 """
 from __future__ import annotations
 
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+import agent_core.tally_history.business_unit_classification as cls  # noqa: E402
 from agent_core.tally_history.business_unit_classification import (  # noqa: E402
     UNCLASSIFIED,
     build_stock_item_group_index,
@@ -113,6 +117,91 @@ class TestClassifyVoucherDetailRecord(unittest.TestCase):
         result = classify_voucher_detail_record(record, self.index)
         self.assertEqual(result["line_classifications"], [])
         self.assertEqual(result["business_units_touched"], [])
+
+
+class TestServiceItemOverride(unittest.TestCase):
+    """MASTER TASK v3, Item 6 (2026-11-10) — reference/SERVICE_ITEMS.json
+    forces specific real stock items to classify as SERVICES regardless
+    of their real (but owner-flagged-as-wrong) Tally stock group. Uses a
+    throwaway fixture file, never the real reference/SERVICE_ITEMS.json —
+    this suite must keep passing even if the owner edits that list."""
+
+    def setUp(self):
+        cls.reset_service_item_override_cache()
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self._fixture_path = Path(self._tmpdir.name) / "SERVICE_ITEMS.json"
+        self._fixture_path.write_text(
+            json.dumps({"items": [{"stock_item_name": "Charges for Fixture Demo", "tally_parent_group": "Primary"}]}),
+            encoding="utf-8",
+        )
+        self._patcher = patch.object(cls, "_SERVICE_ITEMS_OVERRIDE_PATH", self._fixture_path)
+        self._patcher.start()
+
+    def tearDown(self):
+        self._patcher.stop()
+        cls.reset_service_item_override_cache()
+        self._tmpdir.cleanup()
+
+    def test_overridden_item_classifies_as_services_despite_its_real_primary_group(self):
+        index = build_stock_item_group_index([{"data": {"name": "Charges for Fixture Demo", "parent": "Primary"}}])
+        result = classify_stock_item("Charges for Fixture Demo", index)
+        self.assertEqual(result["business_unit"], "SERVICES")
+        self.assertTrue(result["override_applied"])
+        self.assertIn("Primary", result["evidence"])
+
+    def test_overridden_item_with_no_master_match_still_classifies_as_services(self):
+        """The override fires on the name alone — it doesn't need the
+        item to also exist in whatever index this particular caller
+        built (e.g. a stale/partial master snapshot)."""
+        result = classify_stock_item("Charges for Fixture Demo", {})
+        self.assertEqual(result["business_unit"], "SERVICES")
+
+    def test_non_overridden_item_is_unaffected(self):
+        index = build_stock_item_group_index([{"data": {"name": "Omega Test Item A", "parent": "OMEGA"}}])
+        result = classify_stock_item("Omega Test Item A", index)
+        self.assertEqual(result["business_unit"], "OMEGA")
+        self.assertNotIn("override_applied", result)
+
+    def test_cache_is_reset_between_different_override_files(self):
+        index = {}
+        self.assertEqual(classify_stock_item("Charges for Fixture Demo", index)["business_unit"], "SERVICES")
+        # Swap in a fixture that no longer lists this item.
+        self._fixture_path.write_text(json.dumps({"items": []}), encoding="utf-8")
+        cls.reset_service_item_override_cache()
+        result = classify_stock_item("Charges for Fixture Demo", index)
+        self.assertEqual(result["business_unit"], UNCLASSIFIED)  # no master match, no override either
+
+    def test_missing_override_file_degrades_to_no_overrides_never_raises(self):
+        cls.reset_service_item_override_cache()
+        with patch.object(cls, "_SERVICE_ITEMS_OVERRIDE_PATH", Path(self._tmpdir.name) / "does_not_exist.json"):
+            result = classify_stock_item("Anything", {"Anything": "OMEGA"})
+        self.assertEqual(result["business_unit"], "OMEGA")
+
+class TestRealServiceItemsOverrideFile(unittest.TestCase):
+    """Reads the REAL reference/SERVICE_ITEMS.json (no fixture patching,
+    unlike TestServiceItemOverride above) to pin the exact 8 items this
+    pass found (via a live grep against the real stock_item_master store,
+    cross-checked against SPOT_CHECK_SHEET.md's negative-stock list).
+    Protects against an accidental edit silently dropping one."""
+
+    def setUp(self):
+        cls.reset_service_item_override_cache()
+
+    def tearDown(self):
+        cls.reset_service_item_override_cache()
+
+    def test_the_real_reference_file_lists_exactly_the_8_known_items(self):
+        real_overrides = cls._load_service_item_overrides()
+        self.assertEqual(real_overrides, frozenset({
+            "Carrying Out Inert Gases N2 & Hydrocarbon Leak Survey",
+            "Charges for Acoustic Survey of Control Valve",
+            "Charges for Carrying Out Thermography Service",
+            "Charges for Condition Monitoring Service Using",
+            "Charges for Mobilisation & Demo",
+            "Charges for Predictive Maintenance Services",
+            "Maintenance and repair services",
+            "System Sustenance Audit",
+        }))
 
 
 if __name__ == "__main__":
