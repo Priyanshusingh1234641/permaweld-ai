@@ -44,6 +44,7 @@ Hard invariants, enforced by design, not just by comment:
 from __future__ import annotations
 
 import os
+from datetime import datetime
 from email.message import Message
 from typing import Any
 
@@ -112,15 +113,25 @@ def _quote_imap_literal(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def _build_search_criteria() -> tuple[str, str]:
+def _build_search_criteria(since_date: Any = None) -> tuple[str, ...]:
     """Gmail/Google Workspace's own X-GM-RAW extension when
     EMAIL_INGEST_LABEL is set — combines label AND sender in one exact
     query (e.g. label:"Stock Reports" from:manju@permaweld.com), never
     a guessed subject pattern. Falls back to a plain FROM-only search
-    when no label is configured."""
+    when no label is configured.
+
+    `since_date` (a date, or None) restricts the search to mail ON OR
+    AFTER that date — MASTER TASK v4, Phase 0's own "never auto-import
+    old backlog" requirement: without this, a scheduled job would
+    re-search (and, for a truly new deployment, re-ingest) the entire
+    historical mailbox on every single run."""
     if EMAIL_INGEST_LABEL:
         raw_query = f'label:"{EMAIL_INGEST_LABEL}" from:{EMAIL_INGEST_ALLOWED_SENDER}'
+        if since_date is not None:
+            raw_query += f" after:{since_date.strftime('%Y/%m/%d')}"
         return ("X-GM-RAW", _quote_imap_literal(raw_query))
+    if since_date is not None:
+        return ("FROM", EMAIL_INGEST_ALLOWED_SENDER, "SINCE", since_date.strftime("%d-%b-%Y"))
     return ("FROM", EMAIL_INGEST_ALLOWED_SENDER)
 
 
@@ -146,8 +157,8 @@ def _close_quietly(conn) -> None:
             pass
 
 
-def _search_matching(conn) -> list[bytes]:
-    typ, data = conn.search(None, *_build_search_criteria())
+def _search_matching(conn, since_date: Any = None) -> list[bytes]:
+    typ, data = conn.search(None, *_build_search_criteria(since_date))
     if typ != "OK":
         raise RuntimeError(f"IMAP search failed: {typ}")
     return data[0].split() if data and data[0] else []
@@ -233,13 +244,16 @@ def list_matching_emails(limit: int = 5) -> dict[str, Any]:
         _close_quietly(conn)
 
 
-def fetch_new_reports(dry_run: bool | None = None) -> dict[str, Any]:
-    """The one real entry point — called by scripts/stock_manager_email_
-    fetch.py (Task-Scheduler-run, same convention as the folder
-    watcher). Returns a summary dict; never raises to the caller.
-    `dry_run=None` (the default) uses EMAIL_INGEST_DRY_RUN; pass an
-    explicit bool to override for one call (used by tests and by a
-    manual on-demand check)."""
+def fetch_new_reports(dry_run: bool | None = None, since_date: Any = None) -> dict[str, Any]:
+    """The one real entry point for actually ingesting mail — called by
+    run_scheduled_fetch() below (the app-scheduler-run path, MASTER TASK
+    v4 Phase 0), and available directly for a manual one-off check.
+    Returns a summary dict; never raises to the caller. `dry_run=None`
+    (the default) uses EMAIL_INGEST_DRY_RUN; pass an explicit bool to
+    override for one call. `since_date` restricts the search to mail on
+    or after that date (None = no restriction, the whole mailbox —
+    run_scheduled_fetch() is what actually enforces "never auto-import
+    old backlog", not this function's own default)."""
     if not EMAIL_INGEST_ENABLED:
         return {"status": "disabled", "reason": "EMAIL_INGEST_ENABLED is not 'true'"}
 
@@ -255,7 +269,7 @@ def fetch_new_reports(dry_run: bool | None = None) -> dict[str, Any]:
 
     try:
         try:
-            message_ids = _search_matching(conn)
+            message_ids = _search_matching(conn, since_date=since_date)
         except Exception as exc:  # noqa: BLE001
             return {"status": "error", "reason": _safe_error_text(exc)}
 
@@ -290,3 +304,130 @@ def fetch_new_reports(dry_run: bool | None = None) -> dict[str, Any]:
         }
     finally:
         _close_quietly(conn)
+
+
+# ---------------------------------------------------------------------------
+# MASTER TASK v4, Phase 0 — the app-scheduler-run path (Mon-Sat 10:30 IST +
+# 12:30 IST retry, via server/src/services/stockManagerEmailFetchScheduler.ts
+# -> POST /stock-manager-reports/email-fetch -> run_scheduled_fetch() below).
+# Supersedes scripts/stock_manager_email_fetch.py (the earlier, disabled
+# Windows-Task-Scheduler path) for the now-enabled case, per this phase's
+# own instruction to use the EXISTING app scheduler.
+# ---------------------------------------------------------------------------
+
+def _cursor_state_path():
+    from pathlib import Path
+
+    return Path(__file__).resolve().parents[2] / "data" / "stock_manager_reports" / "_email_ingest_cursor.json"
+
+
+def _today_ist():
+    from zoneinfo import ZoneInfo
+
+    return datetime.now(ZoneInfo("Asia/Kolkata")).date()
+
+
+def _load_cursor():
+    """The date of the last report-day this module successfully
+    searched through — None on a first-ever run. Defaulting an absent
+    cursor to TODAY (never to "the beginning of time") is exactly what
+    makes "never auto-import old backlog" hold on day one: the ~171
+    historical emails already in the mailbox before this feature went
+    live are never bulk-searched just because no cursor exists yet."""
+    import json
+
+    path = _cursor_state_path()
+    if not path.exists():
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        from datetime import date as _date
+
+        return _date.fromisoformat(data["last_processed_date"])
+    except (json.JSONDecodeError, OSError, KeyError, ValueError):
+        return None
+
+
+def _save_cursor(d) -> None:
+    import json
+
+    path = _cursor_state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"last_processed_date": d.isoformat()}, f)
+    tmp.replace(path)
+
+
+def check_todays_report_missing_alert() -> dict[str, Any] | None:
+    """The ONE shared condition behind MASTER TASK v4 Phase 0's "if
+    still missing after the 12:30 IST retry, alert desk4 + md" — called
+    from BOTH the live Stock Intelligence alerts
+    (agent_core.stock_intelligence.stock_intelligence_service, what the
+    live Alert Center page shows) and the hourly Alert Observation
+    pipeline (agent_core.alerts.alert_observation, what Alert History
+    tracks/acknowledges), so the two surfaces never independently drift
+    on when this condition holds. Returns None (no alert) before the
+    12:30 IST retry deadline, on a Sunday (no report ever expected), or
+    once today's report has actually arrived; otherwise a plain dict
+    with `type`/`source`/`severity`/`explanation`/`date_iso` — the
+    caller decides how to wrap that into its own alert shape."""
+    try:
+        from zoneinfo import ZoneInfo
+
+        now_ist = datetime.now(ZoneInfo("Asia/Kolkata"))
+    except Exception:  # noqa: BLE001 — a timezone-data problem must never crash a caller's whole alert pass
+        return None
+
+    if now_ist.weekday() == 6:  # Sunday — no report is ever expected
+        return None
+    retry_deadline = now_ist.replace(hour=12, minute=30, second=0, microsecond=0)
+    if now_ist < retry_deadline:
+        return None
+
+    today = now_ist.date()
+    try:
+        from agent_core.stock_manager_reports.store import get_stock_report_store
+
+        report = get_stock_report_store().get_report(today)
+    except Exception:  # noqa: BLE001
+        return None
+    if report is not None:
+        return None
+
+    return {
+        "date_iso": today.isoformat(),
+        "type": "report_not_received",
+        "source": "stock_manager_email_ingest",
+        "severity": "HIGH",
+        "explanation": f"Today's stock report ({today.isoformat()}) has not been received after the 12:30 IST retry.",
+    }
+
+
+def run_scheduled_fetch() -> dict[str, Any]:
+    """The ONE function the app scheduler's email-fetch job calls (both
+    the 10:30 main run and the 12:30 retry — calling this twice on the
+    same day is a safe no-op the second time if the report already
+    arrived, since ingest_report() is itself idempotent by report_date,
+    and harmlessly finds nothing new if it still hasn't). Scopes the
+    search to "since the last successfully-searched date" (defaulting
+    to today on day one) — never the full historical mailbox. Adds
+    `todays_report_received` to the result, for the caller to decide
+    whether to raise the "stock report not received" alert after the
+    12:30 retry has run and it's still false."""
+    today = _today_ist()
+    cursor = _load_cursor() or today
+    result = fetch_new_reports(dry_run=False, since_date=cursor)
+    if result.get("status") == "OK":
+        _save_cursor(today)
+
+    report = None
+    try:
+        from agent_core.stock_manager_reports.store import get_stock_report_store
+
+        report = get_stock_report_store().get_report(today)
+    except Exception:  # noqa: BLE001 — a status check must never crash the whole scheduled run
+        pass
+    result["todays_report_received"] = report is not None
+    return result

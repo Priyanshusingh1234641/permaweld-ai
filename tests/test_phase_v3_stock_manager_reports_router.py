@@ -157,6 +157,33 @@ class StockManagerReportsRouterTests(unittest.TestCase):
         self.assertFalse(rows_by_inv["9999"]["tally_link_confirmed"])  # derivable string, but never actually ingested
 
 
+class EmailFetchEndpointTests(unittest.TestCase):
+    """MASTER TASK v4, Phase 0 — POST /email-fetch, the app scheduler's
+    trigger. Thin wrapper only: real logic (and its own extensive mocked
+    test suite) lives in agent_core.stock_manager_reports.email_ingest."""
+
+    def setUp(self):
+        app = FastAPI()
+        app.include_router(router_module.router, prefix="/stock-manager-reports")
+        self.client = TestClient(app)
+
+    def test_non_md_role_is_rejected(self):
+        resp = self.client.post("/stock-manager-reports/email-fetch?role=desk4")
+        self.assertEqual(resp.status_code, 403)
+
+    def test_md_role_calls_run_scheduled_fetch_and_returns_its_result(self):
+        with patch("agent_core.stock_manager_reports.email_ingest.run_scheduled_fetch", return_value={"status": "disabled", "reason": "EMAIL_INGEST_ENABLED is not 'true'"}) as mock_run:
+            resp = self.client.post("/stock-manager-reports/email-fetch?role=md")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["status"], "disabled")
+        mock_run.assert_called_once_with()
+
+    def test_default_role_is_md(self):
+        with patch("agent_core.stock_manager_reports.email_ingest.run_scheduled_fetch", return_value={"status": "OK"}):
+            resp = self.client.post("/stock-manager-reports/email-fetch")
+        self.assertEqual(resp.status_code, 200)
+
+
 class _FakeTallyStore:
     def list_all(self, entity_type=None):
         if entity_type == "sales":

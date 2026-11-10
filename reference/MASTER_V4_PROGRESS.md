@@ -1,0 +1,269 @@
+# MASTER TASK v4 — Progress Tracker
+
+Started 2026-11-10. On resume: **"Read reference/MASTER_V4_PROGRESS.md and continue from the next step."**
+
+Hard safety rules (apply to every phase, repeated here so a resumed session sees them without
+re-reading the original instruction): Tally READ-ONLY, never switch/close companies. LIVE_SEND_ENABLED
+stays off — nothing sent to MD/customers/transporters/anyone; email/WhatsApp go to the TEST MODE
+outbox only; every outbound path through approval engine AND kill switch. Writes only via approval
+engine (human tap); voice never writes; direct payouts/bank transfers forbidden (action firewall
+blocks, no code path performs them). Never invent numbers/prices — "data not available" / ask a
+human. Secrets only in root `.env` (names in `.env.example`, no values, never print/log/commit).
+Never run bare `pytest` on repo root without the conftest send-guard; no real network calls in tests.
+Don't touch unrelated pre-existing uncommitted work — explicit `git add <file>` only. Commit per
+step. **NEVER push.** Reuse existing modules, no duplicate logic, no new database. No developer
+text in UI; sentence case; match design.
+
+## Phase status
+
+| Phase | Status | Notes |
+|---|---|---|
+| 0 — Email ingest go-live (scheduler + alert + mapping review file) | **done** | See log. Real finding: EMAIL_INGEST_ENABLED is still `false` in the real `.env`, despite the task saying it was "already set by me" — not changed by this session; flag to owner. |
+| 1 — Smart RFQ Quote Agent | not started | |
+| 2 — Payment Chaser | not started | |
+| 3 — Challan Vision OCR | not started | |
+| 4 — Tender Parser | not started | |
+| 5 — GeM Chrome Extension | not started | |
+| 6 — WhatsApp Cloud API (disabled) | not started | |
+| 7 — Approval Center, Action Firewall, Audit Log | not started | |
+| 8 — Schedules (central config) | not started | |
+| 9 — Fixes (Smart Stock re-run, wording mismatch, golden eval, test fixes, perf) | not started | |
+| 10 — Hosting Stage 1 prep (no execution) | not started | |
+| 11 — Architecture diagram | not started | |
+
+## Research done (pre-Phase-0)
+
+Two research forks launched to map existing infra before writing code (avoid duplicate logic):
+- Fork A: approval engine, kill switch, action firewall (none found yet?), audit log (none found
+  yet?), scheduler, outbox, in-app alerts.
+- Fork B: quotation agent, collections agent, document intake agent, tender module, PDF generator,
+  golden eval, `clients_at_critical_risk` wording-mismatch locations.
+Findings to be appended below once both return.
+
+## Research findings — Fork B (quotation/collections/doc-intake/tender/PDF/golden-eval/wording-mismatch)
+
+1. **Quotation agent** (`fastapi_service/routers/quotation.py`, `services/quotation_pdf.py`): `POST /generate`
+   takes a fully pre-filled request (client + items with a MANUALLY-entered rate), computes GST
+   (IGST if state≠Karnataka else CGST+SGST), calls `generate_quotation_pdf(data: dict) -> bytes`
+   (ReportLab, logo `permaweld_format_logo.png` baked in), logs to `data/quotations/quote_log.json`.
+   Zero RFQ-text parsing, zero stock matching, zero Tally-price lookup. No price-list file anywhere
+   (grep empty). **Phase 1 plan**: build an RFQ-parsing layer producing a `QuotationRequest`-shaped
+   draft (customer/items/qty/delivery from text, items matched to Tally stock, `rate` from real price
+   history with source+date, stock availability per line from the stock report store), hand off to
+   this SAME `/generate`/`generate_quotation_pdf` — no new PDF code.
+
+2. **Collections agent** (`agent_core/collection_intelligence/`): `followup_draft.py::
+   build_collection_followup_draft(client_name, risk, total_outstanding, overdue_days)` already
+   renders ONE English-only reminder; `build_collection_followup_drafts(customers, min_risk="HIGH")`
+   batches over `get_current_outstanding_intelligence()["customers"]`. `fastapi_service/services/
+   collection_intelligence_service.py::draft_followups/queue_followup_drafts` queues straight to
+   `test_mode_outbox.send_test_mode(channel="email", to=[client_name], ...)` — `to` is the customer
+   NAME, not real contact info (this app tracks no customer email/phone anywhere, a hard existing
+   rule). No cooldown, no dispute flag anywhere (grep empty) — genuine gap. Last-receipt data already
+   available read-only via `agent_core.customer_history.timeline.build_customer_timeline()` (filter
+   RECEIPT/PAYMENT) — reuse for "recent receipt" exclusion. **Phase 2 plan**: tier 1/2/3 templates +
+   Hindi variant + WhatsApp-shaped draft + a small new dispute-flag store (same pattern as
+   SERVICE_ITEMS.json) + cooldown tracking + route through the approval engine instead of straight
+   to outbox.
+
+3. **Document Intake** (`document_reader.py`, `fastapi_service/routers/doc_reader.py`):
+   `extract_from_image`/`extract_from_pdf` call `anthropic.Anthropic` directly with a hardcoded
+   invoice/PO/quotation JSON-schema prompt (model string is STALE: `"claude-sonnet-4-6"` — not a
+   real model id; fix opportunistically in Phase 3). No per-field confidence anywhere today.
+   `save_to_billing`/`save_to_tender` write into pre-existing `billing_data.xlsx`/`tender_data.xlsx`
+   (fails if those don't already exist). **Phase 3 plan**: a parallel challan-specific prompt
+   (challan no/date/customer/items/qty/vehicle/transporter/LR no + confidence per field), match
+   against DispatchStore + Tally invoices, pre-filled dispatch-form save step (reuse the Data Entry
+   audit-trail pattern already established this session).
+
+4. **Tender module**: `utils/tender_loader.py` + `data/tenders.json` track ALREADY-SUBMITTED offers
+   (offer_no/tender_value/grand_total/gst_amount/status/validity) — no tender_no/EMD/deadlines/BOQ.
+   Different concern than "parse an incoming tender PDF." **`gem_tender_extension/` already exists**
+   (untracked, prior work) — manifest.json (MV3; permissions activeTab/storage/alarms/notifications;
+   host_permissions scoped to bidplus.gem.gov.in/gem.gov.in/localhost:4000); background.js's only use
+   of `alarms` is a passive daily OS notification reminding the user to open the page themselves — no
+   background fetch/scrape, looks compliant with Phase 5's "no background crawling" rule, but
+   content.js (160 lines)/popup.js not yet read — read those before extending in Phase 5 rather than
+   starting fresh. **Phase 4 plan**: a tender-PDF parser (same Claude pattern as document_reader.py)
+   producing tender_no/buyer/EMD/deadlines/BOQ/eligibility into a new/extended store, in-app (never
+   email) deadline reminders.
+
+5. **PDF generator**: the quotation_pdf.py ReportLab+logo generator above is the ONE real
+   company-letterhead generator in the repo (no other ReportLab/WeasyPrint instance found).
+
+6. **Golden eval** (`tests/test_phase_v3_golden_eval.py`, 714 lines): plain unittest classes grouped
+   by domain, one `test_qNN_description(self)` method per question, each calling the real
+   query_metric/service function and asserting the exact expected figure. No single pass-rate
+   assertion — "100%" = every test passes. New Phase 9c questions must follow this exact
+   per-question-method convention.
+
+7. **`clients_at_critical_risk` wording mismatch** (Phase 9b) — two live call sites, SAME underlying
+   `risk_counts()` data, different message text only:
+   - `agent_core/agents/outstanding_agent.py:247`: "{n} client(s) classified CRITICAL risk (180+ days
+     overdue and/or over threshold amount)."
+   - `agent_core/agents/business_monitoring_agent.py:364`: "{n} client(s) classified CRITICAL
+     outstanding risk."
+   Fix: factor a shared message constant/string both call (never just copy one into the other
+   blindly) — check `tests/test_smart_phase1_daily_summary.py:202` and
+   `tests/test_smart_phase3_outstanding_intelligence.py:149,154,186` (assert the exact current
+   strings) before changing either, so the fix updates code AND its own tests together.
+
+## Research findings — Fork A (approval/firewall/audit/scheduler/outbox/alerts)
+
+1. **Approval engine** (`agent_core/approval/`): `ApprovalEngine` (approval_engine.py) — `.create(candidate,
+   data_quality)`, `.list(state)`, `.begin_review/.approve/.reject/.mark_executed/.mark_failed`.
+   Singleton `get_approval_engine()` → `PersistentApprovalRecordStore` (JSON, data/agent_reports/).
+   Candidates minted via `agent_core/approvals/approval_candidate.py::ApprovalCandidate` — TODAY only
+   `MultiAgentOrchestrator` mints these. `approval_rules.can_approve(role)` → md-only (hardcoded).
+   Router: `fastapi_service/routers/agent_core_approvals.py`. Frontend: `next-app/app/(dashboard)/
+   approvals/page.tsx` + `[id]/page.tsx`, tabs all/pending/under_review/approved/rejected/executed/
+   failed. **Gap**: this page shows ONLY ApprovalEngine records — nothing from test_mode_outbox or
+   the dispatch ledger's own separate confirm flow. Phase 7 fix: make every new v4 write-type (quote,
+   payment reminder, dispatch save, outbound message) mint a real ApprovalCandidate →
+   ApprovalEngine.create() so it lands here naturally (preferred over aggregating multiple sources).
+   Related: `agent_core/approval/pending_business_action_store.py` — approval_id → structured replay
+   payload for JARVIS tool-calls; reuse this pattern if quote/reminder approvals need a "what to
+   actually execute" payload alongside the human-readable context.
+
+2. **Kill switch** (`agent_core/notifications/live_send_gate.py`): `is_live_send_enabled()` →
+   `os.getenv("LIVE_SEND_ENABLED","false")=="true"` only. Real incident on record: a stray root test
+   file once caused 6 real emails + 6 real WhatsApp sends via pytest auto-collection — why conftest.py
+   has `LiveSendBlockedInTestsError` blocking real SMTP/HTTP in tests. `test_mode_outbox.py::
+   send_test_mode()` structurally never imports a real sender; always writes `data/_test_outbox/
+   <channel>.json`; `list_outbox()` reads back. Real senders (report_sender.py, utils/
+   whatsapp_sender.py) still exist and are real-send-capable if called DIRECTLY — worth checking in
+   Phase 2/6 whether they self-check the gate. Viewer: `fastapi_service/routers/test_outbox.py` GET
+   /list (md-only) — **no dedicated frontend outbox-preview page exists yet** (gap).
+
+3. **Action firewall — closer to existing than expected**: `agent_core/actions/action_types.py`:
+   `SafeActionType` enum (6 members — only things any agent may auto-execute, post-approval only).
+   `FORBIDDEN_ACTION_TYPES` plain string set: PAYMENTS, TALLY_WRITES, INVENTORY_MODIFICATIONS,
+   INVOICE_MODIFICATIONS, CUSTOMER_BALANCE_CHANGES, PRICE_CHANGES, AUTONOMOUS_PURCHASES,
+   EXTERNAL_MESSAGES — checked via `safe_action_registry.is_forbidden(value)`.
+   `agent_core/actions/safe_action_executor.py::_check_before_execution()` order: kill-switch →
+   forbidden → role → approval state. **This already covers most of "forbidden."** Missing: a formal
+   **consequential** tier (today binary: auto-safe vs forbidden-string, with "needs approval" implicit
+   via `RiskCategory`/`REQUIRES_APPROVAL_BY_DEFAULT` in `agent_core/approvals/approval_types.py`, not
+   unified); and no registry maps every real v4 action (quote-send, reminder-send, challan-save,
+   tender-save) to one of the three tiers yet — build that mapping fresh, reusing
+   FORBIDDEN_ACTION_TYPES + RiskCategory, never inventing new vocabulary.
+
+4. **Audit log**: EXISTS (`agent_core/integrations/activity_logging.py` +
+   `agent_core/logging/agent_activity_models.py`, `AgentActivityLog`) but is append **+ truncate to
+   most-recent 1000** (`MAX_ENTRIES_KEPT=1000` — a Phase 73A incident already found this truncation
+   discarding real records before the cap was raised) — NOT append-only forever, NOT hash-chained.
+   **Gap**: Phase 7's append-only + hash-chained log + md viewer page needs building fresh — reuse
+   AgentActivityLog's field shape as the entry schema, but storage/chaining is new.
+
+5. **Scheduler**: `server/src/services/scheduler.ts` registers `dailyAlertCheck` "0 9 * * *" (9:00),
+   `eveningSummary` "0 18 * * *", `autoStockReport` "0 8 * * 1" (Mon 8:00) directly. Sibling files each
+   own a hardcoded `const SCHEDULE` (confirmed scattered): `morningBriefingScheduler.ts:30` → "30 8 * *
+   *" (8:30 — ALREADY matches Phase 8's briefing default); `businessReportDigestScheduler.ts:27` →
+   "0 19 * * 1-6" (19:00 Mon-Sat — ALREADY matches Phase 8's daily-report default);
+   `collectionFollowupScheduler.ts` hourly :15; `quotationFollowupScheduler.ts` hourly :00;
+   `snapshotScheduler.ts` "0 7 * * *"; plus `alertObservationScheduler.ts`, `dataIngestionScheduler.ts`,
+   `tallyIngestionScheduler.ts`, `schedulerLock.ts` (cross-job lock helper), `automationConfigClient.ts`.
+   **Phase 8 is centralization (extract ~10 scattered cron consts into one shared config file the
+   schedulers import) + adding the new 10:30 slot — NOT a time change** (values mostly already match
+   the task's requested defaults; weekly-stock-Mon-8:00 already exists as `autoStockReport`).
+   **Phase 0 plan**: add a NEW scheduler file (e.g. `stockManagerEmailScheduler.ts`) following the
+   EXACT same `cron.schedule(...)` + OverlapGuard + pushRunHistory pattern as the others, calling
+   `pyClient.post("/stock-manager-reports/email-fetch")` — a new thin FastAPI endpoint wrapping the
+   ALREADY-BUILT `agent_core.stock_manager_reports.email_ingest.fetch_new_reports()`. Do NOT touch
+   `scripts/stock_manager_email_fetch.py` (the disabled Windows-Task-Scheduler path — explicitly
+   superseded for the enabled case by this phase's own instruction to use the EXISTING app scheduler).
+   Enable/disable toggle (orthogonal to time): `agent_core/operations/automation_config.py` — reuse if
+   a per-job on/off switch is wanted.
+
+6. **In-app alerts** (`agent_core/alerts/`): `alert_lifecycle_service.py` manages ACTIVE/ACKNOWLEDGED
+   alerts (no RESOLVED by design). `stock_alert_notifier.py::build_and_queue_stock_alerts(plan)` is
+   the closest precedent for "generate an alert from a computed condition" but queues through
+   test_mode_outbox (email-shaped), not a role-targeted in-app banner. **Gap for Phase 0's "stock
+   report not received" alert**: no existing "a scheduled check found its expected input ABSENT,
+   raise an alert" pattern — every existing alert fires on a present-but-bad VALUE, not an absent
+   one. Build the absence-detection logic fresh in the new scheduler job; reuse alert_lifecycle_
+   service's storage/display mechanics only.
+
+**Net gaps to build across both forks (not duplicate)**: unified-approvals aggregation (prefer: route
+everything through ApprovalEngine.create()); 3-way action-tier registry; hash-chained append-only
+audit log + viewer; centralized schedule-time config; new Phase-0 scheduler job + FastAPI endpoint;
+absent-value alert pattern; outbox-preview frontend page; dispute-flag store + cooldown for
+collections; per-field-confidence extraction for document intake; challan-specific extraction prompt;
+tender-PDF parser; RFQ-parsing layer feeding the existing quotation PDF generator unchanged.
+
+## Log
+
+- 2026-11-10: Progress file created. Read reference/HOSTING_PLAN.md (Stage 1 = Tailscale/Cloudflare
+  Tunnel, $0/mo, no code change; Stage 2 = Mumbai VPS + Docker + Postgres, ~$24-30/mo, own future
+  phase). Already have full context on reference/STOCK_MANAGER_INGESTION_PROGRESS.md (written this
+  session) and reference/MASTER_V3_PARTS_3_9_PROGRESS.md (this session's own prior work). Launched
+  2 research forks to map reusable infra before Phase 0.
+
+- 2026-11-10: **PHASE 0 done.**
+  - `reference/STOCK_ITEM_MAPPING_REVIEW.xlsx` created — all 22 `needs_review` items from
+    `reference/stock_manager_item_mapping.json`, each hand-cross-referenced against the real
+    Tally `stock_item_master` list (same manual method as the earlier 32 `overrides`): 15 got a
+    best-guess + confidence (high/medium/low) + a note explaining the match or its ambiguity
+    (e.g. two Excel rows — `[IBR] 25mm` and `(5) 25mm` — both candidate-matching the SAME single
+    Tally `J3S-X-14_25 NPT STEAM TRAP`, flagged explicitly rather than picking one); 7 have
+    genuinely no Tally candidate at all (`(no candidate found)`, confidence "none") —
+    GREASE & OIL 89/648, ZETA LUBE 206, CTRL Std/Safe Kit, TLV FL21 20mm/25mm. Two sheets: Review
+    (the table) + Instructions (how to mark confirmed/corrected/unmapped in column E). Not yet
+    copied into stock_manager_item_mapping.json — waiting on the owner's column-E markup first.
+  - `agent_core/stock_manager_reports/email_ingest.py`: added `since_date` param to
+    `_build_search_criteria()`/`_search_matching()`/`fetch_new_reports()` (Gmail `after:YYYY/MM/DD`
+    in the X-GM-RAW query, or a standard `SINCE` IMAP criterion for the FROM-only fallback); added
+    a small cursor state file (`data/stock_manager_reports/_email_ingest_cursor.json`) + 
+    `run_scheduled_fetch()` — the one function the new scheduler job calls, defaulting the cursor
+    to TODAY on a first-ever run (never the full historical mailbox — confirmed this matters live:
+    171 real matching emails already exist) and advancing it only on a successful search. Also
+    added `check_todays_report_missing_alert()` — the ONE shared condition behind "alert desk4 +
+    md if still missing after 12:30 IST", called from both the live Alert Center path and the
+    hourly Alert Observation pipeline so they never independently drift.
+  - `fastapi_service/routers/stock_manager_reports.py`: new `POST /email-fetch` (md-only, trusted
+    scheduler-caller convention, thin wrapper over `run_scheduled_fetch()`).
+  - `server/src/services/stockManagerEmailFetchScheduler.ts` (new) + registered in
+    `server/src/index.ts`: two cron triggers, `30 10 * * 1-6` (10:30 main) and `30 12 * * 1-6`
+    (12:30 retry), both calling the same job function — exact `OverlapGuard`/`pushRunHistory`/
+    `isJobEnabled` pattern every other `*Scheduler.ts` file already uses. Registered in
+    `agent_core/operations/automation_config.py`'s `KNOWN_JOB_KEYS` and
+    `server/src/routes/scheduler.routes.ts`'s `/status/all` + `/run-job/:key` (Automation Center
+    visibility/manual-run), matching the MORE complete integration pattern (not the
+    businessReportDigest/morningBriefing one, which skips Automation Center registration).
+  - `agent_core/alerts/alert_observation.py`: new `_observe_stock_manager_email_ingest()` added to
+    `_OBSERVERS` — reuses the EXISTING "stock" category (`alert_categories.py`'s
+    `ALERT_CATEGORY_ROLES["stock"] = {"md","desk4"}`), zero new role-gating code, feeds Alert
+    History (lifecycle-tracked, ack-able).
+  - `agent_core/stock_intelligence/stock_intelligence_service.py`: `get_current_stock_intelligence()`
+    now also appends the SAME shared condition's alert to its own live `alerts` list — this is
+    what the live Alert Center page (`/alert-center`) actually reads (a DIFFERENT, non-lifecycle
+    endpoint than Alert History), discovered only by checking the frontend's actual data flow;
+    without this the alert would have been real but invisible on the page a user is most likely
+    to check first.
+  - Tests: 36 in `tests/test_phase_v3_stock_manager_email_ingest.py` (was 25) covering date-scoped
+    search, `run_scheduled_fetch()` (cursor save/reuse, idempotency across two same-day calls,
+    `todays_report_received`, disabled/error paths never touching the cursor), plus 6 for
+    `check_todays_report_missing_alert()`; 7 in `tests/test_phase_v3_stock_manager_reports_router.py`
+    (was +3) for the new endpoint; 11 (was +3 net) in `tests/test_smart_phase9_alert_lifecycle.py`
+    for the new observer (mocked at the shared-function boundary — the real condition logic is
+    tested once, in email_ingest's own suite, not duplicated); 7 new in
+    `server/tests/services.stockManagerEmailFetchScheduler.test.ts`; `server/tests/
+    routes.scheduler.test.ts` updated for the 9th scheduler (was 8). Full regression: server
+    vitest 464/464, tsc clean; Python: the 2 already-known pre-existing failures unchanged
+    (`test_empty_environment_reports_only_the_honest_tally_not_connected_insight`,
+    `test_verified_dispatched_absent_from_log_is_a_real_zero_not_unavailable` — both confirmed via
+    git-bisection earlier this session to reproduce on the pre-session baseline commit, unrelated
+    to any v4 work), no new failures.
+  - **Verified live**: rebuilt + restarted FastAPI/Express (disabled/re-enabled
+    PermaweldHealthCheck around the restart). `GET /api/scheduler/status/all` shows the new
+    `stockManagerEmailFetch` job registered. `POST /api/scheduler/run-job/stockManagerEmailFetch`
+    triggered a real run end-to-end: Express → FastAPI → `run_scheduled_fetch()` → correctly
+    reported `"skipped", "EMAIL_INGEST_ENABLED is not true"` (the real, current `.env` state).
+    `GET /api/stock-intelligence/current` (the real Alert Center data source) now genuinely shows
+    the `report_not_received` HIGH-severity alert live, since today's (2026-11-10) report
+    legitimately hasn't arrived in the real store yet and it's genuinely past 12:30 IST.
+  - **Flag to owner**: the task said `EMAIL_INGEST_ENABLED=true` was "already set by me" — the
+    real `.env` still has it `false`. Not changed by this session (flipping a live mailbox-polling
+    flag on is the owner's own call, never done silently on their behalf even if they believe it's
+    already set) — confirmed via direct read of the file, value only, never printed/logged beyond
+    this boolean. Worth the owner double-checking.

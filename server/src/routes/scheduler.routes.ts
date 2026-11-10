@@ -8,6 +8,7 @@ import { getDataIngestionSchedulerStatus, runDataIngestionJobNow } from "../serv
 import { getDailyReportSchedulerStatus, runDailyReportTickNow } from "../services/dailyReportScheduler";
 import { getQuotationFollowupSchedulerStatus, runQuotationFollowUpSweepNow } from "../services/quotationFollowupScheduler";
 import { getCollectionFollowupSchedulerStatus, runCollectionFollowUpSweepNow } from "../services/collectionFollowupScheduler";
+import { getStockManagerEmailFetchSchedulerStatus, runStockManagerEmailFetchJobNow } from "../services/stockManagerEmailFetchScheduler";
 
 const router = Router();
 router.use(requireAuth);
@@ -52,6 +53,7 @@ router.get("/status/all", requireMd, (_req, res) => {
       { key: "dailyReport", label: "Daily Business Report (Phase 57)", ...getDailyReportSchedulerStatus() },
       { key: "quotationFollowup", label: "Quotation Follow-up (Phase 58)", ...getQuotationFollowupSchedulerStatus() },
       { key: "collectionFollowup", label: "Collection Follow-up (Phase 59)", ...getCollectionFollowupSchedulerStatus() },
+      { key: "stockManagerEmailFetch", label: "Stock Manager Email Fetch (MASTER TASK v4, Phase 0)", ...getStockManagerEmailFetchSchedulerStatus() },
     ],
   });
 });
@@ -98,6 +100,7 @@ const RUN_NOW_BY_KEY: Record<string, () => Promise<void>> = {
   dailyReport: runDailyReportTickNow,
   quotationFollowup: runQuotationFollowUpSweepNow,
   collectionFollowup: runCollectionFollowUpSweepNow,
+  stockManagerEmailFetch: runStockManagerEmailFetchJobNow,
 };
 
 router.post("/run-job/:key", requireMd, async (req, res, next) => {

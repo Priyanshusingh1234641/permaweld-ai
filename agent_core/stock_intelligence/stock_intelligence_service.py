@@ -54,6 +54,26 @@ def get_current_stock_intelligence(role: str = "md") -> dict[str, Any]:
     product_table = build_product_table()
     reconciliation = build_stock_reconciliation(product_table)
     alerts = build_stock_alerts(inventory_result, product_table, reconciliation)
+    # MASTER TASK v4, Phase 0 — "if still missing after the 12:30 IST
+    # retry, alert desk4 + md". The live Alert Center page reads THIS
+    # function's own `alerts` list directly (never the separate hourly
+    # Alert Observation pipeline) — see agent_core.alerts.
+    # alert_observation's own identical call for why the condition
+    # itself lives in ONE shared place rather than being duplicated.
+    from agent_core.stock_manager_reports.email_ingest import check_todays_report_missing_alert
+
+    missing_report_alert = check_todays_report_missing_alert()
+    if missing_report_alert is not None:
+        from datetime import datetime as _datetime
+        from datetime import timezone as _timezone
+
+        alerts = alerts + [{
+            "type": missing_report_alert["type"],
+            "severity": missing_report_alert["severity"],
+            "source": missing_report_alert["source"],
+            "timestamp": _datetime.now(_timezone.utc).isoformat(),
+            "explanation": missing_report_alert["explanation"],
+        }]
     stock_value_section = (inventory_result.get("data") or {}).get("stock_value") or {}
     health_summary = build_stock_health_summary(product_table, stock_value_section)
     # Phase 12: surface InventoryAgent's own already-implemented, already-tested

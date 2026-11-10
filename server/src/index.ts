@@ -10,6 +10,7 @@ import { startQuotationFollowupScheduler } from "./services/quotationFollowupSch
 import { startCollectionFollowupScheduler } from "./services/collectionFollowupScheduler";
 import { startMorningBriefingScheduler } from "./services/morningBriefingScheduler";
 import { startBusinessReportDigestScheduler } from "./services/businessReportDigestScheduler";
+import { startStockManagerEmailFetchScheduler } from "./services/stockManagerEmailFetchScheduler";
 import { acquireSchedulerLock, releaseSchedulerLock } from "./services/schedulerLock";
 import { handleUncaughtException, handleUnhandledRejection } from "./services/crashHandlers";
 
@@ -39,6 +40,7 @@ const server = app.listen(env.serverPort, env.serverBindHost, () => {
     startCollectionFollowupScheduler();
     startMorningBriefingScheduler();
     startBusinessReportDigestScheduler();
+    startStockManagerEmailFetchScheduler();
   } else {
     console.warn(
       "[schedulerLock] Another process on this machine already holds the scheduler lock — " +

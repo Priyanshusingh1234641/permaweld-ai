@@ -27,6 +27,11 @@ from fastapi.concurrency import run_in_threadpool
 router = APIRouter()
 
 
+def _require_md(role: str) -> None:
+    if role != "md":
+        raise HTTPException(status_code=403, detail=f"role '{role}' is not permitted to trigger the email fetch (md only)")
+
+
 @router.post("/upload")
 async def upload_report(file: UploadFile = File(...), uploaded_by: str = Form("unknown")) -> dict[str, Any]:
     from agent_core.stock_manager_reports.ingestion import ingest_report
@@ -62,6 +67,25 @@ def latest_report() -> dict[str, Any]:
         "report": report,
         "freshness": compute_freshness(_date.fromisoformat(report["report_date"]), report.get("ingested_at")),
     }
+
+
+@router.post("/email-fetch")
+def email_fetch(role: str = "md") -> dict[str, Any]:
+    """MASTER TASK v4, Phase 0 — the app scheduler's email-ingest job
+    (server/src/services/stockManagerEmailFetchScheduler.ts, Mon-Sat
+    10:30 IST + 12:30 IST retry) calls this, using the SAME role="md"/
+    trusted-internal-caller convention every other scheduler-triggered
+    endpoint in this codebase already uses (e.g. businessReportDigest
+    Scheduler.ts's own `?role=md`) — no human ever calls this path
+    directly. Thin wrapper: all real logic (the read-only IMAP fetch,
+    the "never auto-import old backlog" date-scoping, the idempotent
+    re-ingestion) lives in agent_core.stock_manager_reports.email_
+    ingest.run_scheduled_fetch(), already built and tested this session;
+    this endpoint adds nothing but the role gate and the HTTP wiring."""
+    _require_md(role)
+    from agent_core.stock_manager_reports.email_ingest import run_scheduled_fetch
+
+    return run_scheduled_fetch()
 
 
 @router.get("/dispatch")

@@ -30,6 +30,7 @@ const getDataIngestionSchedulerStatus = vi.fn();
 const getDailyReportSchedulerStatus = vi.fn();
 const getQuotationFollowupSchedulerStatus = vi.fn();
 const getCollectionFollowupSchedulerStatus = vi.fn();
+const getStockManagerEmailFetchSchedulerStatus = vi.fn();
 
 // Phase 64 — POST /run-job/:key exposes every scheduler's own runXJobNow(),
 // previously only reachable for the 3 "core" jobs via the pre-existing
@@ -41,6 +42,7 @@ const runDataIngestionJobNow = vi.fn();
 const runDailyReportTickNow = vi.fn();
 const runQuotationFollowUpSweepNow = vi.fn();
 const runCollectionFollowUpSweepNow = vi.fn();
+const runStockManagerEmailFetchJobNow = vi.fn();
 
 vi.mock("../src/services/snapshotScheduler", () => ({
   getSnapshotSchedulerStatus: (...a: unknown[]) => getSnapshotSchedulerStatus(...a),
@@ -69,6 +71,10 @@ vi.mock("../src/services/quotationFollowupScheduler", () => ({
 vi.mock("../src/services/collectionFollowupScheduler", () => ({
   getCollectionFollowupSchedulerStatus: (...a: unknown[]) => getCollectionFollowupSchedulerStatus(...a),
   runCollectionFollowUpSweepNow: (...a: unknown[]) => runCollectionFollowUpSweepNow(...a),
+}));
+vi.mock("../src/services/stockManagerEmailFetchScheduler", () => ({
+  getStockManagerEmailFetchSchedulerStatus: (...a: unknown[]) => getStockManagerEmailFetchSchedulerStatus(...a),
+  runStockManagerEmailFetchJobNow: (...a: unknown[]) => runStockManagerEmailFetchJobNow(...a),
 }));
 
 function tokenFor(role: string) {
@@ -142,7 +148,7 @@ describe("scheduler routes — md-only, with real error handling (Phase R1 fix)"
 // function that no route ever imported — real status, invisible to the
 // Automation Center. This endpoint is purely additive aggregation; no new
 // scheduler, no new store.
-describe("GET /api/scheduler/status/all — all 8 schedulers, md-only", () => {
+describe("GET /api/scheduler/status/all — all 9 schedulers, md-only", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -175,6 +181,7 @@ describe("GET /api/scheduler/status/all — all 8 schedulers, md-only", () => {
     getDailyReportSchedulerStatus.mockReturnValue({ schedule: "0 7 * * *", status: { lastRun: null, lastResult: null } });
     getQuotationFollowupSchedulerStatus.mockReturnValue({ schedule: "0 * * * *", status: { lastRun: null, lastResult: null } });
     getCollectionFollowupSchedulerStatus.mockReturnValue({ schedule: "15 * * * *", status: { lastRun: null, lastResult: null } });
+    getStockManagerEmailFetchSchedulerStatus.mockReturnValue({ schedule: "30 10 * * 1-6 (retry 30 12 * * 1-6)", status: { lastRun: null, lastResult: null } });
 
     const app = await makeApp();
     const res = await request(app).get("/api/scheduler/status/all").set("Authorization", `Bearer ${tokenFor("md")}`);
@@ -192,8 +199,9 @@ describe("GET /api/scheduler/status/all — all 8 schedulers, md-only", () => {
       "dailyReport",
       "quotationFollowup",
       "collectionFollowup",
+      "stockManagerEmailFetch",
     ]);
-    expect(res.body.jobs).toHaveLength(10); // 3 flattened core jobs + 7 single-job schedulers
+    expect(res.body.jobs).toHaveLength(11); // 3 flattened core jobs + 8 single-job schedulers
 
     const core1 = res.body.jobs.find((j: { key: string }) => j.key === "core.dailyAlertCheck");
     expect(core1.schedule).toBe("0 9 * * *");
@@ -206,7 +214,7 @@ describe("GET /api/scheduler/status/all — all 8 schedulers, md-only", () => {
 
 // Phase 64 — POST /run-job/:key, md-only, covering all 8 jobs (not just
 // the 3 the pre-existing /run/:job already handled).
-describe("POST /api/scheduler/run-job/:key — manual run for all 8 schedulers, md-only", () => {
+describe("POST /api/scheduler/run-job/:key — manual run for all 9 schedulers, md-only", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -242,6 +250,7 @@ describe("POST /api/scheduler/run-job/:key — manual run for all 8 schedulers, 
     ["dailyReport", () => runDailyReportTickNow],
     ["quotationFollowup", () => runQuotationFollowUpSweepNow],
     ["collectionFollowup", () => runCollectionFollowUpSweepNow],
+    ["stockManagerEmailFetch", () => runStockManagerEmailFetchJobNow],
   ])("md triggering '%s' calls the real underlying run-now function and returns ok", async (key, getFn) => {
     runJobNow.mockResolvedValue(true);
     const fn = getFn();

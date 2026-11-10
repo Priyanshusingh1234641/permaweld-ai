@@ -293,9 +293,37 @@ def _observe_smart_stock() -> list[dict[str, Any]]:
     return observed
 
 
+def _observe_stock_manager_email_ingest() -> list[dict[str, Any]]:
+    """MASTER TASK v4, Phase 0 — "if still missing after the 12:30 IST
+    retry, alert desk4 + md". Reuses the SAME "stock" category/role gate
+    _observe_stock() above already has (alert_categories.py:
+    ALERT_CATEGORY_ROLES["stock"] = {"md", "desk4"}) — never a new
+    category. The actual time/absence condition lives in ONE shared
+    place, agent_core.stock_manager_reports.email_ingest.
+    check_todays_report_missing_alert() — also called directly from the
+    LIVE agent_core.stock_intelligence.stock_intelligence_service (what
+    the Alert Center page shows), so the two surfaces never
+    independently drift on when this condition holds. This observer
+    only adds the lifecycle-pipeline's own id/category wrapping."""
+    from agent_core.stock_manager_reports.email_ingest import check_todays_report_missing_alert
+
+    alert = check_todays_report_missing_alert()
+    if alert is None:
+        return []
+    return [{
+        "id": f"stock:{_slug(alert['type'])}:{_slug(alert['date_iso'])}",
+        "category": "stock",
+        "type": alert["type"],
+        "source": alert["source"],
+        "severity": alert["severity"],
+        "explanation": alert["explanation"],
+    }]
+
+
 _OBSERVERS = (
     _observe_outstanding,
     _observe_stock,
+    _observe_stock_manager_email_ingest,
     _observe_smart_stock,
     _observe_quotation,
     _observe_sales,

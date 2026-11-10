@@ -143,6 +143,59 @@ class TestObserveSmartStock(unittest.TestCase):
         self.assertIn("smart_stock", APPROVED_LIFECYCLE_CATEGORIES)
 
 
+class TestObserveStockManagerEmailIngest(unittest.TestCase):
+    """MASTER TASK v4, Phase 0 — "if still missing after the 12:30 IST
+    retry, alert desk4 + md." Reuses the pre-existing "stock"
+    category/role gate (md, desk4) — never a new category. The real
+    time/absence CONDITION lives in, and is tested by, agent_core.
+    stock_manager_reports.email_ingest's own test suite
+    (check_todays_report_missing_alert()) — this observer only wraps
+    that shared function's result into the lifecycle pipeline's own
+    id/category shape, mocked here at the shared-function boundary."""
+
+    def test_no_condition_is_an_empty_list(self):
+        from agent_core.alerts.alert_observation import _observe_stock_manager_email_ingest
+
+        with mock.patch("agent_core.stock_manager_reports.email_ingest.check_todays_report_missing_alert", return_value=None):
+            self.assertEqual(_observe_stock_manager_email_ingest(), [])
+
+    def test_condition_present_wraps_into_the_stock_category_shape(self):
+        from agent_core.alerts.alert_observation import _observe_stock_manager_email_ingest
+
+        shared_alert = {
+            "date_iso": "2026-11-10",
+            "type": "report_not_received",
+            "source": "stock_manager_email_ingest",
+            "severity": "HIGH",
+            "explanation": "Today's stock report (2026-11-10) has not been received after the 12:30 IST retry.",
+        }
+        with mock.patch("agent_core.stock_manager_reports.email_ingest.check_todays_report_missing_alert", return_value=shared_alert):
+            alerts = _observe_stock_manager_email_ingest()
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]["category"], "stock")
+        self.assertEqual(alerts[0]["severity"], "HIGH")
+        self.assertEqual(alerts[0]["type"], "report_not_received")
+        self.assertEqual(alerts[0]["id"], "stock:report_not_received:2026-11-10")
+        self.assertIn("2026-11-10", alerts[0]["explanation"])
+
+    def test_uses_the_existing_stock_category_never_a_new_one(self):
+        """The "stock" category already gates to {md, desk4} in
+        alert_categories.py — exactly the audience Phase 0 asks for,
+        with zero new role-gating code."""
+        from agent_core.alerts.alert_categories import ALERT_CATEGORY_ROLES
+        from agent_core.alerts.alert_observation import _observe_stock_manager_email_ingest
+
+        shared_alert = {"date_iso": "2026-11-10", "type": "report_not_received", "source": "x", "severity": "HIGH", "explanation": "e"}
+        with mock.patch("agent_core.stock_manager_reports.email_ingest.check_todays_report_missing_alert", return_value=shared_alert):
+            alerts = _observe_stock_manager_email_ingest()
+        self.assertEqual(ALERT_CATEGORY_ROLES[alerts[0]["category"]], frozenset({"md", "desk4"}))
+
+    def test_registered_in_the_real_observer_tuple(self):
+        from agent_core.alerts.alert_observation import _OBSERVERS, _observe_stock_manager_email_ingest
+
+        self.assertIn(_observe_stock_manager_email_ingest, _OBSERVERS)
+
+
 # ======================================================================
 # Alert Lifecycle Store
 # ======================================================================
