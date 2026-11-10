@@ -21,7 +21,7 @@ text in UI; sentence case; match design.
 | 0 — Email ingest go-live (scheduler + alert + mapping review file) | **done** | See log. Real finding: EMAIL_INGEST_ENABLED is still `false` in the real `.env`, despite the task saying it was "already set by me" — not changed by this session; flag to owner. |
 | 1 — Smart RFQ Quote Agent | **done** | See log. Reused `/generate` directly; approval is a simple draft-status store (full ApprovalEngine integration deferred to Phase 7 by design). |
 | 2 — Payment Chaser | **done** | See log. Tiered/bilingual/multi-channel drafts gated through the same simple draft-status store pattern as Phase 1; sending stays TEST MODE only. |
-| 3 — Challan Vision OCR | not started | |
+| 3 — Challan Vision OCR | **done** | See log. Extends document_reader.py + the existing /data-entry/stock-dispatch save path — no new write path. |
 | 4 — Tender Parser | not started | |
 | 5 — GeM Chrome Extension | not started | |
 | 6 — WhatsApp Cloud API (disabled) | not started | |
@@ -419,3 +419,95 @@ tender-PDF parser; RFQ-parsing layer feeding the existing quotation PDF generato
   translator — worth a native speaker's check before this is relied on for real customer-facing
   text. Approval here is this phase's own draft-status store, not yet the unified `ApprovalEngine`
   (same Phase-7 deferral as Phase 1).
+
+## Phase 3 — Challan Vision OCR — log
+
+- **document_reader.py fix** (the module Fork B's research flagged as worth fixing
+  opportunistically): both existing `extract_from_image`/`extract_from_pdf` had their own separately
+  hardcoded, stale `"claude-sonnet-4-6"` model id and their own duplicated JSON-fence-stripping
+  logic. Replaced with one `CLAUDE_MODEL = "claude-sonnet-5"` constant and one `_strip_json_fence()`
+  helper, reused by the existing functions AND the two new challan extractors below — a mechanical,
+  behavior-preserving fix (same inputs/outputs), not a rewrite of the existing invoice/PO
+  extraction behavior.
+- **New challan extraction**: `extract_challan_from_image()`/`extract_challan_from_pdf()` in the
+  same `document_reader.py` (extending the existing Document Intake Agent, not a new module for
+  this part) — a challan-specific prompt distinct from the invoice/PO one, returning challan_no/
+  challan_date/customer_name/vehicle_no/transporter/lr_no + a line-item list, every TOP-LEVEL field
+  carrying its own real "high"/"medium"/"low" confidence (something the existing invoice extractor
+  has never had) so a human reviewing the pre-filled form sees exactly what to double-check — a
+  field genuinely unreadable comes back `null`/"low", never a guessed value.
+- **Matching**: new `agent_core/document_intake/challan_matcher.py` — `find_dispatch_record()`
+  matches by invoice number first, falling back to customer+date (a gate pass often has no invoice
+  reference at all); `compare_against_dispatch()` reports real, concrete differences (customer,
+  date, an item not found on the matched row) — empty list, never a vague "mismatch" flag.
+  `find_tally_sales_voucher()` reuses the EXISTING deterministic voucher-number derivation
+  (`stock_manager_reports/parser.py::derive_tally_voucher_no`, already used by the real Stock
+  Manager ingestion) to look up the real Tally sales record — customer-level only (a sales voucher
+  has no item-level breakdown to compare against), same honest limitation
+  `collection_intelligence/receipts_source.py` already documents for Tally vouchers generally.
+  `build_challan_match_report()` composes both into the one report a draft carries.
+- **Draft store**: `agent_core/document_intake/challan_draft_store.py` — same small JSON
+  draft-status pattern as Phase 1/2's own stores (`draft`/`approved`/`rejected`, one-way).
+- **Service + save path**: `fastapi_service/services/challan_intake_service.py` —
+  `extract_challan()` runs the real extractor, builds the match report, saves the draft (nothing
+  written to the real Stock Register yet). `approve_draft()` takes the human-reviewed, human-edited
+  entries (a false-positive item is simply left out) and calls the EXISTING
+  `routers.data_entry.stock_dispatch()` function DIRECTLY, once per entry — the exact same
+  file-append + cache-invalidate + audit-log write every other manual dispatch entry already goes
+  through (`POST /data-entry/stock-dispatch`), zero new write path, satisfying "reuse the Data Entry
+  audit-trail pattern" exactly.
+- **FastAPI/Express**: new endpoints added to the EXISTING `doc_reader.py` router /
+  `docReader.routes.ts` (not a new router/file) — `/extract-challan`, `/challan-drafts`,
+  `/challan-drafts/{id}`, `/challan-drafts/{id}/approve`, `/challan-drafts/{id}/reject`. **Found and
+  fixed a real bug while writing the Express tests**: the pre-existing `docReader.routes.ts` applied
+  its md/desk1/desk2/desk3 role gate router-WIDE (`router.use(requireRole(...))`), which silently
+  rejected desk4 (Stock & Inventory — the actual intended user for a challan) before any route-
+  specific check could even run; fixed by moving that gate to per-route (`requireInvoiceRole`,
+  applied only to the pre-existing `/extract`/`/save-to-billing`/`/save-to-tender` routes, completely
+  unchanged in effect) so the new challan routes could use their own, desk4-inclusive gate
+  (`requireChallanRole` = md/desk1/desk2/desk3/desk4, matching `DATA_ENTRY_ROLES` — the same broad
+  authority `/data-entry/stock-dispatch` itself already has) without widening the pre-existing
+  routes' access.
+- **Frontend**: `types/challan.ts`, `lib/api/challan.ts`, `hooks/use-challan.ts`,
+  `components/doc-reader/challan-ocr-tab.tsx` (upload → draft list, each field editable and showing
+  its own confidence badge when not "high", the real dispatch/Tally match status and any concrete
+  mismatches, a per-item include/exclude checkbox, Save/Reject), added as a new "Challan (Dispatch)"
+  tab on the EXISTING `/doc-reader` page alongside the pre-existing "Invoice / PO" tab. The page's
+  own role gate widened from `RAG_SEARCH_ROLES` to `DATA_ENTRY_ROLES` (adds desk4) so desk4 can reach
+  the new tab; the Invoice/PO tab itself is simply not rendered for desk4 (its own server-side gate
+  is untouched either way).
+- **Tests**: `tests/test_phase_v4_challan_vision.py` (31 — model/helper fix, both new extractors with
+  a mocked Claude call, the matcher, the draft store), `tests/test_phase_v4_challan_intake_service.py`
+  (13 — including a REAL write into an isolated, tmp-pointed `STOCK_ENTRIES_FILE` via the real
+  `stock_dispatch()` function, proving the reuse genuinely writes a correct row), `tests/
+  test_phase_v4_challan_router.py` (9) — 53 total, all passing; the pre-existing `test_phase_v3_data_
+  entry_audit_trail.py` (10) re-run clean alongside them. `server/tests/routes.docReader.challan.test.ts`
+  (11, including the role-gate bug found above and the fix verified by the same test) — passing.
+  `next-app/tests/challan-ocr-tab.test.tsx` (8) — passing on first run. Full regression: server
+  vitest 499/499; next-app vitest 1134/1135 (the one failure is the same pre-existing,
+  unrelated `voice-transcript-suggestions.test.tsx` noted in Phase 1/2's logs). `tsc --noEmit` clean
+  on both `server` and `next-app`; `eslint` clean on the touched `next-app` files.
+- **Verified live**: rebuilt + restarted FastAPI/Express/Next (disabled/re-enabled
+  `PermaweldHealthCheck`; killed the real stale PIDs directly again, same recurring `schtasks /end`
+  gotcha). Generated a synthetic but clearly-labeled test challan image (PIL, "Live Verification Test
+  Co", challan no `TESTVERIFY-001`) and, with a real desk4 JWT, called `POST /extract-challan`
+  through Express → FastAPI: a REAL Claude Vision call correctly read every field at "high"
+  confidence (clean typed text) and correctly reported no dispatch/Tally match (since this test data
+  doesn't exist in either real store). Then called `POST /challan-drafts/{id}/approve`, which wrote
+  a real row into `data/stock/stock_entries.xlsx` via the real `stock_dispatch()` function — verified
+  the row's exact content by reading the file directly — then removed that one test row and cleared
+  the one test draft from `data/document_intake/challan_drafts.json` afterward (both gitignored data
+  files; restored to their pre-test state). Left the one resulting "stock_dispatch entry saved by
+  desk4_test" line in the append-only `agent_activity_log.json` untouched — that log is designed to
+  never be edited after the fact, and surgically removing an entry from it would violate its own
+  append-only invariant more than leaving one benign real trace.
+- **Gaps to flag to the owner**: the challan extractor has never been tested against a REAL,
+  physical delivery challan or gate pass (only a synthetic, cleanly-typed verification image) —
+  real handwriting, phone-camera glare/skew, and stamps will likely produce more "medium"/"low"
+  confidence fields and are worth a real trial run before relying on this for daily use. Dispatch-
+  report matching requires the stock manager's own Excel report for that date to already be
+  ingested; a challan scanned before that day's report arrives will correctly show "no matching row
+  found" rather than a false mismatch, but the human should know that's expected, not a system
+  fault. There is no vehicle-number field anywhere in the dispatch report, so a vehicle-number
+  mismatch can never be checked against it (only against nothing) — documented as a real
+  limitation rather than silently ignored.

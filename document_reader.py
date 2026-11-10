@@ -14,6 +14,25 @@ from utils.ai_helper import ask_claude
 OUTPUT_DIR = r"C:\Users\rajpu\Desktop\permaweld_ai\data\extracted_docs"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
+# MASTER TASK v4, Phase 3 fix — was hardcoded "claude-sonnet-4-6" (a stale
+# model id) separately in both extract_from_image and extract_from_pdf.
+# One real, current model id, reused everywhere in this file (including
+# the new challan extractors below) — never a second stale copy.
+CLAUDE_MODEL = "claude-sonnet-5"
+
+
+def _strip_json_fence(raw: str) -> str:
+    """Claude sometimes wraps its JSON answer in a ```json fence — strips
+    it if present, otherwise returns the text unchanged. Was duplicated
+    verbatim in extract_from_image/extract_from_pdf; factored out once
+    here instead of a third copy for the new challan extractors."""
+    raw = raw.strip()
+    if "```json" in raw:
+        return raw.split("```json")[1].split("```")[0].strip()
+    if "```" in raw:
+        return raw.split("```")[1].split("```")[0].strip()
+    return raw
+
 
 def extract_from_image(image_bytes: bytes, image_type: str = "image/jpeg") -> dict:
     """Extract data from image using Claude Vision"""
@@ -56,7 +75,7 @@ Extract ALL data from this invoice/PO document and return ONLY valid JSON:
 Return ONLY the JSON object, nothing else."""
 
     response = client.messages.create(
-        model="claude-sonnet-4-6",
+        model=CLAUDE_MODEL,
         max_tokens=2000,
         messages=[{
             "role": "user",
@@ -74,13 +93,7 @@ Return ONLY the JSON object, nothing else."""
         }]
     )
 
-    raw = response.content[0].text.strip()
-
-    # Clean JSON
-    if "```json" in raw: raw = raw.split("```json")[1].split("```")[0]
-    elif "```" in raw:   raw = raw.split("```")[1].split("```")[0]
-
-    return json.loads(raw.strip())
+    return json.loads(_strip_json_fence(response.content[0].text))
 
 
 def extract_from_pdf(pdf_bytes: bytes) -> dict:
@@ -122,7 +135,7 @@ def extract_from_pdf(pdf_bytes: bytes) -> dict:
 Return ONLY the JSON object, nothing else."""
 
     response = client.messages.create(
-        model="claude-sonnet-4-6",
+        model=CLAUDE_MODEL,
         max_tokens=2000,
         messages=[{
             "role": "user",
@@ -140,11 +153,81 @@ Return ONLY the JSON object, nothing else."""
         }]
     )
 
-    raw = response.content[0].text.strip()
-    if "```json" in raw: raw = raw.split("```json")[1].split("```")[0]
-    elif "```" in raw:   raw = raw.split("```")[1].split("```")[0]
+    return json.loads(_strip_json_fence(response.content[0].text))
 
-    return json.loads(raw.strip())
+
+# ---------------------------------------------------------------------------
+# Challan Vision OCR — MASTER TASK v4, Phase 3. Extends this same
+# Document Intake Agent with a challan/gate-pass-specific extraction,
+# separate from the invoice/PO extractors above (a different document
+# shape, different fields) and with PER-FIELD confidence — something the
+# invoice extractor above has never had — so a human reviewing a
+# pre-filled dispatch form can see exactly which fields to double-check
+# before saving, rather than trusting every field equally.
+# ---------------------------------------------------------------------------
+
+CHALLAN_PROMPT = """You are an expert document reader for an Indian industrial company, reading a delivery challan or gate pass (NOT an invoice).
+
+Extract the real fields visible on this document and return ONLY valid JSON in this exact shape. For every field, set "confidence" to "high" (clearly printed/typed and unambiguous), "medium" (legible but some uncertainty, e.g. handwritten or partly obscured), or "low" (a guess). If a field is genuinely not visible on the document, set its "value" to null and "confidence" to "low" — never invent a value.
+
+{
+    "challan_no": {"value": "challan/gate pass number or null", "confidence": "high/medium/low"},
+    "challan_date": {"value": "YYYY-MM-DD or null", "confidence": "high/medium/low"},
+    "customer_name": {"value": "receiving party/customer name or null", "confidence": "high/medium/low"},
+    "vehicle_no": {"value": "vehicle registration number or null", "confidence": "high/medium/low"},
+    "transporter": {"value": "transporter/courier name or null", "confidence": "high/medium/low"},
+    "lr_no": {"value": "LR number / docket number or null", "confidence": "high/medium/low"},
+    "items": [
+        {"description": "item/product name as written", "qty": number or null, "unit": "KG/Nos/Ltrs etc or null", "confidence": "high/medium/low"}
+    ]
+}
+
+Return ONLY the JSON object, nothing else."""
+
+
+def extract_challan_from_image(image_bytes: bytes, image_type: str = "image/jpeg") -> dict:
+    """Extract challan/gate-pass fields (with per-field confidence) from a
+    photo using Claude Vision. Never guesses silently — a field the model
+    cannot read comes back null with confidence "low", not a fabricated
+    value."""
+    import anthropic
+
+    client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+    image_b64 = base64.standard_b64encode(image_bytes).decode("utf-8")
+
+    response = client.messages.create(
+        model=CLAUDE_MODEL,
+        max_tokens=2000,
+        messages=[{
+            "role": "user",
+            "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": image_type, "data": image_b64}},
+                {"type": "text", "text": CHALLAN_PROMPT},
+            ],
+        }],
+    )
+    return json.loads(_strip_json_fence(response.content[0].text))
+
+
+def extract_challan_from_pdf(pdf_bytes: bytes) -> dict:
+    """Same as extract_challan_from_image but for a PDF challan/gate pass."""
+    import anthropic
+
+    client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+    pdf_b64 = base64.standard_b64encode(pdf_bytes).decode("utf-8")
+
+    response = client.messages.create(
+        model=CLAUDE_MODEL,
+        max_tokens=2000,
+        messages=[{
+            "role": "user",
+            "content": [
+                {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": pdf_b64}},
+                {"type": "text", "text": CHALLAN_PROMPT},
+            ],
+        }],
+    )
+    return json.loads(_strip_json_fence(response.content[0].text))
 
 
 def save_to_billing(data: dict) -> bool:
