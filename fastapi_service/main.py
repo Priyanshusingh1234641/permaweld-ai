@@ -39,6 +39,7 @@ from routers import (
     data_ingestion,
     doc_reader,
     forecasting,
+    gem_extension,
     gmail,
     health,
     import_planning,
@@ -132,6 +133,8 @@ app.include_router(import_planning.router, prefix="/import-planning")
 app.include_router(invoices.router, prefix="/invoices")
 app.include_router(presentation.router, prefix="/presentation")
 app.include_router(doc_reader.router, prefix="/doc-reader")
+# MASTER TASK v4, Phase 5 — GeM Chrome Extension backend.
+app.include_router(gem_extension.router, prefix="/gem-extension")
 app.include_router(gmail.router, prefix="/gmail")
 app.include_router(notifications.router, prefix="/notifications")
 app.include_router(live_sync.router, prefix="/live-sync")

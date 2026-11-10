@@ -27,22 +27,39 @@ const isProd = process.env.NODE_ENV === "production";
 //      (next-app/next.config.ts) means next-app's normal operation is
 //      unaffected either way, since the browser never makes a
 //      cross-origin request to this server for next-app's own traffic.
+// MASTER TASK v4, Phase 5 — GeM Chrome Extension. "CORS locked to the
+// extension": a chrome-extension:// origin is never allowed by default
+// (not even in dev) — only this ONE exact origin, built from the real
+// extension ID the owner notes from chrome://extensions after loading
+// it unpacked (a dev-loaded extension's ID is only known once loaded,
+// so it can never be hardcoded here; a value-less name in .env.example
+// only, like every other secret/config in this codebase).
+function gemExtensionOrigin(): string | null {
+  const id = process.env.GEM_EXTENSION_ID;
+  return id && id.trim() ? `chrome-extension://${id.trim()}` : null;
+}
+
 function resolveCorsOrigins(): string[] | false {
+  const extensionOrigin = gemExtensionOrigin();
+  const withExtension = (origins: string[]): string[] => (extensionOrigin ? [...origins, extensionOrigin] : origins);
+
   const list = process.env.CORS_ALLOWED_ORIGINS;
   if (list && list.trim()) {
-    return list
-      .split(",")
-      .map((o) => o.trim())
-      .filter(Boolean);
+    return withExtension(
+      list
+        .split(",")
+        .map((o) => o.trim())
+        .filter(Boolean)
+    );
   }
   const legacy = process.env.WEB_ORIGIN;
   if (legacy && legacy.trim()) {
-    return [legacy.trim()];
+    return withExtension([legacy.trim()]);
   }
   if (!isProd) {
-    return ["http://localhost:5173", "http://localhost:3000"];
+    return withExtension(["http://localhost:5173", "http://localhost:3000"]);
   }
-  return false;
+  return extensionOrigin ? [extensionOrigin] : false;
 }
 
 export const env = {

@@ -11,6 +11,8 @@ import { NewTenderTab } from "@/components/tender/new-tender-tab";
 import { SavedTendersTab } from "@/components/tender/saved-tenders-tab";
 import { AwardedTab } from "@/components/tender/awarded-tab";
 import { TenderParserTab } from "@/components/tender/tender-parser-tab";
+import { GemKeywordsTab } from "@/components/tender/gem-keywords-tab";
+import { GemLeadsTab } from "@/components/tender/gem-leads-tab";
 import { useTenderOverview } from "@/hooks/use-tender";
 import { MetricCard } from "@/components/dashboard/metric-card";
 import { HeroStackCard } from "@/components/dashboard/hero-stack-card";
@@ -156,6 +158,8 @@ function TenderContent() {
           <TabsTrigger value="data">Data</TabsTrigger>
           <TabsTrigger value="new">New Tender</TabsTrigger>
           <TabsTrigger value="parser">Parse Tender PDF</TabsTrigger>
+          <TabsTrigger value="gem-leads">GeM Leads</TabsTrigger>
+          <TabsTrigger value="gem-keywords">GeM Keywords</TabsTrigger>
           <TabsTrigger value="saved">Saved Tenders</TabsTrigger>
           <TabsTrigger value="awarded">Awarded</TabsTrigger>
         </TabsList>
@@ -171,6 +175,13 @@ function TenderContent() {
         {/* MASTER TASK v4, Phase 4 — Tender Parser */}
         <TabsContent value="parser">
           <TenderParserTab />
+        </TabsContent>
+        {/* MASTER TASK v4, Phase 5 — GeM Chrome Extension */}
+        <TabsContent value="gem-leads">
+          <GemLeadsTab />
+        </TabsContent>
+        <TabsContent value="gem-keywords">
+          <GemKeywordsTab />
         </TabsContent>
         <TabsContent value="saved">
           <SavedTendersTab />

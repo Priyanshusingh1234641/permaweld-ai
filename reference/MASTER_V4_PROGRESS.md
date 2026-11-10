@@ -23,7 +23,7 @@ text in UI; sentence case; match design.
 | 2 — Payment Chaser | **done** | See log. Tiered/bilingual/multi-channel drafts gated through the same simple draft-status store pattern as Phase 1; sending stays TEST MODE only. |
 | 3 — Challan Vision OCR | **done** | See log. Extends document_reader.py + the existing /data-entry/stock-dispatch save path — no new write path. |
 | 4 — Tender Parser | **done** | See log. Extends document_reader.py + the existing tender module's own save path; deadline reminders reuse the existing internal notification channel. |
-| 5 — GeM Chrome Extension | not started | |
+| 5 — GeM Chrome Extension | **done** | See log. The extension already existed (untracked); fixed real gaps against the task spec — editable keywords, "lead" terminology, CORS, matcher tests. |
 | 6 — WhatsApp Cloud API (disabled) | not started | |
 | 7 — Approval Center, Action Firewall, Audit Log | not started | |
 | 8 — Schedules (central config) | not started | |
@@ -596,3 +596,92 @@ tender-PDF parser; RFQ-parsing layer feeding the existing quotation PDF generato
   reminder window (3 days) is this session's own reasonable default, not a number the owner
   specified. Approval here is this phase's own draft-status store, not yet the unified
   `ApprovalEngine` (same Phase-7 deferral as Phases 1-3).
+
+## Phase 5 — GeM Chrome Extension — log
+
+- **Found first**: `gem_tender_extension/` already existed (untracked, built in an earlier session
+  not part of MASTER TASK v4) with a genuinely compliant shape — content.js only ever reads the
+  CURRENT page on an explicit "Scan" click (no pagination/crawling), background.js only shows a
+  daily "please go check GeM yourself" reminder notification (no auto-navigation), no CAPTCHA
+  handling, no form submission anywhere. But real gaps against this phase's own spec: (1) the
+  keyword list was hardcoded in content.js, not editable in the app; (2) "Sync to ERP" posted
+  straight into the EXISTING `/tender/saved` (a full tracked `SavedTenderEntry`), not a separate
+  lighter "tender lead" the task explicitly asks for; (3) no `link` field was actually sent (the
+  bid-document URL was captured but only buried inside a text `remarks` string); (4) CORS —
+  confirmed by reading `server/src/config/env.ts`'s real dev-mode origin allowlist
+  (`http://localhost:5173`/`:3000` only) — had NO chrome-extension:// origin allowed at all, so the
+  popup's own fetch calls to the real backend would have been silently blocked by the browser the
+  moment anyone actually tried using it; (5) no tests for the matcher at all, as the task
+  explicitly requires.
+- **matcher.js** (new) — the keyword-matching logic (`isMatch`, `extractBidNo`) extracted out of
+  content.js into its own dependency-free, dual-mode module (classic-script global for
+  manifest.json's content_scripts list, `require()`-able for tests) — loaded before content.js, not
+  duplicated. `matcher.test.js` (new, 9 tests) using Node's own built-in `node:test` (Node 24 is
+  already installed; no new test framework needed for one small module) — run via
+  `node --test gem_tender_extension/matcher.test.js`.
+- **Editable keyword list**: `agent_core/gem_tender_extension/keyword_store.py` (new) — seeded with
+  the extension's own original 24 keywords, each starting `owner_confirmed: false` (this session's
+  own first draft from Permaweld's product/service groups — "owner to confirm" exactly as the task
+  asks). `GET /gem-extension/keywords` is deliberately public/unauthenticated (a keyword string
+  carries no business-sensitive data, and a content script has no simple way to hold a login
+  session) — add/remove/confirm are md-only. content.js now calls this endpoint live on every scan,
+  falling back to a `chrome.storage.local` cache of the last successful fetch, and finally to
+  matcher.js's own built-in list — a scan never silently does nothing just because the backend is
+  unreachable.
+- **Tender leads, not a tracked tender**: `agent_core/gem_tender_extension/tender_lead_store.py`
+  (new) — a deliberately lighter, separate record ("something the extension spotted that matched a
+  keyword") from the existing tender module's own confirmed `SavedTenderEntry`; idempotent by
+  `offer_no`. popup.js's button renamed "Sync to ERP" → "Send to Permaweld", now posts to the new
+  `POST /gem-extension/leads` (md/desk2) with a real `link` field (content.js now captures the real
+  bid-document URL or falls back to the listing page URL, never blank) instead of the old
+  `/tender/saved` call.
+- **FastAPI/Express**: new `fastapi_service/routers/gem_extension.py` (registered in `main.py` at
+  `/gem-extension`) and `server/src/routes/gemExtension.routes.ts` (registered in `app.ts` at
+  `/api/gem-extension`) — keywords GET/POST/DELETE/confirm, leads POST/GET/mark-reviewed.
+- **CORS fix**: `server/src/config/env.ts`'s `resolveCorsOrigins()` now appends
+  `chrome-extension://${GEM_EXTENSION_ID}` — a NEW env var, name only in `.env.example`, no value —
+  to whatever origin list would otherwise apply (dev default, `CORS_ALLOWED_ORIGINS`, or
+  production's deny-all). "CORS locked to the extension" taken literally: exactly one
+  chrome-extension:// origin is ever allowed, and only once the owner has actually loaded the
+  extension unpacked, copied its real ID from `chrome://extensions`, and set it — never a blanket
+  allowance for any chrome extension. Verified live (see below) that an unconfigured/different
+  chrome-extension:// origin is correctly rejected by default.
+- **Frontend**: `types/gem-extension.ts`, `lib/api/gem-extension.ts`, `hooks/use-gem-extension.ts`,
+  `components/tender/gem-keywords-tab.tsx` (md can add/confirm/remove; everyone sees confirmed vs.
+  needs-confirmation badges) and `components/tender/gem-leads-tab.tsx` (md/desk2 review captured
+  leads, open the real GeM link, mark reviewed), added as two new tabs ("GeM Leads", "GeM Keywords")
+  on the EXISTING `/tender` page.
+- **Tests**: `gem_tender_extension/matcher.test.js` (9, `node --test`), `tests/
+  test_phase_v4_gem_extension.py` (14), `tests/test_phase_v4_gem_extension_router.py` (9) — all
+  passing. `server/tests/routes.gemExtension.test.ts` (11) and 4 new cases added to the existing
+  `server/tests/config.env.test.ts` (CORS resolution with `GEM_EXTENSION_ID` set/unset, alone and
+  alongside `CORS_ALLOWED_ORIGINS`) — passing. `next-app/tests/gem-keywords-tab.test.tsx` (5) and
+  `next-app/tests/gem-leads-tab.test.tsx` (4) — passing. Full regression: server vitest 531/531;
+  next-app vitest 1151/1152 (the one failure is the same pre-existing, unrelated
+  `voice-transcript-suggestions.test.tsx` noted in every prior phase's log); the broader Python
+  suite (`-k "phase_v4 or gem"`) 262 passed + 1 pre-existing known failure
+  (`test_phase37_business_intelligence.py`'s `test_empty_environment_reports_only_the_honest_tally_
+  not_connected_insight`, confirmed pre-existing and unrelated in an earlier phase's own
+  git-bisection). `tsc --noEmit` clean on both `server` and `next-app`; `eslint` clean on the
+  touched `next-app` files.
+- **Verified live**: rebuilt + restarted FastAPI/Express/Next (disabled/re-enabled
+  `PermaweldHealthCheck`; killed the real stale PIDs directly again). `GET /api/gem-extension/
+  keywords` confirmed publicly reachable with no token, returning the real 24 seeded keywords. With
+  a real desk2 JWT, `POST /api/gem-extension/leads` captured a real (clearly test-labeled) lead;
+  `GET /api/gem-extension/leads` with a real md JWT showed it. `POST /api/gem-extension/keywords`,
+  `.../confirm`, and `DELETE /api/gem-extension/keywords/:keyword` all worked live with a real md
+  JWT. A `curl` request carrying `Origin: chrome-extension://fakeidnotallowed...` correctly received
+  NO `Access-Control-Allow-Origin` header at all (GEM_EXTENSION_ID is unset in the real `.env`) —
+  confirming the safe-by-default CORS behavior live, not just in a unit test. Removed the one test
+  lead and the one test keyword afterward (gitignored data files, restored to their pre-test state).
+- **Gaps to flag to the owner**: `GEM_EXTENSION_ID` is NOT set yet — the extension's popup
+  login/send calls will fail with a CORS error until the owner loads it unpacked, copies its real ID
+  from `chrome://extensions`, sets `GEM_EXTENSION_ID` in the root `.env`, and restarts Express (see
+  the extension's own updated `README.md`). All 24 seeded keywords are this session's own first
+  draft from Permaweld's product/service groups — genuinely need the owner's review/confirmation
+  (shown as "needs confirmation" in the app until then), not a vetted final list. The existing
+  popup.js login flow (username/password → the real `/api/auth/login`) was kept as-is rather than
+  rebuilt — it already is "the user's JWT," obtained the only practical way an isolated extension
+  context can get one. The username field's hardcoded default value ("Demo Person 02," a real-looking
+  placeholder from before this phase) was left untouched — out of this phase's scope, but worth the
+  owner's own cleanup pass.

@@ -37,6 +37,7 @@ import dailyReportRoutes from "./routes/dailyReport.routes";
 import quotationFollowupRoutes from "./routes/quotationFollowup.routes";
 import collectionIntelligenceRoutes from "./routes/collectionIntelligence.routes";
 import docReaderRoutes from "./routes/docReader.routes";
+import gemExtensionRoutes from "./routes/gemExtension.routes";
 import forecastingRoutes from "./routes/forecasting.routes";
 import gmailRoutes from "./routes/gmail.routes";
 import importPlanningRoutes from "./routes/importPlanning.routes";
@@ -147,6 +148,8 @@ app.use("/api/invoices", invoicesRoutes);
 app.use("/api/learning", learningRoutes);
 app.use("/api/presentation", presentationRoutes);
 app.use("/api/doc-reader", docReaderRoutes);
+// MASTER TASK v4, Phase 5 — GeM Chrome Extension backend.
+app.use("/api/gem-extension", gemExtensionRoutes);
 app.use("/api/gmail", gmailRoutes);
 app.use("/api/notifications", notificationsRoutes);
 app.use("/api/live-sync", liveSyncRoutes);

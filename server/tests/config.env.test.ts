@@ -13,6 +13,7 @@ beforeEach(() => {
   process.env = { ...ORIGINAL_ENV };
   delete process.env.CORS_ALLOWED_ORIGINS;
   delete process.env.WEB_ORIGIN;
+  delete process.env.GEM_EXTENSION_ID;
 });
 
 afterEach(() => {
@@ -46,5 +47,41 @@ describe("resolveCorsOrigins (via env.corsAllowedOrigins)", () => {
     const { env } = await import("../src/config/env");
     expect(env.corsAllowedOrigins).toEqual(["http://localhost:5173", "http://localhost:3000"]);
     expect(env.isProd).toBe(false);
+  });
+
+  // MASTER TASK v4, Phase 5 — GeM Chrome Extension. "CORS locked to the
+  // extension": its chrome-extension:// origin (built from the real
+  // extension ID the owner notes after loading unpacked) is the ONLY
+  // chrome-extension:// origin ever allowed, and only when configured.
+  it("appends the chrome-extension origin to the dev default list when GEM_EXTENSION_ID is set", async () => {
+    process.env.NODE_ENV = "development";
+    process.env.GEM_EXTENSION_ID = "abcdefghijklmnopabcdefghijklmnop";
+    const { env } = await import("../src/config/env");
+    expect(env.corsAllowedOrigins).toEqual([
+      "http://localhost:5173",
+      "http://localhost:3000",
+      "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+    ]);
+  });
+
+  it("appends the chrome-extension origin to CORS_ALLOWED_ORIGINS when both are set", async () => {
+    process.env.NODE_ENV = "production";
+    process.env.CORS_ALLOWED_ORIGINS = "https://app.example.com";
+    process.env.GEM_EXTENSION_ID = "abcdefghijklmnopabcdefghijklmnop";
+    const { env } = await import("../src/config/env");
+    expect(env.corsAllowedOrigins).toEqual(["https://app.example.com", "chrome-extension://abcdefghijklmnopabcdefghijklmnop"]);
+  });
+
+  it("allows ONLY the extension origin in production when nothing else is set", async () => {
+    process.env.NODE_ENV = "production";
+    process.env.GEM_EXTENSION_ID = "abcdefghijklmnopabcdefghijklmnop";
+    const { env } = await import("../src/config/env");
+    expect(env.corsAllowedOrigins).toEqual(["chrome-extension://abcdefghijklmnopabcdefghijklmnop"]);
+  });
+
+  it("never allows any chrome-extension origin when GEM_EXTENSION_ID is unset", async () => {
+    process.env.NODE_ENV = "production";
+    const { env } = await import("../src/config/env");
+    expect(env.corsAllowedOrigins).toBe(false);
   });
 });
