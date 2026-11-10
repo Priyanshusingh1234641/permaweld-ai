@@ -503,11 +503,13 @@ def _real_pl_from_tally(year: str = None) -> dict | None:
 
     if year:
         from_date, to_date = _fiscal_year_bounds(year)
+        period_label = year
     else:
         today = _date.today()
         fy_start_year = today.year if today.month >= 4 else today.year - 1
         from_date = f"{fy_start_year}-04-01"
         to_date = today.strftime("%Y-%m-%d")
+        period_label = f"{fy_start_year}-{str(fy_start_year + 1)[-2:]}"
 
     result = tally_mcp.get_profit_loss(from_date, to_date)
     if result.get("status") != "success" or result.get("sales") is None or result.get("cost_of_sales") is None:
@@ -521,8 +523,20 @@ def _real_pl_from_tally(year: str = None) -> dict | None:
     net_profit = result["net_profit"]
     ebitda = gross_profit + indirect_income - indirect_expenses  # Tally has no separate interest/depreciation line to exclude
 
+    # MASTER TASK v3, Item 7 (2026-11-10) — provisional -> final switch.
+    # reference/pnl_confirmation.json is the one owner-editable setting;
+    # a confirmation is per-period (this exact fiscal year), never
+    # global — every other period stays PROVISIONAL regardless of this
+    # one's status. See agent_core/config/pnl_confirmation.py.
+    from agent_core.config.pnl_confirmation import get_pnl_confirmation
+
+    confirmation = get_pnl_confirmation(period_label)
+    status = "ACCOUNTANT_CONFIRMED" if confirmation else "PROVISIONAL"
+
     return {
-        "status": "PROVISIONAL",  # Step 3 (2026-11-05) — not yet confirmed by the accountant
+        "status": status,
+        "period": period_label,
+        "pnl_confirmation": confirmation,  # None unless this exact period is accountant-confirmed
         "data_source": "tally",
         "period_from": from_date,
         "period_to": to_date,

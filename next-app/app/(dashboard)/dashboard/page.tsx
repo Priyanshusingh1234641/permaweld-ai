@@ -9,6 +9,7 @@ import { useSavedTenders } from "@/hooks/use-tender";
 import { useOutstandingIntelligence } from "@/hooks/use-outstanding-intelligence";
 import { useStockIntelligence } from "@/hooks/use-stock-intelligence";
 import { useSnapshotHistory } from "@/hooks/use-daily-snapshot";
+import { usePl } from "@/hooks/use-accounts";
 import { RequireRole } from "@/components/shared/auth-guard";
 import { CardSkeleton, ErrorState } from "@/components/shared/state-views";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -24,7 +25,7 @@ import { AttentionList, sortByUrgency, type AttentionItem } from "@/components/d
 import { fullNameTitleCase } from "@/components/dashboard/desk-page-header";
 import { TallyDataAsOfBadge } from "@/components/shared/tally-data-as-of-badge";
 
-function DashboardContent() {
+export function DashboardContent() {
   const years = useOverviewYears();
   const latestYear = years.data?.years[years.data.years.length - 1];
   // MASTER TASK v2, Part A.3/B — TopBar (components/layout/topbar.tsx) now
@@ -40,6 +41,12 @@ function DashboardContent() {
   const outstandingIntel = useOutstandingIntelligence();
   const stockIntel = useStockIntelligence();
   const snapshotHistory = useSnapshotHistory();
+  // MASTER TASK v3, Item 7 (2026-11-10) — net profit appears on the MD
+  // dashboard ONLY once the current period's P&L is accountant-confirmed
+  // (reference/pnl_confirmation.json) — never while provisional. The
+  // /pnl page itself always shows it, labeled Provisional or Final.
+  const pl = usePl();
+  const confirmedNetProfit = pl.data?.status === "ACCOUNTANT_CONFIRMED" ? pl.data : null;
 
   if (years.isLoading || overview.isLoading) {
     return (
@@ -224,6 +231,18 @@ function DashboardContent() {
               chart={tenderValueSeries.length >= 2 ? <MiniBars values={tenderValueSeries} /> : <ClipboardList className="size-4 text-muted-foreground" />}
             />
           </Reveal>
+          {confirmedNetProfit && (
+            <Reveal index={4}>
+              <MetricCard
+                label="Net Profit"
+                value={confirmedNetProfit.net_profit}
+                numericValue={confirmedNetProfit.net_profit}
+                formatValue={formatCompactInr}
+                tone={confirmedNetProfit.net_profit >= 0 ? "success" : "danger"}
+                hint={`${confirmedNetProfit.np_margin.toFixed(1)}% net margin · ${confirmedNetProfit.period} accountant-confirmed`}
+              />
+            </Reveal>
+          )}
         </div>
 
         {/* Row 3 — Revenue trend (2/3) + Needs attention today (1/3). */}

@@ -4,7 +4,22 @@
 // field-for-field. No field here is computed client-side — every number
 // is exactly what the backend already returns.
 
+// MASTER TASK v3, Item 7 (2026-11-10) — provisional -> final switch.
+// Set only by reference/pnl_confirmation.json (an owner-edited config
+// file, never code) via smart_accounts.py::_real_pl_from_tally(). A
+// confirmation is always for one exact fiscal-year `period` — never
+// global, and never implied by a different period being confirmed.
+export interface PnlConfirmation {
+  period: string;
+  pnl_status: "accountant_confirmed";
+  confirmed_by?: string;
+  confirmed_on?: string;
+}
+
 export interface PlData {
+  status?: "PROVISIONAL" | "ACCOUNTANT_CONFIRMED" | "ESTIMATED_FALLBACK";
+  period?: string;
+  pnl_confirmation?: PnlConfirmation | null;
   total_revenue: number;
   billing_revenue: number;
   sales_revenue: number;

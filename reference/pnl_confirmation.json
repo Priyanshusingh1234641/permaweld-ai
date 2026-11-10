@@ -1,0 +1,4 @@
+{
+  "_review_instructions": "MASTER TASK v3, Item 7 (2026-11-10). P&L figures (smart_accounts.py::calculate_pl()) are 'PROVISIONAL' by default for every fiscal-year period -- Tally's own real figures, not an estimate, but not yet reviewed by the accountant (see reference/ACCOUNTANT_QUESTIONS.xlsx, question 3). Once the accountant has reviewed and signed off on a specific period's P&L, add an entry below for that exact period (format: '2025-26', April-March) with pnl_status 'accountant_confirmed', who confirmed it, and the date. The app and JARVIS then show THAT period's net profit as final -- every other period, listed here or not, stays provisional. To revert a period to provisional, delete its entry.",
+  "confirmations": []
+}

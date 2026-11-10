@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { cn } from "@/lib/utils/cn";
 
@@ -9,11 +10,16 @@ export function HeadlineMetric({
   value,
   tone = "neutral",
   caption,
+  badge,
 }: {
   label: string;
   value: string;
   tone?: "neutral" | "success" | "warning" | "danger";
   caption?: string;
+  /** Optional status badge (e.g. Provisional/Accountant Confirmed on
+   * /pnl) rendered next to the label. Omitted by default — every other
+   * caller of this shared card is unaffected. */
+  badge?: ReactNode;
 }) {
   const toneClass = {
     neutral: "text-foreground",
@@ -29,7 +35,10 @@ export function HeadlineMetric({
             of the caller's own label casing (the actual cause of "TOTAL
             OUTSTANDING" on /outstanding); every caller already passes
             real sentence-case text. */}
-        <p className="text-xs font-medium tracking-wide text-muted-foreground">{label}</p>
+        <div className="flex items-center gap-2">
+          <p className="text-xs font-medium tracking-wide text-muted-foreground">{label}</p>
+          {badge}
+        </div>
         <p className={cn("font-display tabular-nums mt-2 text-4xl font-bold", toneClass)}>{value}</p>
         {caption && <p className="mt-2 text-xs text-muted-foreground">{caption}</p>}
       </CardContent>

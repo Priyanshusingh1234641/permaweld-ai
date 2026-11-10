@@ -6,6 +6,7 @@ import { CardSkeleton, ErrorState } from "@/components/shared/state-views";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { MetricCard } from "@/components/dashboard/metric-card";
 import { HeadlineMetric } from "@/components/accounts/headline-metric";
+import { Badge } from "@/components/ui/badge";
 import { Reveal } from "@/components/motion/stagger";
 import { ACCOUNTS_ROLES } from "@/lib/domain/roles";
 import { usePl } from "@/hooks/use-accounts";
@@ -18,7 +19,7 @@ import { formatCompactInr, formatInr, formatNumber } from "@/lib/utils/format";
 // tab's own API response already returns but never rendered. No
 // calculation here is new — every figure comes straight from
 // GET /api/accounts/pl (smart_accounts.py::calculate_pl()).
-function PnlContent() {
+export function PnlContent() {
   usePageHeader("P&L", "Revenue, margins, and expense breakdown");
   const { data, isLoading, isError, refetch } = usePl();
 
@@ -55,6 +56,17 @@ function PnlContent() {
         value={formatCompactInr(data.net_profit)}
         tone={data.net_profit >= 0 ? "success" : "danger"}
         caption={`${data.np_margin.toFixed(1)}% net margin, on ${formatCompactInr(data.total_revenue)} total revenue`}
+        badge={
+          data.status === "ACCOUNTANT_CONFIRMED" ? (
+            <Badge variant="quality-high" title={data.pnl_confirmation?.confirmed_by ? `Confirmed by ${data.pnl_confirmation.confirmed_by} on ${data.pnl_confirmation.confirmed_on ?? "an unrecorded date"}` : undefined}>
+              Final — accountant confirmed
+            </Badge>
+          ) : data.status === "PROVISIONAL" ? (
+            <Badge variant="quality-medium" title="Tally's own real figures for this period, not yet reviewed by the accountant">
+              Provisional
+            </Badge>
+          ) : null
+        }
       />
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">

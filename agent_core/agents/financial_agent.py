@@ -257,6 +257,18 @@ class FinancialAgent(BaseAgent):
                 )
             )
             data_quality = "provisional"
+        elif pl.get("status") == "ACCOUNTANT_CONFIRMED":
+            # MASTER TASK v3, Item 7 (2026-11-10) — this exact period
+            # (pl["period"]) has a reference/pnl_confirmation.json entry;
+            # state the figure as final, never with a provisional caveat.
+            confirmation = pl.get("pnl_confirmation") or {}
+            caveat = (
+                f"Accountant-confirmed for {pl.get('period', 'this period')} "
+                f"(confirmed by {confirmation.get('confirmed_by', 'the accountant')} "
+                f"on {confirmation.get('confirmed_on', 'an unrecorded date')}) — "
+                "these figures are final for this period, not provisional."
+            )
+            data_quality = "real"
         else:
             caveat = (
                 "ESTIMATED — smart_accounts.py computes this as a fixed percentage of "
