@@ -141,6 +141,9 @@ def approve_approval(approval_id: str, body: DecisionRequest):
         raise HTTPException(status_code=400, detail=str(exc))
     result = record.to_dict()
     _log("approval_engine", "approve", f"approval_id={approval_id}", result, "success", record.context.risk_level.value)
+    from agent_core.integrations.audit_log import record_decision
+
+    record_decision("approval_engine", approval_id, "approved", body.username, reason=body.note)
     return result
 
 
@@ -158,6 +161,9 @@ def reject_approval(approval_id: str, body: DecisionRequest):
         raise HTTPException(status_code=400, detail=str(exc))
     result = record.to_dict()
     _log("approval_engine", "reject", f"approval_id={approval_id}", result, "success", record.context.risk_level.value)
+    from agent_core.integrations.audit_log import record_decision
+
+    record_decision("approval_engine", approval_id, "rejected", body.username, reason=body.note)
     return result
 
 
@@ -214,3 +220,42 @@ def execute_approval(approval_id: str, body: ExecuteRequest):
         raise HTTPException(status_code=400, detail=result)
 
     return result
+
+
+# ---------------------------------------------------------------------------
+# Unified pending-actions list — MASTER TASK v4, Phase 7. Read-only
+# aggregation over this ApprovalEngine plus every Phase 1-6 draft store;
+# see services/unified_approvals_service.py's own module docstring for
+# why approve stays a link to the originating page while reject is
+# handled generically here.
+# ---------------------------------------------------------------------------
+
+
+class UnifiedRejectRequest(BaseModel):
+    role: str
+    username: str
+    reason: Optional[str] = None
+
+
+@router.post("/approvals/unified/list")
+def list_unified_approvals(body: ListApprovalsRequest):
+    from services.unified_approvals_service import list_unified_pending
+
+    try:
+        return list_unified_pending(body.role)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+
+
+@router.post("/approvals/unified/{source_type}/{item_id}/reject")
+def reject_unified_approval(source_type: str, item_id: str, body: UnifiedRejectRequest):
+    from services.unified_approvals_service import reject_unified_item
+
+    try:
+        return reject_unified_item(source_type, item_id, body.role, body.username, reason=body.reason)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=409 if "already decided" in str(exc) else 400, detail=str(exc))

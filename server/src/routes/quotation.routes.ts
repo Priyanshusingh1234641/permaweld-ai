@@ -177,6 +177,7 @@ router.post("/rfq/drafts/:draftId/reject", requireMdOnly, async (req, res, next)
       await pyClient.post(`/quotation/rfq/drafts/${encodeURIComponent(req.params.draftId)}/reject`, {
         role: req.user!.role,
         decided_by: req.user!.username,
+        reason: typeof req.body?.reason === "string" ? req.body.reason : undefined,
       })
     );
   } catch (err) {

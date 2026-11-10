@@ -133,6 +133,7 @@ def approve_challan_draft(draft_id: str, body: ApproveChallanDraftRequest) -> di
 class RejectChallanDraftRequest(BaseModel):
     role: str
     username: str
+    reason: str | None = None
 
 
 @router.post("/challan-drafts/{draft_id}/reject")
@@ -140,7 +141,7 @@ def reject_challan_draft(draft_id: str, body: RejectChallanDraftRequest) -> dict
     from services.challan_intake_service import reject_draft
 
     try:
-        return reject_draft(draft_id, body.role, body.username)
+        return reject_draft(draft_id, body.role, body.username, reason=body.reason)
     except PermissionError as exc:
         raise _map_permission_error(exc) from exc
     except KeyError as exc:

@@ -39,6 +39,7 @@ import collectionIntelligenceRoutes from "./routes/collectionIntelligence.routes
 import docReaderRoutes from "./routes/docReader.routes";
 import gemExtensionRoutes from "./routes/gemExtension.routes";
 import whatsappCloudRoutes from "./routes/whatsappCloud.routes";
+import auditLogRoutes from "./routes/auditLog.routes";
 import forecastingRoutes from "./routes/forecasting.routes";
 import gmailRoutes from "./routes/gmail.routes";
 import importPlanningRoutes from "./routes/importPlanning.routes";
@@ -165,6 +166,8 @@ app.use("/api/gem-extension", gemExtensionRoutes);
 // MASTER TASK v4, Phase 6 — WhatsApp Cloud API, built but kept
 // structurally disabled (WHATSAPP_ENABLED=false by default).
 app.use("/api/whatsapp-cloud", whatsappCloudRoutes);
+// MASTER TASK v4, Phase 7 — hash-chained audit log viewer.
+app.use("/api/audit-log", auditLogRoutes);
 app.use("/api/gmail", gmailRoutes);
 app.use("/api/notifications", notificationsRoutes);
 app.use("/api/live-sync", liveSyncRoutes);

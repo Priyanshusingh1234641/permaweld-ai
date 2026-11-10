@@ -207,6 +207,7 @@ router.post("/payment-chaser/drafts/:draftId/reject", requireMdOnly, async (req,
       await pyClient.post(`/collection-intelligence/payment-chaser/drafts/${encodeURIComponent(req.params.draftId)}/reject`, {
         role: req.user!.role,
         username: req.user!.username,
+        reason: typeof req.body?.reason === "string" ? req.body.reason : undefined,
       })
     );
   } catch (err) {

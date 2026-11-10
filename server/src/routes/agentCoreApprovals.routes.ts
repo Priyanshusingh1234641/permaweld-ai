@@ -52,6 +52,20 @@ router.get("/", validate(listSchema), async (req, res, next) => {
   }
 });
 
+// MASTER TASK v4, Phase 7 — unified pending-actions list. Registered
+// BEFORE GET "/:id" below, deliberately — Express matches routes in
+// registration order, and "/:id" would otherwise swallow a request to
+// "/unified" (treating "unified" as the :id param) before this route
+// is ever reached.
+router.get("/unified", async (req, res, next) => {
+  try {
+    const data = await pyClient.post("/agent-core/approvals/unified/list", { role: req.user!.role });
+    res.json(data);
+  } catch (err) {
+    forwardFastApiError(err, res, next);
+  }
+});
+
 router.get("/:id", async (req, res, next) => {
   try {
     const data = await pyClient.post(`/agent-core/approvals/${encodeURIComponent(req.params.id)}/get`, {
@@ -118,6 +132,22 @@ router.post("/:id/execute", validate(executeSchema), async (req, res, next) => {
       role: req.user!.role,
       username: req.user!.username,
     });
+    res.json(data);
+  } catch (err) {
+    forwardFastApiError(err, res, next);
+  }
+});
+
+const unifiedRejectSchema = z.object({
+  reason: z.string().optional(),
+});
+
+router.post("/unified/:sourceType/:itemId/reject", validate(unifiedRejectSchema), async (req, res, next) => {
+  try {
+    const data = await pyClient.post(
+      `/agent-core/approvals/unified/${encodeURIComponent(req.params.sourceType)}/${encodeURIComponent(req.params.itemId)}/reject`,
+      { ...req.body, role: req.user!.role, username: req.user!.username }
+    );
     res.json(data);
   } catch (err) {
     forwardFastApiError(err, res, next);

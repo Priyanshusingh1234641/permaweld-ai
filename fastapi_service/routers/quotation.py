@@ -335,6 +335,10 @@ class RfqDecisionRequest(BaseModel):
     terms: list[str] = QUOTE_TERMS_DEFAULT
     scope: str = ""
     add_pf: bool = False
+    # MASTER TASK v4, Phase 7 — the unified /approvals page's own
+    # "approve/reject + reason" requirement; optional so every existing
+    # caller that omits it keeps working unchanged.
+    reason: str | None = None
 
 
 @router.post("/rfq/drafts/{draft_id}/approve")
@@ -375,6 +379,10 @@ def approve_rfq_draft(draft_id: str, body: RfqDecisionRequest):
     pdf_response = generate(quotation_request)  # the SAME /generate logic, called directly — no duplicate
     quote_no = pdf_response.headers["X-Quote-No"]
     store.decide(draft_id, STATUS_APPROVED, decided_by=body.decided_by or "md", quote_no=quote_no)
+
+    from agent_core.integrations.audit_log import record_decision
+
+    record_decision("rfq", draft_id, "approved", body.decided_by or "md", reason=body.reason, extra={"quote_no": quote_no})
     return pdf_response
 
 
@@ -390,4 +398,9 @@ def reject_rfq_draft(draft_id: str, body: RfqDecisionRequest):
         raise HTTPException(status_code=404, detail="No such RFQ draft")
     if record["status"] != "draft":
         raise HTTPException(status_code=409, detail=f"draft already {record['status']}")
-    return store.decide(draft_id, STATUS_REJECTED, decided_by=body.decided_by or "md")
+    decided = store.decide(draft_id, STATUS_REJECTED, decided_by=body.decided_by or "md")
+
+    from agent_core.integrations.audit_log import record_decision
+
+    record_decision("rfq", draft_id, "rejected", body.decided_by or "md", reason=body.reason)
+    return decided

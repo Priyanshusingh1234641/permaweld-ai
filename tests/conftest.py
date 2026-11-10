@@ -32,3 +32,23 @@ def _isolate_tally_companies_env():
     finally:
         if saved is not None:
             os.environ["TALLY_COMPANIES"] = saved
+
+
+# MASTER TASK v4, Phase 7 — the hash-chained audit log
+# (agent_core/integrations/audit_log.py) is now called directly from
+# every Phase 1-6 approve/reject service function. Without this, every
+# test exercising one of those (and there are many, across many files)
+# would append real entries to the real data/audit_log/audit_log.jsonl
+# — same "cheap, avoids re-auditing every test file" reasoning as the
+# TALLY_COMPANIES isolation above, applied here instead of patching
+# agent_core.integrations.audit_log._LOG in a dozen separate test files.
+@pytest.fixture(autouse=True)
+def _isolate_audit_log(tmp_path):
+    import agent_core.integrations.audit_log as audit_log_module
+
+    saved = audit_log_module._LOG
+    audit_log_module._LOG = audit_log_module.AuditLog(log_dir=tmp_path / "_autouse_audit_log")
+    try:
+        yield
+    finally:
+        audit_log_module._LOG = saved

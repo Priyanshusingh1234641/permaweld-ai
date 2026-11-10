@@ -7,6 +7,7 @@ import { ADMIN_ROLES } from "@/lib/domain/roles";
 import { WhatsAppTab } from "@/components/settings/whatsapp-tab";
 import { EmailTab } from "@/components/settings/email-tab";
 import { ScheduleTab } from "@/components/settings/schedule-tab";
+import { AuditLogTab } from "@/components/settings/audit-log-tab";
 
 // Port of web/src/pages/Settings.tsx — md-only (custom requireMd() checks
 // on server/src/routes/settings.routes.ts, server/src/routes/scheduler.routes.ts).
@@ -28,6 +29,7 @@ function SettingsContent() {
               <TabsTrigger value="whatsapp">WhatsApp</TabsTrigger>
               <TabsTrigger value="email">Email</TabsTrigger>
               <TabsTrigger value="schedule">Scheduled Jobs</TabsTrigger>
+              <TabsTrigger value="audit-log">Audit Log</TabsTrigger>
             </TabsList>
             <TabsContent value="whatsapp">
               <WhatsAppTab />
@@ -37,6 +39,10 @@ function SettingsContent() {
             </TabsContent>
             <TabsContent value="schedule">
               <ScheduleTab />
+            </TabsContent>
+            {/* MASTER TASK v4, Phase 7 — hash-chained audit log viewer */}
+            <TabsContent value="audit-log">
+              <AuditLogTab />
             </TabsContent>
           </Tabs>
         </CardContent>

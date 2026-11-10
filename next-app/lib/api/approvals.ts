@@ -1,5 +1,5 @@
 import { apiGet, apiPost } from "./client";
-import type { ApprovalRecord, ApprovalState, ActionRecord } from "@/types/approvals";
+import type { ApprovalRecord, ApprovalState, ActionRecord, UnifiedPendingResponse } from "@/types/approvals";
 
 export function listApprovals(state?: ApprovalState) {
   const qs = state ? `?state=${encodeURIComponent(state)}` : "";
@@ -27,4 +27,16 @@ export function executeApproval(id: string, actionType: string, idempotencyKey?:
     action_type: actionType,
     idempotency_key: idempotencyKey,
   });
+}
+
+// MASTER TASK v4, Phase 7 — "ONE unified /approvals page lists all
+// pending actions." Reject is handled generically here; approve stays
+// a link to the item's own originating page (related_page) — each
+// draft type's real approve form needs its own type-specific input.
+export function listUnifiedPendingApprovals() {
+  return apiGet<UnifiedPendingResponse>("/api/agent-core/approvals/unified");
+}
+
+export function rejectUnifiedPendingApproval(sourceType: string, itemId: string, reason?: string) {
+  return apiPost(`/api/agent-core/approvals/unified/${encodeURIComponent(sourceType)}/${encodeURIComponent(itemId)}/reject`, { reason });
 }

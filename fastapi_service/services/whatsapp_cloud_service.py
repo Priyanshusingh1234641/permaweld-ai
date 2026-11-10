@@ -90,10 +90,15 @@ def approve_outbound_draft(draft_id: str, role: str, username: str) -> dict[str,
         raise ValueError(f"draft {draft_id!r} was already decided ({record['status']!r})")
 
     send_result = send_approved_template(record["template_name"], record["to_number"], record["params"], approved_by=username)
-    return store.decide(draft_id, "approved", decided_by=username, send_result=send_result)
+    decided = store.decide(draft_id, "approved", decided_by=username, send_result=send_result)
+
+    from agent_core.integrations.audit_log import record_decision
+
+    record_decision("whatsapp_outbound", draft_id, "approved", username, extra={"send_status": send_result.get("status")})
+    return decided
 
 
-def reject_outbound_draft(draft_id: str, role: str, username: str) -> dict[str, Any]:
+def reject_outbound_draft(draft_id: str, role: str, username: str, reason: str | None = None) -> dict[str, Any]:
     _require_md(role, "reject an outbound WhatsApp message")
     from agent_core.whatsapp_cloud.outbound_draft_store import get_whatsapp_outbound_draft_store
 
@@ -103,4 +108,9 @@ def reject_outbound_draft(draft_id: str, role: str, username: str) -> dict[str, 
         raise KeyError(f"no outbound draft with id {draft_id!r}")
     if record["status"] != "draft":
         raise ValueError(f"draft {draft_id!r} was already decided ({record['status']!r})")
-    return store.decide(draft_id, "rejected", decided_by=username)
+    decided = store.decide(draft_id, "rejected", decided_by=username)
+
+    from agent_core.integrations.audit_log import record_decision
+
+    record_decision("whatsapp_outbound", draft_id, "rejected", username, reason=reason)
+    return decided

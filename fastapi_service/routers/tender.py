@@ -311,6 +311,7 @@ def approve_tender_draft(draft_id: str, body: ApproveTenderDraftRequest) -> dict
 class RejectTenderDraftRequest(BaseModel):
     role: str
     username: str
+    reason: str | None = None
 
 
 @router.post("/drafts/{draft_id}/reject")
@@ -318,7 +319,7 @@ def reject_tender_draft(draft_id: str, body: RejectTenderDraftRequest) -> dict[s
     from services.tender_parser_service import reject_draft
 
     try:
-        return reject_draft(draft_id, body.role, body.username)
+        return reject_draft(draft_id, body.role, body.username, reason=body.reason)
     except PermissionError as exc:
         raise _map_permission_error(exc) from exc
     except KeyError as exc:

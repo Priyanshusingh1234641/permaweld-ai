@@ -213,6 +213,7 @@ router.post("/drafts/:draftId/reject", async (req, res, next) => {
       await pyClient.post(`/tender/drafts/${encodeURIComponent(req.params.draftId)}/reject`, {
         role: req.user!.role,
         username: req.user!.username,
+        reason: typeof req.body?.reason === "string" ? req.body.reason : undefined,
       })
     );
   } catch (err) {

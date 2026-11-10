@@ -23,6 +23,7 @@ from routers import (
     alerts,
     analyst_feedback,
     analytics,
+    audit_log,
     backup,
     business_intelligence,
     business_performance,
@@ -117,6 +118,8 @@ app.include_router(alert_acknowledgements.router, prefix="/alert-acknowledgement
 app.include_router(alert_lifecycle.router, prefix="/agent-core/alert-lifecycle")
 app.include_router(predictions.router, prefix="/predictions")
 app.include_router(analytics.router, prefix="/analytics")
+# MASTER TASK v4, Phase 7 — the hash-chained, append-only audit log.
+app.include_router(audit_log.router, prefix="/audit-log")
 app.include_router(quotation.router, prefix="/quotation")
 app.include_router(quotation_followup.router, prefix="/quotation-followup")
 app.include_router(collection_intelligence.router, prefix="/collection-intelligence")

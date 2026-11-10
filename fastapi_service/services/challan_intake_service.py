@@ -107,10 +107,15 @@ def approve_draft(draft_id: str, role: str, username: str, entries: list[dict[st
         _stock_dispatch(body)
         saved_entries.append(body.model_dump(mode="json"))
 
-    return store.decide(draft_id, "approved", decided_by=username, saved_entries=saved_entries)
+    decided = store.decide(draft_id, "approved", decided_by=username, saved_entries=saved_entries)
+
+    from agent_core.integrations.audit_log import record_decision
+
+    record_decision("challan", draft_id, "approved", username, extra={"entries_saved": len(saved_entries)})
+    return decided
 
 
-def reject_draft(draft_id: str, role: str, username: str) -> dict[str, Any]:
+def reject_draft(draft_id: str, role: str, username: str, reason: str | None = None) -> dict[str, Any]:
     _require_allowed(role, "reject a challan draft")
     from agent_core.document_intake.challan_draft_store import get_challan_draft_store
 
@@ -120,4 +125,9 @@ def reject_draft(draft_id: str, role: str, username: str) -> dict[str, Any]:
         raise KeyError(f"no challan draft with id {draft_id!r}")
     if record["status"] != "draft":
         raise ValueError(f"draft {draft_id!r} was already decided ({record['status']!r})")
-    return store.decide(draft_id, "rejected", decided_by=username)
+    decided = store.decide(draft_id, "rejected", decided_by=username)
+
+    from agent_core.integrations.audit_log import record_decision
+
+    record_decision("challan", draft_id, "rejected", username, reason=reason)
+    return decided

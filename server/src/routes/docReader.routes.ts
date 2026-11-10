@@ -133,6 +133,7 @@ router.post("/challan-drafts/:draftId/reject", requireChallanRole, async (req, r
       await pyClient.post(`/doc-reader/challan-drafts/${encodeURIComponent(req.params.draftId)}/reject`, {
         role: req.user!.role,
         username: req.user!.username,
+        reason: typeof req.body?.reason === "string" ? req.body.reason : undefined,
       })
     );
   } catch (err) {

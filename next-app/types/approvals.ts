@@ -104,3 +104,24 @@ export interface OutstandingDiscrepancyWarning {
   non_authoritative_value_description: unknown;
   resolution: string;
 }
+
+// MASTER TASK v4, Phase 7 — unified pending-actions list. Mirrors
+// fastapi_service/services/unified_approvals_service.py exactly.
+export type UnifiedSourceType = "rfq" | "payment_chaser" | "challan" | "tender" | "whatsapp_outbound" | "management_action";
+
+export interface UnifiedPendingItem {
+  source_type: UnifiedSourceType;
+  item_id: string;
+  title: string;
+  summary: string;
+  created_at: string;
+  created_by: string | null;
+  related_page: string;
+}
+
+export interface UnifiedPendingResponse {
+  pending: UnifiedPendingItem[];
+  total_pending: number;
+  counts_by_source: Record<string, number>;
+  source_errors: Record<string, string>;
+}

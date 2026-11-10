@@ -270,6 +270,7 @@ def approve_chaser_draft(draft_id: str, body: ApproveChaserDraftRequest) -> dict
 class RejectChaserDraftRequest(BaseModel):
     role: str
     username: str
+    reason: str | None = None
 
 
 @router.post("/payment-chaser/drafts/{draft_id}/reject")
@@ -277,7 +278,7 @@ def reject_chaser_draft(draft_id: str, body: RejectChaserDraftRequest) -> dict[s
     from services.payment_chaser_service import reject_draft
 
     try:
-        return reject_draft(draft_id, body.role, body.username)
+        return reject_draft(draft_id, body.role, body.username, reason=body.reason)
     except PermissionError as exc:
         raise _map_permission_error(exc) from exc
     except KeyError as exc:

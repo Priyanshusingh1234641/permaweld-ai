@@ -6,7 +6,9 @@ import {
   executeApproval,
   getApproval,
   listApprovals,
+  listUnifiedPendingApprovals,
   rejectApproval,
+  rejectUnifiedPendingApproval,
 } from "@/lib/api/approvals";
 import type { ApprovalState } from "@/types/approvals";
 
@@ -44,4 +46,22 @@ export function useApprovalActions(id: string) {
   });
 
   return { review, approve, reject, execute };
+}
+
+// MASTER TASK v4, Phase 7 — unified pending-actions list.
+export function useUnifiedPendingApprovals() {
+  return useQuery({
+    queryKey: ["approvals-unified"],
+    queryFn: listUnifiedPendingApprovals,
+    refetchInterval: 20_000,
+  });
+}
+
+export function useRejectUnifiedPendingApproval() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ sourceType, itemId, reason }: { sourceType: string; itemId: string; reason?: string }) =>
+      rejectUnifiedPendingApproval(sourceType, itemId, reason),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["approvals-unified"] }),
+  });
 }

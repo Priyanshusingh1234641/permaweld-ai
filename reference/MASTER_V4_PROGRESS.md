@@ -25,7 +25,7 @@ text in UI; sentence case; match design.
 | 4 — Tender Parser | **done** | See log. Extends document_reader.py + the existing tender module's own save path; deadline reminders reuse the existing internal notification channel. |
 | 5 — GeM Chrome Extension | **done** | See log. The extension already existed (untracked); fixed real gaps against the task spec — editable keywords, "lead" terminology, CORS, matcher tests. |
 | 6 — WhatsApp Cloud API (disabled) | **done** | See log. Built in full, structurally disabled (WHATSAPP_ENABLED=false); routes inbound text/photos into the real Phase 1/3 agents. |
-| 7 — Approval Center, Action Firewall, Audit Log | not started | |
+| 7 — Approval Center, Action Firewall, Audit Log | **done** | See log. Unified /approvals aggregation over the existing ApprovalEngine + every Phase 1-6 draft store; new action firewall with real static-scan tests; new hash-chained audit log wired into every approve/reject. |
 | 8 — Schedules (central config) | not started | |
 | 9 — Fixes (Smart Stock re-run, wording mismatch, golden eval, test fixes, perf) | not started | |
 | 10 — Hosting Stage 1 prep (no execution) | not started | |
@@ -776,3 +776,122 @@ tender-PDF parser; RFQ-parsing layer feeding the existing quotation PDF generato
   message templates — Meta's own Cloud API additionally requires templates to be pre-approved on
   their side for business-initiated conversations, which is a separate registration step the owner
   will need to do in the Meta Business Manager once ready to go live.
+
+## Phase 7 — Approval Center, Action Firewall, Audit Log — log
+
+- **Found first**: a mature, already-real `ApprovalEngine`/`ApprovalCandidate` (Phase 6) and
+  `action_center` (Phase 38/39, management-insight-driven REVIEW/CONTACT_CUSTOMER/CREATE_FOLLOW_UP
+  actions) already existed, plus a real `/approvals` page showing ONLY ApprovalEngine records — not
+  the Phase 1-6 draft stores, which were deliberately kept simpler and explicitly deferred their own
+  unification to this phase (see each phase's own log). Rather than migrating 5 already-tested,
+  already-committed phases' approve/reject logic into ApprovalCandidate/ApprovalEngine (high-risk,
+  high-effort, and not what the task's own wording asks for — "ONE unified /approvals PAGE," not one
+  unified storage engine), this phase adds a READ-layer aggregation: each store keeps its own
+  already-tested approve/reject exactly as it is; the page becomes genuinely unified.
+- **Unified pending list**: `fastapi_service/services/unified_approvals_service.py` —
+  `list_unified_pending()` reads `list_all(status="draft")` from the RFQ/Payment-Chaser/Challan/
+  Tender/WhatsApp-outbound draft stores PLUS the ApprovalEngine's own PENDING/UNDER_REVIEW records,
+  normalizing all six into one shape (`source_type`, `title`, `summary`, `created_at`, `created_by`,
+  `related_page`) — one source's failure never blanks out the rest (`source_errors`). Reject is
+  handled generically here (`reject_unified_item()` dispatches to each store's own,
+  already-tested `reject_draft()`/`reject_outbound_draft()` — zero duplicate reject logic) since
+  every underlying reject needs no type-specific input; approve deliberately stays a link to the
+  item's own originating page (`related_page`) — each draft type's real approve form needs its own
+  real input (a client name, edited challan entries, a channel/language choice, a full tender
+  entry) that a single generic button could never correctly capture without guessing. This is the
+  literal reading of "rejected -> back to the originating page": every item, decided or not, always
+  carries its own real originating page.
+- **"Approve/reject + reason"**: extended all 5 phases' `reject_draft`/`reject_outbound_draft`
+  functions (and the RFQ reject endpoint, which has no separate service file) with an optional
+  `reason` parameter — small, additive, backward-compatible changes (every existing caller that
+  omits it keeps working unchanged), threaded through each FastAPI request model and each Express
+  route.
+- **Action Firewall**: `agent_core/operations/action_firewall.py` — classifies every real mutating
+  action by a stable string id into SAFE (writes only to this app's own draft store — every
+  Phase 1-6 save/reject action), CONSEQUENTIAL (a real effect outside those stores — every
+  Phase 1-6 approve action, plus the pre-existing `SafeActionType`/`ApprovalEngine` actions — every
+  one of which ALREADY requires md approval in the code that implements it; this registry
+  documents and makes that assertable, it does not re-implement the gate), or FORBIDDEN (a direct
+  Tally write or payout — neither exists anywhere in this codebase). `enforce()` raises
+  unconditionally for a forbidden action_id, for every role, with no bypass. Falls back to the
+  pre-existing `FORBIDDEN_ACTION_TYPES` (Phase 6) rather than redefining it.
+- **The real safety guarantee, verified by static scan, not just asserted**: `tests/
+  test_phase_v4_action_firewall.py` scans every real `.py`/`.ts`/`.tsx` file under
+  `agent_core/`, `fastapi_service/`, `utils/`, and `server/src/` and asserts (1) every real
+  `<TALLYREQUEST>` found anywhere in the codebase is `Export Data`/`EXPORT` — never `Import Data`
+  (confirmed live against the real source: every one of the ~13 real occurrences, across
+  `utils/tally_connector.py` and the legacy `tally_mcp.py`, already is), (2) no `ALTERLEDGER` or
+  Import-Data verb exists anywhere, and (3) no real bank-transfer/payout/payment-gateway function
+  call exists anywhere (the real `payment_mode` field — NEFT/RTGS/UPI/etc — is confirmed to be
+  harmless metadata on a manually-recorded received-payment entry, never an instruction to move
+  money). These three assertions are checked against the ACTUAL repository on every test run, not
+  hand-maintained documentation that could silently drift from the real code.
+- **Audit log**: `agent_core/integrations/audit_log.py` — a genuinely append-only (JSON-lines file,
+  opened in append mode, no code path that rewrites a line), hash-chained (`entry_hash` =
+  SHA-256 over `prev_hash` + every one of this entry's own fields) log — a SEPARATE store from the
+  pre-existing `agent_activity_log.json` (which truncates to 1000 entries and has no integrity
+  chain; left completely untouched). `verify_chain()` recomputes every entry's hash from its own
+  stored content and compares it against both the stored hash and the next entry's `prev_hash` —
+  tested against a real tampered-content case, a real deleted-entry case, and a real reordered-
+  entries case, each correctly detected as broken, at the right seq. `record_decision()` is the one
+  helper call added (one line each) to every Phase 1-6 approve/reject service function PLUS the
+  pre-existing `ApprovalEngine` approve/reject endpoints — never a bespoke logging call per phase.
+- **Test isolation fix**: found that wiring `record_decision()` into 6 already-tested services
+  meant every existing Phase 1-6 test that exercises an approve/reject was now writing real entries
+  into the real `data/audit_log/audit_log.jsonl` the moment the full suite ran — confirmed live (24
+  real test-run entries appeared after one `-k phase_v4` run). Fixed with ONE new autouse fixture
+  in `tests/conftest.py` (session-wide, same "cheap, avoids re-auditing every test file"
+  reasoning the existing `TALLY_COMPANIES` isolation fixture there already uses) rather than
+  patching a dozen separate test files; confirmed live with a second identical test run that
+  genuinely added zero new real entries, then deleted the contaminated file.
+- **Viewer pages**: `fastapi_service/routers/audit_log.py` (`GET /entries` paginated, `GET
+  /verify`, both md-only) and `server/src/routes/auditLog.routes.ts`; `next-app/components/
+  settings/audit-log-tab.tsx` (chain-intact/broken badge with the real break location when
+  broken, a live "Re-verify" button, and the entry list with actor/action/reason) added as a new
+  "Audit Log" tab on the EXISTING `/admin/settings` page. The unified pending list itself:
+  `fastapi_service/routers/agent_core_approvals.py`'s new `/approvals/unified/list` +
+  `/approvals/unified/{source_type}/{item_id}/reject` endpoints (added to the EXISTING approvals
+  router, not a new one), `server/src/routes/agentCoreApprovals.routes.ts`'s matching routes, and
+  `next-app/components/approvals/unified-pending-list.tsx` added as the new, default-selected
+  first tab ("All Pending Actions") on the EXISTING `/approvals` page.
+- **A real routing-order bug found and fixed while building the Express layer**: `GET /:id`
+  (pre-existing, fetches one approval by id) was registered BEFORE the new `GET /unified` in
+  `agentCoreApprovals.routes.ts` — Express matches routes in registration order, so a request to
+  `/unified` would have been swallowed by `/:id` (treating "unified" as the id) before ever
+  reaching the real handler. Fixed by moving `GET /unified` before `GET /:id`; a dedicated test
+  (`routes.agentCoreApprovals.unified.test.ts`) locks in both the fix and that `/:id` still works
+  for a real id afterward.
+- **Tests**: `tests/test_phase_v4_action_firewall.py` (16, including the 3 real static-scan
+  assertions), `tests/test_phase_v4_audit_log.py` (13), `tests/test_phase_v4_audit_log_router.py`
+  (5), `tests/test_phase_v4_unified_approvals.py` (16), `tests/
+  test_phase_v4_unified_approvals_router.py` (6) — 56 new, all passing; the full `-k "phase_v4 or
+  phase6_approval or phase38_action"` sweep (413, including the pre-existing `ApprovalEngine`/
+  `ActionCenter` suites, confirming the small additive edits to 6 already-committed service
+  functions introduced no regression) also passing. `server/tests/
+  routes.agentCoreApprovals.unified.test.ts` (8) and `server/tests/routes.auditLog.test.ts` (5) —
+  passing. `next-app/tests/unified-pending-list.test.tsx` (5) and `next-app/tests/
+  audit-log-tab.test.tsx` (4) — passing on first run. Full regression: server vitest 555/555;
+  next-app vitest 1167/1168 (the one failure is the same pre-existing, unrelated
+  `voice-transcript-suggestions.test.tsx` noted in every prior phase's log). `tsc --noEmit` clean on
+  both `server` and `next-app`; `eslint` clean on the touched `next-app` files (two real issues
+  caught and fixed: a `react-hooks/set-state-in-effect` violation and an unescaped apostrophe).
+- **Verified live**: rebuilt + restarted FastAPI/Express/Next (disabled/re-enabled
+  `PermaweldHealthCheck`; killed the real stale PIDs directly again). Created a real RFQ draft with
+  a real desk1 JWT, confirmed it appeared in the real `GET /api/agent-core/approvals/unified`
+  response ALONGSIDE the 18 real, genuine Payment Chaser drafts Phase 2's own live verification
+  deliberately left in place — the unified page's aggregation is proven against real, pre-existing
+  cross-phase data, not just the one item this session added. Rejected it via
+  `POST /api/agent-core/approvals/unified/rfq/{id}/reject` with a real md JWT and a real reason —
+  the pending count dropped from 19 to 18, a real entry landed in `GET /api/audit-log/entries`
+  with the exact action/actor/reason, and `GET /api/audit-log/verify` reported the chain valid.
+  Confirmed both `/approvals` and `/admin/settings` render (200) through the live Next.js server.
+  Removed the one test RFQ draft record afterward — but deliberately LEFT the one real audit-log
+  entry in place: it is a genuine record of a genuine reject action, and rewriting an append-only,
+  hash-chained log to remove it would be the exact kind of tampering this feature exists to detect.
+- **Gaps to flag to the owner**: the unified page's "Reject" is generic and immediate; there is no
+  unified "Approve" button by design (see above) — MD still approves each type on its own page,
+  the unified list just makes sure nothing is missed. The 18 real Payment Chaser drafts from
+  Phase 2 are still genuinely pending the owner's own review — this phase didn't touch them, just
+  made them visible in one more place. `management_action` items (the pre-existing Action Center)
+  keep using their own existing review/approve/reject flow on this same page — the unified list
+  only ever shows them and links back, never duplicating their approval semantics.

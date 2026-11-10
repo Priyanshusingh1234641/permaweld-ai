@@ -94,6 +94,7 @@ def list_outbound(role: str = "desk1", status: str | None = None) -> dict[str, A
 class DecideOutboundRequest(BaseModel):
     role: str
     username: str
+    reason: str | None = None
 
 
 @router.post("/outbound/drafts/{draft_id}/approve")
@@ -115,7 +116,7 @@ def reject_outbound(draft_id: str, body: DecideOutboundRequest) -> dict[str, Any
     from services.whatsapp_cloud_service import reject_outbound_draft
 
     try:
-        return reject_outbound_draft(draft_id, body.role, body.username)
+        return reject_outbound_draft(draft_id, body.role, body.username, reason=body.reason)
     except PermissionError as exc:
         raise _map_permission_error(exc) from exc
     except KeyError as exc:

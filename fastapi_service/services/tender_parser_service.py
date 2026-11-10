@@ -77,10 +77,15 @@ def approve_draft(draft_id: str, role: str, username: str, entry: dict[str, Any]
     body = SavedTenderEntry(**entry)
     _save_tender_entry(body)
 
-    return store.decide(draft_id, "approved", decided_by=username, saved_offer_no=body.offer_no)
+    decided = store.decide(draft_id, "approved", decided_by=username, saved_offer_no=body.offer_no)
+
+    from agent_core.integrations.audit_log import record_decision
+
+    record_decision("tender", draft_id, "approved", username, extra={"offer_no": body.offer_no})
+    return decided
 
 
-def reject_draft(draft_id: str, role: str, username: str) -> dict[str, Any]:
+def reject_draft(draft_id: str, role: str, username: str, reason: str | None = None) -> dict[str, Any]:
     _require_allowed(role, "reject a tender draft")
     from agent_core.tender_parser.tender_draft_store import get_tender_draft_store
 
@@ -90,7 +95,12 @@ def reject_draft(draft_id: str, role: str, username: str) -> dict[str, Any]:
         raise KeyError(f"no tender draft with id {draft_id!r}")
     if record["status"] != "draft":
         raise ValueError(f"draft {draft_id!r} was already decided ({record['status']!r})")
-    return store.decide(draft_id, "rejected", decided_by=username)
+    decided = store.decide(draft_id, "rejected", decided_by=username)
+
+    from agent_core.integrations.audit_log import record_decision
+
+    record_decision("tender", draft_id, "rejected", username, reason=reason)
+    return decided
 
 
 def list_upcoming_deadlines(role: str) -> dict[str, Any]:
