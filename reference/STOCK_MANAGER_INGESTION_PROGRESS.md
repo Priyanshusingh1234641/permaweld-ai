@@ -189,3 +189,47 @@ policy preference.
 **STEP 1 done.** `scripts/analyze_stock_manager_samples.py` is the reusable read-only
 analysis tool (kept, not a throwaway) — reruns cleanly against any future new sample.
 Nothing in `data/incoming/stock_manager/` was modified. Moving to STEP 2.
+
+## STEP 2 — Daily ingestion (built)
+
+`agent_core/stock_manager_reports/` — validation.py, parser.py, item_mapping.py (+
+`reference/stock_manager_item_mapping.json`), store.py (versioned-by-date), dispatch_store.py
+(upsert by (inv_date, inv_no), order-independent — a report's own `report_date` decides
+authority, never wall-clock processing order), freshness.py (amber >24h / red >7 days /
+"unavailable" when none received), ingestion.py (`ingest_report()` — the one real entry
+point). Entry points: FastAPI router + Express proxy (`/api/stock-manager-reports/upload`,
+desk4/md-only; `/latest`, `/dispatch`, open to every desk) and
+`scripts/stock_manager_folder_watcher.py` (watches `data/incoming/stock_manager/`,
+Task-Scheduler-run like `health_monitor.py`, never mutates a source file). Verified live:
+restarted both services, uploaded a real sample through the full stack, confirmed RBAC and
+the freshness badge.
+
+### Smart Stock re-run on the Excel stock — the "140 CRITICAL looked wrong" check
+
+`agent_core/stock_manager_reports/smart_stock_bridge.py` re-runs the SAME
+`compute_item_stock_plan()`/`summarize_buckets()` Smart Stock Calculator already uses, but
+sourcing current-stock from the latest stock manager Excel report (not Tally's
+`stock_item_current`) and using the report's own `report_date` as "as of" (not Tally's data-
+as-of date). Real sales history (the demand signal) stays Tally's real `sales_detail` data
+throughout — only the stock-quantity source and the as-of date change.
+
+Run live against the real latest-ingested sample (report date 2026-11-09, 124 of 146 items
+resolved to a real Tally name, 22 unmatched reported separately — never guessed):
+
+| Source | as_of | items | critical | watch | no_recent_movement | ok |
+|---|---|---|---|---|---|---|
+| Tally `stock_item_current` | 2026-10-09 | 252 | **140** (139 out-of-stock + 1 critical) | 0 | 91 | 21 |
+| Stock manager Excel report | 2026-11-09 | 124 | **24** (all genuinely out-of-stock, e.g. OMEGA 85 CART/638C/646-90/680-140/690-75W90/904/909 5LT) | 1 | 76 | 23 |
+
+The earlier "140 CRITICAL" was real given Tally's own `stock_item_current` figures — but
+those figures are exactly what this whole initiative's owner decision says are unreliable
+for quantity (see the OMEGA 85 5KG 240-vs-350 example above). Switching to the stock
+manager's own daily count drops the critical bucket from 140 to 24, and every one of the 10
+critical samples checked is a genuine zero-stock item, not a parsing artifact — directly
+confirming the owner's instinct that the earlier number "looked wrong" because it was
+sourced from drifted Tally ledger quantities, not the real physical count.
+
+### Still pending for STEP 2
+Switching stock QUANTITY display sources (dashboard/`/stock`/alerts) to this report with a
+visible freshness badge, the dispatch view replacing the sales-by-state proxy in the daily
+briefing, and the new Data Accuracy Excel-vs-Tally check.

@@ -247,6 +247,44 @@ def compute_item_stock_plan(
     }
 
 
+BUCKET_CRITICAL = "critical"
+BUCKET_WATCH = "watch"
+BUCKET_OK = "ok"
+BUCKET_NO_RECENT_MOVEMENT = "no_recent_movement"
+BUCKET_NOT_ENOUGH_DATA = "not_enough_data"
+
+ALL_BUCKETS = (BUCKET_CRITICAL, BUCKET_WATCH, BUCKET_NO_RECENT_MOVEMENT, BUCKET_NOT_ENOUGH_DATA, BUCKET_OK)
+
+
+def bucket_for_item(item_plan: dict[str, Any]) -> str:
+    """One of the task's own five named buckets (critical / watch / ok /
+    no recent movement / not enough data), as a single mutually-exclusive
+    classification for REPORTING — `item_plan["status"]`/
+    `["movement_classification"]`/`["confidence"]` stay the authoritative,
+    independent fields on the item itself; this is only a priority
+    ordering over them for a human-readable bucket count. OUT_OF_STOCK is
+    folded into "critical" (zero stock is never merely a "watch" item).
+    Checked in this priority order because a genuinely out-of-stock/
+    critical item takes precedence for reporting purposes even if it also
+    happens to have had no recent movement or thin sales history."""
+    if item_plan["status"] in (STATUS_OUT_OF_STOCK, STATUS_CRITICAL):
+        return BUCKET_CRITICAL
+    if item_plan["status"] == STATUS_WATCH:
+        return BUCKET_WATCH
+    if item_plan.get("movement_classification") == NO_RECENT_MOVEMENT:
+        return BUCKET_NO_RECENT_MOVEMENT
+    if item_plan.get("confidence") == CONFIDENCE_NOT_AVAILABLE:
+        return BUCKET_NOT_ENOUGH_DATA
+    return BUCKET_OK
+
+
+def summarize_buckets(plans: list[dict[str, Any]]) -> dict[str, int]:
+    counts = {b: 0 for b in ALL_BUCKETS}
+    for plan in plans:
+        counts[bucket_for_item(plan)] += 1
+    return counts
+
+
 def build_smart_stock_plan(
     stock_item_current_records: list[dict[str, Any]],
     stock_item_master_records: list[dict[str, Any]],
@@ -295,6 +333,7 @@ def build_smart_stock_plan(
         "watch_count": sum(1 for p in plans if p["status"] == STATUS_WATCH),
         "critical_count": sum(1 for p in plans if p["status"] == STATUS_CRITICAL),
         "out_of_stock_count": sum(1 for p in plans if p["status"] == STATUS_OUT_OF_STOCK),
+        "bucket_counts": summarize_buckets(plans),
     }
 
 

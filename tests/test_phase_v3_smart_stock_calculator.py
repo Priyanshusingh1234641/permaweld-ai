@@ -15,6 +15,11 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from agent_core.stock_intelligence.smart_stock_calculator import (
+    BUCKET_CRITICAL,
+    BUCKET_NO_RECENT_MOVEMENT,
+    BUCKET_NOT_ENOUGH_DATA,
+    BUCKET_OK,
+    BUCKET_WATCH,
     CONFIDENCE_HIGH,
     CONFIDENCE_LOW,
     CONFIDENCE_NOT_AVAILABLE,
@@ -23,8 +28,10 @@ from agent_core.stock_intelligence.smart_stock_calculator import (
     STATUS_OUT_OF_STOCK,
     STATUS_WATCH,
     build_smart_stock_plan,
+    bucket_for_item,
     compute_item_stock_plan,
     load_lead_time_overrides,
+    summarize_buckets,
 )
 from datetime import date
 
@@ -171,6 +178,70 @@ class TestBuildSmartStockPlan(unittest.TestCase):
         item = next(i for i in plan["items"] if i["product_name"] == "OMEGA 77")
         self.assertEqual(item["lead_time_days"], 5)
         self.assertFalse(item["lead_time_is_default"])
+
+
+class TestBucketClassification(unittest.TestCase):
+    def test_out_of_stock_folds_into_critical_bucket(self):
+        plan = compute_item_stock_plan("X", 0, [], date(2026, 10, 10), lead_time_days=14, lead_time_is_default=True)
+        self.assertEqual(plan["status"], STATUS_OUT_OF_STOCK)
+        self.assertEqual(bucket_for_item(plan), BUCKET_CRITICAL)
+
+    def test_critical_status_buckets_as_critical(self):
+        rows = _sales_rows("X", {f"2026-10-{d:02d}": 10 for d in range(1, 11)})
+        plan = compute_item_stock_plan("X", 25, rows, date(2026, 10, 10), lead_time_days=14, lead_time_is_default=True)
+        self.assertEqual(bucket_for_item(plan), BUCKET_CRITICAL)
+
+    def test_watch_status_buckets_as_watch(self):
+        rows = _sales_rows("X", {f"2026-10-{d:02d}": 10 for d in range(1, 11)})
+        plan = compute_item_stock_plan("X", 70, rows, date(2026, 10, 10), lead_time_days=14, lead_time_is_default=True)
+        self.assertEqual(plan["status"], STATUS_WATCH)
+        self.assertEqual(bucket_for_item(plan), BUCKET_WATCH)
+
+    def test_zero_movement_with_real_stock_buckets_as_no_recent_movement_not_critical(self):
+        # current_stock > 0, no real sales at all -> status falls back to OK
+        # internally (never flagged as a runout risk with no demand signal),
+        # but the reporting bucket should surface the real "nothing moving"
+        # signal rather than hiding it under a bare "ok".
+        plan = compute_item_stock_plan("X", 50, [], date(2026, 10, 10), lead_time_days=14, lead_time_is_default=True)
+        self.assertEqual(plan["status"], STATUS_OK)
+        self.assertEqual(plan["movement_classification"], "NO RECENT MOVEMENT")
+        self.assertEqual(bucket_for_item(plan), BUCKET_NO_RECENT_MOVEMENT)
+
+    def test_healthy_moving_item_buckets_as_ok(self):
+        rows = _sales_rows("X", {f"2026-10-{d:02d}": 1 for d in range(1, 11)})
+        plan = compute_item_stock_plan("X", 100, rows, date(2026, 10, 10), lead_time_days=14, lead_time_is_default=True)
+        self.assertEqual(plan["status"], STATUS_OK)
+        self.assertEqual(bucket_for_item(plan), BUCKET_OK)
+
+    def test_not_enough_data_bucket_reachable_even_without_movement_classification(self):
+        # bucket_for_item() must honor confidence==DATA_NOT_AVAILABLE on its
+        # own terms too, not only via movement_classification — exercised
+        # directly here since the real calculator currently always sets
+        # both together, which would otherwise leave this branch untested.
+        plan = {"status": STATUS_OK, "movement_classification": None, "confidence": CONFIDENCE_NOT_AVAILABLE}
+        self.assertEqual(bucket_for_item(plan), BUCKET_NOT_ENOUGH_DATA)
+
+    def test_summarize_buckets_counts_every_item_exactly_once(self):
+        plans = [
+            compute_item_stock_plan("A", 0, [], date(2026, 10, 10), 14, True),  # critical (out of stock)
+            compute_item_stock_plan("B", 50, [], date(2026, 10, 10), 14, True),  # no_recent_movement
+            compute_item_stock_plan("C", 100, _sales_rows("C", {f"2026-10-{d:02d}": 1 for d in range(1, 11)}), date(2026, 10, 10), 14, True),  # ok
+        ]
+        counts = summarize_buckets(plans)
+        self.assertEqual(sum(counts.values()), 3)
+        self.assertEqual(counts[BUCKET_CRITICAL], 1)
+        self.assertEqual(counts[BUCKET_NO_RECENT_MOVEMENT], 1)
+        self.assertEqual(counts[BUCKET_OK], 1)
+        self.assertEqual(counts[BUCKET_WATCH], 0)
+        self.assertEqual(counts[BUCKET_NOT_ENOUGH_DATA], 0)
+
+    def test_build_smart_stock_plan_includes_bucket_counts(self):
+        current = [{"data": {"name": "OMEGA 77", "closing_balance": "25 No's"}}]
+        master = [{"data": {"name": "OMEGA 77", "parent": "OMEGA"}}]
+        sales_rows = _sales_rows("OMEGA 77", {f"2026-10-{d:02d}": 10 for d in range(1, 11)})
+        plan = build_smart_stock_plan(current, master, sales_rows, as_of_date="2026-10-10")
+        self.assertEqual(plan["bucket_counts"][BUCKET_CRITICAL], 1)
+        self.assertEqual(sum(plan["bucket_counts"].values()), len(plan["items"]))
 
 
 class TestLoadLeadTimeOverrides(unittest.TestCase):
