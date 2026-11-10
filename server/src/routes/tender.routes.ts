@@ -1,5 +1,9 @@
+import FormData from "form-data";
+import axios from "axios";
+import multer from "multer";
 import { Router } from "express";
 import { z } from "zod";
+import { env } from "../config/env";
 import { requireAuth, requireRole } from "../middleware/auth";
 import { validate } from "../middleware/validate";
 import { getOrSet, invalidate } from "../services/cache";
@@ -8,6 +12,8 @@ import { pyClient } from "../services/pyClient";
 const router = Router();
 router.use(requireAuth);
 router.use(requireRole("md","desk2"));
+
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
 
 router.get("/years", async (_req, res, next) => {
   try {
@@ -146,6 +152,77 @@ router.post("/awarded", validate(awardedTenderEntry), async (req, res, next) => 
     const data = await pyClient.post("/tender/awarded", req.body);
     invalidate("tender:");
     res.json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// MASTER TASK v4, Phase 4 — Tender Parser. role/username always come
+// from the verified JWT, never the request body.
+router.post("/parse", upload.single("file"), async (req, res, next) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: "No file uploaded" });
+
+    const form = new FormData();
+    form.append("file", req.file.buffer, { filename: req.file.originalname });
+
+    const params = new URLSearchParams({ role: req.user!.role, username: req.user!.username });
+    const response = await axios.post(`${env.fastapiUrl}/tender/parse?${params.toString()}`, form, {
+      headers: { ...form.getHeaders(), "x-internal-secret": env.fastapiSharedSecret },
+      timeout: 60000,
+    });
+    res.json(response.data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get("/drafts", async (req, res, next) => {
+  try {
+    res.json(await pyClient.get("/tender/drafts", { role: req.user!.role, status: req.query.status }));
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get("/drafts/:draftId", async (req, res, next) => {
+  try {
+    res.json(await pyClient.get(`/tender/drafts/${encodeURIComponent(req.params.draftId)}`, { role: req.user!.role }));
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post("/drafts/:draftId/approve", validate(savedTenderEntry), async (req, res, next) => {
+  try {
+    res.json(
+      await pyClient.post(`/tender/drafts/${encodeURIComponent(req.params.draftId)}/approve`, {
+        role: req.user!.role,
+        username: req.user!.username,
+        entry: req.body,
+      })
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post("/drafts/:draftId/reject", async (req, res, next) => {
+  try {
+    res.json(
+      await pyClient.post(`/tender/drafts/${encodeURIComponent(req.params.draftId)}/reject`, {
+        role: req.user!.role,
+        username: req.user!.username,
+      })
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get("/deadlines/upcoming", async (req, res, next) => {
+  try {
+    res.json(await pyClient.get("/tender/deadlines/upcoming", { role: req.user!.role }));
   } catch (err) {
     next(err);
   }

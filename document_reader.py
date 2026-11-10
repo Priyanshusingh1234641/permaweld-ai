@@ -311,3 +311,55 @@ def save_to_tender(data: dict) -> bool:
     except Exception as e:
         print(f"Save tender error: {e}")
         return False
+
+
+# ---------------------------------------------------------------------------
+# Tender Parser — MASTER TASK v4, Phase 4. Extends this same Document
+# Intake Agent with a tender-notice-specific extraction (GeM or other),
+# separate from the invoice/PO and challan extractors above — a
+# different document shape (deadlines, EMD, BOQ, eligibility) — with
+# the same per-field confidence discipline Phase 3's challan extractor
+# established.
+# ---------------------------------------------------------------------------
+
+TENDER_PROMPT = """You are an expert document reader for an Indian industrial company, reading a tender notice (GeM bid document or any other tender/RFP PDF).
+
+Extract the real fields visible on this document and return ONLY valid JSON in this exact shape. For every field, set "confidence" to "high" (clearly printed and unambiguous), "medium" (legible but some uncertainty), or "low" (a guess). If a field is genuinely not visible, set its "value" to null and "confidence" to "low" — never invent a value, a date, or an amount.
+
+{
+    "tender_no": {"value": "tender/bid number or null", "confidence": "high/medium/low"},
+    "buyer": {"value": "buyer/department/organisation name or null", "confidence": "high/medium/low"},
+    "emd_amount": {"value": number or null, "confidence": "high/medium/low"},
+    "bid_end_date": {"value": "YYYY-MM-DD or null", "confidence": "high/medium/low"},
+    "pre_bid_date": {"value": "YYYY-MM-DD or null (meeting/query date, if any)", "confidence": "high/medium/low"},
+    "opening_date": {"value": "YYYY-MM-DD or null (technical/financial bid opening date)", "confidence": "high/medium/low"},
+    "eligibility_notes": {"value": "a short plain-language summary of eligibility/qualification criteria, or null", "confidence": "high/medium/low"},
+    "boq_items": [
+        {"description": "item/service name as written", "qty": number or null, "unit": "Nos/KG/Ltrs/Lot etc or null", "confidence": "high/medium/low"}
+    ]
+}
+
+Return ONLY the JSON object, nothing else."""
+
+
+def extract_tender_from_pdf(pdf_bytes: bytes) -> dict:
+    """Extract tender-notice fields (with per-field confidence) from a
+    GeM or other tender PDF using Claude. Never guesses silently — a
+    field the model cannot read comes back null with confidence "low"."""
+    import anthropic
+
+    client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+    pdf_b64 = base64.standard_b64encode(pdf_bytes).decode("utf-8")
+
+    response = client.messages.create(
+        model=CLAUDE_MODEL,
+        max_tokens=2000,
+        messages=[{
+            "role": "user",
+            "content": [
+                {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": pdf_b64}},
+                {"type": "text", "text": TENDER_PROMPT},
+            ],
+        }],
+    )
+    return json.loads(_strip_json_fence(response.content[0].text))

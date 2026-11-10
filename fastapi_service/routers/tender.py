@@ -1,7 +1,9 @@
 from datetime import datetime
+from typing import Any
 
 import pandas as pd
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from core import config  # noqa: F401 — sets sys.path to C:\Users\rajpu\Desktop\permaweld_ai
@@ -238,3 +240,105 @@ def _add_cross_notif(tender: dict, status: str):
             json.dump(notifs, f, indent=2, ensure_ascii=False, default=str)
     except Exception:
         pass
+
+
+# ---------------------------------------------------------------------------
+# Tender Parser — MASTER TASK v4, Phase 4
+# ---------------------------------------------------------------------------
+
+
+def _map_permission_error(exc: PermissionError) -> HTTPException:
+    return HTTPException(status_code=403, detail=str(exc))
+
+
+@router.post("/parse")
+async def parse_tender(file: UploadFile = File(...), role: str = "desk2", username: str = "unknown"):
+    ext = (file.filename or "").rsplit(".", 1)[-1].lower()
+    if ext != "pdf":
+        raise HTTPException(status_code=400, detail="Unsupported file type — use PDF")
+    data = await file.read()
+
+    from services.tender_parser_service import parse_tender as _parse
+
+    try:
+        return await run_in_threadpool(_parse, data, role, username, file.filename or "upload")
+    except PermissionError as exc:
+        raise _map_permission_error(exc) from exc
+
+
+@router.get("/drafts")
+def list_tender_drafts(role: str = "desk2", status: str | None = None) -> dict[str, Any]:
+    from services.tender_parser_service import list_drafts
+
+    try:
+        return list_drafts(role, status)
+    except PermissionError as exc:
+        raise _map_permission_error(exc) from exc
+
+
+@router.get("/drafts/{draft_id}")
+def get_tender_draft(draft_id: str, role: str = "desk2") -> dict[str, Any]:
+    from services.tender_parser_service import get_draft
+
+    try:
+        return get_draft(draft_id, role)
+    except PermissionError as exc:
+        raise _map_permission_error(exc) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+class ApproveTenderDraftRequest(BaseModel):
+    role: str
+    username: str
+    entry: SavedTenderEntry
+
+
+@router.post("/drafts/{draft_id}/approve")
+def approve_tender_draft(draft_id: str, body: ApproveTenderDraftRequest) -> dict[str, Any]:
+    from services.tender_parser_service import approve_draft
+
+    try:
+        return approve_draft(draft_id, body.role, body.username, body.entry.model_dump())
+    except PermissionError as exc:
+        raise _map_permission_error(exc) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+class RejectTenderDraftRequest(BaseModel):
+    role: str
+    username: str
+
+
+@router.post("/drafts/{draft_id}/reject")
+def reject_tender_draft(draft_id: str, body: RejectTenderDraftRequest) -> dict[str, Any]:
+    from services.tender_parser_service import reject_draft
+
+    try:
+        return reject_draft(draft_id, body.role, body.username)
+    except PermissionError as exc:
+        raise _map_permission_error(exc) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.get("/deadlines/upcoming")
+def upcoming_tender_deadlines(role: str = "desk2") -> dict[str, Any]:
+    from services.tender_parser_service import list_upcoming_deadlines
+
+    try:
+        return list_upcoming_deadlines(role)
+    except PermissionError as exc:
+        raise _map_permission_error(exc) from exc
+
+
+@router.post("/deadlines/run-reminder-sweep")
+def run_tender_deadline_reminder_sweep() -> dict[str, Any]:
+    from services.tender_parser_service import run_deadline_reminder_sweep
+
+    return run_deadline_reminder_sweep()

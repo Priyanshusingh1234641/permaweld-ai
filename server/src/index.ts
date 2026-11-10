@@ -11,6 +11,7 @@ import { startCollectionFollowupScheduler } from "./services/collectionFollowupS
 import { startMorningBriefingScheduler } from "./services/morningBriefingScheduler";
 import { startBusinessReportDigestScheduler } from "./services/businessReportDigestScheduler";
 import { startStockManagerEmailFetchScheduler } from "./services/stockManagerEmailFetchScheduler";
+import { startTenderDeadlineReminderScheduler } from "./services/tenderDeadlineReminderScheduler";
 import { acquireSchedulerLock, releaseSchedulerLock } from "./services/schedulerLock";
 import { handleUncaughtException, handleUnhandledRejection } from "./services/crashHandlers";
 
@@ -41,6 +42,7 @@ const server = app.listen(env.serverPort, env.serverBindHost, () => {
     startMorningBriefingScheduler();
     startBusinessReportDigestScheduler();
     startStockManagerEmailFetchScheduler();
+    startTenderDeadlineReminderScheduler();
   } else {
     console.warn(
       "[schedulerLock] Another process on this machine already holds the scheduler lock — " +

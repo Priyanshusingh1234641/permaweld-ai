@@ -10,6 +10,7 @@ import { TenderDataTab } from "@/components/tender/tender-data-tab";
 import { NewTenderTab } from "@/components/tender/new-tender-tab";
 import { SavedTendersTab } from "@/components/tender/saved-tenders-tab";
 import { AwardedTab } from "@/components/tender/awarded-tab";
+import { TenderParserTab } from "@/components/tender/tender-parser-tab";
 import { useTenderOverview } from "@/hooks/use-tender";
 import { MetricCard } from "@/components/dashboard/metric-card";
 import { HeroStackCard } from "@/components/dashboard/hero-stack-card";
@@ -154,6 +155,7 @@ function TenderContent() {
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="data">Data</TabsTrigger>
           <TabsTrigger value="new">New Tender</TabsTrigger>
+          <TabsTrigger value="parser">Parse Tender PDF</TabsTrigger>
           <TabsTrigger value="saved">Saved Tenders</TabsTrigger>
           <TabsTrigger value="awarded">Awarded</TabsTrigger>
         </TabsList>
@@ -165,6 +167,10 @@ function TenderContent() {
         </TabsContent>
         <TabsContent value="new">
           <NewTenderTab />
+        </TabsContent>
+        {/* MASTER TASK v4, Phase 4 — Tender Parser */}
+        <TabsContent value="parser">
+          <TenderParserTab />
         </TabsContent>
         <TabsContent value="saved">
           <SavedTendersTab />

@@ -58,6 +58,9 @@ KNOWN_JOB_KEYS: tuple[str, ...] = (
     # MASTER TASK v4, Phase 0 — read-only stock manager email fetch
     # (server/src/services/stockManagerEmailFetchScheduler.ts).
     "stockManagerEmailFetch",
+    # MASTER TASK v4, Phase 4 — in-app tender deadline reminders
+    # (server/src/services/tenderDeadlineReminderScheduler.ts).
+    "tenderDeadlineReminder",
 )
 
 

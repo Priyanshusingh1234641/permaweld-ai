@@ -22,7 +22,7 @@ text in UI; sentence case; match design.
 | 1 — Smart RFQ Quote Agent | **done** | See log. Reused `/generate` directly; approval is a simple draft-status store (full ApprovalEngine integration deferred to Phase 7 by design). |
 | 2 — Payment Chaser | **done** | See log. Tiered/bilingual/multi-channel drafts gated through the same simple draft-status store pattern as Phase 1; sending stays TEST MODE only. |
 | 3 — Challan Vision OCR | **done** | See log. Extends document_reader.py + the existing /data-entry/stock-dispatch save path — no new write path. |
-| 4 — Tender Parser | not started | |
+| 4 — Tender Parser | **done** | See log. Extends document_reader.py + the existing tender module's own save path; deadline reminders reuse the existing internal notification channel. |
 | 5 — GeM Chrome Extension | not started | |
 | 6 — WhatsApp Cloud API (disabled) | not started | |
 | 7 — Approval Center, Action Firewall, Audit Log | not started | |
@@ -511,3 +511,88 @@ tender-PDF parser; RFQ-parsing layer feeding the existing quotation PDF generato
   fault. There is no vehicle-number field anywhere in the dispatch report, so a vehicle-number
   mismatch can never be checked against it (only against nothing) — documented as a real
   limitation rather than silently ignored.
+
+## Phase 4 — Tender Parser — log
+
+- **document_reader.py**: a third extractor, `extract_tender_from_pdf()`, added to the SAME
+  Document Intake Agent module (not a new one) — a tender-notice-specific prompt (tender_no, buyer,
+  EMD, bid_end/pre_bid/opening dates, BOQ items, eligibility notes) with the same per-field
+  confidence discipline Phase 3's challan extractor established, reusing the shared `CLAUDE_MODEL`
+  constant and `_strip_json_fence()` helper — no new duplication.
+- **New store**: `agent_core/tender_parser/tender_draft_store.py` — same draft/approved/rejected
+  pattern as the other MASTER TASK v4 stores. Deliberately does NOT add any new columns to the
+  existing `tender_data.xlsx`/`tenders.json` schema — the authoritative "this tender is being
+  tracked" record stays entirely in the EXISTING tender module; this store only carries the
+  deadline fields that module's schema has no room for, and keeps carrying them after approval so
+  `deadline_reminders.py` has something to read.
+- **Deadline reminders**: `agent_core/tender_parser/deadline_reminders.py` —
+  `check_upcoming_tender_deadlines()` scans APPROVED drafts for any of the three deadline fields
+  (pre-bid/bid-end/opening) landing within a 3-day window, never reporting one already past.
+  `push_tender_deadline_notifications()` reuses the EXISTING internal cross-desk notification
+  helper (`agent_core.quotation_followup.internal_notifications.push_internal_notification` — the
+  same one Phase 0/2's own observers already reuse, and the same underlying
+  `cross_desk_notifications.json` file/schema `fastapi_service/routers/tender.py`'s own private
+  `_add_cross_notif()` already writes by hand) — in-app only, exactly matching the task's own
+  "deadline reminders (in-app)" instruction; deduped per (draft, deadline type, day) so a reminder
+  recurs once daily as a deadline approaches but never twice on the same day.
+- **Service + save path**: `fastapi_service/services/tender_parser_service.py` —
+  `parse_tender()` runs the real extractor and saves the draft (nothing written to the real tender
+  module yet). `approve_draft()` takes the human-reviewed, human-edited entry (matching
+  `SavedTenderEntry`'s own real shape — offer_no/client_name/tender_value/etc) and calls the
+  EXISTING `routers.tender.save_tender_entry()` function DIRECTLY — the exact same
+  `tenders.json` write + cross-desk Won/Lost notification logic every other saved tender already
+  goes through, zero new write path. `run_deadline_reminder_sweep()` is the one function both the
+  new scheduler and a manual trigger call.
+- **FastAPI/Express**: new endpoints added to the EXISTING `tender.py` router / `tender.routes.ts`
+  (not a new router/file) — `/parse`, `/drafts`, `/drafts/{id}`, `/drafts/{id}/approve`,
+  `/drafts/{id}/reject`, `/deadlines/upcoming`, `/deadlines/run-reminder-sweep`. No role-gate
+  restructuring was needed this time (unlike Phase 3's challan routes) since the Tender Parser's
+  intended users are exactly the existing router's own md/desk2 gate — Desk2 is Tender's own real
+  domain owner.
+- **Scheduler**: new, isolated `server/src/services/tenderDeadlineReminderScheduler.ts` (daily
+  9:15am — a placeholder slot explicitly flagged for Phase 8's own schedule-time centralization),
+  following the exact cron + `OverlapGuard` + `isJobEnabled` + registration pattern every other
+  scheduler in this codebase already uses; registered in `index.ts`'s boot sequence,
+  `scheduler.routes.ts`'s `/status/all` (now 12 entries) and `/run-job/:key` map, and
+  `automation_config.py`'s `KNOWN_JOB_KEYS`.
+- **Frontend**: `types/tender-parser.ts`, `lib/api/tender-parser.ts`, `hooks/use-tender-parser.ts`,
+  `components/tender/tender-parser-tab.tsx` (upload PDF → draft list, every field editable/shown
+  with its own confidence badge when not "high", BOQ items table, eligibility notes, an upcoming-
+  deadlines card at the top of the tab, Confirm/Reject), added as a new "Parse Tender PDF" tab on
+  the EXISTING `/tender` page alongside Overview/Data/New Tender/Saved/Awarded.
+- **Tests**: `tests/test_phase_v4_tender_parser.py` (15 — extractor, draft store, deadline-window
+  math including the already-past and outside-window and still-undecided-draft exclusions, the
+  dedup-per-day guarantee), `tests/test_phase_v4_tender_parser_service.py` (12, including a REAL
+  write into an isolated, tmp-pointed `modules_data.TENDER_FILE`), `tests/
+  test_phase_v4_tender_parser_router.py` (10) — 37 total, all passing; the pre-existing
+  `test_phase68_tender_validation.py` (confirmed still passing) and the broader automation-center
+  suite re-run clean alongside them. `server/tests/routes.tender.parser.test.ts` (16, no role-gate
+  bug this time — the new routes reuse the SAME md/desk2 gate as the rest of the router) and
+  `server/tests/services.tenderDeadlineReminderScheduler.test.ts` (5) — passing;
+  `server/tests/routes.scheduler.test.ts` updated for the 10th scheduler (was 9). Full regression:
+  server vitest 516/516; next-app vitest 1141/1142 (the one failure is the same pre-existing,
+  unrelated `voice-transcript-suggestions.test.tsx` noted in every prior phase's log). `tsc --noEmit`
+  clean on both `server` and `next-app`; `eslint` clean on the touched `next-app` files.
+- **Verified live**: rebuilt + restarted FastAPI/Express/Next (disabled/re-enabled
+  `PermaweldHealthCheck`; killed the real stale PIDs directly again). Confirmed the new scheduler
+  registered itself in the Express boot log ("Tender deadline reminder scheduler started: daily
+  9:15am sweep"). Generated a synthetic but clearly-labeled test tender PDF (ReportLab,
+  "TESTVERIFY-TENDER-001" / "Live Verification Railways") and, with a real desk2 JWT, called
+  `POST /tender/parse` through Express → FastAPI: a REAL Claude call correctly extracted every
+  field at "high" confidence (clean typed text). Called `POST /tender/drafts/{id}/approve`, which
+  wrote a real 4th row into `data/tenders.json` via the real `save_tender_entry()` function —
+  verified directly. Called `GET /tender/deadlines/upcoming`, which correctly reported the real
+  pre-bid deadline 2 days out. Triggered the real scheduler job via
+  `POST /api/scheduler/run-job/tenderDeadlineReminder` (md JWT) — a real, correctly-worded
+  notification landed in `data/cross_desk_notifications.json`. Removed the one test tender row, the
+  one test notification, and cleared the one test draft afterward (all gitignored data files,
+  restored to their pre-test state) — left the dedup-store entry for the now-deleted draft_id in
+  place since it can never match again and removing it serves no purpose.
+- **Gaps to flag to the owner**: the tender extractor has never been tested against a REAL GeM bid
+  PDF (only a synthetic, cleanly-typed verification document) — real GeM documents are often
+  scanned/multi-page with dense tabular BOQ sections, and are worth a real trial run before relying
+  on this for daily use. The scheduler's 9:15am slot is a placeholder, not a time the owner chose —
+  Phase 8 centralizes every schedule time into one config the owner can actually set. The
+  reminder window (3 days) is this session's own reasonable default, not a number the owner
+  specified. Approval here is this phase's own draft-status store, not yet the unified
+  `ApprovalEngine` (same Phase-7 deferral as Phases 1-3).
