@@ -10,6 +10,7 @@ import { QUOTATION_ROLES } from "@/lib/domain/roles";
 import { NewQuotationTab } from "@/components/quotation/new-quotation-tab";
 import { PastQuotationsTab } from "@/components/quotation/past-quotations-tab";
 import { QuotationIntelligenceTab } from "@/components/quotation/quotation-intelligence-tab";
+import { RfqDraftTab } from "@/components/quotation/rfq-draft-tab";
 import type { EditQuote } from "@/types/quotation";
 
 // Port of web/src/pages/Quotation.tsx — shared by md/desk1/desk2 (backend
@@ -54,11 +55,15 @@ function QuotationContent() {
           <Tabs value={tab} onValueChange={setTab}>
             <TabsList>
               <TabsTrigger value="new">New Quotation</TabsTrigger>
+              <TabsTrigger value="rfq">RFQ Draft</TabsTrigger>
               <TabsTrigger value="past">Past Quotations</TabsTrigger>
               <TabsTrigger value="intelligence">Intelligence Summary</TabsTrigger>
             </TabsList>
             <TabsContent value="new">
               <NewQuotationTab key={editQuote?.quote_no ?? "new"} defaultCategory={defaultCategory} editQuote={editQuote} />
+            </TabsContent>
+            <TabsContent value="rfq">
+              <RfqDraftTab />
             </TabsContent>
             <TabsContent value="past">
               <PastQuotationsTab onEdit={handleEdit} role={role} initialSearch={initialQuote} />

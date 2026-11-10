@@ -102,4 +102,86 @@ router.delete("/:quoteNo", async (req, res, next) => {
   }
 });
 
+// Smart RFQ Quote Agent — MASTER TASK v4, Phase 1. Draft creation stays
+// open to the whole router's own QUOTATION_ROLES (md/desk1/desk2, same
+// as every route above); approve/reject are md-only, enforced here AND
+// again on the FastAPI side (same defense-in-depth convention
+// stock.routes.ts's dispatch ledger already uses) — `role`/`decided_by`
+// are always the real server-side identity (req.user), never a
+// client-supplied value.
+const requireMdOnly = requireRole("md");
+
+const rfqDraftSchema = z.object({ rfq_text: z.string().min(1) });
+
+router.post("/rfq/draft", validate(rfqDraftSchema), async (req, res, next) => {
+  try {
+    const data = await pyClient.post("/quotation/rfq/draft", {
+      role: req.user!.role,
+      rfq_text: req.body.rfq_text,
+      created_by: req.user!.username,
+    });
+    res.json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get("/rfq/drafts", async (req, res, next) => {
+  try {
+    const status = typeof req.query.status === "string" ? req.query.status : undefined;
+    res.json(await pyClient.get("/quotation/rfq/drafts", status ? { status } : undefined));
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get("/rfq/drafts/:draftId", async (req, res, next) => {
+  try {
+    res.json(await pyClient.get(`/quotation/rfq/drafts/${encodeURIComponent(req.params.draftId)}`));
+  } catch (err) {
+    next(err);
+  }
+});
+
+const rfqDecisionSchema = z.object({
+  client: clientSchema.optional(),
+  overrides: z.record(z.string(), z.number()).optional(),
+  terms: z.array(z.string()).optional(),
+  scope: z.string().optional(),
+  add_pf: z.boolean().optional(),
+});
+
+router.post("/rfq/drafts/:draftId/approve", requireMdOnly, validate(rfqDecisionSchema), async (req, res, next) => {
+  try {
+    const response = await pyClient.postBinary(
+      `/quotation/rfq/drafts/${encodeURIComponent(req.params.draftId)}/approve`,
+      { role: req.user!.role, decided_by: req.user!.username, ...req.body }
+    );
+    invalidate("quotation:");
+    res.set("Content-Type", "application/pdf");
+    res.set("Content-Disposition", response.headers["content-disposition"]);
+    if (response.headers["x-quote-no"]) res.set("X-Quote-No", response.headers["x-quote-no"]);
+    res.send(Buffer.from(response.data));
+  } catch (err: any) {
+    if (err.response?.data) {
+      const detail = JSON.parse(Buffer.from(err.response.data).toString());
+      return res.status(err.response.status).json(detail);
+    }
+    next(err);
+  }
+});
+
+router.post("/rfq/drafts/:draftId/reject", requireMdOnly, async (req, res, next) => {
+  try {
+    res.json(
+      await pyClient.post(`/quotation/rfq/drafts/${encodeURIComponent(req.params.draftId)}/reject`, {
+        role: req.user!.role,
+        decided_by: req.user!.username,
+      })
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
 export default router;

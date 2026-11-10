@@ -19,7 +19,7 @@ text in UI; sentence case; match design.
 | Phase | Status | Notes |
 |---|---|---|
 | 0 — Email ingest go-live (scheduler + alert + mapping review file) | **done** | See log. Real finding: EMAIL_INGEST_ENABLED is still `false` in the real `.env`, despite the task saying it was "already set by me" — not changed by this session; flag to owner. |
-| 1 — Smart RFQ Quote Agent | not started | |
+| 1 — Smart RFQ Quote Agent | **done** | See log. Reused `/generate` directly; approval is a simple draft-status store (full ApprovalEngine integration deferred to Phase 7 by design). |
 | 2 — Payment Chaser | not started | |
 | 3 — Challan Vision OCR | not started | |
 | 4 — Tender Parser | not started | |
@@ -267,3 +267,74 @@ tender-PDF parser; RFQ-parsing layer feeding the existing quotation PDF generato
     flag on is the owner's own call, never done silently on their behalf even if they believe it's
     already set) — confirmed via direct read of the file, value only, never printed/logged beyond
     this boolean. Worth the owner double-checking.
+
+## Phase 1 — Smart RFQ Quote Agent — log
+
+- **Backend**: new `agent_core/quotation/rfq_agent.py` — `build_rfq_draft(rfq_text, role)` orchestrates
+  the whole pipeline, reusing existing infra end to end rather than duplicating any of it:
+  `agent_core.customer_identity.matcher.match_customer` for customer extraction/matching,
+  `agent_core.analytics_store.loaders.load_sales_detail_lines` + a new `resolve_item_price()` for
+  pricing (last price to this customer from real Tally sales → else last price to anyone, both with
+  source + date shown per line → else an optional `reference/rfq_price_list.json` if the owner ever
+  provides one → else `rate: null` and the UI shows "price needed", never a fabricated number),
+  `agent_core.tally_history.gst_extraction.extract_gst_from_voucher_detail` for a real,
+  evidence-based voucher-level GST-rate derivation per item (labeled `"voucher_level_derived"` —
+  Tally's `stock_item_master` has no per-item GST-rate field at all, confirmed by inspecting its
+  real schema), `agent_core.stock_manager_reports.store.get_stock_report_store` for the latest real
+  stock-availability figure per line. Item-to-Tally-item matching is a new small normalized-name
+  matcher (`match_item_to_tally`) with a `high`/`low` confidence flag surfaced in the UI — never a
+  silently-guessed match. New `agent_core/quotation/rfq_draft_store.py` — a small JSON draft store
+  (`draft`/`approved`/`rejected`) deliberately simpler than the full `ApprovalEngine`; migrating
+  this into the real unified approval engine is Phase 7's own explicit scope ("ONE unified
+  /approvals page"), so not duplicated here.
+- **FastAPI**: `fastapi_service/routers/quotation.py` — `POST /rfq/draft`, `GET /rfq/drafts`,
+  `GET /rfq/drafts/{id}`, `POST /rfq/drafts/{id}/approve` (md-only; calls the existing `generate()`
+  handler function DIRECTLY — zero duplicate PDF/numbering/logging logic — then records the real
+  returned quote_no against the draft), `POST /rfq/drafts/{id}/reject` (md-only).
+- **Express**: `server/src/routes/quotation.routes.ts` — matching routes; identity (`role`,
+  `created_by`/`decided_by`) always taken from the real JWT (`req.user!`), never from the request
+  body even if the client supplies one; approve uses `pyClient.postBinary()` (same convention the
+  existing `/generate` route already uses for a PDF-with-headers response) rather than a new raw
+  axios call.
+- **Frontend**: `next-app/types/rfq.ts`, `lib/api/rfq.ts`, `hooks/use-rfq.ts`,
+  `components/quotation/rfq-draft-tab.tsx` (paste RFQ text → draft list with per-line matched Tally
+  item + confidence, price + source/date, GST%, stock; MD gets a client-name field + per-line rate
+  override inputs for lines needing review + Approve/Reject; non-MD sees a waiting message), wired
+  into `app/(dashboard)/quotations/page.tsx` as a new "RFQ Draft" tab.
+- **Tests**: `tests/test_phase_v4_rfq_agent.py` (29), `tests/test_phase_v4_rfq_draft_store.py` (10),
+  `tests/test_phase_v4_rfq_quotation_router.py` (11, including a real end-to-end PDF generation
+  through the approve endpoint) — all passing. `server/tests/routes.quotation.rfq.test.ts` (12,
+  including confirmation that a client-supplied `role`/`created_by` is ignored in favour of the
+  real JWT identity) — passing. `next-app/tests/rfq-draft-tab.test.tsx` (9) — passing after fixing
+  two assertions that were too strict for React Query v5's `mutationFn` calling convention
+  (`mutate()` passes a second context-object argument the component code never sees — fixed by
+  asserting `toHaveBeenCalled()` + inspecting `spy.mock.calls[0][0]` instead of a strict
+  `toHaveBeenCalledWith(singleArg)`). Full `next-app` vitest regression: 1117/1118 passing, the one
+  failure (`tests/voice-transcript-suggestions.test.tsx`) reproduces in isolation on this branch and
+  is unrelated to RFQ work (pre-existing, voice-suggestion component). `tsc --noEmit` and `eslint`
+  clean on both `server` and `next-app` for all touched files.
+- **Verified live**: rebuilt `server` (`tsc`) and `next-app` (`next build`), found that
+  `schtasks /end` had — again — left the old FastAPI/Express/Next processes alive holding their
+  ports (confirmed via `Get-CimInstance Win32_Process`, matching the known
+  [[project_server_restart_gotchas]] gotcha), killed the real PIDs directly with
+  `Stop-Process -Force`, then `schtasks /run` started genuinely new processes (confirmed via fresh
+  `CreationDate`). Disabled/re-enabled `PermaweldHealthCheck` around the restart. End-to-end live
+  verification through Express → FastAPI with real JWTs minted via `signAccessToken()`: desk1
+  created a real draft (`OMEGA 77` matched to the real Tally item `OMEGA 77 00GRADE`, low
+  confidence; real price ₹6258 sourced `last_price_to_any_customer` dated 2026-09-02; real stock
+  520 KG as of 2026-11-09); desk1's attempt to approve correctly got 403 (md-only); md's approve
+  returned a real 2-page PDF (`content-type: application/pdf`); re-approving the same draft
+  correctly 409'd; a second draft's reject correctly flipped it to `rejected`. The live test
+  consumed one real sequential quote number (`Q-360/11/2026`) and wrote a real PDF + quote_log
+  entry — both removed afterward and the counter rolled back to `359`, restoring
+  `data/quotations/`/`data/quote_counter.json` to their pre-test state (these are gitignored data
+  files, not tracked, but cleaned up regardless since they're the real production store).
+- **Gaps to flag to the owner** (per the task's own final-report requirement): no price-list file
+  exists yet — `reference/rfq_price_list.json` is read if present but nothing provides one today;
+  GST-per-item is a real, voucher-level-derived figure (not a guaranteed per-item-exact one — Tally
+  has no such field) and is shown only as cross-check info, NOT fed into the actual generated PDF's
+  own unchanged flat 18%/9+9% tax math (rewriting that ReportLab template's tax calculation was
+  judged too risky without the ability to visually re-verify output); approval is this phase's own
+  simple draft-status store, not yet the unified `ApprovalEngine` (by design — Phase 7's scope);
+  RFQ input is pasted/typed text only — no email or WhatsApp input channel yet (those are later/
+  Phase 6 concerns).

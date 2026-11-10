@@ -277,3 +277,117 @@ def delete(quote_no: str):
     log = [q for q in log if q.get("quote_no") != quote_no]
     _save_log(log)
     return {"status": "ok"}
+
+
+# ---------------------------------------------------------------------------
+# Smart RFQ Quote Agent — MASTER TASK v4, Phase 1. Real logic lives in
+# agent_core.quotation.rfq_agent (framework-agnostic, independently
+# testable) + rfq_draft_store.py (persistence). Finalizing an approved
+# draft reuses THIS FILE's own generate() function directly (plain
+# function call, not a second HTTP round trip) — one real PDF-generation
+# code path, never a duplicate. "MD approves" is this phase's own
+# simpler draft-status mechanism (Phase 7's own explicit scope is
+# migrating this into the unified Approval Engine).
+# ---------------------------------------------------------------------------
+
+class RfqDraftRequest(BaseModel):
+    role: str = "md"
+    rfq_text: str
+    created_by: str = ""
+
+
+@router.post("/rfq/draft")
+def create_rfq_draft(body: RfqDraftRequest):
+    from agent_core.quotation.rfq_agent import build_rfq_draft
+    from agent_core.quotation.rfq_draft_store import get_rfq_draft_store
+
+    draft = build_rfq_draft(body.rfq_text, role=body.role)
+    if draft.get("status") != "OK":
+        raise HTTPException(status_code=400, detail=draft.get("reason", "could not build RFQ draft"))
+    return get_rfq_draft_store().save_draft(draft, body.rfq_text, created_by=body.created_by or body.role)
+
+
+@router.get("/rfq/drafts")
+def list_rfq_drafts(status: str | None = None):
+    from agent_core.quotation.rfq_draft_store import get_rfq_draft_store
+
+    return {"drafts": get_rfq_draft_store().list_all(status=status)}
+
+
+@router.get("/rfq/drafts/{draft_id}")
+def get_rfq_draft(draft_id: str):
+    from agent_core.quotation.rfq_draft_store import get_rfq_draft_store
+
+    record = get_rfq_draft_store().get(draft_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="No such RFQ draft")
+    return record
+
+
+class RfqDecisionRequest(BaseModel):
+    role: str = "md"
+    decided_by: str = ""
+    client: ClientInfo | None = None
+    # description_raw -> final rate, for any line the draft itself could
+    # not price — MD's own real decision, never a value this system
+    # invents or auto-fills.
+    overrides: dict[str, float] = {}
+    terms: list[str] = QUOTE_TERMS_DEFAULT
+    scope: str = ""
+    add_pf: bool = False
+
+
+@router.post("/rfq/drafts/{draft_id}/approve")
+def approve_rfq_draft(draft_id: str, body: RfqDecisionRequest):
+    if body.role != "md":
+        raise HTTPException(status_code=403, detail="only md can approve an RFQ draft")
+    from agent_core.quotation.rfq_draft_store import STATUS_APPROVED, get_rfq_draft_store
+
+    store = get_rfq_draft_store()
+    record = store.get(draft_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="No such RFQ draft")
+    if record["status"] != "draft":
+        raise HTTPException(status_code=409, detail=f"draft already {record['status']}")
+    if body.client is None:
+        raise HTTPException(status_code=400, detail="client details are required to finalize a quotation")
+
+    items: list[QuoteItem] = []
+    for line in record["draft"]["line_items"]:
+        rate = body.overrides.get(line["description_raw"], line["rate"])
+        if rate is None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"line '{line['description_raw']}' still has no price — provide an override to approve",
+            )
+        items.append(QuoteItem(
+            product=line["tally_item_name"] or line["description_raw"],
+            description=line["description_raw"],
+            qty=line["qty"],
+            uom=(line.get("unit") or "NOS"),
+            rate=rate,
+        ))
+
+    quotation_request = QuotationRequest(
+        client=body.client, items=items, terms=body.terms, scope=body.scope,
+        add_pf=body.add_pf, saved_by=body.decided_by or "md",
+    )
+    pdf_response = generate(quotation_request)  # the SAME /generate logic, called directly — no duplicate
+    quote_no = pdf_response.headers["X-Quote-No"]
+    store.decide(draft_id, STATUS_APPROVED, decided_by=body.decided_by or "md", quote_no=quote_no)
+    return pdf_response
+
+
+@router.post("/rfq/drafts/{draft_id}/reject")
+def reject_rfq_draft(draft_id: str, body: RfqDecisionRequest):
+    if body.role != "md":
+        raise HTTPException(status_code=403, detail="only md can reject an RFQ draft")
+    from agent_core.quotation.rfq_draft_store import STATUS_REJECTED, get_rfq_draft_store
+
+    store = get_rfq_draft_store()
+    record = store.get(draft_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="No such RFQ draft")
+    if record["status"] != "draft":
+        raise HTTPException(status_code=409, detail=f"draft already {record['status']}")
+    return store.decide(draft_id, STATUS_REJECTED, decided_by=body.decided_by or "md")
