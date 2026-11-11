@@ -16,9 +16,34 @@ and the existing Stock Overview/Stock Movement pages' role gate
 """
 from __future__ import annotations
 
+import time
 from typing import Any
 
 ALLOWED_ROLES = ("md", "desk4")
+
+# MASTER TASK v4, Phase 9e — p95 latency fix, same reasoning as the
+# identical cache added to outstanding_intelligence_service.py: measured
+# live, this endpoint (the main dashboard's Stock Intelligence tile) took
+# ~160-335ms on every request because it re-runs the full InventoryAgent
+# dispatch + build_product_table() pipeline from scratch each time. A
+# short TTL cache (same time.monotonic() idiom as agent_core/llm/
+# conversation_context.py's CONTEXT_TTL_SECONDS) cuts repeated dashboard
+# loads/polls to near-zero. NOT a DuckDB-store fix: this module's data
+# (current stock, dispatch-verified movement) is sourced from the live
+# Excel stock sheet + Dispatch Log, not the DuckDB analytics store
+# query_metric() reads (see this module's own "data_authority_note"
+# below) — rerouting it there would change the authoritative source for
+# a real stock figure, out of scope for a "Fixes" phase.
+_CACHE_TTL_SECONDS = 30.0
+_cache: dict[str, Any] | None = None
+_cache_time: float = 0.0
+
+
+def reset_stock_intelligence_cache() -> None:
+    """Test/utility helper — forces the next call to recompute."""
+    global _cache, _cache_time
+    _cache = None
+    _cache_time = 0.0
 
 
 class UnauthorizedStockIntelligenceError(Exception):
@@ -30,6 +55,10 @@ def get_current_stock_intelligence(role: str = "md") -> dict[str, Any]:
         raise UnauthorizedStockIntelligenceError(
             f"role {role!r} is not permitted to access Stock Intelligence (md/desk4 only)"
         )
+
+    global _cache, _cache_time
+    if _cache is not None and (time.monotonic() - _cache_time) < _CACHE_TTL_SECONDS:
+        return _cache
 
     from agent_core.base.agent_context import AgentContext
     from agent_core.integrations.registration import register_phase2_agents
@@ -85,7 +114,7 @@ def get_current_stock_intelligence(role: str = "md") -> dict[str, Any]:
         "status": "DATA_NOT_AVAILABLE"
     }
 
-    return {
+    result = {
         "status": inventory_result.get("status"),
         "inventory_agent_result": inventory_result,
         "health_summary": health_summary,
@@ -102,3 +131,6 @@ def get_current_stock_intelligence(role: str = "md") -> dict[str, Any]:
             "SQLite source and is never presented as a live current-stock figure."
         ),
     }
+    _cache = result
+    _cache_time = time.monotonic()
+    return result

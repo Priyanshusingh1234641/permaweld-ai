@@ -339,7 +339,7 @@ class BusinessMonitoringAgent(BaseAgent):
         only checks the aggregate 180+ day amount, not per-client risk)."""
         try:
             from smart_accounts import load_outstanding
-            from agent_core.agents._shared_outstanding_risk import classify_client_risk, risk_counts
+            from agent_core.agents._shared_outstanding_risk import classify_client_risk, critical_risk_message, risk_counts
 
             client_risk = classify_client_risk(load_outstanding())
         except Exception as exc:  # noqa: BLE001
@@ -362,7 +362,7 @@ class BusinessMonitoringAgent(BaseAgent):
                 "signal": "outstanding_risk",
                 "type": "clients_at_critical_risk",
                 "severity": "high",
-                "message": f"{counts['CRITICAL']} client(s) classified CRITICAL outstanding risk.",
+                "message": critical_risk_message(counts["CRITICAL"]),
                 "value": counts["CRITICAL"],
             })
             recommendations.append("Prioritize collection follow-up on CRITICAL-risk clients.")

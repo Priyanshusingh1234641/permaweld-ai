@@ -238,14 +238,14 @@ class OutstandingAgent(BaseAgent):
     def _risk_analysis(client_risk: list[dict] | None, findings: list[dict]) -> dict[str, Any]:
         if not client_risk:
             return {"status": "DATA_NOT_AVAILABLE"}
-        from agent_core.agents._shared_outstanding_risk import risk_counts
+        from agent_core.agents._shared_outstanding_risk import critical_risk_message, risk_counts
 
         counts = risk_counts(client_risk)
         if counts["CRITICAL"] > 0:
             findings.append({
                 "type": "clients_at_critical_risk",
                 "severity": "high",
-                "message": f"{counts['CRITICAL']} client(s) classified CRITICAL risk (180+ days overdue and/or over threshold amount).",
+                "message": critical_risk_message(counts["CRITICAL"]),
                 "value": counts["CRITICAL"],
             })
         return {

@@ -27,7 +27,7 @@ text in UI; sentence case; match design.
 | 6 — WhatsApp Cloud API (disabled) | **done** | See log. Built in full, structurally disabled (WHATSAPP_ENABLED=false); routes inbound text/photos into the real Phase 1/3 agents. |
 | 7 — Approval Center, Action Firewall, Audit Log | **done** | See log. Unified /approvals aggregation over the existing ApprovalEngine + every Phase 1-6 draft store; new action firewall with real static-scan tests; new hash-chained audit log wired into every approve/reject. |
 | 8 — Schedules (central config) | **done** | See log. One synchronous, file-based config (`scheduleConfig.ts`) reusing `automation_config.py`'s own job-key vocabulary; override takes effect on next restart, not live, by design. Found and fixed a real pre-existing gap: 2 real schedulers were invisible in the Automation Center before this phase. |
-| 9 — Fixes (Smart Stock re-run, wording mismatch, golden eval, test fixes, perf) | not started | |
+| 9 — Fixes (Smart Stock re-run, wording mismatch, golden eval, test fixes, perf) | **done** | See log. Two main-dashboard routes had their p95 cut from ~250-300ms to ~10-30ms with a short TTL cache; 4 pre-existing, unrelated test failures confirmed (not fixed, not caused by this session). |
 | 10 — Hosting Stage 1 prep (no execution) | not started | |
 | 11 — Architecture diagram | not started | |
 
@@ -1011,3 +1011,112 @@ tender-PDF parser; RFQ-parsing layer feeding the existing quotation PDF generato
   new "Edit schedule" dialog. The `alertObservation` schedule's default must stay in sync with
   `agent_core.alerts.alert_lifecycle_service.EXPECTED_INTERVAL_MINUTES` if ever overridden — this
   phase did not build an automatic sync between the two, only a code comment warning about it.
+
+## Phase 9 — Fixes — log
+
+- **(a) Smart Stock re-run**: called the real, read-only `get_production_smart_stock_plan()`
+  (`GET /api/smart-stock/report`'s own backing function) against whatever Excel report is
+  currently ingested. Real result (2026-11-11, report_date 2026-11-09, source
+  `stock_manager_report`, 124 matched items, 22 unmatched): `bucket_counts` = `{"critical": 24,
+  "watch": 1, "no_recent_movement": 76, "not_enough_data": 0, "ok": 23}`. Read-only — no side
+  effect, nothing to clean up.
+- **(b) `clients_at_critical_risk` wording mismatch**: confirmed the `"type"` string was already
+  identical at both call sites (`agent_core/agents/outstanding_agent.py:246` and
+  `agent_core/agents/business_monitoring_agent.py:363`) — only the human-readable `"message"` text
+  differed ("...CRITICAL risk (180+ days overdue and/or over threshold amount)." vs "...CRITICAL
+  outstanding risk."), per the research note left in this file. Fixed by factoring one shared
+  `critical_risk_message(critical_count)` function into `agent_core/agents/
+  _shared_outstanding_risk.py` (the same module that already holds `classify_client_risk()`/
+  `risk_counts()` — one rule, one message, not two copies that can silently drift) and calling it
+  from both sites. Checked `tests/test_smart_phase1_daily_summary.py:202` and
+  `tests/test_smart_phase3_outstanding_intelligence.py:149,154,186` first, per the research note's
+  own instruction — neither actually asserts the real agent's literal message text (both feed a
+  synthetic `"message"` string as fixture input to test unrelated alert-shape behavior), so no
+  test file needed updating.
+- **(c) Golden eval expansion**: `tests/test_phase_v3_golden_eval.py` gained 4 new questions (q66-
+  q69, 65 → 69) across 3 new `TestCase` classes, covering the 3 domains the existing 65-question
+  set never touched (it only ever calls `query_metric()`, which is scoped to the DuckDB analytics
+  store's sales/purchase/outstanding/stock — never stock-manager-report, dispatch, or quote data).
+  Each calls its own real function directly: `get_production_smart_stock_plan()` (bucket counts,
+  with a `report_date`-anchored skip-guard mirroring the existing `GOLDEN_DATA_AS_OF` pattern, so a
+  newer Excel ingestion skips rather than silently fails this comparison), `dispatch_ledger.
+  list_ledger()`, and `rfq_draft_store.get_rfq_draft_store().list_all()`. The latter two are real,
+  honest zeros right now (no real dispatch or quote-draft record exists yet) — same "re-verified
+  live, legitimately moves, a failure means real data now exists not a bug" framing `test_q17`
+  already established for its own "right now" stock figure. All 4 new questions pass; full file:
+  72 tests, all passing.
+- **(d) Test failures**: ran a broad sweep (`tests/test_phase_v3_golden_eval.py` plus every file
+  that imports `outstanding_agent`/`business_monitoring_agent`/`outstanding_intelligence_service`/
+  `stock_intelligence_service` — ~36 files, 650+ tests) before and after every change in this
+  phase. Found and fixed one real regression this session's own (c) caching fix introduced (see
+  below) — confirmed by temporarily reverting via `git stash` that it did NOT exist before this
+  phase's changes. Four failures are confirmed **pre-existing and unrelated** (reverting this
+  phase's changes via `git stash` reproduces them identically, and none of this phase's diffs touch
+  the modules involved): `test_smart_phase4_stock_intelligence.py::test_verified_dispatched_
+  absent_from_log_is_a_real_zero_not_unavailable` (real Dispatch Log data has drifted — zero
+  products currently classify as "NO RECENT MOVEMENT"), `test_phase37_business_intelligence.py::
+  test_empty_environment_reports_only_the_honest_tally_not_connected_insight` (reports 2 insights
+  instead of 1 in its "empty environment" fixture, unrelated to anything this phase touched),
+  `test_phase50_ai_optimization.py::test_tool_allowlist_unchanged` and `tests/accuracy_benchmark/
+  test_benchmark_structure.py::test_schemas_tool_role_map_still_matches_the_real_live_registry`
+  (both assert a stale, hand-maintained snapshot of `agent_core.llm.tools.TOOL_ROLE_REQUIREMENTS`'s
+  real, live, already-larger size/shape — a tool-registry bookkeeping gap, nothing to do with this
+  phase). None fixed, per this phase's own instruction to report pre-existing failures unchanged.
+- **(e) p95 latency**: measured all 7 of the main Dashboard page's own real API calls live (12-15
+  samples each, real md JWT, real `GET` requests against the live Express→FastAPI stack) before
+  touching anything. 5 were already fast (`/api/overview`, `/api/overview/years`, `/api/stock/
+  summary`, `/api/daily-snapshot/comparison`, `/api/accounts/pl` — ~2-30ms steady state, one slow
+  cold-start sample each). Two were consistently slow on EVERY request, cold or warm (no per-
+  process warm-up benefit at all): `GET /api/outstanding-intelligence/current` (~190-260ms) and
+  `GET /api/stock-intelligence/current` (~160-335ms) — both re-run their full agent-dispatch +
+  customer/product-table-build pipeline from scratch on every single call. Root-caused (not
+  guessed): both `agent_core/outstanding_intelligence/outstanding_intelligence_service.py::
+  get_current_outstanding_intelligence()` and `agent_core/stock_intelligence/
+  stock_intelligence_service.py::get_current_stock_intelligence()` call `dispatcher.dispatch_one()`
+  (OutstandingAgent/InventoryAgent) plus `build_customer_table()`/`build_product_table()` with no
+  caching of their own, even though the Excel/Tally-ledger data underneath barely changes
+  second-to-second. Fix: a short (30s) in-process TTL cache on each function's own full return
+  value, using the same `time.monotonic()` idiom `agent_core/llm/conversation_context.py`'s
+  `CONTEXT_TTL_SECONDS` already established — NOT a DuckDB-store fix, deliberately: both modules'
+  real data (per-client risk/aging, per-product dispatch-verified movement) is sourced from the
+  Excel/Tally-ledger pipeline, not the DuckDB analytics store `query_metric()` reads: rerouting
+  either to DuckDB would change the authoritative source for a real financial/stock figure, a far
+  larger and riskier change than a "Fixes" phase should make. The role-authorization check still
+  runs on every call, before any cache is consulted — never bypassed.
+- **A real regression found and fixed within this same sub-step**: the new module-level cache
+  broke test isolation — confirmed live via `git stash` (reproducible: a test in
+  `tests/test_phase37_business_intelligence.py` that calls the real `management_business_
+  intelligence()` with an "empty environment" fixture started seeing an EARLIER test's cached,
+  non-empty result within the same pytest process, because both tests ultimately call the same two
+  now-cached functions). Fixed with one new autouse fixture in `tests/conftest.py`
+  (`_isolate_intelligence_service_caches`), resetting both caches before AND after every test — same
+  "cheap, avoid re-auditing every test file" reasoning the existing `TALLY_COMPANIES` and audit-log
+  isolation fixtures there already use, rather than patching two module globals in a dozen separate
+  test files. `reset_outstanding_intelligence_cache()`/`reset_stock_intelligence_cache()` added to
+  each service module for this purpose.
+- **Tests**: `tests/test_phase_v3_golden_eval.py` 65 → 72 tests (the (c) expansion above). No other
+  new test files — (b) and (e) were fixes to existing, already-tested behavior, verified via the
+  existing suites (`risk_counts()`'s own existing tests, every file that calls either now-cached
+  service) rather than new dedicated test files. Full regression on everything this phase touched
+  or could plausibly affect (~36 files, 650+ tests): 4 failures, all independently confirmed
+  pre-existing via `git stash` (see (d) above) — zero regressions from this phase's own changes
+  once the cache-isolation fix above was applied.
+- **Verified live**: restarted FastAPI only (Python-only changes this phase; Express/Next
+  untouched) — disabled/re-enabled `PermaweldHealthCheck`, `schtasks /end` again left 2 stale real
+  PIDs running, killed directly via `Stop-Process -Force`, confirmed fresh PIDs after `schtasks
+  /run`. Re-measured both previously-slow routes with a real md JWT: `/api/outstanding-
+  intelligence/current` and `/api/stock-intelligence/current` both now land at roughly 10-40ms per
+  request (p95 ~30ms), down from ~250-335ms — confirmed the response content itself is still
+  correct and complete (`number_of_customers_with_outstanding: 52`, `products: 146`,
+  `data_authority_note` present on both) before and after, not just faster.
+- **Gaps to flag to the owner**: none of the 4 pre-existing test failures were fixed (out of this
+  phase's scope, per its own instruction) — the owner should know they exist: a real Dispatch Log
+  data drift (`test_smart_phase4_stock_intelligence.py`), an "empty environment" fixture
+  mismatch (`test_phase37_business_intelligence.py`), and a stale tool-registry-size snapshot in
+  two files (`test_phase50_ai_optimization.py`, `tests/accuracy_benchmark/
+  test_benchmark_structure.py`) that will keep failing every time a future phase adds another AI
+  tool unless someone updates both hand-maintained counts/snapshots together. The two new 30-second
+  caches mean a change to outstanding/stock data (e.g., right after a Tally sync or a new Excel
+  stock report) can take up to 30 seconds to show up on the dashboard — an acceptable, deliberate
+  trade-off for this phase, but worth knowing if the owner ever wonders why a just-made change
+  doesn't appear instantly.

@@ -52,3 +52,29 @@ def _isolate_audit_log(tmp_path):
         yield
     finally:
         audit_log_module._LOG = saved
+
+
+# MASTER TASK v4, Phase 9e — outstanding_intelligence_service.py and
+# stock_intelligence_service.py each got a short-TTL in-process cache
+# (p95 latency fix: both were re-running their full dispatch pipeline on
+# every single call). Without this, a test earlier in the same pytest
+# process that calls either real get_current_*_intelligence() with one
+# set of mocks would leak its cached result into a LATER test's call
+# within the same 30-second TTL window, even with completely different
+# mocks/fixtures — confirmed live (test_phase37_business_intelligence.py's
+# "empty environment" test started reporting a leaked earlier test's
+# non-empty insight). Same "cheap, avoid re-auditing every test file"
+# reasoning as the two isolation fixtures above, applied here instead of
+# patching two module globals in every affected test file.
+@pytest.fixture(autouse=True)
+def _isolate_intelligence_service_caches():
+    import agent_core.outstanding_intelligence.outstanding_intelligence_service as outstanding_service
+    import agent_core.stock_intelligence.stock_intelligence_service as stock_service
+
+    outstanding_service.reset_outstanding_intelligence_cache()
+    stock_service.reset_stock_intelligence_cache()
+    try:
+        yield
+    finally:
+        outstanding_service.reset_outstanding_intelligence_cache()
+        stock_service.reset_stock_intelligence_cache()

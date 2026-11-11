@@ -710,5 +710,97 @@ class TestGoldenEvalCanonicalCustomerIdGrouping(unittest.TestCase):
             self.assertFalse(name.startswith("cust_"))
 
 
+# ════════════════════════════════════════════════════════════════════
+# MASTER TASK v4, Phase 9c — three domains the golden set above never
+# covered, because query_metric() only ever reads sales/purchase/
+# outstanding/stock from the DuckDB analytics store (Tally-derived).
+# These three real, independently-testable functions live entirely
+# outside that store, so each gets its own real call here rather than
+# being forced through query_metric().
+# ════════════════════════════════════════════════════════════════════
+
+GOLDEN_STOCK_REPORT_DATE_AS_OF = "2026-11-09"  # the stock manager Excel report's own report_date when this file was built
+
+
+class TestGoldenEvalStockManagerReport(unittest.TestCase):
+    """'What does the stock manager's latest report say?' — Smart Stock's
+    own production plan (MASTER TASK v4 Phase 0/v3 Part 4), built from the
+    stock manager's latest ingested Excel report, not Tally — the ONE
+    place "stock qty" in this app comes from once a report exists (see
+    smart_stock_bridge.py's own docstring)."""
+
+    def test_q66_latest_stock_report_bucket_counts(self):
+        """Re-verified live 2026-11-11 against the real, currently-
+        ingested stock manager report; this legitimately moves the next
+        time a new Excel report is ingested — re-verify against
+        get_production_smart_stock_plan()'s own `freshness.report_date`
+        before trusting a failure here as a real regression."""
+        from agent_core.stock_manager_reports.smart_stock_bridge import get_production_smart_stock_plan
+
+        plan = get_production_smart_stock_plan()
+        if plan.get("freshness", {}).get("report_date") != GOLDEN_STOCK_REPORT_DATE_AS_OF:
+            self.skipTest(
+                f"a newer stock report has been ingested since this golden question was built "
+                f"(report_date={plan.get('freshness', {}).get('report_date')!r}, "
+                f"golden set built against {GOLDEN_STOCK_REPORT_DATE_AS_OF!r}) — regenerate, don't trust this comparison"
+            )
+        self.assertEqual(plan["status"], "OK")
+        self.assertEqual(plan["source"], "stock_manager_report")
+        self.assertEqual(
+            plan["bucket_counts"],
+            {"critical": 24, "watch": 1, "no_recent_movement": 76, "not_enough_data": 0, "ok": 23},
+        )
+        # Every matched item lands in exactly one bucket — the counts must
+        # never silently drop or double-count an item.
+        self.assertEqual(sum(plan["bucket_counts"].values()), len(plan["items"]))
+        self.assertEqual(plan["unmatched_item_count"], 22)
+
+    def test_q67_a_bucket_this_app_never_invented_does_not_exist(self):
+        """A question about a bucket this app has no concept of ('is
+        anything overstocked?') must not silently map onto one of the
+        five real buckets — there is no 'overstocked' bucket."""
+        from agent_core.stock_manager_reports.smart_stock_bridge import get_production_smart_stock_plan
+
+        plan = get_production_smart_stock_plan()
+        self.assertNotIn("overstocked", plan["bucket_counts"])
+        self.assertEqual(set(plan["bucket_counts"]), {"critical", "watch", "no_recent_movement", "not_enough_data", "ok"})
+
+
+class TestGoldenEvalDispatchLedger(unittest.TestCase):
+    """'How many dispatches are waiting to be confirmed right now?' — the
+    real Dispatch Ledger (Challan Vision OCR + Sales Import's shared
+    confirm/quarantine pipeline), never Tally itself."""
+
+    def test_q68_dispatch_ledger_is_currently_empty_an_honest_zero_not_an_error(self):
+        """Re-verified live 2026-11-11: no dispatch candidate has been
+        created or confirmed in this real store yet. This legitimately
+        moves the moment a real Challan/Sales Import dispatch is
+        created — a failure here means real data now exists, not a bug;
+        re-verify against the real store before assuming either."""
+        from fastapi_service.services.dispatch_ledger import list_ledger
+
+        rows = list_ledger()
+        self.assertEqual(rows, [])
+
+
+class TestGoldenEvalQuoteDrafts(unittest.TestCase):
+    """'How many quotes are pending approval right now?' — the real Smart
+    RFQ Quote Agent's own draft store (MASTER TASK v4 Phase 1), a simple
+    draft-status store deliberately kept separate from ApprovalEngine
+    (see that phase's own log in MASTER_V4_PROGRESS.md)."""
+
+    def test_q69_no_quote_drafts_pending_right_now_an_honest_zero_not_an_error(self):
+        """Re-verified live 2026-11-11: no RFQ quote draft is currently
+        pending in this real store (every one created during this
+        session's own live verifications was deliberately removed
+        afterward — see each phase's own log). This legitimately moves
+        the moment a real RFQ draft is created; a failure here means
+        real data now exists, not a bug."""
+        from agent_core.quotation.rfq_draft_store import get_rfq_draft_store
+
+        rows = get_rfq_draft_store().list_all()
+        self.assertEqual(rows, [])
+
+
 if __name__ == "__main__":
     unittest.main()

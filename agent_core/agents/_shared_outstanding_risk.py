@@ -48,3 +48,13 @@ def risk_counts(client_risk: list[dict[str, Any]]) -> dict[str, int]:
     for c in client_risk:
         counts[c["risk"]] += 1
     return counts
+
+
+# MASTER TASK v4, Phase 9b — OutstandingAgent and BusinessMonitoringAgent's
+# "outstanding_risk" signal both emit a "clients_at_critical_risk" finding
+# off the exact same risk_counts() above, but previously hand-wrote two
+# slightly different message strings for it. One shared message, not two
+# copies that can silently drift — same reasoning classify_client_risk()
+# and risk_counts() above already follow.
+def critical_risk_message(critical_count: int) -> str:
+    return f"{critical_count} client(s) classified CRITICAL risk (180+ days overdue and/or over threshold amount)."

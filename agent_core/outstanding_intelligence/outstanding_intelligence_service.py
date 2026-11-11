@@ -16,9 +16,36 @@ module does not blend the two boundaries.
 """
 from __future__ import annotations
 
+import time
 from typing import Any
 
 ALLOWED_ROLES = ("md", "desk3")
+
+# MASTER TASK v4, Phase 9e — p95 latency fix. Measured live: this endpoint
+# (the main dashboard's own Outstanding Intelligence tile) took ~200-300ms
+# on EVERY request, warm or cold, because every call re-runs the full
+# OutstandingAgent dispatch + build_customer_table() pipeline from
+# scratch, even though smart_accounts.load_outstanding() itself is
+# already process-cached (Phase 56). The underlying data (outstanding_
+# data.xlsx / Tally ledger) does not change within seconds, so a short
+# TTL cache here — same `time.monotonic()` idiom already used by
+# agent_core/llm/conversation_context.py's CONTEXT_TTL_SECONDS — cuts
+# repeated dashboard loads/polls to near-zero without changing any
+# figure's source of truth. NOT a DuckDB-store fix: this module's data
+# (per-client risk, aging, collection priority) is sourced from the
+# Excel/Tally-ledger pipeline, not the DuckDB analytics store
+# query_metric() reads — rerouting it there would change the authoritative
+# source for real financial figures, out of scope for a "Fixes" phase.
+_CACHE_TTL_SECONDS = 30.0
+_cache: dict[str, Any] | None = None
+_cache_time: float = 0.0
+
+
+def reset_outstanding_intelligence_cache() -> None:
+    """Test/utility helper — forces the next call to recompute."""
+    global _cache, _cache_time
+    _cache = None
+    _cache_time = 0.0
 
 
 class UnauthorizedOutstandingIntelligenceError(Exception):
@@ -30,6 +57,10 @@ def get_current_outstanding_intelligence(role: str = "md") -> dict[str, Any]:
         raise UnauthorizedOutstandingIntelligenceError(
             f"role {role!r} is not permitted to access Outstanding Intelligence (md/desk3 only)"
         )
+
+    global _cache, _cache_time
+    if _cache is not None and (time.monotonic() - _cache_time) < _CACHE_TTL_SECONDS:
+        return _cache
 
     from agent_core.base.agent_context import AgentContext
     from agent_core.integrations.registration import register_phase2_agents
@@ -75,7 +106,7 @@ def get_current_outstanding_intelligence(role: str = "md") -> dict[str, Any]:
         from agent_core.tally_history.data_as_of import get_tally_data_as_of_date
         tally_data_as_of = get_tally_data_as_of_date()
 
-    return {
+    result = {
         "status": outstanding_result.get("status"),
         "outstanding_agent_result": outstanding_result,
         "daily_status": daily_status,
@@ -94,3 +125,6 @@ def get_current_outstanding_intelligence(role: str = "md") -> dict[str, Any]:
             "BusinessMonitoringAgent outstanding figure is fetched or merged here."
         ),
     }
+    _cache = result
+    _cache_time = time.monotonic()
+    return result
