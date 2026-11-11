@@ -1,0 +1,40 @@
+// MASTER TASK v4, Phase 10 — Hosting Stage 1 prep. TEMPLATE ONLY, not executed,
+// not applied to any real Tailscale account by this session.
+//
+// This is OPTIONAL. Tailscale's own default ACL already lets every device on
+// one tailnet reach every other device — correct and sufficient for this
+// app's real current audience (md, desk1, desk2, desk3, desk4 — 5 people,
+// all trusted, per HOSTING_PLAN.md's own Stage 1 section). Apply this file
+// (via the Tailscale admin console's "Access Controls" editor, pasting it in
+// — never a command this session runs) only if the owner later wants to
+// restrict which devices can reach the office PC specifically, e.g. once
+// more devices join the tailnet for unrelated reasons.
+//
+// How the real one-time setup actually works (the owner's own steps):
+//   1. Install Tailscale on the office PC: https://tailscale.com/download
+//   2. `tailscale up` on that PC, sign in with the account the whole team
+//      will share (or each desk gets their own login under one tailnet —
+//      either works, Tailscale Personal supports up to 6 users for free).
+//   3. Note the office PC's Tailscale IP (100.x.x.x) or enable MagicDNS in
+//      the admin console for a stable name like `permaweld-office`.
+//   4. Each desk/MD device installs the Tailscale client and signs into the
+//      SAME tailnet — once joined, they reach the office PC's app directly
+//      at `http://<tailscale-ip-or-magicdns-name>:3000` (Next.js) — no
+//      public DNS record, no TLS cert needed (Tailscale's own WireGuard
+//      tunnel is already encrypted end to end).
+//   5. (Optional) paste this ACL file into the admin console if/when access
+//      actually needs restricting beyond "any tailnet member reaches any
+//      other" — not needed for the current 5-person team.
+{
+  "tagOwners": {
+    "tag:permaweld-office": ["autogroup:admin"]
+  },
+  "acls": [
+    // Every real role today (md, desk1-4) can reach the office PC and
+    // nothing else needs declaring — intentionally permissive, matching
+    // "Tailscale Personal, 5 trusted users" rather than a zero-trust
+    // segmentation this team's size doesn't need yet.
+    { "action": "accept", "src": ["autogroup:member"], "dst": ["tag:permaweld-office:*"] }
+  ],
+  "ssh": []
+}

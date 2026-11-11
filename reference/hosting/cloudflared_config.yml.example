@@ -1,0 +1,58 @@
+# MASTER TASK v4, Phase 10 — Hosting Stage 1 prep. TEMPLATE ONLY, not executed.
+#
+# This is the cloudflared tunnel ingress config for the ONE real need Stage 1
+# has for a PUBLIC hostname: Meta's WhatsApp Cloud API servers reaching this
+# office PC's webhook (reference/WHATSAPP_CLOUD_SETUP.md, blocked until this
+# exists). Nothing else in this app needs to be public — every desk/MD user
+# reaches the app over Tailscale instead (private, see tailscale_acl.json.example
+# in this same folder), which is why this file deliberately exposes ONE path,
+# not the whole Express origin.
+#
+# How to use this file (the owner's own steps, not run by this session):
+#   1. Install cloudflared on the office PC: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/
+#   2. `cloudflared tunnel login` (opens a browser, picks the Cloudflare account/zone)
+#   3. `cloudflared tunnel create permaweld-whatsapp` — note the tunnel UUID it prints
+#   4. Copy this file to `config.yml` next to the credentials file cloudflared
+#      just created, fill in <TUNNEL_UUID> and <YOUR_DOMAIN>, and add a DNS
+#      CNAME for the hostname below pointing at `<TUNNEL_UUID>.cfargotunnel.com`
+#      (`cloudflared tunnel route dns permaweld-whatsapp whatsapp.<YOUR_DOMAIN>` does this for you)
+#   5. `cloudflared tunnel run permaweld-whatsapp` to test, then install it as a
+#      Windows service (`cloudflared service install`) so it survives reboot —
+#      same "needs a process supervisor" gap HOSTING_PLAN.md's own §0 flags for
+#      the app itself; cloudflared's own service install covers itself only.
+#   6. Only once this is actually running: give Meta the callback URL
+#      `https://whatsapp.<YOUR_DOMAIN>/api/whatsapp-cloud/webhook`
+#      (see reference/WHATSAPP_CLOUD_SETUP.md step 7) and set WHATSAPP_ENABLED
+#      only when ready, per that doc's own explicit owner-decision instruction.
+
+tunnel: <TUNNEL_UUID>
+credentials-file: C:\Users\<office-pc-username>\.cloudflared\<TUNNEL_UUID>.json
+
+ingress:
+  # Meta's one-time GET subscription handshake AND every inbound POST
+  # delivery both hit this exact path (server/src/app.ts's own
+  # WHATSAPP_WEBHOOK_PATH constant, server/src/routes/whatsappCloud.routes.ts).
+  # Path-scoped on purpose: a public tunnel hostname with no path rule would
+  # expose this Express process's ENTIRE API surface to the internet, relying
+  # only on each route's own JWT check — this way, Cloudflare's own edge
+  # rejects anything that isn't this one path before it ever reaches the
+  # office PC at all.
+  - hostname: whatsapp.<YOUR_DOMAIN>
+    path: ^/api/whatsapp-cloud/webhook$
+    service: http://localhost:4000
+
+  # Everything else on this hostname — a clean 404 at Cloudflare's edge,
+  # never forwarded to the office PC.
+  - hostname: whatsapp.<YOUR_DOMAIN>
+    service: http_status:404
+
+  # cloudflared requires a catch-all final rule.
+  - service: http_status:404
+
+# HARD RULE (MASTER TASK v4 safety rules + HOSTING_PLAN.md §0): Tally's
+# port 9000 is NEVER added as an ingress rule here, on this hostname or any
+# other, in Stage 1 or Stage 2. Tally stays reachable only from this office
+# PC itself (localhost) and, once Stage 1's Tailscale is set up, from other
+# tailnet devices over the PRIVATE overlay network only — never through this
+# PUBLIC tunnel. If a future edit to this file ever adds a rule mentioning
+# port 9000, that is a mistake — stop and re-read HOSTING_PLAN.md §0 first.

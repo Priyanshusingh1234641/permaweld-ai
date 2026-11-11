@@ -11,10 +11,13 @@ top of that. Today, with nothing configured, every path is a safe no-op.
 ## Why this isn't live yet
 
 The inbound webhook needs a **public HTTPS URL** that Meta's servers can
-reach — the office PC today has none. This is MASTER TASK v4 Phase 10's
-own scope (Cloudflare Tunnel / Tailscale). Until that exists, Meta
-cannot be configured to deliver anything here at all, regardless of any
-other setting below.
+reach — the office PC today has none. `reference/HOSTING_STAGE1_SETUP.md`
+(MASTER TASK v4 Phase 10) is the concrete, step-by-step prep for this —
+a Cloudflare Tunnel scoped to only this one webhook path (see its own §2
+and `reference/hosting/cloudflared_config.yml.example`). That phase is
+prep only, not executed — the tunnel still needs to actually be set up
+by the owner before Meta can deliver anything here at all, regardless of
+any other setting below.
 
 ## What the owner needs to do, in order
 
@@ -33,7 +36,7 @@ other setting below.
    yourself, not provided by Meta → `WHATSAPP_VERIFY_TOKEN`.
 6. Set all five in the root `.env` (names only exist in `.env.example`
    today, with no values) and restart the FastAPI/Express services.
-7. **Once Phase 10's public HTTPS URL exists**, configure the webhook in
+7. **Once the Cloudflare Tunnel from `reference/HOSTING_STAGE1_SETUP.md` §2 is actually running**, configure the webhook in
    the Meta App dashboard (WhatsApp → Configuration):
    - Callback URL: `https://<your-public-url>/api/whatsapp-cloud/webhook`
    - Verify Token: the exact value you set as `WHATSAPP_VERIFY_TOKEN`

@@ -28,7 +28,7 @@ text in UI; sentence case; match design.
 | 7 — Approval Center, Action Firewall, Audit Log | **done** | See log. Unified /approvals aggregation over the existing ApprovalEngine + every Phase 1-6 draft store; new action firewall with real static-scan tests; new hash-chained audit log wired into every approve/reject. |
 | 8 — Schedules (central config) | **done** | See log. One synchronous, file-based config (`scheduleConfig.ts`) reusing `automation_config.py`'s own job-key vocabulary; override takes effect on next restart, not live, by design. Found and fixed a real pre-existing gap: 2 real schedulers were invisible in the Automation Center before this phase. |
 | 9 — Fixes (Smart Stock re-run, wording mismatch, golden eval, test fixes, perf) | **done** | See log. Two main-dashboard routes had their p95 cut from ~250-300ms to ~10-30ms with a short TTL cache; 4 pre-existing, unrelated test failures confirmed (not fixed, not caused by this session). |
-| 10 — Hosting Stage 1 prep (no execution) | not started | |
+| 10 — Hosting Stage 1 prep (no execution) | **done** | See log. New step-by-step doc + 2 config templates (Tailscale ACL, a path-scoped Cloudflare Tunnel ingress config) — nothing installed, no DNS/`.env` changed. |
 | 11 — Architecture diagram | not started | |
 
 ## Research done (pre-Phase-0)
@@ -1120,3 +1120,60 @@ tender-PDF parser; RFQ-parsing layer feeding the existing quotation PDF generato
   stock report) can take up to 30 seconds to show up on the dashboard — an acceptable, deliberate
   trade-off for this phase, but worth knowing if the owner ever wonders why a just-made change
   doesn't appear instantly.
+
+## Phase 10 — Hosting Stage 1 prep — log
+
+- **Scope, honestly bounded**: the task's own instruction is "config files + step-by-step doc...
+  no execution" — nothing below was installed, no account was created, no DNS record was added, no
+  `.env` value was changed. `reference/HOSTING_PLAN.md` (Part 9, an earlier phase in this same
+  master task) already made the Stage 1 vs Stage 2 POLICY decision (Tailscale for the real
+  desk/MD audience, Cloudflare Tunnel only for a deliberate "reach from outside the tailnet" need,
+  Tally's port 9000 never public in either stage) — this phase does not re-decide any of that, it
+  produces the concrete, file-by-file execution checklist that plan deliberately stopped short of.
+- **Found first — the two real gaps this phase exists to serve**: (1) `reference/
+  WHATSAPP_CLOUD_SETUP.md` already explicitly said "the inbound webhook needs a public HTTPS URL...
+  this is MASTER TASK v4 Phase 10's own scope" — read `server/src/app.ts` and `server/src/routes/
+  whatsappCloud.routes.ts` to confirm the exact real path both the one-time GET handshake and every
+  inbound POST delivery hit: `/api/whatsapp-cloud/webhook` (the `WHATSAPP_WEBHOOK_PATH` constant).
+  (2) Read `gem_tender_extension/manifest.json`, `content.js`, and `popup.js` directly and
+  confirmed all three hardcode `http://localhost:4000`/`http://127.0.0.1:4000` as the backend
+  address — the extension can only ever work when Chrome runs on this exact office PC; a desk user
+  wanting to run it from their own machine has no way to reach the backend at all without a
+  Tailscale address to point it at instead.
+- **`reference/HOSTING_STAGE1_SETUP.md`** (new) — the concrete, ordered, step-by-step checklist:
+  (1) Tailscale install/join (the general desk/MD access need, and the GeM extension's own fix);
+  (2) Cloudflare Tunnel install, scoped to ONLY the WhatsApp webhook path; (3) the 3 exact
+  file/line locations in the GeM extension that need manual updating once a real Tailscale address
+  exists (deliberately left as a documented manual step, not changed now — there is no real
+  address yet to put in them, and inventing one would violate this session's own "never invent a
+  value" rule); (4) the unchanged "connect the real office Tally" steps from `HOSTING_PLAN.md`,
+  repeated here so this file is a complete, standalone checklist, with the port-9000-never-public
+  rule restated a third time on purpose. Ends with an explicit "what the owner still needs to
+  decide" list (domain purchase, which Cloudflare account/zone, when the real office Tally is
+  actually ready), matching `HOSTING_PLAN.md`'s own precedent for honestly flagging open decisions
+  rather than guessing them.
+- **`reference/hosting/cloudflared_config.yml.example`** (new) — a real, YAML-valid (checked via
+  `yaml.safe_load()`) cloudflared ingress config. Deliberately **path-scoped**
+  (`path: ^/api/whatsapp-cloud/webhook$`) rather than exposing the whole Express origin on the
+  public hostname: Cloudflare's own edge 404s every other path before it ever reaches the office
+  PC, rather than relying solely on each Express route's own JWT check as the only defense once a
+  hostname is public. Ends with an explicit, prominent comment that no rule mentioning Tally's
+  port 9000 may ever be added to this file, in Stage 1 or Stage 2.
+- **`reference/hosting/tailscale_acl.json.example`** (new) — an optional ACL template (Tailscale's
+  own default already correctly covers "any of today's 5 real roles reaches the office PC," so this
+  is explicitly marked not-needed-yet, provided only for if/when the owner wants to restrict access
+  beyond that default later).
+- **`reference/WHATSAPP_CLOUD_SETUP.md`** (updated, 2 small edits) — both of its own "this is Phase
+  10's scope" placeholder references now point at the new concrete doc/config file instead of a
+  bare phase number, so a future reader lands on the real steps rather than another cross-reference.
+- **Verified, not executed**: the YAML template parses cleanly via a real `yaml.safe_load()` call
+  (not just eyeballed); every file path and route constant named in both new docs (`server/src/
+  app.ts`'s `WHATSAPP_WEBHOOK_PATH`, the exact mount prefix in `server/src/app.ts`, the 3 real
+  hardcoded URLs in the GeM extension's 3 real files) was read directly from the current repository
+  before being written down, not recalled from memory or an earlier phase's own summary.
+- **Gaps to flag to the owner**: this phase produces preparation only — WhatsApp stays blocked and
+  the GeM extension stays office-PC-only until the owner actually carries out
+  `HOSTING_STAGE1_SETUP.md`'s steps (requires buying a domain for step 2, which nothing in this
+  repository can do on the owner's behalf). The GeM extension's 3 hardcoded URLs are left
+  unchanged on purpose — updating them to a real Tailscale address is the owner's (or a future
+  session's) own next step, once that address actually exists.
