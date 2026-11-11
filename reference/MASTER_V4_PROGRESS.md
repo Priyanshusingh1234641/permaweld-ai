@@ -29,7 +29,7 @@ text in UI; sentence case; match design.
 | 8 — Schedules (central config) | **done** | See log. One synchronous, file-based config (`scheduleConfig.ts`) reusing `automation_config.py`'s own job-key vocabulary; override takes effect on next restart, not live, by design. Found and fixed a real pre-existing gap: 2 real schedulers were invisible in the Automation Center before this phase. |
 | 9 — Fixes (Smart Stock re-run, wording mismatch, golden eval, test fixes, perf) | **done** | See log. Two main-dashboard routes had their p95 cut from ~250-300ms to ~10-30ms with a short TTL cache; 4 pre-existing, unrelated test failures confirmed (not fixed, not caused by this session). |
 | 10 — Hosting Stage 1 prep (no execution) | **done** | See log. New step-by-step doc + 2 config templates (Tailscale ACL, a path-scoped Cloudflare Tunnel ingress config) — nothing installed, no DNS/`.env` changed. |
-| 11 — Architecture diagram | not started | |
+| 11 — Architecture diagram | **done** | See log. New `reference/ARCHITECTURE.md`, one Mermaid flowchart of the real v4 system, LIVE (solid green) vs DISABLED/NOT-YET-DEPLOYED (dashed red) explicitly styled and explained. |
 
 ## Research done (pre-Phase-0)
 
@@ -1177,3 +1177,103 @@ tender-PDF parser; RFQ-parsing layer feeding the existing quotation PDF generato
   repository can do on the owner's behalf). The GeM extension's 3 hardcoded URLs are left
   unchanged on purpose — updating them to a real Tailscale address is the owner's (or a future
   session's) own next step, once that address actually exists.
+
+## Phase 11 — Architecture diagram — log
+
+- **New `reference/ARCHITECTURE.md`** — one Mermaid `flowchart TB`, built from reading the real
+  current repository (every box names a real file/module confirmed to exist during Phases 0-10 of
+  this same master task, not recalled from memory or invented for the diagram), not a generic
+  template. Four `classDef` styles: solid green (**LIVE**), dashed red (**DISABLED / NOT YET
+  DEPLOYED**), blue (data stores — explicitly captioned "no new database was introduced"), gray
+  (external — Meta's own infrastructure, the one box genuinely outside this codebase).
+- **Six subgraphs**: Clients (desk/MD browsers, the GeM Chrome Extension, Meta's WhatsApp
+  servers), Frontend (Next.js :3000), Backend (Express :4000 — auth, routing, the Phase 8
+  centralized scheduler config), FastAPI (:8000 — every real agent, the unified Approval Center,
+  the Action Firewall, the Audit Log), Data Stores (Tally :9000 read-only, Excel/JSON, DuckDB, the
+  TEST MODE outbox), and Hosting (Phase 10's own Tailscale/Cloudflare Tunnel prep, both explicitly
+  dashed "NOT YET INSTALLED").
+- **What's marked DISABLED and why, spelled out below the diagram, not left to guesswork**: the
+  Kill Switch (`LIVE_SEND_ENABLED=false`), WhatsApp inbound/outbound (`WHATSAPP_ENABLED=false`),
+  and the hosting tunnel/mesh (Phase 10 prep, nothing installed) — each with one sentence on what
+  specifically blocks it and what the owner would need to do to flip it to live. Everything else in
+  the diagram (every agent, both now-cached intelligence services from Phase 9e, Smart Stock, the
+  GeM extension from the office PC, all 13 centrally-configured scheduled jobs from Phase 8) is
+  marked live because it genuinely runs continuously today, confirmed across this master task's own
+  live-verification steps in every prior phase's log.
+- **Verified, not just eyeballed**: extracted the Mermaid block and checked bracket/quote/
+  subgraph-end balance programmatically (34 `[`/34 `]`, 22 `(`/22 `)`, 92 quotes — even, 6
+  `subgraph`/6 `end`) before trusting the syntax.
+- **Gaps to flag to the owner**: this is one diagram of the real system's SHAPE, not every single
+  edge/data flow in the repository — e.g. it does not separately diagram every one of the 13
+  scheduled jobs' own individual trigger times (see `reference/MASTER_V4_PROGRESS.md`'s own Phase 8
+  log, or `server/src/config/scheduleConfig.ts`'s `DEFAULT_SCHEDULES` directly, for that level of
+  detail) or every individual FastAPI route. It should be refreshed the next time a major new
+  subsystem is added, the same way this phase itself needed to be the FIRST time this diagram was
+  ever written for the v4 system.
+
+## FINAL REPORT
+
+Every phase of MASTER TASK v4 (0 through 11) is now complete — see the **Phase status** table at
+the top of this file for a one-line status/summary per phase, and each phase's own section above
+for the full build log, test counts, live-verification narrative, and "gaps to flag to the owner"
+notes. This section pulls those gaps together into one place, since they are scattered one phase
+at a time above and the owner should not have to hunt through all eleven sections to find them.
+
+### Commit list (this session, newest first, never pushed)
+
+Run `git log --oneline -13` on branch `feat/dashboard-3d-redesign` for the exact list — every
+commit from this master task starts with "MASTER TASK v4, Phase N:" and touches only that phase's
+own exact file set (`git add <file>` per file, never a blanket `git add .`), per this task's own
+hard safety rule. Phases 0-7 were committed in an earlier session (before this session's own
+context window began); Phases 8-11 were committed in this session.
+
+### Live vs disabled — one-paragraph summary
+
+Genuinely live and running continuously today: the Stock Manager email ingestion (Phase 0), all
+four Phase 1-4 agents (RFQ, Payment Chaser, Challan→Dispatch Ledger, Tender) with their own simple
+draft-approval stores, the GeM Chrome Extension (office PC only, until Phase 10's Tailscale step),
+the unified Approval Center + Action Firewall + hash-chained Audit Log (Phase 7), all 13
+centrally-scheduled jobs (Phase 8), and the Outstanding/Stock Intelligence services with their new
+30-second cache (Phase 9e). Structurally built but deliberately not active: the WhatsApp Cloud API
+end to end (`WHATSAPP_ENABLED=false`), every real outbound send anywhere in the app
+(`LIVE_SEND_ENABLED=false`, the Kill Switch), and the Hosting Stage 1 tunnel/mesh itself (Phase 10
+produced the prep, not the install). See `reference/ARCHITECTURE.md` for the full diagram.
+
+### What the owner must verify by hand
+
+- **Phase 0**: `EMAIL_INGEST_ENABLED` is still `false` in the real `.env` despite the original task
+  text saying it was "already set" — confirm this is intentional before relying on the scheduled
+  fetch.
+- **Phase 5**: all 24 seeded GeM keywords are this session's own first draft, not vetted — review
+  and confirm/replace under the GeM Keywords tab.
+- **Phase 6**: the 3 approved WhatsApp outbound templates are this session's own first draft, not
+  Meta-approved message templates — Meta's Cloud API separately requires template pre-approval in
+  Business Manager before any business-initiated send, regardless of `WHATSAPP_ENABLED`.
+- **Phase 2**: 18 real Payment Chaser drafts from real outstanding data are still sitting pending
+  the owner's own review (deliberately left in place, not this session's test data).
+- **Phase 9**: four pre-existing test failures remain open (a real Dispatch Log data drift, an
+  "empty environment" fixture mismatch, and two stale hand-maintained tool-registry snapshots) —
+  none caused by this master task, none fixed by it either, per its own explicit "report, don't
+  fix pre-existing failures" instruction for this phase.
+- **Phase 8**: a schedule changed from the Automation Center's new "Edit schedule" dialog does not
+  take effect until the server is next restarted — a deliberate trade-off, not a bug.
+
+### What the owner must still provide before certain phases can go further
+
+- **GeM keyword list**: confirmation/edits to the 24 seeded keywords (Phase 5).
+- **A price list**, if one exists outside Tally, for anywhere this app currently says "data not
+  available" rather than guess a price — no such gap was found requiring one during this master
+  task, but the rule stays in force for any future phase.
+- **A Meta Business/WhatsApp account**: the Meta App, test/business phone number, and the 5
+  `WHATSAPP_*` credential values in `.env` — all still blank (Phase 6).
+- **A domain name**, once Stage 1 hosting is actually carried out, for the Cloudflare Tunnel
+  hostname (Phase 10) — `HOSTING_PLAN.md` already flagged registrar pricing as something to get a
+  live quote on rather than trust a cached figure.
+- **The MD's own schedule-time preferences**, if different from the 5 defaults this master task's
+  own instruction named (briefing 8:30, alerts 9:00, stock ingest 10:30, daily report 19:00
+  Mon-Sat, weekly stock Mon 8:00) — all 13 jobs are now editable from the Automation Center once
+  the owner decides on different times (Phase 8).
+- **A hosting decision**: whether Stage 1 (Tailscale + Cloudflare Tunnel, free) is sufficient
+  going forward, or a Stage 2 move (a paid VPS, Docker, eventually PostgreSQL) is wanted — see
+  `reference/HOSTING_PLAN.md`'s own "what needs the owner's decision" section, unchanged by this
+  master task.
