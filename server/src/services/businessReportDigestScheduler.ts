@@ -94,6 +94,21 @@ export function startBusinessReportDigestScheduler(): void {
   if (started) return;
   started = true;
   cron.schedule(SCHEDULE, () => void runBusinessReportDigestJob());
+
+  // Real-world finding, 2026-11-11: node-cron's own tick loop missed
+  // every slot for hours that day, including (on a day it had already
+  // fired) this job's own 7pm run — see automationJobGuards.ts's
+  // shouldRunCatchUpNow() for the general startup-catch-up fix this
+  // session applied to several other schedulers. DELIBERATELY NOT
+  // applied here: FastAPI's own queue_test_send() (business_report_
+  // digest_service.py) unconditionally appends a new TEST MODE outbox
+  // record on every call, with no day-level dedup — a catch-up after a
+  // same-day restart that happens after the normal 7pm tick already
+  // queued one would queue a visible DUPLICATE entry. Never a real send
+  // (TEST MODE only), but still the "noisy" case this fix is explicitly
+  // meant to avoid, not just "wrong." Adding a same-day dedup to
+  // queue_test_send() first would make this safe to catch up — real,
+  // separate work, not bundled into this fix.
   console.log("Business report digest scheduler started: 7pm Mon-Sat, TEST MODE outbox only — isolated from other schedulers");
 }
 

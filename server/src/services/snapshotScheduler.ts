@@ -1,7 +1,7 @@
 import cron from "node-cron";
 import { pyClient } from "./pyClient";
 import { isJobEnabled } from "./automationConfigClient";
-import { OverlapGuard, pushRunHistory } from "./automationJobGuards";
+import { OverlapGuard, pushRunHistory, shouldRunCatchUpNow, withConnectionRefusedBackoff } from "./automationJobGuards";
 import { getScheduleFor } from "../config/scheduleConfig";
 
 const JOB_KEY = "snapshot";
@@ -153,6 +153,22 @@ export function startSnapshotScheduler(): void {
   if (started) return;
   started = true;
   cron.schedule(SCHEDULE, () => void runSnapshotJob());
+
+  // Real-world finding, 2026-11-11: node-cron's own tick loop missed
+  // every slot for hours that day (confirmed via its own "missed
+  // execution" warnings), including this job's own 7am run — and
+  // node-cron never catches up a missed tick on its own. captureDailySnapshot()
+  // is a real upsert by date (daily_snapshot_store.py's own `upsert()`),
+  // so a late or repeated call is always safe — a one-time startup
+  // catch-up closes the gap instead of silently waiting until tomorrow.
+  if (shouldRunCatchUpNow(SCHEDULE, new Date())) {
+    console.log("[snapshotScheduler] today's 7am slot already passed — running a one-time startup catch-up");
+    void withConnectionRefusedBackoff(async () => {
+      await runSnapshotJob();
+      return { connectionRefused: status.lastError?.includes("ECONNREFUSED") ?? false };
+    });
+  }
+
   console.log("Snapshot scheduler started: daily business snapshot (7am) — isolated from the main scheduler");
 }
 

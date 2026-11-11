@@ -1,7 +1,7 @@
 import cron from "node-cron";
 import { pyClient } from "./pyClient";
 import { isJobEnabled } from "./automationConfigClient";
-import { OverlapGuard, pushRunHistory } from "./automationJobGuards";
+import { OverlapGuard, pushRunHistory, shouldRunCatchUpNow, withConnectionRefusedBackoff } from "./automationJobGuards";
 import { getScheduleFor } from "../config/scheduleConfig";
 
 const JOB_KEY = "tenderDeadlineReminder";
@@ -88,6 +88,23 @@ export function startTenderDeadlineReminderScheduler(): void {
   if (started) return;
   started = true;
   cron.schedule(SCHEDULE, () => void runTenderDeadlineReminderSweep());
+
+  // Real-world finding, 2026-11-11: node-cron's own tick loop missed
+  // every slot for hours that day (confirmed via its own "missed
+  // execution" warnings), including this job's own 9:15am run — and
+  // node-cron never catches up a missed tick on its own. The real sweep
+  // is deduped per draft/deadline-type/day (see this file's own
+  // docstring), so a late or repeated call is always safe — a one-time
+  // startup catch-up closes the gap instead of silently waiting until
+  // tomorrow.
+  if (shouldRunCatchUpNow(SCHEDULE, new Date())) {
+    console.log("[tenderDeadlineReminderScheduler] today's 9:15am slot already passed — running a one-time startup catch-up");
+    void withConnectionRefusedBackoff(async () => {
+      await runTenderDeadlineReminderSweep();
+      return { connectionRefused: status.lastError?.includes("ECONNREFUSED") ?? false };
+    });
+  }
+
   console.log("Tender deadline reminder scheduler started: daily 9:15am sweep — isolated from other schedulers");
 }
 

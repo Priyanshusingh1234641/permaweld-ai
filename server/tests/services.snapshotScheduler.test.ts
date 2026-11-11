@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Phase 23 — Continuous Learning Foundation. Locks in the one behavior
 // change made to snapshotScheduler.ts: each real snapshot-job tick now
@@ -19,6 +19,12 @@ describe("snapshotScheduler — recommendation evidence capture", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.resetModules();
+    vi.doUnmock("node-cron");
+    vi.useRealTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it("calls capture-recommendations after a successful snapshot capture", async () => {
@@ -158,5 +164,38 @@ describe("snapshotScheduler — recommendation evidence capture", () => {
     const { status } = getSnapshotSchedulerStatus();
     expect(status.history.length).toBeGreaterThanOrEqual(2);
     expect(status.history[0].result).toBe("success");
+  });
+
+  // MASTER TASK v4 — generalized startup catch-up, 2026-11-11: node-cron
+  // missed every tick for hours that day, including this job's own 7am
+  // run. captureDailySnapshot() is a real upsert by date, so a late or
+  // repeated call is always safe.
+  it("runs a catch-up on startup when 7am has already passed today", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 10, 11, 14, 10)); // Wed Nov 11 2026, 2:10 PM
+    const scheduleMock = vi.fn();
+    vi.doMock("node-cron", () => ({ default: { schedule: scheduleMock, validate: () => true } }));
+    pyClientPost.mockResolvedValue({ snapshot_date: "2026-11-11" });
+    const { startSnapshotScheduler, getSnapshotSchedulerStatus } = await import("../src/services/snapshotScheduler");
+
+    startSnapshotScheduler();
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(pyClientPost).toHaveBeenCalledWith("/daily-snapshot/capture", { role: "md", triggered_by: "scheduler" });
+    expect(getSnapshotSchedulerStatus().status.lastResult).toBe("success");
+  });
+
+  it("does NOT run a catch-up on startup before 7am", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 10, 11, 6, 0)); // Wed Nov 11 2026, 6:00 AM
+    const scheduleMock = vi.fn();
+    vi.doMock("node-cron", () => ({ default: { schedule: scheduleMock, validate: () => true } }));
+    const { startSnapshotScheduler, getSnapshotSchedulerStatus } = await import("../src/services/snapshotScheduler");
+
+    startSnapshotScheduler();
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(pyClientPost).not.toHaveBeenCalledWith("/daily-snapshot/capture", expect.anything());
+    expect(getSnapshotSchedulerStatus().status.lastRun).toBeNull();
   });
 });

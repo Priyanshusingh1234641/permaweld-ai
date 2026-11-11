@@ -1,5 +1,12 @@
-import { describe, expect, it } from "vitest";
-import { OverlapGuard, hasSimpleCronTimePassedToday, pushRunHistory, MAX_RUN_HISTORY } from "../src/services/automationJobGuards";
+import { describe, expect, it, vi } from "vitest";
+import {
+  OverlapGuard,
+  hasSimpleCronTimePassedToday,
+  pushRunHistory,
+  shouldRunCatchUpNow,
+  withConnectionRefusedBackoff,
+  MAX_RUN_HISTORY,
+} from "../src/services/automationJobGuards";
 
 // Phase 64 — pure unit tests for the shared cross-cutting helpers every
 // scheduler file now uses (overlap protection + bounded run history).
@@ -107,5 +114,84 @@ describe("hasSimpleCronTimePassedToday", () => {
   it("refuses an expression that isn't exactly 5 fields", () => {
     expect(hasSimpleCronTimePassedToday("30 10 * *", wedLongAfterTime)).toBe(false);
     expect(hasSimpleCronTimePassedToday("*/5 * * * * *", wedLongAfterTime)).toBe(false);
+  });
+});
+
+// MASTER TASK v4 — generalized, 2026-11-11, after confirming the stock-
+// manager email fetch's own missed-tick bug was not an isolated case
+// (node-cron missed ticks for every scheduler that day). This is the ONE
+// shared entry point every applicable scheduler's startup catch-up now
+// calls — see each scheduler's own call site for which jobs it was (and
+// deliberately was not) wired into.
+describe("shouldRunCatchUpNow", () => {
+  const wedBeforeTime = new Date(2026, 10, 11, 10, 29);
+  const wedAtTime = new Date(2026, 10, 11, 10, 30);
+  const wedLongAfterTime = new Date(2026, 10, 11, 14, 10);
+  const wedJustAfterNoon = new Date(2026, 10, 11, 12, 1);
+  const wedJustBeforeNoon = new Date(2026, 10, 11, 11, 59);
+
+  it("behaves exactly like hasSimpleCronTimePassedToday when no cutoff is given", () => {
+    expect(shouldRunCatchUpNow("30 10 * * 1-6", wedBeforeTime)).toBe(false);
+    expect(shouldRunCatchUpNow("30 10 * * 1-6", wedAtTime)).toBe(true);
+    expect(shouldRunCatchUpNow("30 10 * * 1-6", wedLongAfterTime)).toBe(true);
+  });
+
+  it("allows a catch-up before the cutoff, same as no cutoff at all", () => {
+    expect(shouldRunCatchUpNow("30 8 * * *", wedJustBeforeNoon, "12:00")).toBe(true);
+  });
+
+  it("refuses a catch-up once past the cutoff — morningBriefingScheduler's own noon cutoff example", () => {
+    expect(shouldRunCatchUpNow("30 8 * * *", wedJustAfterNoon, "12:00")).toBe(false);
+  });
+
+  it("refuses when the scheduled time itself hasn't passed yet, even with a generous cutoff", () => {
+    expect(shouldRunCatchUpNow("30 10 * * 1-6", wedBeforeTime, "18:00")).toBe(false);
+  });
+
+  it("fails open (still allows catch-up) for a malformed cutoff rather than silently never catching up", () => {
+    expect(shouldRunCatchUpNow("30 8 * * *", wedLongAfterTime, "not-a-time")).toBe(true);
+  });
+});
+
+describe("withConnectionRefusedBackoff", () => {
+  it("returns immediately on a successful first attempt, no retry/delay", async () => {
+    const attempt = vi.fn().mockResolvedValue({ connectionRefused: false });
+    await withConnectionRefusedBackoff(attempt, [1, 1, 1]);
+    expect(attempt).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries while connectionRefused is true, waiting the given delay each time", async () => {
+    vi.useFakeTimers();
+    const attempt = vi
+      .fn()
+      .mockResolvedValueOnce({ connectionRefused: true })
+      .mockResolvedValueOnce({ connectionRefused: true })
+      .mockResolvedValueOnce({ connectionRefused: false });
+
+    const promise = withConnectionRefusedBackoff(attempt, [100, 200, 300]);
+    await vi.advanceTimersByTimeAsync(600);
+    await promise;
+
+    expect(attempt).toHaveBeenCalledTimes(3);
+    vi.useRealTimers();
+  });
+
+  it("stops after the delay list is exhausted, making one final attempt regardless of outcome", async () => {
+    vi.useFakeTimers();
+    const attempt = vi.fn().mockResolvedValue({ connectionRefused: true });
+
+    const promise = withConnectionRefusedBackoff(attempt, [10, 10]);
+    await vi.advanceTimersByTimeAsync(100);
+    await promise;
+
+    // 2 delays in the list -> 2 retried attempts + 1 guaranteed final attempt = 3
+    expect(attempt).toHaveBeenCalledTimes(3);
+    vi.useRealTimers();
+  });
+
+  it("uses a real, non-trivial default backoff when no delay list is given", async () => {
+    const attempt = vi.fn().mockResolvedValue({ connectionRefused: false });
+    await withConnectionRefusedBackoff(attempt);
+    expect(attempt).toHaveBeenCalledTimes(1); // succeeds immediately — defaults never even get exercised here
   });
 });

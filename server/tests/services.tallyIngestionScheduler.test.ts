@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Phase 27 — Automated Append-Only Tally Ingestion. Tests this scheduler's
 // logic in isolation via runTallyIngestionJobNow() (never
@@ -16,6 +16,12 @@ describe("tallyIngestionScheduler", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.resetModules();
+    vi.doUnmock("node-cron");
+    vi.useRealTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it("records a successful run with real returned statistics", async () => {
@@ -321,6 +327,41 @@ describe("tallyIngestionScheduler", () => {
 
       const { status } = getTallyIngestionSchedulerStatus();
       expect(status.stockAlertCheck.lastRun).toBeNull();
+    });
+  });
+
+  // MASTER TASK v4 — generalized startup catch-up, 2026-11-11: node-cron
+  // missed every tick for hours that day, including this job's own
+  // 5:30am run. The real ingestion is dedup/append-only by design, so a
+  // late or repeated call is always safe.
+  describe("startup catch-up", () => {
+    it("runs a catch-up on startup when 5:30am has already passed today", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(2026, 10, 11, 14, 10)); // Wed Nov 11 2026, 2:10 PM
+      const scheduleMock = vi.fn();
+      vi.doMock("node-cron", () => ({ default: { schedule: scheduleMock, validate: () => true } }));
+      pyClientPost.mockResolvedValue({ status: "OK", records_fetched: 0, records_added: 0, duplicates_skipped: 0, errors: [] });
+      const { startTallyIngestionScheduler, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
+
+      startTallyIngestionScheduler();
+      await vi.advanceTimersByTimeAsync(50);
+
+      expect(pyClientPost).toHaveBeenCalledWith("/tally-connect/ingest-historical", expect.anything(), expect.anything());
+      expect(getTallyIngestionSchedulerStatus().status.lastResult).toBe("success");
+    });
+
+    it("does NOT run a catch-up on startup before 5:30am", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(2026, 10, 11, 5, 0)); // Wed Nov 11 2026, 5:00 AM
+      const scheduleMock = vi.fn();
+      vi.doMock("node-cron", () => ({ default: { schedule: scheduleMock, validate: () => true } }));
+      const { startTallyIngestionScheduler, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
+
+      startTallyIngestionScheduler();
+      await vi.advanceTimersByTimeAsync(50);
+
+      expect(pyClientPost).not.toHaveBeenCalled();
+      expect(getTallyIngestionSchedulerStatus().status.lastRun).toBeNull();
     });
   });
 });

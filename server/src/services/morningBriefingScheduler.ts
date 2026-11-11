@@ -1,7 +1,7 @@
 import cron from "node-cron";
 import { pyClient } from "./pyClient";
 import { isJobEnabled } from "./automationConfigClient";
-import { OverlapGuard, pushRunHistory } from "./automationJobGuards";
+import { OverlapGuard, pushRunHistory, shouldRunCatchUpNow, withConnectionRefusedBackoff } from "./automationJobGuards";
 import { getScheduleFor } from "../config/scheduleConfig";
 
 const JOB_KEY = "morningBriefing";
@@ -86,6 +86,27 @@ export function startMorningBriefingScheduler(): void {
   if (started) return;
   started = true;
   cron.schedule(SCHEDULE, () => void runMorningBriefingJob());
+
+  // Real-world finding, 2026-11-11: node-cron's own tick loop missed
+  // every slot for hours that day (confirmed via its own "missed
+  // execution" warnings), including this job's own 8:30am run — and
+  // node-cron never catches up a missed tick on its own. Unlike
+  // snapshot/tallyIngestion/tenderDeadlineReminder, a catch-up here is
+  // capped with a noon cutoff: GET /morning-briefing/today is itself
+  // idempotent per IST calendar date (safe to call again), but the
+  // CONTENT is framed as a "good morning" greeting — computing and
+  // caching one mid-afternoon would be stale/wrong, not just late, so
+  // past the cutoff this deliberately waits for tomorrow's normal tick
+  // instead (the frontend's own on-demand fetch still covers today if
+  // the MD opens the app before then).
+  if (shouldRunCatchUpNow(SCHEDULE, new Date(), "12:00")) {
+    console.log("[morningBriefingScheduler] today's 8:30am slot already passed (before the noon cutoff) — running a one-time startup catch-up");
+    void withConnectionRefusedBackoff(async () => {
+      await runMorningBriefingJob();
+      return { connectionRefused: status.lastError?.includes("ECONNREFUSED") ?? false };
+    });
+  }
+
   console.log("Morning briefing scheduler started: pre-computes the MD's 8:30am briefing — isolated from other schedulers");
 }
 

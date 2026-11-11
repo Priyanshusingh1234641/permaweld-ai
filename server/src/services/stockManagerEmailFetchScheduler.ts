@@ -1,7 +1,7 @@
 import cron from "node-cron";
 import { pyClient } from "./pyClient";
 import { isJobEnabled } from "./automationConfigClient";
-import { OverlapGuard, hasSimpleCronTimePassedToday, pushRunHistory } from "./automationJobGuards";
+import { OverlapGuard, pushRunHistory, shouldRunCatchUpNow, withConnectionRefusedBackoff } from "./automationJobGuards";
 import { getScheduleFor } from "../config/scheduleConfig";
 
 const JOB_KEY = "stockManagerEmailFetch";
@@ -133,8 +133,17 @@ export function startStockManagerEmailFetchScheduler(): void {
   // late, so a one-time startup catch-up (not a competing scheduler —
   // this still only ever calls the same runStockManagerEmailFetchJob())
   // closes that gap instead of silently waiting until tomorrow's tick.
-  if (hasSimpleCronTimePassedToday(MAIN_SCHEDULE, new Date())) {
-    void runStockManagerEmailFetchJob("catchup");
+  //
+  // withConnectionRefusedBackoff wraps this because the FIRST live catch-
+  // up attempt (restarting FastAPI + Express together to deploy this fix)
+  // itself failed with "connect ECONNREFUSED 127.0.0.1:8000" — Express
+  // started listening slightly before FastAPI had finished booting.
+  if (shouldRunCatchUpNow(MAIN_SCHEDULE, new Date())) {
+    console.log("[stockManagerEmailFetchScheduler] today's 10:30am slot already passed — running a one-time startup catch-up");
+    void withConnectionRefusedBackoff(async () => {
+      await runStockManagerEmailFetchJob("catchup");
+      return { connectionRefused: status.lastError?.includes("ECONNREFUSED") ?? false };
+    });
   }
 
   console.log(

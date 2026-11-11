@@ -189,6 +189,25 @@ export function startScheduler() {
   cron.schedule(SCHEDULE.eveningSummary, () => runJob("eveningSummary", eveningSummary));
   cron.schedule(SCHEDULE.autoStockReport, () => runJob("autoStockReport", autoStockReport));
 
+  // Real-world finding, 2026-11-11: node-cron's own tick loop missed
+  // every slot for hours that day, including this file's own 9am/6pm/Mon-
+  // 8am runs — see automationJobGuards.ts's shouldRunCatchUpNow() for the
+  // general fix this session applied to snapshot/tallyIngestion/
+  // tenderDeadlineReminder/morningBriefing/stockManagerEmailFetch.
+  // DELIBERATELY NOT applied to these 3: each of dailyAlertCheck(),
+  // eveningSummary(), and autoStockReport() above calls POST
+  // /notifications/send-email or /notifications/send-stock-report
+  // directly, with NO day-level send-dedup anywhere in that path (unlike
+  // every job this phase did add a catch-up to, each of which is
+  // confirmed idempotent-by-day server-side). A catch-up here would be
+  // safe the day a tick was truly missed outright — but UNSAFE the
+  // moment it instead means "this already sent once today via its normal
+  // tick, and the process simply restarted later the same day": that
+  // restart would trigger a real DUPLICATE email to the MD/recipients.
+  // Telling those two cases apart needs a persistent, day-level sent-flag
+  // this endpoint doesn't have today — adding one is real, separate work,
+  // not something to bundle into a catch-up fix given what's actually at
+  // stake (a real external send, not a cache or an internal notification).
   console.log("Scheduler started: daily alert check (9am), evening summary (6pm), auto stock report (Mon 8am)");
 }
 

@@ -102,3 +102,80 @@ export function hasSimpleCronTimePassedToday(cronExpr: string, now: Date): boole
   const nowMinutesSinceMidnight = now.getHours() * 60 + now.getMinutes();
   return nowMinutesSinceMidnight >= scheduledMinutesSinceMidnight;
 }
+
+// ---------------------------------------------------------------------------
+// shouldRunCatchUpNow — the ONE shared entry point every scheduler's own
+// startup catch-up check calls (no duplicate "has the time passed, and is
+// it still worth doing" logic per file). Builds on
+// hasSimpleCronTimePassedToday() above, adding an OPTIONAL cutoff: even
+// once today's scheduled slot has passed, a catch-up is only "still worth
+// doing" up to `cutoffTime` ("HH:mm", 24h, local) — past that, the
+// content itself would be wrong, not just late (e.g. a "good morning"
+// briefing computed mid-afternoon; see morningBriefingScheduler.ts's own
+// call site). Omit `cutoffTime` for jobs where a late run is never wrong,
+// only late (snapshot, tallyIngestion, tenderDeadlineReminder,
+// stockManagerEmailFetch — all idempotent-by-day server-side, confirmed
+// by reading each one's own real ingestion/dedup logic before wiring
+// this in).
+//
+// Deliberately NOT applied to every scheduler — see each excluded
+// scheduler's own comment for why:
+//   - server/src/services/scheduler.ts's 3 core jobs (dailyAlertCheck,
+//     eveningSummary, autoStockReport): each calls POST /notifications/
+//     send-email or /send-stock-report directly, with NO day-level dedup
+//     anywhere in that path — a catch-up after a restart that happens
+//     later the SAME day a normal tick already fired would send a real
+//     duplicate email. Fixing that needs a day-level send-dedup added to
+//     those endpoints first — real, separate work, not safe to bundle
+//     into a catch-up fix.
+//   - businessReportDigestScheduler.ts: queue_test_send() (FastAPI)
+//     unconditionally appends a new TEST MODE outbox record every call,
+//     no dedup — a catch-up would queue a visible duplicate entry.
+//   - Every hourly/sub-daily job (alertObservation, quotationFollowup,
+//     collectionFollowup, dataIngestion, dailyReport): missing one tick
+//     is low-stakes and self-corrects at the next tick within the hour;
+//     "catch up once per day" doesn't map cleanly onto a cadence shorter
+//     than a day. dailyReportScheduler.ts is additionally already
+//     self-healing by design (it re-checks "has the configured send time
+//     arrived yet" on every 5-minute tick, regardless of which specific
+//     tick fires it).
+// ---------------------------------------------------------------------------
+export function shouldRunCatchUpNow(cronExpr: string, now: Date, cutoffTime?: string): boolean {
+  if (!hasSimpleCronTimePassedToday(cronExpr, now)) return false;
+  if (!cutoffTime) return true;
+
+  const [cutoffHourStr, cutoffMinuteStr] = cutoffTime.split(":");
+  const cutoffHour = Number(cutoffHourStr);
+  const cutoffMinute = Number(cutoffMinuteStr);
+  if (!Number.isInteger(cutoffHour) || !Number.isInteger(cutoffMinute)) return true; // malformed cutoff — fail open to "still catch up" rather than silently never catching up
+
+  const cutoffMinutesSinceMidnight = cutoffHour * 60 + cutoffMinute;
+  const nowMinutesSinceMidnight = now.getHours() * 60 + now.getMinutes();
+  return nowMinutesSinceMidnight <= cutoffMinutesSinceMidnight;
+}
+
+// ---------------------------------------------------------------------------
+// withConnectionRefusedBackoff — real-world finding, 2026-11-11: a startup
+// catch-up call (stockManagerEmailFetchScheduler's own) failed with
+// "connect ECONNREFUSED 127.0.0.1:8000" because Express started listening
+// slightly before FastAPI had finished booting. pyClient.ts's own
+// withRetry() already retries once after a flat 300ms for every NORMAL
+// runtime call — not enough for a multi-second FastAPI boot, and widening
+// that global policy would affect every other call this app makes, not
+// just this one-time startup race. Scoped to ONLY the startup catch-up
+// path: each scheduler supplies its own `attempt()` (calling its own run
+// function, then reporting whether ITS OWN status came back with a
+// connection-refused error, using its own status shape) — the shared part
+// is only the retry/backoff loop, never a job's own status logic.
+// ---------------------------------------------------------------------------
+export async function withConnectionRefusedBackoff(
+  attempt: () => Promise<{ connectionRefused: boolean }>,
+  delaysMs: number[] = [2000, 5000, 10000]
+): Promise<void> {
+  for (const delayMs of delaysMs) {
+    const { connectionRefused } = await attempt();
+    if (!connectionRefused) return;
+    await new Promise((r) => setTimeout(r, delayMs));
+  }
+  await attempt(); // final attempt — whatever happens, happens; the caller's own status already records it
+}
