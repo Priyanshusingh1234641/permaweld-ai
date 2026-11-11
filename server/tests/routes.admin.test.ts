@@ -1,0 +1,222 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import request from "supertest";
+import { signAccessToken } from "../src/auth/jwt";
+
+// Bug-fix verification for /admin/users: (1) the real reset-password rule
+// (min 8 chars) is enforced identically here and mirrored by the
+// frontend's own helper text/inline error (next-app/components/admin/
+// users-tab.tsx); (2) every reset is logged to the hash-chained audit
+// log, with the password itself NEVER present in the logged payload;
+// (3) delete can never remove the last md user or the caller's own
+// account.
+
+const loadUsers = vi.fn();
+const deleteUser = vi.fn();
+const createUser = vi.fn();
+const updateUser = vi.fn();
+const renameUser = vi.fn();
+const resetUserPassword = vi.fn();
+const pyClientPost = vi.fn();
+
+vi.mock("../src/auth/users", () => ({
+  loadUsers: (...a: unknown[]) => loadUsers(...a),
+  deleteUser: (...a: unknown[]) => deleteUser(...a),
+  createUser: (...a: unknown[]) => createUser(...a),
+  updateUser: (...a: unknown[]) => updateUser(...a),
+  renameUser: (...a: unknown[]) => renameUser(...a),
+  resetUserPassword: (...a: unknown[]) => resetUserPassword(...a),
+}));
+
+vi.mock("../src/auth/loginHistory", () => ({
+  getHistory: vi.fn(() => []),
+  clearHistory: vi.fn(),
+}));
+
+vi.mock("../src/services/pyClient", () => ({
+  pyClient: { post: (...a: unknown[]) => pyClientPost(...a), get: vi.fn() },
+}));
+
+function tokenFor(username: string, role: string) {
+  return signAccessToken({ username, role, name: `Test ${username}` });
+}
+
+function usersFixture() {
+  return {
+    md1: { password: "h1", role: "md", name: "MD One", desk: "Office" },
+    md2: { password: "h2", role: "md", name: "MD Two", desk: "Office" },
+    desk4: { password: "h3", role: "desk4", name: "Desk Four", desk: "Stock", tokenVersion: 1 },
+  };
+}
+
+async function makeApp() {
+  const { default: routes } = await import("../src/routes/admin.routes");
+  const { default: express } = await import("express");
+  const { errorHandler } = await import("../src/middleware/errorHandler");
+  const app = express();
+  app.use(express.json());
+  app.use("/api/admin", routes);
+  app.use(errorHandler);
+  return app;
+}
+
+describe("admin routes — reset-password rule, audit log, delete safety", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    pyClientPost.mockResolvedValue({ status: "ok" });
+  });
+
+  describe("POST /users/:username/reset-password", () => {
+    it("rejects a password under 8 characters with a clean 400, matching the frontend's own rule", async () => {
+      const app = await makeApp();
+      const res = await request(app)
+        .post("/api/admin/users/desk4/reset-password")
+        .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
+        .send({ newPassword: "short1" }); // 6 chars
+
+      expect(res.status).toBe(400);
+      expect(resetUserPassword).not.toHaveBeenCalled();
+    });
+
+    it("accepts exactly 8 characters — the real boundary, not 9", async () => {
+      const app = await makeApp();
+      const res = await request(app)
+        .post("/api/admin/users/desk4/reset-password")
+        .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
+        .send({ newPassword: "exactly8" });
+
+      expect(res.status).toBe(200);
+      expect(resetUserPassword).toHaveBeenCalledWith("desk4", expect.any(String));
+    });
+
+    it("hashes the password with bcrypt before ever calling resetUserPassword — never the raw password", async () => {
+      const app = await makeApp();
+      await request(app)
+        .post("/api/admin/users/desk4/reset-password")
+        .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
+        .send({ newPassword: "myrealpassword" });
+
+      const storedValue = resetUserPassword.mock.calls[0][1];
+      expect(storedValue).not.toBe("myrealpassword");
+      expect(storedValue).toMatch(/^\$2[aby]\$/); // real bcrypt hash format
+    });
+
+    it("writes a real audit log entry recording who/what/when — the password itself never appears anywhere in it", async () => {
+      const app = await makeApp();
+      await request(app)
+        .post("/api/admin/users/desk4/reset-password")
+        .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
+        .send({ newPassword: "myrealpassword" });
+
+      expect(pyClientPost).toHaveBeenCalledWith("/audit-log/record?role=md", {
+        actor: "md1",
+        action: "user.password_reset",
+        details: { target_username: "desk4" },
+      });
+      expect(JSON.stringify(pyClientPost.mock.calls[0])).not.toContain("myrealpassword");
+    });
+
+    it("a failed audit-log write never blocks or masks the real reset's own success", async () => {
+      pyClientPost.mockRejectedValue(new Error("FastAPI unreachable"));
+      const app = await makeApp();
+      const res = await request(app)
+        .post("/api/admin/users/desk4/reset-password")
+        .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
+        .send({ newPassword: "myrealpassword" });
+
+      expect(res.status).toBe(200);
+      expect(resetUserPassword).toHaveBeenCalled();
+    });
+
+    it("returns 403 for a non-md role, never reaching resetUserPassword", async () => {
+      const app = await makeApp();
+      const res = await request(app)
+        .post("/api/admin/users/desk4/reset-password")
+        .set("Authorization", `Bearer ${tokenFor("desk1", "desk1")}`)
+        .send({ newPassword: "somepassword" });
+
+      expect(res.status).toBe(403);
+      expect(resetUserPassword).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("DELETE /users/:username", () => {
+    it("refuses to delete the caller's own account", async () => {
+      loadUsers.mockReturnValue(usersFixture());
+      const app = await makeApp();
+      const res = await request(app)
+        .delete("/api/admin/users/md1")
+        .set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
+
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ error: "Cannot delete yourself" });
+      expect(deleteUser).not.toHaveBeenCalled();
+    });
+
+    it("refuses to delete the last remaining md user", async () => {
+      loadUsers.mockReturnValue({ md1: { password: "h", role: "md", name: "MD One", desk: "Office" }, desk4: usersFixture().desk4 });
+      const app = await makeApp();
+      const res = await request(app)
+        .delete("/api/admin/users/md1")
+        .set("Authorization", `Bearer ${tokenFor("md2", "md")}`); // a different md is doing the deleting
+
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ error: "Cannot delete the last MD user" });
+      expect(deleteUser).not.toHaveBeenCalled();
+    });
+
+    it("allows deleting an md user when at least one other md remains", async () => {
+      loadUsers.mockReturnValue(usersFixture()); // md1 + md2
+      const app = await makeApp();
+      const res = await request(app)
+        .delete("/api/admin/users/md2")
+        .set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
+
+      expect(res.status).toBe(200);
+      expect(deleteUser).toHaveBeenCalledWith("md2");
+    });
+
+    it("allows deleting a non-md user freely", async () => {
+      loadUsers.mockReturnValue(usersFixture());
+      const app = await makeApp();
+      const res = await request(app)
+        .delete("/api/admin/users/desk4")
+        .set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
+
+      expect(res.status).toBe(200);
+      expect(deleteUser).toHaveBeenCalledWith("desk4");
+    });
+
+    it("returns 404 for a user that does not exist, never reaching deleteUser", async () => {
+      loadUsers.mockReturnValue(usersFixture());
+      const app = await makeApp();
+      const res = await request(app)
+        .delete("/api/admin/users/not_a_real_user")
+        .set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
+
+      expect(res.status).toBe(404);
+      expect(deleteUser).not.toHaveBeenCalled();
+    });
+
+    it("writes an audit log entry for a real deletion", async () => {
+      loadUsers.mockReturnValue(usersFixture());
+      const app = await makeApp();
+      await request(app).delete("/api/admin/users/desk4").set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
+
+      expect(pyClientPost).toHaveBeenCalledWith("/audit-log/record?role=md", {
+        actor: "md1",
+        action: "user.deleted",
+        details: { target_username: "desk4", target_role: "desk4" },
+      });
+    });
+
+    it("returns 403 for a non-md role, never reaching deleteUser", async () => {
+      const app = await makeApp();
+      const res = await request(app)
+        .delete("/api/admin/users/desk4")
+        .set("Authorization", `Bearer ${tokenFor("desk1", "desk1")}`);
+
+      expect(res.status).toBe(403);
+      expect(deleteUser).not.toHaveBeenCalled();
+    });
+  });
+});

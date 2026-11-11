@@ -1,0 +1,78 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import fs from "fs";
+
+// resetUserPassword() is the one place a password is ever changed
+// (self-service /auth/reset-password AND md-triggered
+// /admin/users/:username/reset-password both call it) — tested here in
+// isolation against a mocked users.json, same `vi.mock("fs")` convention
+// as tests/config.scheduleConfig.test.ts.
+
+vi.mock("fs");
+
+function usersFixture() {
+  return {
+    md1: { password: "oldhash", role: "md", name: "MD One", desk: "Office", hashAlg: "bcrypt" as const, needsReset: false },
+    desk4: { password: "oldhash4", role: "desk4", name: "Desk Four", desk: "Stock", hashAlg: "bcrypt" as const, needsReset: false, tokenVersion: 3 },
+  };
+}
+
+describe("resetUserPassword", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("sets the new password hash, forces bcrypt, and clears needsReset", async () => {
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(usersFixture()));
+    const writeSpy = vi.mocked(fs.writeFileSync);
+    const { resetUserPassword } = await import("../src/auth/users");
+
+    const updated = resetUserPassword("desk4", "newbcryptHash");
+
+    expect(updated.password).toBe("newbcryptHash");
+    expect(updated.hashAlg).toBe("bcrypt");
+    expect(updated.needsReset).toBe(false);
+    const written = JSON.parse(writeSpy.mock.calls[0][1] as string);
+    expect(written.desk4.password).toBe("newbcryptHash");
+  });
+
+  it("bumps tokenVersion by exactly 1, invalidating any refresh token minted before this reset", async () => {
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(usersFixture()));
+    const { resetUserPassword } = await import("../src/auth/users");
+
+    const updated = resetUserPassword("desk4", "newHash");
+
+    expect(updated.tokenVersion).toBe(4); // fixture starts at 3
+  });
+
+  it("treats a missing tokenVersion (pre-existing user record) as 0, bumping to 1", async () => {
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(usersFixture()));
+    const { resetUserPassword } = await import("../src/auth/users");
+
+    const updated = resetUserPassword("md1", "newHash"); // md1 fixture has no tokenVersion field at all
+
+    expect(updated.tokenVersion).toBe(1);
+  });
+
+  it("preserves every other field (role, name, desk) unchanged", async () => {
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(usersFixture()));
+    const { resetUserPassword } = await import("../src/auth/users");
+
+    const updated = resetUserPassword("desk4", "newHash");
+
+    expect(updated.role).toBe("desk4");
+    expect(updated.name).toBe("Desk Four");
+    expect(updated.desk).toBe("Stock");
+  });
+
+  it("throws for an unknown username rather than silently creating one", async () => {
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(usersFixture()));
+    const { resetUserPassword } = await import("../src/auth/users");
+
+    expect(() => resetUserPassword("not_a_real_user", "newHash")).toThrow("Unknown user: not_a_real_user");
+  });
+});

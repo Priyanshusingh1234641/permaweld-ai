@@ -62,3 +62,49 @@ class TestVerify:
     def test_non_md_is_rejected(self, client):
         resp = client.get("/audit-log/verify", params={"role": "desk1"})
         assert resp.status_code == 403
+
+
+class TestRecordEntry:
+    """New endpoint — the one write entry point for a caller outside this
+    Python process (server/src/routes/admin.routes.ts's user-management
+    actions; every Phase 1-6 draft store and the ApprovalEngine still call
+    record_decision() directly in-process, unchanged)."""
+
+    def test_md_can_record_a_real_entry(self, client):
+        resp = client.post(
+            "/audit-log/record",
+            params={"role": "md"},
+            json={"actor": "md1", "action": "user.password_reset", "details": {"target_username": "desk4"}},
+        )
+        assert resp.status_code == 200
+        entries = audit_log_module.get_audit_log().list_all()
+        assert len(entries) == 1
+        assert entries[0]["actor"] == "md1"
+        assert entries[0]["action"] == "user.password_reset"
+        assert entries[0]["details"] == {"target_username": "desk4"}
+
+    def test_defaults_details_to_an_empty_dict_when_omitted(self, client):
+        resp = client.post("/audit-log/record", params={"role": "md"}, json={"actor": "md1", "action": "user.deleted"})
+        assert resp.status_code == 200
+        assert audit_log_module.get_audit_log().list_all()[0]["details"] == {}
+
+    def test_non_md_is_rejected_and_nothing_is_written(self, client):
+        resp = client.post(
+            "/audit-log/record",
+            params={"role": "desk1"},
+            json={"actor": "desk1", "action": "user.password_reset", "details": {}},
+        )
+        assert resp.status_code == 403
+        assert audit_log_module.get_audit_log().list_all() == []
+
+    def test_appends_to_the_same_hash_chain_a_normal_in_process_record_decision_call_uses(self, client):
+        audit_log_module.get_audit_log().append("rfq_agent", "rfq.approved", {"item_id": "d1"})
+        resp = client.post(
+            "/audit-log/record",
+            params={"role": "md"},
+            json={"actor": "md1", "action": "user.password_reset", "details": {"target_username": "desk4"}},
+        )
+        assert resp.status_code == 200
+        result = audit_log_module.get_audit_log().verify_chain()
+        assert result["valid"] is True
+        assert len(audit_log_module.get_audit_log().list_all()) == 2

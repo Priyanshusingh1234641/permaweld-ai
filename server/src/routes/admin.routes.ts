@@ -1,10 +1,35 @@
 import bcrypt from "bcrypt";
 import { Router } from "express";
 import { z } from "zod";
-import { createUser, deleteUser, loadUsers, renameUser, updateUser } from "../auth/users";
+import { createUser, deleteUser, loadUsers, renameUser, resetUserPassword, updateUser } from "../auth/users";
 import { clearHistory, getHistory } from "../auth/loginHistory";
 import { requireAuth, requireMd } from "../middleware/auth";
 import { validate } from "../middleware/validate";
+import { pyClient } from "../services/pyClient";
+
+// Best-effort audit log write — never blocks or fails the real admin
+// action it's recording. FastAPI's /audit-log/record (MASTER TASK v4,
+// Phase 7's hash-chained log, extended here with the one write endpoint
+// a caller outside that Python process needs) is the single shared
+// append point; this is the one place Express ever calls it, so every
+// admin-user action that should be audited goes through here, never a
+// bespoke pyClient.post() per call site.
+async function recordAdminAudit(actor: string, action: string, details: Record<string, unknown>): Promise<void> {
+  try {
+    // FastAPI's audit_log router takes `role` as a query param on every
+    // route (list_entries/verify_chain/record_entry all share that exact
+    // signature shape) — never part of the JSON body. pyClient.post()
+    // has no separate query-params slot the way pyClient.get() does, so
+    // it goes on the URL itself, same as every other POST-with-role
+    // caller in this codebase (e.g. stockManagerEmailFetchScheduler.ts's
+    // own "?role=md").
+    await pyClient.post("/audit-log/record?role=md", { actor, action, details });
+  } catch (err: any) {
+    // Never let a logging failure mask whether the real action (already
+    // completed by the time this runs) succeeded or failed.
+    console.warn(`[admin.routes] failed to write audit log entry for ${action}:`, err.message);
+  }
+}
 
 const router = Router();
 router.use(requireAuth);
@@ -62,10 +87,24 @@ router.put("/users/:username", requireMd, validate(editUserSchema), (req, res, n
   }
 });
 
-router.delete("/users/:username", requireMd, (req, res) => {
+router.delete("/users/:username", requireMd, async (req, res) => {
   const { username } = req.params;
   if (username === req.user?.username) return res.status(400).json({ error: "Cannot delete yourself" });
+
+  const users = loadUsers();
+  const target = users[username];
+  if (!target) return res.status(404).json({ error: "User not found" });
+
+  // Never leave the system with zero md users — that would permanently
+  // lock out user management itself (no role can grant md back without
+  // one already existing).
+  if (target.role === "md") {
+    const mdCount = Object.values(users).filter((u) => u.role === "md").length;
+    if (mdCount <= 1) return res.status(400).json({ error: "Cannot delete the last MD user" });
+  }
+
   deleteUser(username);
+  await recordAdminAudit(req.user!.username, "user.deleted", { target_username: username, target_role: target.role });
   res.json({ status: "ok" });
 });
 
@@ -76,7 +115,12 @@ router.post("/users/:username/reset-password", requireMd, validate(resetPassword
     const { username } = req.params;
     const { newPassword } = req.body as z.infer<typeof resetPasswordSchema>;
     const hash = await bcrypt.hash(newPassword, 12);
-    updateUser(username, { password: hash, hashAlg: "bcrypt", needsReset: false });
+    // resetUserPassword() is the ONE place a password is ever changed —
+    // also bumps tokenVersion, invalidating any refresh token the target
+    // user already holds (auth.routes.ts's /refresh checks this). Never
+    // the password itself in the audit entry below — only who/what/when.
+    resetUserPassword(username, hash);
+    await recordAdminAudit(req.user!.username, "user.password_reset", { target_username: username });
     res.json({ status: "ok" });
   } catch (err) {
     next(err);

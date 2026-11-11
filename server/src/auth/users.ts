@@ -10,6 +10,13 @@ export interface UserRecord {
   desk: string;
   hashAlg?: "legacy_sha256" | "bcrypt";
   needsReset?: boolean;
+  // Bumped on every password reset (self-service or admin-triggered) so
+  // a refresh token minted before the reset — otherwise a plain stateless
+  // JWT with no server-side session store — stops working. jwt.ts embeds
+  // the version a refresh token was issued with; auth.routes.ts's /refresh
+  // rejects a mismatch, forcing a real re-login. Absent (pre-existing
+  // user record) is treated as 0.
+  tokenVersion?: number;
 }
 
 export function loadUsers(): Record<string, UserRecord> {
@@ -46,6 +53,27 @@ export function deleteUser(username: string) {
   const users = loadUsers();
   delete users[username];
   saveUsers(users);
+}
+
+// The ONE place a password is ever changed (self-service /auth/reset-
+// password AND md-triggered /admin/users/:username/reset-password both
+// call this — never a second, slightly-different copy of "set password +
+// bump tokenVersion"). Always moves the record to bcrypt and clears
+// needsReset, matching every pre-existing reset path's own behavior.
+export function resetUserPassword(username: string, passwordHash: string): UserRecord {
+  const users = loadUsers();
+  const existing = users[username];
+  if (!existing) throw new Error(`Unknown user: ${username}`);
+  const updated: UserRecord = {
+    ...existing,
+    password: passwordHash,
+    hashAlg: "bcrypt",
+    needsReset: false,
+    tokenVersion: (existing.tokenVersion ?? 0) + 1,
+  };
+  users[username] = updated;
+  saveUsers(users);
+  return updated;
 }
 
 export function renameUser(oldUsername: string, newUsername: string) {

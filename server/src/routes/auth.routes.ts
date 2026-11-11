@@ -2,7 +2,7 @@ import bcrypt from "bcrypt";
 import crypto from "crypto";
 import { Router } from "express";
 import { z } from "zod";
-import { getUser, updateUser } from "../auth/users";
+import { getUser, resetUserPassword } from "../auth/users";
 import { recordLogin } from "../auth/loginHistory";
 import { env } from "../config/env";
 import {
@@ -28,9 +28,9 @@ function legacySha256(password: string): string {
   return crypto.createHash("sha256").update(password).digest("hex");
 }
 
-function issueSession(res: import("express").Response, username: string, role: string, name: string) {
+function issueSession(res: import("express").Response, username: string, role: string, name: string, tokenVersion: number) {
   const accessToken = signAccessToken({ username, role, name });
-  res.cookie(REFRESH_COOKIE, signRefreshToken(username), cookieOpts);
+  res.cookie(REFRESH_COOKIE, signRefreshToken(username, tokenVersion), cookieOpts);
   return { accessToken, user: { username, role, name } };
 }
 
@@ -58,7 +58,7 @@ router.post("/login", validate(loginSchema), (req, res) => {
   }
 
   recordLogin(username, user.role, user.name, "success");
-  return res.json(issueSession(res, username, user.role, user.name));
+  return res.json(issueSession(res, username, user.role, user.name, user.tokenVersion ?? 0));
 });
 
 const resetSchema = z.object({ resetToken: z.string().min(1), newPassword: z.string().min(8) });
@@ -75,19 +75,31 @@ router.post("/reset-password", validate(resetSchema), async (req, res) => {
   if (!user) return res.status(404).json({ error: "User not found" });
 
   const bcryptHash = await bcrypt.hash(newPassword, 12);
-  updateUser(username, { password: bcryptHash, hashAlg: "bcrypt", needsReset: false });
+  const updated = resetUserPassword(username, bcryptHash);
 
   recordLogin(username, user.role, user.name, "success");
-  return res.json(issueSession(res, username, user.role, user.name));
+  return res.json(issueSession(res, username, updated.role, updated.name, updated.tokenVersion ?? 0));
 });
 
 router.post("/refresh", (req, res) => {
   const token = req.cookies?.[REFRESH_COOKIE];
   if (!token) return res.status(401).json({ error: "Missing refresh token" });
   try {
-    const { username } = verifyRefreshToken(token);
+    const { username, tokenVersion } = verifyRefreshToken(token);
     const user = getUser(username);
     if (!user) return res.status(401).json({ error: "Unknown user" });
+    // Real session-invalidation check: a password reset (self-service or
+    // admin-triggered, see auth/users.ts's resetUserPassword()) bumps the
+    // user's own tokenVersion — a refresh token minted BEFORE that reset
+    // still carries the old version and is rejected here, forcing a real
+    // re-login. This is the only revocation check in an otherwise fully
+    // stateless JWT system; it runs on every /refresh, not continuously,
+    // so an already-issued 15-minute access token can still be used for
+    // up to its own natural expiry after a reset — an accepted trade-off
+    // for not needing a server-side session store on every request.
+    if ((user.tokenVersion ?? 0) !== tokenVersion) {
+      return res.status(401).json({ error: "Session invalidated — please log in again" });
+    }
     const accessToken = signAccessToken({ username, role: user.role, name: user.name });
     return res.json({ accessToken, user: { username, role: user.role, name: user.name } });
   } catch {

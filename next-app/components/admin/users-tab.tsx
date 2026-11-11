@@ -3,13 +3,29 @@ import * as React from "react";
 import { FormStatus, nativeSelectClass, type SaveStatus } from "@/components/shared/form-field";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogClose } from "@/components/ui/dialog";
 import { SectionSkeleton, ErrorState } from "@/components/shared/state-views";
 import { useAdminUserMutations, useAdminUsers } from "@/hooks/use-admin";
+import { useAuthStore } from "@/stores/auth-store";
 import { ROLE_LABELS, type AdminUserRow, type EditUserFormState, type NewUserFormState } from "@/types/admin";
 import { describeError } from "@/lib/utils/error";
 
 function emptyNewUser(): NewUserFormState {
   return { username: "", password: "", name: "", role: "desk1", desk: "" };
+}
+
+// The real backend rule — server/src/routes/admin.routes.ts's own
+// `resetPasswordSchema` (`z.string().min(8)`), also reused by `addUserSchema`
+// for a brand-new user's own password. One constant, not two numbers that
+// could silently drift apart.
+const PASSWORD_MIN_LENGTH = 8;
+
+function passwordRuleError(password: string): string | null {
+  if (password.length === 0) return null;
+  if (password.length < PASSWORD_MIN_LENGTH) {
+    return `Password must be at least ${PASSWORD_MIN_LENGTH} characters (currently ${password.length}).`;
+  }
+  return null;
 }
 
 // Port of web/src/pages/Admin.tsx's EditUserRow — inline edit form for one
@@ -56,17 +72,100 @@ function EditUserRow({ username, user, onDone }: { username: string; user: Admin
   );
 }
 
+// Delete is irreversible and, for an MD account, can genuinely lock the
+// whole team out of user management — a plain yes/no confirm() is too
+// easy to click through without reading. Requires typing the exact
+// username before "Confirm delete" enables, the same friction a real
+// destructive-action dialog elsewhere in this app would use. The two
+// hard rules (never yourself, never the last md) are enforced for real
+// server-side (server/src/routes/admin.routes.ts) — this dialog disables
+// the trigger button itself for the same two cases as defense in depth,
+// and still surfaces the backend's own error if either check is ever
+// reached with stale client state (e.g. another admin deleted the
+// second-to-last md moments earlier).
+function DeleteUserDialog({ username, disabledReason, onConfirm }: { username: string; disabledReason: string | null; onConfirm: () => Promise<unknown> }) {
+  const [open, setOpen] = React.useState(false);
+  const [typed, setTyped] = React.useState("");
+  const [error, setError] = React.useState<string | null>(null);
+  const [pending, setPending] = React.useState(false);
+
+  async function handleConfirm() {
+    setError(null);
+    setPending(true);
+    try {
+      await onConfirm();
+      setOpen(false);
+    } catch (err) {
+      setError(describeError(err).description);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) {
+          setTyped("");
+          setError(null);
+        }
+      }}
+    >
+      <Button
+        size="sm"
+        variant="destructive"
+        disabled={Boolean(disabledReason)}
+        title={disabledReason ?? "Delete this user"}
+        onClick={() => setOpen(true)}
+      >
+        Delete
+      </Button>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Delete user &quot;{username}&quot;?</DialogTitle>
+          <DialogDescription>
+            This permanently removes their account and login access. To confirm, type the username{" "}
+            <span className="font-mono font-semibold text-foreground">{username}</span> exactly below.
+          </DialogDescription>
+        </DialogHeader>
+        <Input
+          value={typed}
+          onChange={(e) => setTyped(e.target.value)}
+          placeholder={username}
+          autoComplete="off"
+          autoFocus
+        />
+        {error && <p className="mt-2 text-sm text-danger">{error}</p>}
+        <DialogFooter>
+          <DialogClose asChild>
+            <Button variant="outline">Cancel</Button>
+          </DialogClose>
+          <Button variant="destructive" onClick={handleConfirm} disabled={typed !== username || pending}>
+            {pending ? "Deleting…" : "Confirm delete"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 // Port of web/src/pages/Admin.tsx's UsersTab — full user CRUD +
 // password reset, exactly as the legacy page. Every write is a real,
 // live action against users.json.
 export function UsersTab() {
   const { data, isLoading, isError, refetch } = useAdminUsers();
   const { add, remove, resetPassword } = useAdminUserMutations();
+  const currentUsername = useAuthStore((s) => s.user?.username);
   const [newUser, setNewUser] = React.useState<NewUserFormState>(emptyNewUser);
   const [resetTarget, setResetTarget] = React.useState<string | null>(null);
   const [editTarget, setEditTarget] = React.useState<string | null>(null);
   const [newPassword, setNewPassword] = React.useState("");
+  const [resetError, setResetError] = React.useState<string | null>(null);
   const [status, setStatus] = React.useState<SaveStatus>(null);
+
+  const mdCount = data ? Object.values(data.users).filter((u) => u.role === "md").length : 0;
 
   async function handleAdd(e: React.FormEvent) {
     e.preventDefault();
@@ -79,20 +178,33 @@ export function UsersTab() {
     }
   }
 
-  async function handleDelete(username: string) {
-    if (!window.confirm(`Delete user ${username}?`)) return;
-    await remove.mutateAsync(username);
+  // Never yourself, never the last md — enforced for real in
+  // server/src/routes/admin.routes.ts; this is the client-side mirror so
+  // the Delete button is disabled (with an explanation) before a request
+  // is even sent, not just rejected after the fact.
+  function deleteDisabledReason(username: string, role: string): string | null {
+    if (username === currentUsername) return "You cannot delete your own account.";
+    if (role === "md" && mdCount <= 1) return "Cannot delete the last MD user.";
+    return null;
   }
 
   async function handleResetPassword(username: string) {
-    await resetPassword.mutateAsync({ username, newPassword });
-    setStatus({ type: "success", text: `Password reset for ${username}` });
-    setResetTarget(null);
-    setNewPassword("");
+    setResetError(null);
+    try {
+      await resetPassword.mutateAsync({ username, newPassword });
+      setStatus({ type: "success", text: `Password reset for ${username}` });
+      setResetTarget(null);
+      setNewPassword("");
+    } catch (err) {
+      setResetError(describeError(err).description);
+    }
   }
 
   if (isLoading) return <SectionSkeleton rows={5} />;
   if (isError || !data) return <ErrorState description="Could not load users." onRetry={() => refetch()} />;
+
+  const passwordError = passwordRuleError(newPassword);
+  const resetDisabled = resetPassword.isPending || newPassword.length < PASSWORD_MIN_LENGTH;
 
   return (
     <div>
@@ -109,25 +221,65 @@ export function UsersTab() {
                   — {u.name} ({ROLE_LABELS[u.role] ?? u.role}, {u.desk})
                 </span>
               </div>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap items-start gap-2">
                 {resetTarget === username ? (
-                  <>
-                    <Input type="password" placeholder="New password" className="w-40" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
-                    <Button size="sm" variant="outline" onClick={() => handleResetPassword(username)} disabled={resetPassword.isPending || newPassword.length < 8}>
-                      Save
-                    </Button>
-                  </>
+                  <div className="flex flex-col gap-1">
+                    <div className="flex items-center gap-2">
+                      <Input
+                        type="password"
+                        placeholder="New password"
+                        className="w-40"
+                        value={newPassword}
+                        onChange={(e) => {
+                          setNewPassword(e.target.value);
+                          setResetError(null);
+                        }}
+                        autoFocus
+                      />
+                      <Button size="sm" variant="outline" onClick={() => handleResetPassword(username)} disabled={resetDisabled}>
+                        {resetPassword.isPending ? "Saving…" : "Save"}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setResetTarget(null);
+                          setNewPassword("");
+                          setResetError(null);
+                        }}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                    {/* The real rule — server/src/routes/admin.routes.ts's
+                        resetPasswordSchema — always visible here, not
+                        just on failure: this is the bug fix (Save stayed
+                        disabled with no explanation at all before). */}
+                    <p className="text-xs text-muted-foreground">Minimum {PASSWORD_MIN_LENGTH} characters.</p>
+                    {passwordError && <p className="text-xs text-danger">{passwordError}</p>}
+                    {resetError && <p className="text-xs text-danger">{resetError}</p>}
+                  </div>
                 ) : (
-                  <Button size="sm" variant="outline" onClick={() => setResetTarget(username)}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setResetTarget(username);
+                      setNewPassword("");
+                      setResetError(null);
+                    }}
+                  >
                     Reset Password
                   </Button>
                 )}
                 <Button size="sm" variant="outline" onClick={() => setEditTarget(username)}>
                   Edit
                 </Button>
-                <Button size="sm" variant="destructive" onClick={() => handleDelete(username)}>
-                  Delete
-                </Button>
+                <DeleteUserDialog
+                  username={username}
+                  disabledReason={deleteDisabledReason(username, u.role)}
+                  onConfirm={() => remove.mutateAsync(username)}
+                />
               </div>
             </div>
           )
