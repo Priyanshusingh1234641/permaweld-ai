@@ -1,7 +1,7 @@
 import cron from "node-cron";
 import { pyClient } from "./pyClient";
 import { isJobEnabled } from "./automationConfigClient";
-import { OverlapGuard, pushRunHistory } from "./automationJobGuards";
+import { OverlapGuard, hasSimpleCronTimePassedToday, pushRunHistory } from "./automationJobGuards";
 import { getScheduleFor } from "../config/scheduleConfig";
 
 const JOB_KEY = "stockManagerEmailFetch";
@@ -44,7 +44,7 @@ const RETRY_SCHEDULE = getScheduleFor("stockManagerEmailFetchRetry"); // default
 
 interface RunHistoryEntry {
   startedAt: string;
-  trigger: "main" | "retry" | "manual";
+  trigger: "main" | "retry" | "manual" | "catchup";
   result: "success" | "skipped" | "error";
   reason?: string;
   error?: string;
@@ -69,7 +69,7 @@ interface EmailFetchResponse {
   todays_report_received?: boolean;
 }
 
-async function runStockManagerEmailFetchJob(trigger: "main" | "retry" | "manual"): Promise<void> {
+async function runStockManagerEmailFetchJob(trigger: "main" | "retry" | "manual" | "catchup"): Promise<void> {
   if (!overlapGuard.tryEnter()) {
     console.warn(`[stockManagerEmailFetchScheduler] skipped (${trigger}) — a previous run is still in progress`);
     return;
@@ -123,6 +123,20 @@ export function startStockManagerEmailFetchScheduler(): void {
   started = true;
   cron.schedule(MAIN_SCHEDULE, () => void runStockManagerEmailFetchJob("main"));
   cron.schedule(RETRY_SCHEDULE, () => void runStockManagerEmailFetchJob("retry"));
+
+  // Real-world finding, 2026-11-11: node-cron's own tick loop missed
+  // every slot from ~08:35 to ~12:40 IST that day (confirmed via its own
+  // "missed execution" warnings), including both the 10:30 main run and
+  // the 12:30 retry — so the report that had already arrived at 09:52
+  // was never fetched at all. node-cron never catches up a missed tick
+  // on its own; run_scheduled_fetch() is idempotent and safe to call
+  // late, so a one-time startup catch-up (not a competing scheduler —
+  // this still only ever calls the same runStockManagerEmailFetchJob())
+  // closes that gap instead of silently waiting until tomorrow's tick.
+  if (hasSimpleCronTimePassedToday(MAIN_SCHEDULE, new Date())) {
+    void runStockManagerEmailFetchJob("catchup");
+  }
+
   console.log(
     "Stock manager email fetch scheduler started: 10:30 + 12:30 retry, Mon-Sat IST — read-only, " +
       "no-op until EMAIL_INGEST_ENABLED=true in .env"

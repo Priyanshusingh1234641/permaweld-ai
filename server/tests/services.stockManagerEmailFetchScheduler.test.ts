@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const pyClientPost = vi.fn();
 
@@ -14,6 +14,12 @@ describe("stockManagerEmailFetchScheduler", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.resetModules();
+    vi.doUnmock("node-cron");
+    vi.useRealTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it("calls the email-fetch endpoint with role=md and records success", async () => {
@@ -118,5 +124,64 @@ describe("stockManagerEmailFetchScheduler", () => {
 
     const { status } = getStockManagerEmailFetchSchedulerStatus();
     expect(status.history.length).toBeLessThanOrEqual(10);
+  });
+
+  // MASTER TASK v4 — real-world finding, 2026-11-11: node-cron missed
+  // every tick that day, including this job's own 10:30/12:30 slots, and
+  // never catches up a missed tick on its own. startStockManagerEmailFetchScheduler()
+  // now runs one safe, idempotent catch-up check at startup instead of
+  // silently waiting until tomorrow's tick.
+  it("runs a catch-up fetch on startup when today's main time has already passed, on an allowed weekday", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 10, 11, 14, 10)); // Wed Nov 11 2026, 2:10 PM — well past 10:30
+    const scheduleMock = vi.fn();
+    vi.doMock("node-cron", () => ({ default: { schedule: scheduleMock, validate: () => true } }));
+    pyClientPost.mockImplementation((path: string) => {
+      if (path === "/agent-core/operations/automation-config") return Promise.resolve({ jobs: {} });
+      return Promise.resolve({ status: "OK", todays_report_received: true });
+    });
+    const { startStockManagerEmailFetchScheduler, getStockManagerEmailFetchSchedulerStatus } = await import(
+      "../src/services/stockManagerEmailFetchScheduler"
+    );
+
+    startStockManagerEmailFetchScheduler();
+    await vi.advanceTimersByTimeAsync(50); // drains the fire-and-forget catch-up run's already-resolved mock promises
+
+    expect(pyClientPost).toHaveBeenCalledWith("/stock-manager-reports/email-fetch?role=md", {});
+    const { status } = getStockManagerEmailFetchSchedulerStatus();
+    expect(status.lastResult).toBe("success");
+    expect(status.history[0].trigger).toBe("catchup");
+  });
+
+  it("does NOT run a catch-up fetch on startup when today's main time has not yet passed", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 10, 11, 9, 0)); // Wed Nov 11 2026, 9:00 AM — before 10:30
+    const scheduleMock = vi.fn();
+    vi.doMock("node-cron", () => ({ default: { schedule: scheduleMock, validate: () => true } }));
+    const { startStockManagerEmailFetchScheduler, getStockManagerEmailFetchSchedulerStatus } = await import(
+      "../src/services/stockManagerEmailFetchScheduler"
+    );
+
+    startStockManagerEmailFetchScheduler();
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(pyClientPost).not.toHaveBeenCalled();
+    expect(getStockManagerEmailFetchSchedulerStatus().status.lastRun).toBeNull();
+  });
+
+  it("does NOT run a catch-up fetch on startup on a Sunday, even well past the time", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 10, 15, 14, 10)); // Sun Nov 15 2026
+    const scheduleMock = vi.fn();
+    vi.doMock("node-cron", () => ({ default: { schedule: scheduleMock, validate: () => true } }));
+    const { startStockManagerEmailFetchScheduler, getStockManagerEmailFetchSchedulerStatus } = await import(
+      "../src/services/stockManagerEmailFetchScheduler"
+    );
+
+    startStockManagerEmailFetchScheduler();
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(pyClientPost).not.toHaveBeenCalled();
+    expect(getStockManagerEmailFetchSchedulerStatus().status.lastRun).toBeNull();
   });
 });

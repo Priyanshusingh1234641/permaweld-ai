@@ -54,3 +54,51 @@ export function pushRunHistory<T>(history: T[], entry: T, max: number = MAX_RUN_
   history.unshift(entry);
   if (history.length > max) history.length = max;
 }
+
+// ---------------------------------------------------------------------------
+// Startup catch-up check — real-world finding: node-cron's own tick loop
+// can fall behind by hours if this process's event loop goes unserviced
+// for a stretch (confirmed live, 2026-11-11, via node-cron's own "missed
+// execution" warnings for every 5-minute slot between ~08:35 and 12:40
+// IST, including the stock-manager email fetch's own 10:30 and 12:30
+// triggers) — by design, node-cron never catches up a missed tick on its
+// own; a missed fire just doesn't happen until the next day's identical
+// tick. For an idempotent job (safe to call again, or late, with no bad
+// effect), silently waiting a full extra day is the wrong default.
+//
+// Deliberately NOT a general cron parser — every real schedule in this
+// app (server/src/config/scheduleConfig.ts's own DEFAULT_SCHEDULES) is
+// always the 5-field shape "minute hour * * weekday-list", day-of-month
+// and month always "*". Returns `false` (never assume passed) for
+// anything outside that exact shape, so a future schedule this helper
+// doesn't understand never triggers a false catch-up.
+// ---------------------------------------------------------------------------
+export function hasSimpleCronTimePassedToday(cronExpr: string, now: Date): boolean {
+  const parts = cronExpr.trim().split(/\s+/);
+  if (parts.length !== 5) return false;
+  const [minuteStr, hourStr, dom, month, weekdayStr] = parts;
+  if (dom !== "*" || month !== "*") return false;
+
+  const minute = Number(minuteStr);
+  const hour = Number(hourStr);
+  if (!Number.isInteger(minute) || !Number.isInteger(hour)) return false;
+
+  if (weekdayStr !== "*") {
+    const allowedWeekdays = new Set<number>();
+    for (const token of weekdayStr.split(",")) {
+      const range = token.split("-").map(Number);
+      if (range.length === 1 && Number.isInteger(range[0])) {
+        allowedWeekdays.add(range[0]);
+      } else if (range.length === 2 && range.every((n) => Number.isInteger(n))) {
+        for (let d = range[0]; d <= range[1]; d++) allowedWeekdays.add(d);
+      } else {
+        return false; // unrecognized token — never assume passed
+      }
+    }
+    if (!allowedWeekdays.has(now.getDay())) return false; // 0=Sunday..6=Saturday, matches cron's own convention
+  }
+
+  const scheduledMinutesSinceMidnight = hour * 60 + minute;
+  const nowMinutesSinceMidnight = now.getHours() * 60 + now.getMinutes();
+  return nowMinutesSinceMidnight >= scheduledMinutesSinceMidnight;
+}
