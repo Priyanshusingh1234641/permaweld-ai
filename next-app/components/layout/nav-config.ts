@@ -44,7 +44,6 @@ import {
   Mail,
   Settings,
   Plug,
-  MessageSquare,
   PiggyBank,
   History,
   Boxes,
@@ -167,6 +166,13 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: "Live Tally", href: "/tally", icon: Landmark, roles: TALLY_ROLES },
       { label: "Tally Connect", href: "/tally-connect", icon: Plug, roles: TALLY_ROLES },
       { label: "Sync", href: "/tally-sync", icon: RefreshCw, roles: TALLY_ROLES },
+      // Fix 4, 2026-11-12 — hidden from navigation: /purchase-history's
+      // backend route is unmounted on both Express and FastAPI (dead
+      // end-to-end, pre-existing — see reference/SYSTEM_TEST_PROGRESS.md).
+      // The page itself still exists and shows an honest "coming soon"
+      // placeholder for anyone who reaches it by URL; re-add this entry
+      // once the backend is actually wired up.
+      // { label: "Purchase History", href: "/purchase-history", icon: ShoppingCart, roles: TALLY_ROLES },
     ],
   },
   {
@@ -201,10 +207,15 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: "AI Command Center", href: "/agents", icon: BrainCircuit, roles: ["md"] },
       { label: "Forecasting", href: "/forecasting", icon: LineChart, roles: INTELLIGENCE_ROLES },
       { label: "RAG Search", href: "/rag-search", icon: Search, roles: RAG_SEARCH_ROLES },
-      // CA Chat is gated ACCOUNTS_ROLES (md/desk3) despite living in this
-      // AI & Automation group, per the user's own explicit Batch 5 grouping
-      // instruction (grouped with Intelligence/AI, not Accounts).
-      { label: "CA Chat", href: "/ca-chat", icon: MessageSquare, roles: ACCOUNTS_ROLES },
+      // Phase 81 — "CA Chat" (/ca-chat) retired here. Its one unique
+      // capability (P&L/GST/Salary/Working-Capital/OD Q&A) was migrated
+      // to the main /api/ai/chat path in Phase 79 (get_financial_summary
+      // tool, same md/desk3 access policy) — see Phase 78's read-only
+      // audit and Phase 80's retirement-safety matrix for the full
+      // evidence trail. The backend /api/accounts/ask route,
+      // ask_ca_agent(), and smart_accounts.py are deliberately left
+      // untouched (still referenced by login_dashboard.py and web/,
+      // pending your separate confirmation on those legacy apps).
       { label: "Agent Insights", href: "/insights", icon: Sparkles, roles: ["md"] },
       { label: "Alert Center", href: "/alert-center", icon: BellRing, roles: ALL_DESK_ROLES },
       { label: "Alert History", href: "/alert-history", icon: ScrollText, roles: ALL_DESK_ROLES },
