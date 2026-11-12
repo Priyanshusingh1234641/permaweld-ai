@@ -76,17 +76,44 @@ _VOUCHER_ENTITY_FETCHERS = (
 )
 
 
-def _attach_canonical_identity(entity_type: str, normalized: list[dict[str, Any]]) -> None:
+def _attach_canonical_identity(
+    entity_type: str,
+    normalized: list[dict[str, Any]],
+    non_customer_ledger_names: set[str] | None = None,
+) -> None:
     """In place: adds canonical_customer_id (or None) to each record with a
-    `party` field. Stock records have no customer field and are untouched."""
+    `party` field. Stock records have no customer field and are untouched.
+
+    `non_customer_ledger_names` (Task 3, Complete TallyPrime Data
+    Extraction phase): real bank/cash ledger names (see agent_core.
+    tally_history.non_customer_ledgers) that must NEVER be resolved into
+    a canonical customer — a bank/cash ledger is the "party" on a bank
+    transfer or cash payment, not a real customer, and creating a
+    canonical customer record for "Demo Customer 52" pollutes the shared
+    customer_identity_store.json. Defaults to the real, live set loaded
+    from the already-extracted ledger_master data when not explicitly
+    passed, so every existing caller (and every existing test that does
+    not pass this argument) keeps working — an empty/unavailable
+    ledger_master degrades to "nothing excluded", never an error."""
     if entity_type == "stock":
         return
     from agent_core.customer_identity.service import resolve_or_create_canonical_customer
+
+    if non_customer_ledger_names is None:
+        from agent_core.tally_history.non_customer_ledgers import load_non_customer_ledger_names_from_store
+
+        non_customer_ledger_names = load_non_customer_ledger_names_from_store()
 
     for record in normalized:
         party = record.get("party")
         if not party:
             record["canonical_customer_id"] = None
+            continue
+        if party in non_customer_ledger_names:
+            record["canonical_customer_id"] = None
+            record["identity_excluded_reason"] = (
+                "Bank/cash ledger (real Tally group) — never resolved to a canonical customer identity."
+            )
             continue
         result = resolve_or_create_canonical_customer(party, TALLY_HISTORY_SOURCE_SYSTEM)
         record["canonical_customer_id"] = result.get("canonical_customer_id")  # None when MATCH_REVIEW_REQUIRED/UNMATCHED
@@ -130,12 +157,32 @@ def _run_dated_entity(
     in-memory `errors` list nothing persisted). `fetch_and_normalize`
     receives (from_date, to_date) and must return the already-normalized
     record list (never a raw DataFrame) so this helper stays entity-shape
-    agnostic."""
+    agnostic.
+
+    Fix (Tally sales-register slowness, 2026-11-12, SYSTEM_TEST_REPORT.md
+    F3/Fix 5) — `fetch_and_normalize` is now called once per calendar-
+    month window (agent_core.tally_history.voucher_detail_ingestion.
+    _month_windows(), the same chunking journal_detail/sales_detail/etc.
+    already use for line-item detail — imported lazily here specifically
+    to avoid a module-level import cycle, since that module already
+    imports from this one) instead of once for the entire [from_date,
+    to_date] range in a single Tally request. Confirmed live: a single
+    ~4-year sales-register fetch took 83s; purchase, over the identical
+    range, took 3.4s — this hits every date-ranged entity through this
+    one shared helper (sales, purchase, and every _VOUCHER_ENTITY_
+    FETCHERS type), most visibly on `force_full=True`'s real historical
+    floor date, where the window is years wide rather than the ~10-day
+    incremental case. A range inside one month still yields exactly one
+    window — no behavior change for normal day-to-day sync."""
+    from agent_core.tally_history.voucher_detail_ingestion import _month_windows
+
     cursor_store = get_sync_cursor_store()
     from_date = from_date_override if from_date_override is not None else cursor_store.next_from_date(entity_type, force_full)
     t0 = time.monotonic()
     try:
-        normalized = fetch_and_normalize(from_date, to_date)
+        normalized: list[dict[str, Any]] = []
+        for chunk_from, chunk_to in _month_windows(from_date, to_date):
+            normalized.extend(fetch_and_normalize(chunk_from, chunk_to))
         result = _ingest_batch(entity_type, normalized, source_company)
         duration = time.monotonic() - t0
         cursor_store.record_attempt(

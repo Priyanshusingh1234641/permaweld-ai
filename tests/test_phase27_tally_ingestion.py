@@ -390,8 +390,12 @@ class TestIncrementalSyncCursor(unittest.TestCase):
     def test_first_ever_run_with_no_explicit_from_date_uses_the_historical_floor(self):
         """No cursor exists yet -> every entity must still get the real
         historical floor (never an accidentally-narrow window that would
-        silently skip genuine pre-existing history on day one)."""
+        silently skip genuine pre-existing history on day one). Fix
+        (Tally sales-register slowness) — that floor-to-today range is
+        chunked by calendar month, so the FIRST chunk's from_date is the
+        real historical floor, followed by many more month windows."""
         from agent_core.tally_history.sync_cursor import EARLIEST_HISTORICAL_DATE
+        from agent_core.tally_history.voucher_detail_ingestion import _month_windows
 
         captured_from_dates: list[str] = []
 
@@ -401,15 +405,27 @@ class TestIncrementalSyncCursor(unittest.TestCase):
 
         self._run_ingestion(sales=capturing_fetch_sales, to_date="20260401")
 
-        self.assertEqual(captured_from_dates, [EARLIEST_HISTORICAL_DATE])
+        expected_windows = _month_windows(EARLIEST_HISTORICAL_DATE, "20260401")
+        self.assertEqual(captured_from_dates, [w[0] for w in expected_windows])
+        self.assertEqual(captured_from_dates[0], EARLIEST_HISTORICAL_DATE)
 
     def test_second_run_uses_a_small_window_from_the_recorded_cursor_not_the_full_history(self):
         """This is the actual fix: after one successful sync, the NEXT
         run's from_date must be derived from the cursor (recent, bounded),
         never the original hardcoded multi-year floor — the real cause of
         the reliability bug this phase fixes (an unbounded full-history
-        re-fetch on every single scheduled run)."""
+        re-fetch on every single scheduled run).
+
+        Fix (Tally sales-register slowness, 2026-11-12) — _run_dated_entity
+        now chunks [from_date, to_date] into calendar-month windows (see
+        agent_core.tally_history.voucher_detail_ingestion._month_windows()),
+        so fetch_sales_live can be called more than once per run; this
+        window (20260322..20260410) itself crosses a month boundary, so
+        it must see exactly the 2 windows _month_windows() itself would
+        produce for that exact range — asserted directly against that
+        real function, never a re-derived/duplicated expectation."""
         from agent_core.tally_history.sync_cursor import EARLIEST_HISTORICAL_DATE, LOOKBACK_DAYS
+        from agent_core.tally_history.voucher_detail_ingestion import _month_windows
         from datetime import datetime, timedelta
 
         self._run_ingestion(to_date="20260401")  # first run: records a cursor
@@ -422,12 +438,20 @@ class TestIncrementalSyncCursor(unittest.TestCase):
 
         self._run_ingestion(sales=capturing_fetch_sales, to_date="20260410")
 
-        expected = (datetime(2026, 4, 1) - timedelta(days=LOOKBACK_DAYS)).strftime("%Y%m%d")
-        self.assertEqual(captured_from_dates, [expected])
-        self.assertNotEqual(captured_from_dates[0], EARLIEST_HISTORICAL_DATE)
+        expected_start = (datetime(2026, 4, 1) - timedelta(days=LOOKBACK_DAYS)).strftime("%Y%m%d")
+        expected_windows = _month_windows(expected_start, "20260410")
+        self.assertEqual(captured_from_dates, [w[0] for w in expected_windows])
+        self.assertNotIn(EARLIEST_HISTORICAL_DATE, captured_from_dates)
 
     def test_force_full_bypasses_the_cursor_and_uses_the_historical_floor_again(self):
+        """Fix (Tally sales-register slowness) — force_full's real
+        historical-floor-to-today window is exactly the multi-year case
+        this fix targets (the live 83s-for-one-request measurement, see
+        SYSTEM_TEST_REPORT.md F3/Fix 5); the FIRST chunked from_date must
+        still be the real historical floor, now followed by many more
+        calendar-month windows rather than one giant one."""
         from agent_core.tally_history.sync_cursor import EARLIEST_HISTORICAL_DATE
+        from agent_core.tally_history.voucher_detail_ingestion import _month_windows
 
         self._run_ingestion(to_date="20260401")  # first run: records a cursor
 
@@ -439,13 +463,21 @@ class TestIncrementalSyncCursor(unittest.TestCase):
 
         self._run_ingestion(sales=capturing_fetch_sales, to_date="20260410", force_full=True)
 
-        self.assertEqual(captured_from_dates, [EARLIEST_HISTORICAL_DATE])
+        expected_windows = _month_windows(EARLIEST_HISTORICAL_DATE, "20260410")
+        self.assertEqual(captured_from_dates, [w[0] for w in expected_windows])
+        self.assertGreater(len(captured_from_dates), 1)  # the actual multi-chunk case this fix targets
+        self.assertEqual(captured_from_dates[0], EARLIEST_HISTORICAL_DATE)
 
     def test_explicit_from_date_still_overrides_every_entity_exactly_as_before(self):
         """Backward compatibility: a caller that passes a real from_date
         explicitly (e.g. an existing test, or a deliberate admin request
-        for a specific window) must see that EXACT date used, with no
-        cursor lookup at all — unchanged from the pre-Part-2 contract."""
+        for a specific window) must see that EXACT date used as the FIRST
+        chunk's from_date, with no cursor lookup at all — unchanged from
+        the pre-Part-2 contract. Still chunked by month like every other
+        date-ranged entity (Tally sales-register slowness fix) since this
+        range (over a year) spans many months."""
+        from agent_core.tally_history.voucher_detail_ingestion import _month_windows
+
         captured_from_dates: list[str] = []
 
         def capturing_fetch_sales(from_date, to_date):
@@ -454,7 +486,9 @@ class TestIncrementalSyncCursor(unittest.TestCase):
 
         self._run_ingestion(sales=capturing_fetch_sales, from_date="20250101", to_date="20260401")
 
-        self.assertEqual(captured_from_dates, ["20250101"])
+        expected_windows = _month_windows("20250101", "20260401")
+        self.assertEqual(captured_from_dates, [w[0] for w in expected_windows])
+        self.assertEqual(captured_from_dates[0], "20250101")
 
     def test_a_real_failure_is_recorded_in_the_sync_cursor_not_silently_lost(self):
         """This is the other half of the fix: the pre-existing code's
