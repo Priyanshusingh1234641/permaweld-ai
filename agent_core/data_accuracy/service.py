@@ -291,35 +291,53 @@ def _normalize_stock_name(name: str) -> str:
 
 
 def check_stock() -> dict[str, Any]:
-    """App's own stock sheet (utils.stock_loader, Excel-based) vs Tally's
-    stock_item_current, matched by product_name+pack (the app splits pack
-    size into its own column; Tally's item name usually includes it,
-    e.g. app "Omega 22"+"5 KGS" vs Tally "OMEGA 22 5KG") through a
-    normalized exact match ONLY — unit synonyms folded (KGS/KG, LTR/L,
-    etc.), never fuzzy, never guessed between two different products. A
-    product this can't confidently match is reported as unmatched.
+    """App's own stock figure vs Tally's stock_item_current, matched by
+    product_name+pack (the report splits pack size into its own field;
+    Tally's item name usually includes it, e.g. "Omega 22"+"5 KGS" vs
+    Tally "OMEGA 22 5KG") through a normalized exact match ONLY — unit
+    synonyms folded (KGS/KG, LTR/L, etc.), never fuzzy, never guessed
+    between two different products. A product this can't confidently
+    match is reported as unmatched.
+
+    Real bug fixed 2026-11-12 (SYSTEM_TEST_REPORT.md F4): this used to
+    read utils.stock_loader._load_stock_data_from_excel() directly —
+    the now-archived stock_data.xlsx (archived 2026-11-05,
+    data/_archive_excel/2026-11-05/) — unconditionally, regardless of
+    DATA_SOURCE, which crashed with "Worksheet named 'Stock' not found"
+    on every single call (the file's only remaining sheet is unrelated
+    to stock). The archived Excel register must never be read; the real
+    current "app-side" stock figure is the stock manager's own daily
+    report (agent_core.stock_manager_reports.store — the same source
+    check_stock_manager_report_vs_tally() below already uses, with
+    better exact tally_item_name matching). Reusing it here too, with
+    this function's own independent normalized-name matching, is not
+    redundant with that check: it can catch a case where the stored
+    tally_item_name resolution itself is wrong, since it never reads
+    that pre-resolved mapping — it re-derives a match from the raw
+    product name/pack fields instead.
 
     Real limitation confirmed live this phase, not a bug in this
-    matcher: the app's stock sheet and Tally's item master use genuinely
-    different, inconsistent pack-size conventions for a large share of
-    products (e.g. app "100gms" vs Tally "CAN" for the same product
-    family) — coverage here is honestly low (well under half of the
-    app's 140 products) until a real product crosswalk exists; see
-    MASTER_V3_PROGRESS.md."""
+    matcher: the report's own product fields and Tally's item master use
+    genuinely different, inconsistent pack-size conventions for a large
+    share of products (e.g. "100gms" vs Tally "CAN" for the same product
+    family) — coverage here is honestly low until a real product
+    crosswalk exists; see MASTER_V3_PROGRESS.md."""
     from agent_core.analytics_store.build import get_connection
+    from agent_core.stock_manager_reports.store import get_stock_report_store
 
     try:
-        # Owner decision (2026-11-05) — Tally-only mode made
-        # get_combined_stock_df() itself Tally-first; this check exists
-        # specifically to compare the app's Excel figure against
-        # Tally's, so it calls the explicit Excel-only reader instead
-        # (same precedent as check_sales()/check_outstanding() above).
-        from utils.stock_loader import _load_stock_data_from_excel
-        app_df = _load_stock_data_from_excel()
-    except Exception as e:  # noqa: BLE001
+        report = get_stock_report_store().get_latest_report()
+    except Exception as e:  # noqa: BLE001 — same "a failed app-side source degrades honestly, never crashes the whole check" contract this function already had around its old Excel read
         return {"status": DATA_NOT_AVAILABLE, "reason": f"app stock source unavailable: {type(e).__name__}: {e}"}
+    if report is None:
+        return {"status": DATA_NOT_AVAILABLE, "reason": "no stock manager report has ever been received"}
 
-    if app_df is None or app_df.empty or "product_name" not in app_df.columns:
+    app_rows = [
+        {"product_name": item.get("code"), "pack": item.get("pack"), "current_stock": item.get("current_qty")}
+        for item in report.get("items", [])
+        if not item.get("is_service_item")  # service items have no physical qty to reconcile
+    ]
+    if not app_rows:
         return {"status": DATA_NOT_AVAILABLE, "reason": "app stock source returned no usable rows"}
 
     try:
@@ -340,7 +358,7 @@ def check_stock() -> dict[str, Any]:
 
     rows = []
     unmatched = 0
-    for app_row in app_df.to_dict(orient="records"):
+    for app_row in app_rows:
         product_name = str(app_row.get("product_name", "")).strip()
         pack = str(app_row.get("pack", "") or "").strip()
         if not product_name:
@@ -366,6 +384,7 @@ def check_stock() -> dict[str, Any]:
     discrepancies.sort(key=lambda r: abs(r["difference"]), reverse=True)
     return {
         "status": "real",
+        "report_date": report.get("report_date"),
         "note": (
             "Matches the app's stock sheet to Tally's current stock position by exact "
             "normalized name only — no fuzzy matching, so a genuinely identical product under "
@@ -398,7 +417,16 @@ def check_stock_manager_report_vs_tally() -> dict[str, Any]:
     from agent_core.analytics_store.build import get_connection
     from agent_core.stock_manager_reports.store import get_stock_report_store
 
-    report = get_stock_report_store().get_latest_report()
+    # Fix (real F4, 2026-11-12) — found while fixing check_stock()'s own
+    # crash: this call had the exact same latent gap (no try/except), so
+    # a failure here would have propagated out of run_data_accuracy_check()
+    # entirely instead of degrading just this one check — same
+    # "never crashes the whole report" contract every other check_*
+    # function here already honors.
+    try:
+        report = get_stock_report_store().get_latest_report()
+    except Exception as e:  # noqa: BLE001
+        return {"status": DATA_NOT_AVAILABLE, "reason": f"stock manager report source unavailable: {type(e).__name__}: {e}"}
     if report is None:
         return {"status": DATA_NOT_AVAILABLE, "reason": "no stock manager report has ever been received"}
 

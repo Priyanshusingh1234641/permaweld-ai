@@ -188,16 +188,29 @@ class TestCheckOutstanding(DataAccuracyTestBase):
 
 
 class TestCheckStock(DataAccuracyTestBase):
+    """Real fix 2026-11-12 (SYSTEM_TEST_REPORT.md F4): check_stock() used
+    to read utils.stock_loader._load_stock_data_from_excel() directly —
+    the archived stock_data.xlsx, which crashed with "Worksheet named
+    'Stock' not found" on every call. It now reads the stock manager's
+    daily report (the same source TestCheckStockManagerReportVsTally
+    below already uses), via self._stock_report_store_mock — the
+    archived Excel file is never touched."""
+
+    def _report(self, items, report_date="2026-11-09"):
+        return {"report_date": report_date, "items": items}
+
     def test_matched_within_epsilon(self):
         self._append("stock_item_current", [
             {"name": "OMEGA 22 5KG", "parent": "OMEGA", "base_units": "KGS", "closing_balance": "20.00 KGS", "closing_value": "0.00", "closing_rate": None},
         ])
         self._rebuild()
-        app_df = pd.DataFrame([{"product_name": "Omega 22", "pack": "5 KGS", "current_stock": 20.0}])
-        with patch("utils.stock_loader._load_stock_data_from_excel", return_value=app_df):
-            result = data_accuracy.check_stock()
+        self._stock_report_store_mock.get_latest_report.return_value = self._report(
+            [{"code": "Omega 22", "pack": "5 KGS", "current_qty": 20.0, "is_service_item": False}]
+        )
+        result = data_accuracy.check_stock()
         self.assertEqual(result["matched_count"], 1)
         self.assertEqual(result["discrepancy_count"], 0)
+        self.assertEqual(result["report_date"], "2026-11-09")
 
     def test_unit_synonym_kgs_vs_kg_is_treated_as_the_same_product(self):
         """Confirmed live this phase: without unit-synonym folding, "5
@@ -207,9 +220,10 @@ class TestCheckStock(DataAccuracyTestBase):
             {"name": "OMEGA 85 5KG", "parent": "OMEGA", "base_units": "KGS", "closing_balance": "10.00 KGS", "closing_value": "0.00", "closing_rate": None},
         ])
         self._rebuild()
-        app_df = pd.DataFrame([{"product_name": "Omega 85", "pack": "5 KGS", "current_stock": 50.0}])
-        with patch("utils.stock_loader._load_stock_data_from_excel", return_value=app_df):
-            result = data_accuracy.check_stock()
+        self._stock_report_store_mock.get_latest_report.return_value = self._report(
+            [{"code": "Omega 85", "pack": "5 KGS", "current_qty": 50.0, "is_service_item": False}]
+        )
+        result = data_accuracy.check_stock()
         self.assertEqual(result["products_checked"], 1)
         self.assertEqual(result["discrepancy_count"], 1)  # 50 vs 10 — a real, matched discrepancy
 
@@ -218,18 +232,54 @@ class TestCheckStock(DataAccuracyTestBase):
             {"name": "SOME OTHER ITEM", "parent": "OMEGA", "base_units": "KGS", "closing_balance": "1.00 KGS", "closing_value": "0.00", "closing_rate": None},
         ])
         self._rebuild()
-        app_df = pd.DataFrame([{"product_name": "Totally Different Product", "pack": "", "current_stock": 5.0}])
-        with patch("utils.stock_loader._load_stock_data_from_excel", return_value=app_df):
-            result = data_accuracy.check_stock()
+        self._stock_report_store_mock.get_latest_report.return_value = self._report(
+            [{"code": "Totally Different Product", "pack": "", "current_qty": 5.0, "is_service_item": False}]
+        )
+        result = data_accuracy.check_stock()
         self.assertEqual(result["products_checked"], 0)
         self.assertEqual(result["unmatched_count"], 1)
 
+    def test_service_items_excluded(self):
+        """Mirrors TestCheckStockManagerReportVsTally's own
+        test_service_items_excluded — check_stock() reads the same
+        report now, so it must honor the same is_service_item exclusion.
+        A real physical product is included alongside the service item
+        so the report isn't ENTIRELY service items (which would
+        correctly short-circuit to DATA_NOT_AVAILABLE — "no usable
+        rows" — a different, already-covered case)."""
+        self._append("stock_item_current", [
+            {"name": "Air Leak Survey", "parent": "Services", "base_units": "Nos", "closing_balance": "5.00 Nos", "closing_value": "0.00", "closing_rate": None},
+            {"name": "OMEGA 22 5KG", "parent": "OMEGA", "base_units": "KGS", "closing_balance": "20.00 KGS", "closing_value": "0.00", "closing_rate": None},
+        ])
+        self._rebuild()
+        self._stock_report_store_mock.get_latest_report.return_value = self._report([
+            {"code": "Air Leak Survey", "pack": "", "current_qty": 99.0, "is_service_item": True},
+            {"code": "Omega 22", "pack": "5 KGS", "current_qty": 20.0, "is_service_item": False},
+        ])
+        result = data_accuracy.check_stock()
+        self.assertEqual(result["products_checked"], 1)
+        self.assertEqual(result["matched_count"], 1)
+        self.assertEqual(result["unmatched_count"], 0)
+
     def test_no_stock_table_is_data_not_available(self):
         self._rebuild()  # no stock_item_current rows appended — table never created
-        app_df = pd.DataFrame([{"product_name": "X", "pack": "", "current_stock": 1.0}])
-        with patch("utils.stock_loader._load_stock_data_from_excel", return_value=app_df):
-            result = data_accuracy.check_stock()
+        self._stock_report_store_mock.get_latest_report.return_value = self._report(
+            [{"code": "X", "pack": "", "current_qty": 1.0, "is_service_item": False}]
+        )
+        result = data_accuracy.check_stock()
         self.assertEqual(result["status"], data_accuracy.DATA_NOT_AVAILABLE)
+
+    def test_no_report_received_yet_is_data_not_available_never_a_crash(self):
+        """The real regression this fix closes: the archived Excel file
+        (stock_data.xlsx) no longer exists at all, so the OLD code path
+        crashed with "Worksheet named 'Stock' not found" on every call.
+        The new path has no Excel file to crash on — "no report yet" is
+        just an honest, ordinary DATA_NOT_AVAILABLE."""
+        self._rebuild()
+        self._stock_report_store_mock.get_latest_report.return_value = None  # base class default, explicit here for clarity
+        result = data_accuracy.check_stock()
+        self.assertEqual(result["status"], data_accuracy.DATA_NOT_AVAILABLE)
+        self.assertIn("no stock manager report", result["reason"])
 
 
 class TestCheckStockManagerReportVsTally(DataAccuracyTestBase):
@@ -383,7 +433,6 @@ class TestRunDataAccuracyCheck(DataAccuracyTestBase):
         app_sales_df = pd.DataFrame({"date": [pd.Timestamp("2026-04-01")], "gross_total": [5000.0]})  # forces a real discrepancy, well beyond the Rs 1000 floor
         with patch("utils.sales_loader._load_all_years_from_excel", return_value=app_sales_df), \
              patch("smart_accounts.load_outstanding", return_value=pd.DataFrame()), \
-             patch("utils.stock_loader._load_stock_data_from_excel", return_value=pd.DataFrame()), \
              patch("agent_core.data_accuracy.service.SALES_INVOICES_PATH", r"C:\does\not\exist.json"), \
              patch("agent_core.data_accuracy.service.STOCK_TRANSACTIONS_PATH", r"C:\does\not\exist2.json"):
             result = data_accuracy.run_data_accuracy_check()
@@ -407,7 +456,6 @@ class TestRunDataAccuracyCheck(DataAccuracyTestBase):
         self._rebuild()
         with patch("utils.sales_loader._load_all_years_from_excel", return_value=pd.DataFrame()), \
              patch("smart_accounts.load_outstanding", return_value=pd.DataFrame()), \
-             patch("utils.stock_loader._load_stock_data_from_excel", return_value=pd.DataFrame()), \
              patch("agent_core.data_accuracy.service.SALES_INVOICES_PATH", r"C:\does\not\exist.json"), \
              patch("agent_core.data_accuracy.service.STOCK_TRANSACTIONS_PATH", r"C:\does\not\exist2.json"):
             result = data_accuracy.run_data_accuracy_check()
@@ -430,7 +478,6 @@ class TestRunDataAccuracyCheck(DataAccuracyTestBase):
         }
         with patch("utils.sales_loader._load_all_years_from_excel", return_value=pd.DataFrame()), \
              patch("smart_accounts.load_outstanding", return_value=pd.DataFrame()), \
-             patch("utils.stock_loader._load_stock_data_from_excel", return_value=pd.DataFrame()), \
              patch("agent_core.data_accuracy.service.SALES_INVOICES_PATH", r"C:\does\not\exist.json"), \
              patch("agent_core.data_accuracy.service.STOCK_TRANSACTIONS_PATH", r"C:\does\not\exist2.json"):
             result = data_accuracy.run_data_accuracy_check()
@@ -440,9 +487,9 @@ class TestRunDataAccuracyCheck(DataAccuracyTestBase):
         self.assertEqual(result.data["stock_manager_report_vs_tally"]["discrepancy_count"], 1)
 
     def test_a_failed_check_is_recorded_as_an_error_not_silently_dropped(self):
+        self._stock_report_store_mock.get_latest_report.side_effect = RuntimeError("boom2")
         with patch("utils.sales_loader._load_all_years_from_excel", side_effect=RuntimeError("boom")), \
              patch("smart_accounts.load_outstanding", return_value=pd.DataFrame()), \
-             patch("utils.stock_loader._load_stock_data_from_excel", side_effect=RuntimeError("boom2")), \
              patch("agent_core.data_accuracy.service.SALES_INVOICES_PATH", r"C:\does\not\exist.json"), \
              patch("agent_core.data_accuracy.service.STOCK_TRANSACTIONS_PATH", r"C:\does\not\exist2.json"):
             result = data_accuracy.run_data_accuracy_check()
