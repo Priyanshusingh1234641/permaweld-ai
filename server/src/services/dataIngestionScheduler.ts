@@ -35,6 +35,15 @@ const JOB_KEY = "dataIngestion";
  * file's own status only, exactly like tallyIngestionScheduler.ts's own
  * comment on this same point — it can never mark any other job's status
  * as failed, and this file calls none of them.
+ *
+ * Fix 2 (F2, 2026-11-12) — also refreshes the Data Accuracy report cache
+ * (POST /data-accuracy/refresh) after each data-ingestion refresh, so
+ * GET /api/data-accuracy/report can serve a near-instant cached result
+ * instead of recomputing the full live Tally-comparison fan-out on every
+ * page load (previously 11-25s+). Reuses THIS existing scheduler/cadence
+ * rather than adding a new cron entry. Isolated the same way the rest of
+ * this job already isolates failures: a failed report refresh is logged
+ * and never affects dataIngestion's own lastResult/history above.
  */
 const DEFAULT_SCHEDULE = "*/30 * * * *"; // every 30 minutes
 
@@ -123,6 +132,14 @@ async function runDataIngestionJob(): Promise<void> {
       status.lastSuccess = now;
       delete status.lastError;
       pushRunHistory(status.history, { startedAt: now, result: "success", changedCount: status.changedCount, failedCount: 0 });
+    }
+
+    // Fix 2 (F2) — isolated: a failure here must never change
+    // dataIngestion's own status/history recorded just above.
+    try {
+      await pyClient.post("/data-accuracy/refresh", { role: "md" }, 90_000);
+    } catch (refreshErr: any) {
+      console.warn("[dataIngestionScheduler] data-accuracy report refresh failed (isolated, non-fatal):", refreshErr.message);
     }
   } catch (err: any) {
     status.lastResult = "error";

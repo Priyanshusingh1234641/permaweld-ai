@@ -122,6 +122,11 @@ describe("dataIngestionScheduler", () => {
     let resolveFirst!: (v: unknown) => void;
     pyClientPost.mockImplementation((path: string) => {
       if (path === "/agent-core/operations/automation-config") return Promise.resolve({ jobs: {} });
+      // Fix 2 (F2) — the job also calls /data-accuracy/refresh right
+      // after /data-ingestion/refresh resolves; resolve it immediately
+      // (isolated, best-effort — not what this test is about) so only
+      // the /data-ingestion/refresh call is the one gated by resolveFirst.
+      if (path === "/data-accuracy/refresh") return Promise.resolve({});
       return new Promise((resolve) => (resolveFirst = resolve));
     });
     const { runDataIngestionJobNow, getDataIngestionSchedulerStatus } = await import("../src/services/dataIngestionScheduler");
@@ -135,6 +140,31 @@ describe("dataIngestionScheduler", () => {
     const refreshCalls = pyClientPost.mock.calls.filter((c) => c[0] === "/data-ingestion/refresh");
     expect(refreshCalls).toHaveLength(1);
     expect(getDataIngestionSchedulerStatus().status.lastResult).toBe("success");
+  });
+
+  // Fix 2 (F2, 2026-11-12) — this scheduler's existing 30-minute cycle now
+  // also keeps the Data Accuracy report cache warm in the background.
+  it("also refreshes the data-accuracy report cache after a successful run", async () => {
+    pyClientPost.mockResolvedValue({ sources: [], changed_count: 0, failed_count: 0, not_available_count: 0 });
+    const { runDataIngestionJobNow } = await import("../src/services/dataIngestionScheduler");
+
+    await runDataIngestionJobNow();
+
+    expect(pyClientPost).toHaveBeenCalledWith("/data-accuracy/refresh", { role: "md" }, 90_000);
+  });
+
+  it("a data-accuracy report refresh failure is isolated — dataIngestion's own status stays success", async () => {
+    pyClientPost.mockImplementation(async (path: string) => {
+      if (path === "/data-accuracy/refresh") throw new Error("tally down");
+      return { sources: [], changed_count: 0, failed_count: 0, not_available_count: 0 };
+    });
+    const { runDataIngestionJobNow, getDataIngestionSchedulerStatus } = await import("../src/services/dataIngestionScheduler");
+
+    await expect(runDataIngestionJobNow()).resolves.toBeUndefined();
+
+    const { status } = getDataIngestionSchedulerStatus();
+    expect(status.lastResult).toBe("success");
+    expect(status.lastError).toBeUndefined();
   });
 
   it("run history accumulates, newest first", async () => {

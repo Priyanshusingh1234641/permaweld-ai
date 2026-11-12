@@ -450,5 +450,73 @@ class TestRunDataAccuracyCheck(DataAccuracyTestBase):
         self.assertTrue(any("stock" in e for e in result.errors))
 
 
+class TestReportCache(unittest.TestCase):
+    """Fix 2 (F2, 2026-11-12) — GET /api/data-accuracy/report must serve a
+    cached result instantly instead of recomputing the full (11-25s+)
+    live Tally-comparison fan-out on every page load. Every test points
+    the cache file at an isolated tmp_path — never
+    data/data_accuracy/last_report.json."""
+
+    def setUp(self):
+        import tempfile
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        cache_path = Path(self._tmp.name) / "last_report.json"
+        p = patch("agent_core.data_accuracy.service._REPORT_CACHE_PATH", cache_path)
+        p.start()
+        self.addCleanup(p.stop)
+
+    @staticmethod
+    def _fake_result(summary="first check"):
+        from agent_core.base.agent_result import AgentResult, AgentStatus, RiskLevel
+
+        return AgentResult(
+            status=AgentStatus.SUCCESS, summary=summary, risk_level=RiskLevel.LOW,
+            data={"checked_at": "2026-11-12T00:00:00+00:00", "sales": {}}, findings=[], errors=[],
+        )
+
+    def test_first_call_with_no_cache_computes_once_and_caches(self):
+        with patch("agent_core.data_accuracy.service.run_data_accuracy_check", return_value=self._fake_result()) as mock_check:
+            result = data_accuracy.get_report()
+        mock_check.assert_called_once()
+        self.assertEqual(result["summary"], "first check")
+        self.assertEqual(result["status"], "success")
+
+    def test_second_call_serves_the_cache_never_recomputes(self):
+        with patch("agent_core.data_accuracy.service.run_data_accuracy_check", return_value=self._fake_result()) as mock_check:
+            data_accuracy.get_report()
+            data_accuracy.get_report()
+            data_accuracy.get_report()
+        mock_check.assert_called_once()
+
+    def test_refresh_always_recomputes_even_with_a_warm_cache(self):
+        with patch("agent_core.data_accuracy.service.run_data_accuracy_check", return_value=self._fake_result("first")) as mock_check:
+            data_accuracy.get_report()
+        with patch("agent_core.data_accuracy.service.run_data_accuracy_check", return_value=self._fake_result("second")) as mock_check2:
+            refreshed = data_accuracy.refresh_report_cache()
+            cached_after = data_accuracy.get_report()
+        mock_check2.assert_called_once()
+        self.assertEqual(refreshed["summary"], "second")
+        self.assertEqual(cached_after["summary"], "second")
+
+    def test_checked_at_reflects_when_it_was_actually_computed_not_now(self):
+        """The UI's own "checked {time}" caption must stay honest once
+        this is cached — checked_at must be the real computation time
+        baked into the cached result, never refreshed to "now" on read."""
+        with patch("agent_core.data_accuracy.service.run_data_accuracy_check", return_value=self._fake_result()):
+            data_accuracy.get_report()
+        result = data_accuracy.get_report()
+        self.assertEqual(result["checked_at"], "2026-11-12T00:00:00+00:00")
+
+    def test_a_computation_failure_never_corrupts_an_existing_warm_cache(self):
+        with patch("agent_core.data_accuracy.service.run_data_accuracy_check", return_value=self._fake_result("good")):
+            data_accuracy.get_report()
+        with patch("agent_core.data_accuracy.service.run_data_accuracy_check", side_effect=RuntimeError("tally down")):
+            with self.assertRaises(RuntimeError):
+                data_accuracy.refresh_report_cache()
+        still_cached = data_accuracy.get_report()
+        self.assertEqual(still_cached["summary"], "good")
+
+
 if __name__ == "__main__":
     unittest.main()

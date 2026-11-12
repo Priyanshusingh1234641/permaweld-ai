@@ -712,3 +712,82 @@ def run_data_accuracy_check() -> AgentResult:
         risk_level=risk_level,
         errors=errors,
     )
+
+
+# ---------------------------------------------------------------------------
+# Fix 2 (F2, 2026-11-12) — cached report. run_data_accuracy_check() above is
+# genuinely slow (11-25s+, sometimes more) — it's a live, uncached fan-out
+# of ~6 checks, several of which hit Tally directly. GET /api/data-accuracy/
+# report must respond in well under 5s, so it now serves the LAST computed
+# result from a small JSON cache file (no new database — same "a plain JSON
+# file under data/" convention agent_core/daily_reporting/opening_balances.py
+# and friends already use) instead of recomputing on every page load.
+# run_data_accuracy_check() itself is untouched and still does the real
+# (slow) work — only when: (1) the existing dataIngestion scheduler's 30-
+# minute cycle calls POST /data-accuracy/refresh (server/src/services/
+# dataIngestionScheduler.ts), (2) the "Rebuild from latest Tally data"
+# button calls POST /data-accuracy/rebuild, or (3) no cache exists yet (the
+# very first call after a fresh deploy/restart — an honest one-time
+# bootstrap cost, not a silent permanent regression back to the old
+# behavior).
+# ---------------------------------------------------------------------------
+
+from pathlib import Path
+
+_REPORT_CACHE_PATH = Path(__file__).resolve().parents[2] / "data" / "data_accuracy" / "last_report.json"
+
+
+def _result_to_dict(result: AgentResult) -> dict[str, Any]:
+    """The exact shape fastapi_service/routers/data_accuracy.py's GET
+    /report has always returned — extracted here so both the live path
+    and the cached path build it identically."""
+    return {
+        "status": result.status.value,
+        "risk_level": result.risk_level.value,
+        "summary": result.summary,
+        "findings": result.findings,
+        "errors": result.errors,
+        **result.data,
+    }
+
+
+def save_report_cache(report: dict[str, Any]) -> None:
+    import json
+
+    _REPORT_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = _REPORT_CACHE_PATH.with_suffix(".json.tmp")
+    tmp_path.write_text(json.dumps(report, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+    tmp_path.replace(_REPORT_CACHE_PATH)  # atomic on both POSIX and Windows
+
+
+def load_report_cache() -> dict[str, Any] | None:
+    import json
+
+    if not _REPORT_CACHE_PATH.exists():
+        return None
+    try:
+        return json.loads(_REPORT_CACHE_PATH.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+
+
+def refresh_report_cache() -> dict[str, Any]:
+    """Runs the real (slow) check and saves it — the one function both
+    the background scheduler and the "Rebuild" button call. Never
+    swallows a computation error into a stale cache: if
+    run_data_accuracy_check() itself raises, this raises too, and the
+    existing cache (if any) is left exactly as it was."""
+    report = _result_to_dict(run_data_accuracy_check())
+    save_report_cache(report)
+    return report
+
+
+def get_report() -> dict[str, Any]:
+    """What GET /api/data-accuracy/report now serves: the cached last
+    report, instantly. Computes once, synchronously, ONLY when no cache
+    exists yet at all (fresh deploy/restart) — every call after that is
+    a plain file read, not a live Tally fan-out."""
+    cached = load_report_cache()
+    if cached is not None:
+        return cached
+    return refresh_report_cache()

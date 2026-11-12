@@ -33,8 +33,11 @@ router.get("/report", async (req, res, next) => {
 // Rebuild involves a full re-read of the Tally historical store plus
 // several Excel sources — can take a few seconds, longer than the shared
 // 60s default is sized for on a slow day, same reasoning as tallyConnect.
-// routes.ts's own INGEST_HISTORICAL_TIMEOUT_MS.
-const REBUILD_TIMEOUT_MS = 60_000;
+// routes.ts's own INGEST_HISTORICAL_TIMEOUT_MS. Fix 2 (F2, 2026-11-12) —
+// FastAPI's /rebuild now also runs the (separately slow, Tally-dependent)
+// Data Accuracy report refresh immediately after the store rebuild
+// itself, so this budget needs headroom for both, not just the rebuild.
+const REBUILD_TIMEOUT_MS = 90_000;
 
 router.post("/rebuild", async (req, res, next) => {
   try {
