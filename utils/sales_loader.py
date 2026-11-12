@@ -509,8 +509,38 @@ def _tally_sales_available() -> bool:
         return False
 
 
+_TALLY_SALES_CACHE: pd.DataFrame | None = None
+_TALLY_SALES_CACHE_TIME: float = 0.0
+_TALLY_SALES_CACHE_TTL_SECONDS = 60.0
+
+
+def reset_tally_sales_cache() -> None:
+    """Test/utility helper — forces the next call to recompute. Same
+    "global _cache = None" convention utils/outstanding_loader.py's own
+    reset_cache() already uses."""
+    global _TALLY_SALES_CACHE, _TALLY_SALES_CACHE_TIME
+    _TALLY_SALES_CACHE = None
+    _TALLY_SALES_CACHE_TIME = 0.0
+
+
 def _load_sales_from_tally_all() -> pd.DataFrame:
-    """One row per real sales_detail inventory line — company-2-era
+    """Fix 2 (F1, 2026-11-12) — this rebuilds its result from a full
+    TallyHistoricalStore scan plus a per-voucher GST-exclusive-amount
+    recomputation (agent_core.data_accuracy.service._gst_exclusive_
+    amount_by_voucher()) EVERY call, with no cache of its own. Every
+    caller of load_all_years()/load_register_by_year() (several, per
+    year, per caller) used to pay that full cost again — the dominant
+    contributor to GET /api/pattern-intelligence's 500/60s timeout,
+    which called this indirectly once per canonical customer. A short
+    TTL (60s, same order of magnitude as this app's other process-local
+    read caches — see services/cache.py call sites) collapses that to
+    one real rebuild per minute; sales data changing via Tally sync or
+    /data-entry/sales is still visible within that window, and a same-
+    day /data-entry/sales row is unaffected either way — it is merged in
+    by _merge_with_new_entries()/_load_all_years_from_excel() AFTER this
+    cached result, every call, never cached itself.
+
+    One row per real sales_detail inventory line — company-2-era
     coverage confirmed elsewhere this session at 1558/1558 (100%)
     vouchers matched to line-level detail, so this is not expected to
     silently omit real revenue. gross_total is the SAME GST-exclusive
@@ -532,18 +562,39 @@ def _load_sales_from_tally_all() -> pd.DataFrame:
     _derive_product_category()'s keyword match applied to Tally's own
     real item names, the SAME function and rules _smart_load() already
     uses, not a new or different categorization."""
-    if not _tally_sales_available():
-        return pd.DataFrame()
+    import time
 
-    from agent_core.data_accuracy.service import _gst_exclusive_amount_by_voucher
+    global _TALLY_SALES_CACHE, _TALLY_SALES_CACHE_TIME
+
+    now = time.monotonic()
+    if _TALLY_SALES_CACHE is not None and (now - _TALLY_SALES_CACHE_TIME) < _TALLY_SALES_CACHE_TTL_SECONDS:
+        return _TALLY_SALES_CACHE.copy()
+
+    df = _load_sales_from_tally_all_uncached()
+    _TALLY_SALES_CACHE = df
+    _TALLY_SALES_CACHE_TIME = now
+    return df.copy()
+
+
+def _load_sales_from_tally_all_uncached() -> pd.DataFrame:
     from agent_core.tally_history.store import get_tally_historical_store
 
     store = get_tally_historical_store()
+    # Fix 2 (F1) — one list_all("sales_detail") call, not two: this used
+    # to call _tally_sales_available() (its own separate list_all scan,
+    # discarded, just to get a bool) and then immediately list_all again
+    # for the real loop below — redundant scan work on every cache miss.
+    sales_detail_records = store.list_all("sales_detail")
+    if not sales_detail_records:
+        return pd.DataFrame()
+
+    from agent_core.data_accuracy.service import _gst_exclusive_amount_by_voucher
+
     gst_exclusive = _gst_exclusive_amount_by_voucher()
 
     rows: list[dict] = []
     seen_vouchers: set[str] = set()
-    for rec in store.list_all("sales_detail"):
+    for rec in sales_detail_records:
         data = rec.get("data") or {}
         voucher_no = data.get("voucher_no")
         is_first_record_for_voucher = not voucher_no or voucher_no not in seen_vouchers

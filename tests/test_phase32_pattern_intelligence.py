@@ -309,6 +309,47 @@ class TestBusinessPatternsNoSyntheticLeak(unittest.TestCase):
             self.assertEqual(pattern["data_quality_status"], DATA_QUALITY_REAL)
 
 
+class TestCustomerActivityConcentrationPerformance(unittest.TestCase):
+    """Fix 2 (F1, 2026-11-12) — regression guard for GET /api/
+    pattern-intelligence's 500/60s timeout: customer_activity_
+    concentration() must compute total_sales from a single pass over
+    the raw sales loader, never by calling build_customer_360() once
+    per canonical customer (the actual root cause — hundreds of full
+    per-customer timeline rebuilds in production)."""
+
+    def test_never_calls_build_customer_360_and_totals_correctly(self):
+        import pandas as pd
+        from unittest.mock import patch
+
+        from agent_core.pattern_intelligence import business_patterns
+
+        store, tmp = _store()
+        self.addCleanup(tmp.cleanup)
+        resolve_or_create_canonical_customer("ZZTEST PATTERN CONCENTRATION CO", "sales", store)
+
+        fake_df = pd.DataFrame([
+            {"client_name": "ZZTEST PATTERN CONCENTRATION CO", "gross_total": 1000.0},
+            {"client_name": "  zztest pattern concentration co  ", "gross_total": 250.0},  # same customer, different casing/whitespace
+            {"client_name": "Someone Else Entirely Unrelated", "gross_total": 500.0},
+        ])
+        with patch("agent_core.customer_identity.customer_360.build_customer_360") as mock_360, \
+             patch("utils.sales_loader.load_all_years", return_value=fake_df):
+            result = business_patterns.customer_activity_concentration(store)
+
+        mock_360.assert_not_called()
+        top = result["metrics"]["top_customers"]
+        self.assertEqual(len(top), 1)
+        self.assertEqual(top[0]["total_sales"], 1250.0)
+
+    def test_no_canonical_customers_is_no_data_not_a_crash(self):
+        from agent_core.pattern_intelligence import business_patterns
+
+        store, tmp = _store()
+        self.addCleanup(tmp.cleanup)
+        result = business_patterns.customer_activity_concentration(store)
+        self.assertEqual(result["status"], STATUS_NO_DATA)
+
+
 class TestCustomer360Regression(unittest.TestCase):
     """Item 18 — Pattern Intelligence must never mutate or duplicate
     Customer 360's own output; calling it before/after pattern generation

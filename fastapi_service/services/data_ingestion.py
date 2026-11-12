@@ -149,8 +149,17 @@ def _collect_names_count(source_key: str) -> int:
 
 
 def _reload_sales() -> int:
-    # utils.sales_loader has no in-memory cache (fresh pd.read_excel every
-    # call) — collect_source_names() IS the real read.
+    # Fix 2 (F1, 2026-11-12) — utils.sales_loader now has a short (60s)
+    # process-local cache on its Tally-sourced full rebuild
+    # (_load_sales_from_tally_all(), see that function's own docstring)
+    # to stop GET /api/pattern-intelligence from rebuilding it once per
+    # canonical customer. A manual "refresh now" must still be immediate,
+    # not wait out the TTL — reset it here, same convention
+    # utils.outstanding_loader.reset_cache()/utils.tender_loader.
+    # reset_cache() already use for their own caches below.
+    from utils import sales_loader
+
+    sales_loader.reset_tally_sales_cache()
     return _collect_names_count("sales_data.xlsx")
 
 

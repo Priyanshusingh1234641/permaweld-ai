@@ -21,7 +21,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from agent_core.customer_identity.customer_360 import build_customer_360
 from agent_core.customer_identity.store import CustomerIdentityStore, get_customer_identity_store
 from agent_core.pattern_intelligence.models import (
     STATUS_INSUFFICIENT_DATA,
@@ -103,6 +102,8 @@ def top_products() -> dict[str, Any]:
             metrics={}, period=None, evidence_count=0, source_categories=[],
         )
     by_product: dict[str, dict[str, Any]] = {}
+    import pandas as pd
+
     total_rows = 0
     for _, row in df.iterrows():
         product = row.get("product")
@@ -113,10 +114,20 @@ def top_products() -> dict[str, Any]:
         entry = by_product.setdefault(product, {"product": product, "sales_count": 0, "total_amount": 0.0, "total_quantity": 0.0})
         entry["sales_count"] += 1
         amount = row.get("gross_total")
-        if amount:
+        # Fix 2 (F1, 2026-11-12) — `if amount:`/`if qty:` are truthy
+        # checks, and a NaN float (a missing value in this column for
+        # some rows — e.g. a Tally-sourced line with no parseable
+        # quantity) is truthy in Python. That silently added NaN into
+        # this running sum, which poisons it permanently (NaN + anything
+        # = NaN) — the exact, previously-masked cause of GET /api/
+        # pattern-intelligence's 500 "Out of range float values are not
+        # JSON compliant: nan" once the real timeout bug above stopped
+        # hiding it. pd.notna() excludes NaN (and None); 0 is still a
+        # real, valid, included value either way.
+        if pd.notna(amount):
             entry["total_amount"] += float(amount)
         qty = row.get("quantity")
-        if qty:
+        if pd.notna(qty):
             entry["total_quantity"] += float(qty)
     if not by_product:
         return build_pattern_record(
@@ -229,7 +240,24 @@ def customer_activity_concentration(store: CustomerIdentityStore | None = None) 
     """Top VERIFIED canonical customers by observed sales amount. Never
     computed for a MATCH_REVIEW_REQUIRED/CONFLICT/UNMATCHED identity —
     store.list_all_canonical() only ever contains real canonical records
-    (Phase 32 Part 8)."""
+    (Phase 32 Part 8).
+
+    Fix 2 (F1, 2026-11-12) — this used to call build_customer_360() once
+    PER canonical customer (hundreds in production), each call
+    re-scanning sales/billing/outstanding/quotation/tender/visit/Tally
+    history from scratch to build a full per-customer timeline this
+    aggregate only needed one number out of (total_sales) — the actual
+    cause of GET /api/pattern-intelligence's 500/60s timeout. This
+    module's own docstring already says it should read "the SAME trusted
+    raw loaders" directly rather than the heavier per-customer pipeline
+    (which stays correct and appropriate for looking up ONE customer,
+    e.g. the real Customer 360 page / GET /pattern-intelligence/customer/
+    {id}) — this function now does exactly that: one pass over
+    utils.sales_loader.load_all_years() (same raw loader
+    business_sales_trend()/top_products() above already use), grouped by
+    the SAME normalized customer_key build_customer_360's own alias
+    matching uses (agent_core.customer_history.keys.compute_customer_key),
+    never a second identity/matching system."""
     store = store or get_customer_identity_store()
     canonical = store.list_all_canonical()
     if not canonical:
@@ -239,13 +267,22 @@ def customer_activity_concentration(store: CustomerIdentityStore | None = None) 
             summary="No VERIFIED canonical customers exist yet in the identity store.",
             metrics={}, period=None, evidence_count=0, source_categories=[],
         )
+
+    from agent_core.customer_history.keys import compute_customer_key
+    from utils.sales_loader import load_all_years
+
+    df = load_all_years()
+    sales_by_key: dict[str, float] = {}
+    if df is not None and not df.empty and "client_name" in df.columns and "gross_total" in df.columns:
+        keyed = df["client_name"].map(compute_customer_key)
+        grouped = df.groupby(keyed)["gross_total"].sum()
+        sales_by_key = {k: float(v) for k, v in grouped.items() if k is not None}
+
     rows = []
     total_amount = 0.0
     for record in canonical:
-        c360 = build_customer_360(record.canonical_customer_id, store)
-        sales_history = c360.get("sales_history")
-        amount = sales_history.get("total_sales") if isinstance(sales_history, dict) else None
-        amount = float(amount or 0)
+        keys = {compute_customer_key(record.normalized_customer_name)} | {compute_customer_key(a) for a in record.aliases}
+        amount = sum(sales_by_key.get(k, 0.0) for k in keys if k is not None)
         total_amount += amount
         rows.append({"canonical_customer_id": record.canonical_customer_id, "display_name": record.display_name, "total_sales": round(amount, 2)})
     rows.sort(key=lambda r: r["total_sales"], reverse=True)
