@@ -113,14 +113,10 @@ class TestOutstandingDataFix(unittest.TestCase):
         self.assertIsInstance(result["top_outstanding"], list)
 
     def test_agent_core_financial_agent_still_returns_a_real_number(self):
-        """FinancialAgent deliberately uses its own source
-        (agent_core/agents/_shared_financial_data.py, a different Excel
-        sheet than smart_accounts.py's own loader) — confirms this fix
-        did not change its behavior. MASTER TASK v3 — calculate_
-        outstanding_analysis() now tries ledger-level Tally data FIRST
-        (owner decision), so the two are no longer expected to agree
-        numerically; FinancialAgent has not been switched to Tally in
-        this pass (its own, separate source stays unchanged)."""
+        """Fix 1 (F9, 2026-11-12) — agent_core/agents/_shared_financial_data.py
+        now delegates to this exact calculate_outstanding_analysis(), so
+        FinancialAgent's figure and this function's figure are the SAME
+        number by construction, not merely both non-zero."""
         from agent_core.agents.financial_agent import FinancialAgent
         from agent_core.base.agent_context import AgentContext
 

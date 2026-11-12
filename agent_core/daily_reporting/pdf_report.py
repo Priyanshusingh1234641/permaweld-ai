@@ -111,7 +111,14 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
 
         # ── B. Outstanding ───────────────────────────────────────
         elements += self._header("OUTSTANDING", f"Report date: {report['report_date']}")
-        elements += self._section_header("CUSTOMER-WISE OUTSTANDING", "\U0001F4B0")
+        elements += self._section_header("CUSTOMER-WISE OUTSTANDING (BILL-WISE DETAIL)", "\U0001F4B0")
+        elements.append(Paragraph(
+            "Bill-wise detail from Tally's Bills Receivable report — a partial, per-bill view. "
+            "Does not reconcile with Closing Outstanding above, which is Tally's own Balance "
+            "Sheet Sundry Debtors total (the authoritative figure).",
+            self.normal_style,
+        ))
+        elements.append(Spacer(1, 4))
         if out["customers"]:
             df = pd.DataFrame(out["customers"])
             df = df.rename(columns={"client_name": "Client", "closing_balance": "Closing Balance", "aging_category": "Aging", "due_date": "Due Date"})

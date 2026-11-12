@@ -127,16 +127,18 @@ class FinancialAgent(BaseAgent):
             if outstanding is not None:
                 data["outstanding_analysis"] = {
                     "data_quality": "real",
-                    "source": "utils/outstanding_loader.py category-total sheet (verified correct)",
+                    "source": outstanding.get("source") or "tally_balance_sheet_group",
                     "total_outstanding": outstanding["total_outstanding"],
                     "by_category": outstanding["by_category"],
                     "by_aging_bucket": outstanding["by_aging_bucket"],
-                    "known_issue": (
-                        "smart_accounts.calculate_outstanding_analysis() — which "
-                        "powers the live GET /api/accounts/outstanding endpoint — "
-                        "currently returns 0 due to a confirmed header-row parsing "
-                        "bug. This agent uses the correct source instead. See "
-                        "PHASE2_PREFLIGHT_REPORT.md Issue 8."
+                    "data_authority_note": (
+                        "Fix 1 (F9) — same authoritative total every other outstanding "
+                        "surface in this app now shares: Tally's own Balance Sheet "
+                        "'Sundry Debtors' group total, via "
+                        "smart_accounts.calculate_outstanding_analysis(). by_category "
+                        "has no Tally equivalent and is always empty, never fabricated; "
+                        "by_aging_bucket is empty whenever Tally bill-wise ageing is "
+                        "unavailable, for the same reason."
                     ),
                 }
             else:

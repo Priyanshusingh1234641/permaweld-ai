@@ -42,17 +42,20 @@ class TestFinancialAgentRealData(unittest.TestCase):
         self.assertEqual(result.data["financial_summary"]["data_quality"], "real")
 
     def test_outstanding_uses_correct_source_not_broken_one(self):
-        """Regression guard for PHASE2_PREFLIGHT_REPORT.md Issue 8: the
-        agent's outstanding figure must come from the verified-correct
-        source, never silently report 0 from the known-broken
-        smart_accounts.calculate_outstanding_analysis() path."""
+        """Regression guard for Fix 1 (F9, 2026-11-12): the agent's
+        outstanding figure must come from the ONE shared authoritative
+        source (smart_accounts.calculate_outstanding_analysis(), Tally's
+        own Balance Sheet Sundry Debtors total) every other
+        total-outstanding surface in this app now uses — never a
+        silently-empty category-pivot sheet that only ever existed in
+        the now-archived Excel workbook."""
         from agent_core.agents.financial_agent import FinancialAgent
         from agent_core.base.agent_context import AgentContext
 
         result = FinancialAgent().execute(AgentContext(input_data={}))
         outstanding = result.data.get("outstanding_analysis", {})
         if outstanding.get("data_quality") == "real":
-            self.assertIn("known_issue", outstanding)
+            self.assertIn("data_authority_note", outstanding)
             self.assertGreaterEqual(outstanding["total_outstanding"], 0)
 
     def test_estimated_capabilities_are_labeled(self):

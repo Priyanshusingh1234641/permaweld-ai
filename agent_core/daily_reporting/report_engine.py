@@ -105,36 +105,51 @@ def compute_outstanding_section(
 ) -> dict[str, Any]:
     exceptions: list[str] = []
 
+    # Fix 1 (F9, 2026-11-12) — closing_total is now Tally's own Balance
+    # Sheet "Sundry Debtors" group total, the SAME single shared function
+    # (smart_accounts.calculate_outstanding_analysis()) every other
+    # TOTAL-outstanding surface in this app uses. Previously this summed
+    # utils/outstanding_loader.py's bill-wise per-customer rollup instead
+    # — a real but different, non-reconciling figure (see F6/F9) — which
+    # is kept below as clearly-labelled bill-wise detail only, never the
+    # headline closing figure.
+    closing_total: Any = UNAVAILABLE
+    closing_total_source: Any = UNAVAILABLE
+    try:
+        from smart_accounts import calculate_outstanding_analysis
+
+        canonical = calculate_outstanding_analysis()
+        if canonical.get("total_outstanding") is not None:
+            closing_total = round(_safe_float(canonical["total_outstanding"]), 2)
+            closing_total_source = canonical.get("source")
+        else:
+            exceptions.append("Tally's Balance Sheet Sundry Debtors total is NOT_AVAILABLE — closing outstanding is NOT_AVAILABLE, never assumed zero.")
+    except Exception as exc:  # noqa: BLE001
+        exceptions.append(f"Tally Balance Sheet outstanding total could not be computed ({exc}) — closing outstanding is NOT_AVAILABLE, never zero.")
+
+    # Bill-wise per-customer + ageing detail (Tally's "Bills Receivable"
+    # rollup, via utils/outstanding_loader.py) — additive detail only.
+    # Does NOT reconcile with closing_total above (known gap, see F6) and
+    # must never be read as the company's total outstanding.
+    closing_by_customer: dict[str, float] = {}
+    bill_wise_total: Any = UNAVAILABLE
+    aging: dict[str, float] = {}
+    customers: list[dict[str, Any]] = []
     try:
         from utils.outstanding_loader import load_outstanding
 
         data = load_outstanding()
         df = data.get("sheet1")
     except Exception as exc:  # noqa: BLE001
-        return {
-            "closing_total": UNAVAILABLE,
-            "closing_by_customer": {},
-            "opening_total": opening_total if opening_is_available else UNAVAILABLE,
-            "today_invoices_total": UNAVAILABLE,
-            "today_invoices_count": UNAVAILABLE,
-            "implied_payments_and_adjustments": UNAVAILABLE,
-            "aging": {},
-            "customers": [],
-            "exceptions": [f"Outstanding register could not be loaded ({exc}) — closing outstanding is NOT_AVAILABLE, never assumed zero."],
-        }
+        df = None
+        exceptions.append(f"Bill-wise outstanding detail could not be loaded ({exc}) — per-customer/ageing detail is NOT_AVAILABLE.")
 
     import pandas as pd
 
     if df is None or not isinstance(df, pd.DataFrame) or df.empty:
-        exceptions.append("Outstanding register loaded but returned no rows — closing outstanding is NOT_AVAILABLE, never zero.")
-        closing_total: Any = UNAVAILABLE
-        closing_by_customer: dict[str, float] = {}
-        aging: dict[str, float] = {}
-        customers: list[dict[str, Any]] = []
+        exceptions.append("Bill-wise outstanding register loaded but returned no rows — per-customer/ageing detail is NOT_AVAILABLE, not zero.")
     else:
-        closing_total = round(_safe_float(df["total_outstanding"].sum()) if "total_outstanding" in df.columns else 0.0, 2)
-        closing_by_customer = {}
-        customers = []
+        bill_wise_total = round(_safe_float(df["total_outstanding"].sum()) if "total_outstanding" in df.columns else 0.0, 2)
         if "client_name" in df.columns and "total_outstanding" in df.columns:
             grouped = df.groupby("client_name")["total_outstanding"].sum()
             for name, amount in grouped.items():
@@ -150,7 +165,6 @@ def compute_outstanding_section(
                         "due_date": str(row.get("due_date", "")) if "due_date" in df.columns and pd.notna(row.get("due_date")) else UNAVAILABLE,
                     }
                 )
-        aging = {}
         for col, label in [
             ("days_0_30", "0-30"), ("days_30_60", "30-60"), ("days_60_90", "60-90"),
             ("days_90_180", "90-180"), ("days_180_360", "180-360"), ("days_360_plus", "360+"),
@@ -158,7 +172,7 @@ def compute_outstanding_section(
             if col in df.columns:
                 aging[label] = round(_safe_float(df[col].sum()), 2)
         if not aging:
-            exceptions.append("Outstanding register has no reliable aging/due-date columns — ageing is NOT_AVAILABLE, not fabricated.")
+            exceptions.append("Bill-wise outstanding register has no reliable aging/due-date columns — ageing is NOT_AVAILABLE, not fabricated.")
 
     invoices_total, invoices_count, invoice_exceptions = _load_today_invoices(report_date)
     exceptions.extend(invoice_exceptions)
@@ -171,7 +185,15 @@ def compute_outstanding_section(
 
     return {
         "closing_total": closing_total,
+        "closing_total_source": closing_total_source,
         "closing_by_customer": closing_by_customer,
+        "bill_wise_total": bill_wise_total,
+        "bill_wise_note": (
+            "closing_by_customer/bill_wise_total/aging/customers below are bill-wise "
+            "detail from Tally's Bills Receivable report — a partial, per-bill view "
+            "that does NOT reconcile with closing_total, which is Tally's own Balance "
+            "Sheet Sundry Debtors total (the authoritative figure; see Fix 1 / F9)."
+        ),
         "opening_total": opening_total if opening_is_available else UNAVAILABLE,
         "today_invoices_total": round(invoices_total, 2),
         "today_invoices_count": invoices_count,

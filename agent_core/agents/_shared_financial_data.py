@@ -1,8 +1,8 @@
 """Shared, lazily-imported financial/business data accessors used by both
-FinancialAgent and BusinessMonitoringAgent, so the "use the verified-correct
-outstanding source, not the broken smart_accounts one" fix (see
-PHASE2_PREFLIGHT_REPORT.md Issue 8) exists in exactly one place rather than
-being duplicated across two agents.
+FinancialAgent and BusinessMonitoringAgent, so the single authoritative
+outstanding source (smart_accounts.calculate_outstanding_analysis(), see
+Fix 1 / F9 in reference/SYSTEM_TEST_PROGRESS.md) exists in exactly one
+place rather than being duplicated across two agents.
 
 Not part of the public agent_core API — internal to agent_core.agents.
 """
@@ -12,40 +12,42 @@ from typing import Any
 
 
 def load_correct_outstanding() -> dict[str, Any] | None:
-    """Uses utils/outstanding_loader.py's pre-aggregated category/aging
-    summary sheet (a pivot table already built into the Excel workbook
-    itself, not derived by any parsing logic in this codebase) — NOT
-    smart_accounts.calculate_outstanding_analysis(), which is confirmed
-    broken (always returns 0) due to a header-row bug. See
-    PHASE2_PREFLIGHT_REPORT.md Issue 8 for the full investigation.
+    """Fix 1 (F9, 2026-11-12) — this used to read utils/outstanding_loader.py's
+    category/aging pivot sheet (sheet2), which only ever existed in the
+    now-archived Excel workbook. Since the owner's `DATA_SOURCE=tally`
+    decision, Tally-sourced sheet1 data makes `load_outstanding()` return
+    sheet2 as a permanently empty DataFrame (see that module's own
+    docstring) — so this function was silently returning None
+    (DATA_NOT_AVAILABLE) to every caller (FinancialAgent's
+    get_financial_summary JARVIS tool, BusinessMonitoringAgent) on any
+    process started after that change.
+
+    Now the ONE shared function every TOTAL-outstanding surface in this
+    app is meant to call: smart_accounts.calculate_outstanding_analysis(),
+    which itself prefers Tally's own Balance Sheet "Sundry Debtors" group
+    total (tally_mcp.get_balance_sheet_group_totals(), owner decision
+    2026-11-05) over any ledger/bill-wise reconstruction. `by_category`
+    (a business-unit pivot) has no Tally equivalent and is honestly
+    returned empty, never fabricated — same convention
+    utils/outstanding_loader.py's own sheet2 already used for this.
+    `by_aging_bucket` is also honestly empty whenever Tally's bill-wise
+    ageing is unavailable (`ageing_available` False) — summing an empty
+    dict is a harmless no-op for both existing callers' aging-bucket
+    threshold checks, never a fabricated figure.
     """
-    import pandas as pd
-    from utils.outstanding_loader import load_outstanding
+    from smart_accounts import calculate_outstanding_analysis
 
-    result = load_outstanding()
-    sheet2 = result.get("sheet2") if isinstance(result, dict) else None
-    if sheet2 is None or sheet2.empty or "category" not in sheet2.columns:
+    result = calculate_outstanding_analysis()
+    if result.get("total_outstanding") is None:
         return None
 
-    total_row = sheet2[sheet2["category"].astype(str).str.strip().str.lower() == "total"]
-    if total_row.empty:
-        return None
-    row = total_row.iloc[0]
-
-    aging_cols = [c for c in sheet2.columns if c not in ("category", "Grand total")]
-    by_aging = {c: float(row[c]) for c in aging_cols if pd.notna(row[c])}
-
-    by_category = {}
-    for _, r in sheet2.iterrows():
-        cat = str(r["category"]).strip()
-        if cat.lower() == "total":
-            continue
-        by_category[cat] = float(r["Grand total"]) if pd.notna(r["Grand total"]) else 0.0
+    by_aging_bucket = result.get("bill_wise_aging") if result.get("ageing_available") else {}
 
     return {
-        "total_outstanding": float(row["Grand total"]) if pd.notna(row["Grand total"]) else 0.0,
-        "by_category": by_category,
-        "by_aging_bucket": by_aging,
+        "total_outstanding": float(result["total_outstanding"]),
+        "source": result.get("source"),
+        "by_category": {},
+        "by_aging_bucket": by_aging_bucket or {},
     }
 
 

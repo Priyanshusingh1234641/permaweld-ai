@@ -60,6 +60,11 @@ def delivery_store(tmp_path):
 
 
 def _mock_outstanding(monkeypatch, rows: list[dict]):
+    """Mocks the BILL-WISE detail source only (utils/outstanding_loader.py)
+    — per-customer breakdown and ageing. Since Fix 1 (F9), closing_total
+    itself comes from a separate, independently-mocked source — see
+    _mock_canonical_outstanding() below. Callers that care about
+    closing_total must mock that too."""
     df = pd.DataFrame(rows) if rows else pd.DataFrame(columns=["client_name", "total_outstanding"])
 
     def fake_load_outstanding():
@@ -68,6 +73,20 @@ def _mock_outstanding(monkeypatch, rows: list[dict]):
     import utils.outstanding_loader as ol
 
     monkeypatch.setattr(ol, "load_outstanding", fake_load_outstanding)
+
+
+def _mock_canonical_outstanding(monkeypatch, total: float | None, source: str = "tally_balance_sheet_group"):
+    """Mocks the ONE shared authoritative outstanding function (Fix 1 /
+    F9) — smart_accounts.calculate_outstanding_analysis() — which is now
+    report_engine.compute_outstanding_section()'s source for closing_total.
+    `total=None` simulates it being genuinely unavailable (e.g. Tally
+    unreachable), matching that function's own real NOT_AVAILABLE shape."""
+    import smart_accounts as sa
+
+    def fake():
+        return {"total_outstanding": total, "source": source, "ageing_available": False}
+
+    monkeypatch.setattr(sa, "calculate_outstanding_analysis", fake)
 
 
 def _mock_sales(monkeypatch, years, rows_by_year: dict[str, list[dict]]):
@@ -170,6 +189,11 @@ class TestOpeningBalances:
 
 class TestOutstandingCalculation:
     def test_real_closing_outstanding_and_customer_breakdown(self, monkeypatch):
+        # Fix 1 (F9) — closing_total (the canonical Balance Sheet figure)
+        # and the bill-wise per-customer breakdown are independently
+        # sourced and deliberately given DIFFERENT numbers here to prove
+        # neither masquerades as the other.
+        _mock_canonical_outstanding(monkeypatch, 160000.0)
         _mock_outstanding(monkeypatch, [
             {"client_name": "Acme Ltd", "total_outstanding": 100000.0, "aging_category": "0-30"},
             {"client_name": "Beta Traders", "total_outstanding": 50000.0, "aging_category": "30-60"},
@@ -178,11 +202,14 @@ class TestOutstandingCalculation:
         report_date = date(2026, 9, 30)
         report = compute_daily_report(report_date, None, None, None)
         out = report["outstanding"]
-        assert out["closing_total"] == 150000.0
+        assert out["closing_total"] == 160000.0
+        assert out["closing_total_source"] == "tally_balance_sheet_group"
+        assert out["bill_wise_total"] == 150000.0
         assert out["closing_by_customer"]["Acme Ltd"] == 100000.0
         assert out["closing_by_customer"]["Beta Traders"] == 50000.0
 
     def test_opening_unavailable_makes_net_movement_honestly_unavailable(self, monkeypatch):
+        _mock_canonical_outstanding(monkeypatch, 100000.0)
         _mock_outstanding(monkeypatch, [{"client_name": "Acme Ltd", "total_outstanding": 100000.0}])
         _mock_sales(monkeypatch, [], {})
         report = compute_daily_report(date(2026, 9, 30), None, None, None)
@@ -190,6 +217,7 @@ class TestOutstandingCalculation:
         assert any("opening" in e.lower() for e in report["outstanding"]["exceptions"])
 
     def test_implied_payments_is_a_labeled_residual_never_a_fabricated_independent_figure(self, monkeypatch):
+        _mock_canonical_outstanding(monkeypatch, 120000.0)
         _mock_outstanding(monkeypatch, [{"client_name": "Acme Ltd", "total_outstanding": 120000.0}])
         _mock_sales(monkeypatch, ["2026-27"], {"2026-27": [
             {"date": pd.Timestamp("2026-09-30"), "client_name": "Acme Ltd", "gross_total": 20000.0},
@@ -203,6 +231,8 @@ class TestOutstandingCalculation:
         assert "not" in out["implied_payments_note"].lower()
 
     def test_todays_invoices_are_real_date_filtered_not_a_guess(self, monkeypatch):
+        _mock_canonical_outstanding(monkeypatch, 0.0)
+        _mock_canonical_outstanding(monkeypatch, 0.0)
         _mock_outstanding(monkeypatch, [])
         _mock_sales(monkeypatch, ["2026-27"], {"2026-27": [
             {"date": pd.Timestamp("2026-09-30"), "client_name": "Acme Ltd", "gross_total": 5000.0},
@@ -212,17 +242,37 @@ class TestOutstandingCalculation:
         assert report["outstanding"]["today_invoices_total"] == 5000.0
         assert report["outstanding"]["today_invoices_count"] == 1
 
-    def test_an_outstanding_load_failure_is_not_available_never_zero(self, monkeypatch):
-        import utils.outstanding_loader as ol
+    def test_a_canonical_outstanding_failure_is_not_available_never_zero(self, monkeypatch):
+        # Fix 1 (F9) — closing_total now comes from smart_accounts.
+        # calculate_outstanding_analysis(), not the bill-wise loader, so
+        # it is that function's unavailability (not outstanding_loader's)
+        # that must leave closing_total honestly NOT_AVAILABLE.
+        _mock_canonical_outstanding(monkeypatch, None)
+        _mock_outstanding(monkeypatch, [])
+        _mock_sales(monkeypatch, [], {})
+        report = compute_daily_report(date(2026, 9, 30), None, None, None)
+        assert report["outstanding"]["closing_total"] == "NOT_AVAILABLE"
+        assert any("NOT_AVAILABLE" in e or "not_available" in e.lower() for e in report["outstanding"]["exceptions"])
+
+    def test_bill_wise_detail_failure_does_not_take_down_closing_total(self, monkeypatch):
+        # Fix 1 (F9) — the two sources are independent: a broken bill-wise
+        # loader must not make the authoritative closing_total
+        # unavailable, and must not be silently treated as zero either.
+        _mock_canonical_outstanding(monkeypatch, 160000.0)
 
         def broken():
             raise RuntimeError("simulated failure")
 
+        import utils.outstanding_loader as ol
+
         monkeypatch.setattr(ol, "load_outstanding", broken)
         _mock_sales(monkeypatch, [], {})
         report = compute_daily_report(date(2026, 9, 30), None, None, None)
-        assert report["outstanding"]["closing_total"] == "NOT_AVAILABLE"
-        assert any("NOT_AVAILABLE" in e or "not_available" in e.lower() or "could not be loaded" in e for e in report["outstanding"]["exceptions"])
+        out = report["outstanding"]
+        assert out["closing_total"] == 160000.0
+        assert out["bill_wise_total"] == "NOT_AVAILABLE"
+        assert out["closing_by_customer"] == {}
+        assert any("bill-wise" in e.lower() and "could not be loaded" in e.lower() for e in out["exceptions"])
 
 
 # ---------------------------------------------------------------------------
@@ -232,6 +282,7 @@ class TestOutstandingCalculation:
 
 class TestStockCalculation:
     def test_real_closing_stock_and_low_stock_alert(self, monkeypatch):
+        _mock_canonical_outstanding(monkeypatch, 0.0)
         _mock_outstanding(monkeypatch, [])
         _mock_sales(monkeypatch, [], {})
         _mock_stock(monkeypatch, [
@@ -244,6 +295,7 @@ class TestStockCalculation:
         assert {r["product_name"] for r in stk["low_stock"]} == {"Omega 22"}
 
     def test_negative_stock_is_flagged_separately_from_low_stock(self, monkeypatch):
+        _mock_canonical_outstanding(monkeypatch, 0.0)
         _mock_outstanding(monkeypatch, [])
         _mock_sales(monkeypatch, [], {})
         _mock_stock(monkeypatch, [{"product_name": "Omega 95", "current_stock": -5.0}], [])
@@ -252,6 +304,7 @@ class TestStockCalculation:
         assert len(report["stock"]["low_stock"]) == 0
 
     def test_todays_dispatch_is_real_and_date_filtered(self, monkeypatch):
+        _mock_canonical_outstanding(monkeypatch, 0.0)
         _mock_outstanding(monkeypatch, [])
         _mock_sales(monkeypatch, [], {})
         _mock_stock(monkeypatch, [], [
@@ -266,6 +319,7 @@ class TestStockCalculation:
         assert stk["dispatch_today"][0]["reference"] == "D1"
 
     def test_a_genuinely_empty_dispatch_log_is_a_real_zero_not_unavailable(self, monkeypatch):
+        _mock_canonical_outstanding(monkeypatch, 0.0)
         _mock_outstanding(monkeypatch, [])
         _mock_sales(monkeypatch, [], {})
         _mock_stock(monkeypatch, [{"product_name": "Omega 95", "current_stock": 10.0}], [])
@@ -273,6 +327,7 @@ class TestStockCalculation:
         assert report["stock"]["dispatch_today_total_qty"] == 0.0
 
     def test_implied_inward_is_a_labeled_residual(self, monkeypatch):
+        _mock_canonical_outstanding(monkeypatch, 0.0)
         _mock_outstanding(monkeypatch, [])
         _mock_sales(monkeypatch, [], {})
         _mock_stock(monkeypatch, [{"product_name": "Omega 95", "current_stock": 120.0}], [
@@ -291,6 +346,7 @@ class TestStockCalculation:
             raise RuntimeError("simulated failure")
 
         monkeypatch.setattr(stl, "load_stock_data", broken)
+        _mock_canonical_outstanding(monkeypatch, 0.0)
         _mock_outstanding(monkeypatch, [])
         _mock_sales(monkeypatch, [], {})
         report = compute_daily_report(date(2026, 9, 30), None, None, None)
@@ -306,6 +362,7 @@ class TestStockCalculationExcludesServiceItems:
     never checked it."""
 
     def test_negative_service_item_excluded_from_negative_stock(self, monkeypatch):
+        _mock_canonical_outstanding(monkeypatch, 0.0)
         _mock_outstanding(monkeypatch, [])
         _mock_sales(monkeypatch, [], {})
         _mock_stock(monkeypatch, [
@@ -317,6 +374,7 @@ class TestStockCalculationExcludesServiceItems:
         assert names == {"Omega 95"}
 
     def test_low_stock_service_item_excluded_from_low_stock(self, monkeypatch):
+        _mock_canonical_outstanding(monkeypatch, 0.0)
         _mock_outstanding(monkeypatch, [])
         _mock_sales(monkeypatch, [], {})
         _mock_stock(monkeypatch, [
@@ -328,6 +386,7 @@ class TestStockCalculationExcludesServiceItems:
         assert names == {"Omega 22"}
 
     def test_no_is_service_item_column_behaves_exactly_as_before_the_fix(self, monkeypatch):
+        _mock_canonical_outstanding(monkeypatch, 0.0)
         _mock_outstanding(monkeypatch, [])
         _mock_sales(monkeypatch, [], {})
         _mock_stock(monkeypatch, [{"product_name": "Omega 95", "current_stock": -5.0}], [])
@@ -346,6 +405,7 @@ class TestReportingTimezone:
         assert isinstance(result, date)
 
     def test_report_date_is_stamped_asia_kolkata(self, monkeypatch):
+        _mock_canonical_outstanding(monkeypatch, 0.0)
         _mock_outstanding(monkeypatch, [])
         _mock_sales(monkeypatch, [], {})
         _mock_stock(monkeypatch, [], [])
@@ -361,6 +421,7 @@ class TestReportingTimezone:
 
 class TestFreshnessAndDiscrepancies:
     def test_a_failed_source_is_recorded_as_an_exception(self, monkeypatch):
+        _mock_canonical_outstanding(monkeypatch, 0.0)
         _mock_outstanding(monkeypatch, [])
         _mock_sales(monkeypatch, [], {})
         _mock_stock(monkeypatch, [], [])
@@ -370,6 +431,7 @@ class TestFreshnessAndDiscrepancies:
         assert any("FAILED" in e for e in report["exceptions"])
 
     def test_a_stale_source_is_flagged_but_not_treated_as_failed(self, monkeypatch):
+        _mock_canonical_outstanding(monkeypatch, 0.0)
         _mock_outstanding(monkeypatch, [])
         _mock_sales(monkeypatch, [], {})
         _mock_stock(monkeypatch, [], [])
@@ -379,6 +441,7 @@ class TestFreshnessAndDiscrepancies:
         assert any("STALE" in e for e in report["exceptions"])
 
     def test_all_fresh_sources_report_clean_freshness(self, monkeypatch):
+        _mock_canonical_outstanding(monkeypatch, 1000.0)
         _mock_outstanding(monkeypatch, [{"client_name": "Acme Ltd", "total_outstanding": 1000.0}])
         _mock_sales(monkeypatch, [], {})
         _mock_stock(monkeypatch, [], [])
@@ -394,6 +457,7 @@ class TestFreshnessAndDiscrepancies:
 
 class TestPdfGeneration:
     def _build_report(self, monkeypatch):
+        _mock_canonical_outstanding(monkeypatch, 100000.0)
         _mock_outstanding(monkeypatch, [{"client_name": "Acme Ltd", "total_outstanding": 100000.0, "aging_category": "0-30"}])
         _mock_sales(monkeypatch, [], {})
         _mock_stock(monkeypatch, [{"product_name": "Omega 95", "current_stock": 5.0}], [])
