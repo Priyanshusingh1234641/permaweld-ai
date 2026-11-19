@@ -54,8 +54,15 @@ describe("Authentication (full app)", () => {
   });
 
   it("grants access with a valid, real signed token", async () => {
+    // RBAC audit fix (2026-11-19, Fix 1) — /api/stock/summary is no
+    // longer open to every desk (restricted to md/desk4, see
+    // stock.routes.ts), so it no longer fits this test's own intent (any
+    // valid, authenticated token should pass requireAuth, independent of
+    // per-route authorization). /api/alerts has no role restriction
+    // beyond requireAuth for any desk (alerts.routes.ts) and is a purer
+    // fit for what this specific test is actually checking.
     const { default: app } = await import("../src/app");
-    const res = await request(app).get("/api/stock/summary").set("Authorization", `Bearer ${tokenFor("desk1")}`);
+    const res = await request(app).get("/api/alerts").set("Authorization", `Bearer ${tokenFor("desk1")}`);
     expect(res.status).toBe(200);
   });
 
