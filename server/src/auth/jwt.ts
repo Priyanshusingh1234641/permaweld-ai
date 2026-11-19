@@ -5,6 +5,19 @@ export interface AccessClaims {
   username: string;
   role: string;
   name: string;
+  // RBAC audit fix (2026-11-19, Fix 3) — the user's CURRENT
+  // UserRecord.tokenVersion at the moment this token was minted (same
+  // field refresh tokens already carry — see signRefreshToken() below).
+  // middleware/auth.ts's requireAuth compares this against the user's
+  // live tokenVersion on every request, closing the gap the pre-existing
+  // /refresh-only check left open (a stolen/still-valid access token
+  // kept working for its full 15-minute life even after a password
+  // reset revoked the session). Optional so a token minted before this
+  // fix (or by a test's own signAccessToken({username,role,name}) call
+  // with no tokenVersion) is treated as a legacy token and skips this
+  // specific check — it still expires naturally within 15 minutes, the
+  // same accepted trade-off the /refresh check already documented.
+  tokenVersion?: number;
 }
 
 export function signAccessToken(claims: AccessClaims): string {

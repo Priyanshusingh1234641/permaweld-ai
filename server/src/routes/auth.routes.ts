@@ -29,7 +29,10 @@ function legacySha256(password: string): string {
 }
 
 function issueSession(res: import("express").Response, username: string, role: string, name: string, tokenVersion: number) {
-  const accessToken = signAccessToken({ username, role, name });
+  // RBAC audit fix (2026-11-19, Fix 3) — the access token now carries the
+  // same tokenVersion the refresh token already did, so requireAuth can
+  // check it on every request, not just at /refresh.
+  const accessToken = signAccessToken({ username, role, name, tokenVersion });
   res.cookie(REFRESH_COOKIE, signRefreshToken(username, tokenVersion), cookieOpts);
   return { accessToken, user: { username, role, name } };
 }
@@ -109,11 +112,17 @@ router.post("/refresh", (req, res) => {
     // admin-triggered, see auth/users.ts's resetUserPassword()) bumps the
     // user's own tokenVersion — a refresh token minted BEFORE that reset
     // still carries the old version and is rejected here, forcing a real
-    // re-login. This is the only revocation check in an otherwise fully
-    // stateless JWT system; it runs on every /refresh, not continuously,
-    // so an already-issued 15-minute access token can still be used for
-    // up to its own natural expiry after a reset — an accepted trade-off
-    // for not needing a server-side session store on every request.
+    // re-login.
+    //
+    // RBAC audit fix (2026-11-19, Fix 3) — this used to be the ONLY
+    // revocation check in an otherwise fully stateless JWT system, which
+    // meant an already-issued access token kept working for its full
+    // 15-minute life even after a reset/disable/delete. requireAuth
+    // (middleware/auth.ts) now runs the equivalent check on every
+    // request, not just here at /refresh — this check stays (refresh
+    // tokens live 7 days, far longer than requireAuth's own 15-minute
+    // access-token window, so a stale refresh token must still be caught
+    // here too).
     if ((user.tokenVersion ?? 0) !== tokenVersion) {
       return res.status(401).json({ error: "Session invalidated — please log in again" });
     }
@@ -123,7 +132,7 @@ router.post("/refresh", (req, res) => {
     if (user.active === false) {
       return res.status(401).json({ error: "This account has been disabled. Contact an administrator." });
     }
-    const accessToken = signAccessToken({ username, role: user.role, name: user.name });
+    const accessToken = signAccessToken({ username, role: user.role, name: user.name, tokenVersion: user.tokenVersion ?? 0 });
     return res.json({ accessToken, user: { username, role: user.role, name: user.name } });
   } catch {
     return res.status(401).json({ error: "Refresh token invalid or expired" });

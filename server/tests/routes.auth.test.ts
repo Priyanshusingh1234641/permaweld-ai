@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import bcrypt from "bcrypt";
-import { signRefreshToken, signResetToken, verifyRefreshToken } from "../src/auth/jwt";
+import { signRefreshToken, signResetToken, verifyAccessToken, verifyRefreshToken } from "../src/auth/jwt";
 
 // Bug-fix verification: a password reset (self-service or admin-
 // triggered) must invalidate the target user's existing sessions — this
@@ -65,6 +65,10 @@ describe("auth routes — session invalidation via tokenVersion", () => {
       expect(res.status).toBe(200);
       const refreshToken = extractRefreshToken(res);
       expect(verifyRefreshToken(refreshToken).tokenVersion).toBe(5);
+      // RBAC audit fix (2026-11-19, Fix 3) — the access token now carries
+      // the same tokenVersion, so requireAuth can check it on every
+      // request, not just at /refresh.
+      expect(verifyAccessToken(res.body.accessToken).tokenVersion).toBe(5);
     },
     15000
   );
@@ -91,6 +95,10 @@ describe("auth routes — session invalidation via tokenVersion", () => {
 
     expect(res.status).toBe(200);
     expect(res.body.accessToken).toBeTruthy();
+    // RBAC audit fix (2026-11-19, Fix 3) — the freshly-minted access
+    // token must carry the user's CURRENT tokenVersion too, not just the
+    // refresh token, so requireAuth's own per-request check stays correct.
+    expect(verifyAccessToken(res.body.accessToken).tokenVersion).toBe(2);
   });
 
   it("refresh is REJECTED once the user's tokenVersion has moved past the token's own — the real session-invalidation check", async () => {

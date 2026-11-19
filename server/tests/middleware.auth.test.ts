@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Request, Response } from "express";
-import { requireAuth, requireMd, requireOwnRoleOrMd, requireRole } from "../src/middleware/auth";
+import { clearUserStatusCache, requireAuth, requireMd, requireOwnRoleOrMd, requireRole } from "../src/middleware/auth";
 import { signAccessToken } from "../src/auth/jwt";
 
 // Phase 13, Track C — Priority A test #1/#2. Pure middleware functions,
@@ -9,6 +9,18 @@ import { signAccessToken } from "../src/auth/jwt";
 // verifyAccessToken round trip against the real JWT_SECRET (loaded from
 // the real .env via config/env.ts), not a mock, so this exercises the
 // actual authorization boundary, not a stand-in for it.
+//
+// RBAC audit fix (2026-11-19, Fix 3) — auth/users.ts IS mocked below
+// (only getUser is ever called by requireAuth's new revocation check),
+// but ONLY for tokens that carry a tokenVersion claim at all — every
+// pre-existing test above signs a bare {username,role,name} token (the
+// legacy shape) and never reaches getUser, so none of them needed any
+// change.
+
+const getUser = vi.fn();
+vi.mock("../src/auth/users", () => ({
+  getUser: (...a: unknown[]) => getUser(...a),
+}));
 
 function mockRes() {
   const res: Partial<Response> = {};
@@ -56,6 +68,120 @@ describe("requireAuth", () => {
     expect(next).toHaveBeenCalledOnce();
     expect(req.user).toMatchObject({ username: "test_md", role: "md", name: "Test MD" });
     expect(res.status).not.toHaveBeenCalled();
+  });
+});
+
+// RBAC audit fix (2026-11-19, Fix 3) — requireAuth must reject a
+// token whose user has since been deleted, disabled, or whose
+// tokenVersion no longer matches (a password reset) — checked on every
+// request, not just at /refresh. Only exercised by tokens that carry a
+// tokenVersion claim (every real token minted since Fix 3); the bare
+// {username,role,name} tokens used throughout this file and the rest of
+// the test suite are untouched (see the file-level comment above).
+describe("requireAuth — per-request revocation check (Fix 3)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    clearUserStatusCache();
+  });
+
+  afterEach(() => {
+    clearUserStatusCache();
+  });
+
+  function tokenWithVersion(username: string, role: string, tokenVersion: number) {
+    return signAccessToken({ username, role, name: "Test", tokenVersion });
+  }
+
+  it("calls next() when the user exists, is active, and tokenVersion matches", () => {
+    getUser.mockReturnValue({ role: "desk4", name: "Test", tokenVersion: 2 });
+    const token = tokenWithVersion("desk4", "desk4", 2);
+    const req = { headers: { authorization: `Bearer ${token}` } } as Request;
+    const res = mockRes();
+    const next = vi.fn();
+
+    requireAuth(req, res, next);
+
+    expect(next).toHaveBeenCalledOnce();
+    expect(res.status).not.toHaveBeenCalled();
+  });
+
+  it("rejects a token whose user no longer exists (deleted)", () => {
+    getUser.mockReturnValue(undefined);
+    const token = tokenWithVersion("deleted_user", "desk4", 0);
+    const req = { headers: { authorization: `Bearer ${token}` } } as Request;
+    const res = mockRes();
+    const next = vi.fn();
+
+    requireAuth(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.json).toHaveBeenCalledWith({ error: "Session invalidated — please log in again" });
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("rejects a token for a user who has since been disabled", () => {
+    getUser.mockReturnValue({ role: "desk4", name: "Test", tokenVersion: 0, active: false });
+    const token = tokenWithVersion("desk4", "desk4", 0);
+    const req = { headers: { authorization: `Bearer ${token}` } } as Request;
+    const res = mockRes();
+    const next = vi.fn();
+
+    requireAuth(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("rejects a token whose tokenVersion no longer matches (a password reset happened since)", () => {
+    getUser.mockReturnValue({ role: "desk4", name: "Test", tokenVersion: 3 }); // bumped since the token was minted
+    const token = tokenWithVersion("desk4", "desk4", 2);
+    const req = { headers: { authorization: `Bearer ${token}` } } as Request;
+    const res = mockRes();
+    const next = vi.fn();
+
+    requireAuth(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("skips the revocation check entirely for a legacy token with no tokenVersion claim, never calling getUser", () => {
+    const token = signAccessToken({ username: "desk4", role: "desk4", name: "Test" }); // no tokenVersion
+    const req = { headers: { authorization: `Bearer ${token}` } } as Request;
+    const res = mockRes();
+    const next = vi.fn();
+
+    requireAuth(req, res, next);
+
+    expect(next).toHaveBeenCalledOnce();
+    expect(getUser).not.toHaveBeenCalled();
+  });
+
+  it("caches the user's status briefly — a second request within the TTL does not call getUser again", () => {
+    getUser.mockReturnValue({ role: "desk4", name: "Test", tokenVersion: 1 });
+    const token = tokenWithVersion("desk4", "desk4", 1);
+
+    requireAuth({ headers: { authorization: `Bearer ${token}` } } as Request, mockRes(), vi.fn());
+    requireAuth({ headers: { authorization: `Bearer ${token}` } } as Request, mockRes(), vi.fn());
+
+    expect(getUser).toHaveBeenCalledTimes(1);
+  });
+
+  it("a disable that happens AFTER the cache was populated still takes effect once the cache is cleared", () => {
+    getUser.mockReturnValueOnce({ role: "desk4", name: "Test", tokenVersion: 1 }).mockReturnValueOnce({ role: "desk4", name: "Test", tokenVersion: 1, active: false });
+    const token = tokenWithVersion("desk4", "desk4", 1);
+
+    const next1 = vi.fn();
+    requireAuth({ headers: { authorization: `Bearer ${token}` } } as Request, mockRes(), next1);
+    expect(next1).toHaveBeenCalledOnce();
+
+    clearUserStatusCache(); // simulates the TTL having elapsed
+    const res2 = mockRes();
+    const next2 = vi.fn();
+    requireAuth({ headers: { authorization: `Bearer ${token}` } } as Request, res2, next2);
+
+    expect(next2).not.toHaveBeenCalled();
+    expect(res2.status).toHaveBeenCalledWith(401);
   });
 });
 

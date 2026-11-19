@@ -1,5 +1,6 @@
 import { NextFunction, Request, Response } from "express";
 import { verifyAccessToken } from "../auth/jwt";
+import { getUser } from "../auth/users";
 
 declare global {
   namespace Express {
@@ -9,13 +10,76 @@ declare global {
   }
 }
 
+// RBAC audit fix (2026-11-19, Fix 3) — before this, requireAuth only ever
+// checked the JWT's own signature/expiry: a deleted, disabled, or
+// password-reset-revoked user's already-issued access token kept working
+// for its full 15-minute life regardless (routes/auth.routes.ts's
+// /refresh was the only place any of that was ever re-checked, and only
+// at refresh time). This re-checks the user's live status on every
+// request instead — briefly cached (not a disk read per request) since
+// this app's user store is a flat JSON file read fresh on every
+// loadUsers() call.
+//
+// Deliberately keyed by username only (not by the specific
+// tokenVersion a given request's token carries) — one entry always
+// holds the user's CURRENT live status, and the per-request comparison
+// against that request's own token claims happens in requireAuth below,
+// not in the cache itself.
+interface CachedUserStatus {
+  exists: boolean;
+  active: boolean;
+  tokenVersion: number;
+  expiresAt: number;
+}
+
+const USER_STATUS_CACHE_TTL_MS = 5000;
+const userStatusCache = new Map<string, CachedUserStatus>();
+
+function getUserStatus(username: string): CachedUserStatus {
+  const cached = userStatusCache.get(username);
+  const now = Date.now();
+  if (cached && cached.expiresAt > now) return cached;
+
+  const user = getUser(username);
+  const status: CachedUserStatus = user
+    ? { exists: true, active: user.active !== false, tokenVersion: user.tokenVersion ?? 0, expiresAt: now + USER_STATUS_CACHE_TTL_MS }
+    : { exists: false, active: false, tokenVersion: 0, expiresAt: now + USER_STATUS_CACHE_TTL_MS };
+  userStatusCache.set(username, status);
+  return status;
+}
+
+// Test-only seam (also safe to call from anywhere that wants revocation
+// to take effect before the TTL naturally expires — not wired up
+// anywhere today, since "cached briefly" was the explicit brief; a few
+// seconds of delay before a disable/delete takes full effect is an
+// accepted trade-off, matching this app's existing tokenVersion/
+// /refresh precedent).
+export function clearUserStatusCache(): void {
+  userStatusCache.clear();
+}
+
 export function requireAuth(req: Request, res: Response, next: NextFunction) {
   const header = req.headers.authorization;
   if (!header?.startsWith("Bearer ")) {
     return res.status(401).json({ error: "Missing bearer token" });
   }
   try {
-    req.user = verifyAccessToken(header.slice("Bearer ".length));
+    const claims = verifyAccessToken(header.slice("Bearer ".length));
+
+    // A token with no tokenVersion claim at all is a legacy shape (one
+    // minted before this fix, or by a test's own bare
+    // signAccessToken({username,role,name}) call) — skip the revocation
+    // check for it rather than rejecting outright. It still expires
+    // naturally within 15 minutes regardless, same accepted trade-off
+    // the /refresh-only check already documented before this fix.
+    if (claims.tokenVersion !== undefined) {
+      const status = getUserStatus(claims.username);
+      if (!status.exists || !status.active || status.tokenVersion !== claims.tokenVersion) {
+        return res.status(401).json({ error: "Session invalidated — please log in again" });
+      }
+    }
+
+    req.user = claims;
     next();
   } catch {
     return res.status(401).json({ error: "Invalid or expired token" });
