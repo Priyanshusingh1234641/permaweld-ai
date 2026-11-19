@@ -187,9 +187,19 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: "Predictions", href: "/predictions", icon: Sparkles, roles: INTELLIGENCE_ROLES },
       { label: "Reports", href: "/reports", icon: FileBarChart, roles: INTELLIGENCE_ROLES },
       { label: "Presentation Maker", href: "/presentation", icon: Presentation, roles: INTELLIGENCE_ROLES },
-      // Doc Reader is gated RAG_SEARCH_ROLES (md/desk1/desk2/desk3), wider
-      // than the rest of this md-only group.
-      { label: "Doc Reader", href: "/doc-reader", icon: FileScan, roles: RAG_SEARCH_ROLES },
+      // RBAC audit fix (2026-11-19, Fix 4) — the page's own RequireRole
+      // (app/(dashboard)/doc-reader/page.tsx) already widened to
+      // DATA_ENTRY_ROLES back in MASTER TASK v4 Phase 3, specifically so
+      // desk4 (Stock & Inventory) could reach the Challan Vision OCR
+      // tab it added — the page itself already shows desk4 ONLY that
+      // tab (Invoice/PO stays gated to RAG_SEARCH_ROLES internally,
+      // enforced server-side regardless of which tabs render). This nav
+      // entry's own `roles` was never updated to match, so desk4 could
+      // never discover/open the page from the sidebar at all despite
+      // the API (and the page, if reached directly by URL) already
+      // supporting them. Widened here to match the page's real gate
+      // exactly, same convention as every other item in this file.
+      { label: "Doc Reader", href: "/doc-reader", icon: FileScan, roles: DATA_ENTRY_ROLES },
     ],
   },
   {

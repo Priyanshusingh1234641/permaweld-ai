@@ -15,7 +15,7 @@ describe("nav-config", () => {
 
   it("includes every real feature the migration audit found, not just the original target tree", () => {
     const labels = ALL_NAV_ITEMS.map((i) => i.label);
-    for (const required of ["Tender", "Data Entry", "Analytics", "Quarter Validation", "Predictions", "Presentation Maker", "Doc Reader", "Gmail", "Reports", "Visits", "Customer Lookup", "CA Chat", "Working Capital", "Historical Intelligence", "Stock Intelligence"]) {
+    for (const required of ["Tender", "Data Entry", "Analytics", "Quarter Validation", "Predictions", "Presentation Maker", "Doc Reader", "Gmail", "Reports", "Visits", "Customer Lookup", "Working Capital", "Historical Intelligence", "Stock Intelligence"]) {
       expect(labels).toContain(required);
     }
   });
@@ -63,7 +63,6 @@ describe("nav-config", () => {
       "/analytics",
       "/quarter-validation",
       "/reports",
-      "/ca-chat",
       "/presentation",
       "/doc-reader",
       "/gmail",
@@ -82,11 +81,11 @@ describe("nav-config", () => {
     expect(ALL_NAV_ITEMS.every((i) => !i.comingSoon)).toBe(true);
   });
 
-  it("includes CA Chat — a real feature deferred at Batch 3, built at Batch 5 per the user's Intelligence-grouping instruction", () => {
-    const item = ALL_NAV_ITEMS.find((i) => i.href === "/ca-chat");
-    expect(item?.label).toBe("CA Chat");
-    expect(item?.comingSoon).toBeFalsy();
-  });
+  // Phase 81 — "CA Chat" retired (see nav-config.ts's own Phase 81
+  // comment): its one unique capability (P&L/GST/Salary/Working-Capital/
+  // OD Q&A) was migrated to the main /api/ai/chat path in Phase 79
+  // (get_financial_summary). The dedicated test for its nav entry is
+  // removed along with the entry itself — there is nothing left to test.
 
   it("includes Working Capital — the last deferred Accounts-domain item, built this batch", () => {
     const item = ALL_NAV_ITEMS.find((i) => i.href === "/working-capital");
@@ -139,6 +138,20 @@ describe("nav-config", () => {
       expect(ALL_NAV_ITEMS.find((i) => i.href === "/alert-history")?.roles).toEqual(allRoles);
     });
 
+    // RBAC audit fix (2026-11-19, Fix 4) — app/(dashboard)/doc-reader/
+    // page.tsx's own RequireRole is DATA_ENTRY_ROLES (all 5 roles,
+    // widened in MASTER TASK v4 Phase 3 specifically so desk4 could use
+    // the Challan Vision OCR tab the page shows desk4 exclusively; the
+    // pre-existing Invoice/PO tab stays RAG_SEARCH_ROLES-only,
+    // internally, regardless of what this nav item shows). This nav
+    // entry must match that real page gate exactly, same convention as
+    // every other item in this file — previously it was RAG_SEARCH_ROLES
+    // (missing desk4), so desk4 could never discover the page at all.
+    it("Doc Reader is visible to all 5 real roles, matching its real page gate (DATA_ENTRY_ROLES) — Fix 4", () => {
+      const allRoles = ["md", "desk1", "desk2", "desk3", "desk4"];
+      expect(ALL_NAV_ITEMS.find((i) => i.href === "/doc-reader")?.roles).toEqual(allRoles);
+    });
+
     it("Admin (Users, Settings) is md-only", () => {
       expect(ALL_NAV_ITEMS.find((i) => i.href === "/admin/users")?.roles).toEqual(["md"]);
       expect(ALL_NAV_ITEMS.find((i) => i.href === "/admin/settings")?.roles).toEqual(["md"]);
@@ -150,10 +163,6 @@ describe("nav-config", () => {
 
     it("Import Planning is md-only (TALLY_ROLES) even though it's filed under the Inventory nav group", () => {
       expect(ALL_NAV_ITEMS.find((i) => i.href === "/import-planning")?.roles).toEqual(["md"]);
-    });
-
-    it("CA Chat is limited to md/desk3 (ACCOUNTS_ROLES) even though it's filed under AI & Automation", () => {
-      expect(ALL_NAV_ITEMS.find((i) => i.href === "/ca-chat")?.roles).toEqual(["md", "desk3"]);
     });
 
     it("Phase 23: Learning Intelligence is md-only", () => {
@@ -196,6 +205,18 @@ describe("nav-config", () => {
         const hrefs = getVisibleNavGroups(role).flatMap((g) => g.items.map((i) => i.href));
         expect(hrefs).toContain("/alert-center");
         expect(hrefs).toContain("/alert-history");
+      }
+    });
+
+    // RBAC audit fix (2026-11-19, Fix 4) — every real role can now
+    // discover Doc Reader from the sidebar, matching the page's own
+    // RequireRole (DATA_ENTRY_ROLES). The page itself (unchanged by this
+    // fix) decides what desk4 actually sees once there — just the
+    // Challan tab, never Invoice/PO.
+    it("every real role sees Doc Reader in the sidebar, including desk4 (previously missing — Fix 4)", () => {
+      for (const role of ["md", "desk1", "desk2", "desk3", "desk4"] as const) {
+        const hrefs = getVisibleNavGroups(role).flatMap((g) => g.items.map((i) => i.href));
+        expect(hrefs).toContain("/doc-reader");
       }
     });
 
