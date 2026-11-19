@@ -30,3 +30,12 @@ export interface BusinessRisk {
   impact: string;
   mitigation: string;
 }
+
+// RBAC audit fix (2026-11-19, Fix 5) — mirrors fastapi_service/routers/
+// forecasting.py's ai_summary() route exactly: `generatedAt` is always
+// present (the route's own cache value carries it from the moment it was
+// first computed), never optional/undefined.
+export interface AiForecastSummary {
+  summary: string;
+  generatedAt: string;
+}

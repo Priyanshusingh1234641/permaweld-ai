@@ -70,4 +70,40 @@ describe("apiFetch", () => {
     expect((caught as ApiError).status).toBe(403);
     expect((caught as ApiError).body).toEqual({ detail: "Role is not permitted" });
   });
+
+  // RBAC audit fix (2026-11-19, Fix 5) — apiGet's new opt-in `timeoutMs`.
+  describe("apiGet timeoutMs (Fix 5)", () => {
+    it("passes no AbortSignal at all when timeoutMs is omitted — every pre-existing caller's behavior is unchanged", async () => {
+      const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+      vi.stubGlobal("fetch", fetchMock);
+
+      await apiGet("/api/forecasting/revenue");
+
+      const [, init] = fetchMock.mock.calls[0];
+      expect((init as RequestInit).signal).toBeUndefined();
+    });
+
+    it("attaches a real AbortSignal when timeoutMs is given", async () => {
+      const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+      vi.stubGlobal("fetch", fetchMock);
+
+      await apiGet("/api/forecasting/ai-summary", { timeoutMs: 90_000 });
+
+      const [, init] = fetchMock.mock.calls[0];
+      expect((init as RequestInit).signal).toBeInstanceOf(AbortSignal);
+    });
+
+    it("a request that outlives timeoutMs rejects — the caller's own try/catch sees a real failure, not an infinite hang", async () => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((_url: string, init?: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(new DOMException("The operation was aborted.", "AbortError")));
+          })
+        )
+      );
+
+      await expect(apiGet("/api/forecasting/ai-summary", { timeoutMs: 5 })).rejects.toThrow();
+    });
+  });
 });

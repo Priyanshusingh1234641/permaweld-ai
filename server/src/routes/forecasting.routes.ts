@@ -22,9 +22,17 @@ router.get("/revenue", cachedGet("forecasting:revenue", "/forecasting/revenue"))
 router.get("/demand", cachedGet("forecasting:demand", "/forecasting/demand"));
 router.get("/risks", cachedGet("forecasting:risks", "/forecasting/risks"));
 
-router.get("/ai-summary", async (_req, res, next) => {
+// RBAC audit fix (2026-11-19, Fix 5) — the real caching/regenerate logic
+// lives in FastAPI (fastapi_service/routers/forecasting.py, 6h TTL), so
+// this stays a thin passthrough rather than an Express-level cache too
+// (every other GET in this file ALSO has its own Express `cachedGet`
+// wrapper, but double-caching this one would make "regenerate" semantics
+// ambiguous — which layer's cache is actually bypassed?). `regenerate`
+// is the one query param this route forwards at all.
+router.get("/ai-summary", async (req, res, next) => {
   try {
-    res.json(await pyClient.get("/forecasting/ai-summary"));
+    const regenerate = req.query.regenerate === "true";
+    res.json(await pyClient.get("/forecasting/ai-summary", regenerate ? { regenerate: true } : undefined));
   } catch (err) {
     next(err);
   }

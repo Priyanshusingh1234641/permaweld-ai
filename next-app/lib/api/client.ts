@@ -61,8 +61,16 @@ async function parseErrorBody(res: Response): Promise<unknown> {
   }
 }
 
-export async function apiGet<T>(path: string): Promise<T> {
-  const res = await apiFetch(path);
+// RBAC audit fix (2026-11-19, Fix 5) — no caller here ever set a
+// client-side timeout before this; a genuinely slow-but-working request
+// (Forecasting's AI summary, ~30-35s observed live) and a truly hung one
+// looked identical to the UI — both just sat there, waiting, forever.
+// `timeoutMs` is opt-in (every existing caller that omits it keeps the
+// exact same no-timeout behavior) and uses the browser's native
+// AbortSignal.timeout(), which turns into a real AbortError the caller's
+// own try/catch already handles like any other fetch failure.
+export async function apiGet<T>(path: string, options: { timeoutMs?: number } = {}): Promise<T> {
+  const res = await apiFetch(path, options.timeoutMs ? { signal: AbortSignal.timeout(options.timeoutMs) } : undefined);
   if (!res.ok) throw new ApiError(res.status, await parseErrorBody(res));
   return res.json() as Promise<T>;
 }
