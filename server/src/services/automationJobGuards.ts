@@ -179,3 +179,39 @@ export async function withConnectionRefusedBackoff(
   }
   await attempt(); // final attempt — whatever happens, happens; the caller's own status already records it
 }
+
+// ---------------------------------------------------------------------------
+// waitForFastApiHealthy — fix, 2026-11-19: withConnectionRefusedBackoff's
+// own [2000, 5000, 10000]ms budget (~17s total) was confirmed NOT enough
+// in practice — every startup catch-up across every scheduler below kept
+// failing with ECONNREFUSED the week of 2026-11-13..19, because this
+// process (Express) was ready well before FastAPI finished booting,
+// worse after a cold boot following days of sleep than the few-second
+// race the original fix was sized for. This polls the real GET /health
+// endpoint directly (via pyClient, the same shared HTTP client every
+// other FastAPI call in this app already uses) every 2s for up to 5
+// minutes, so a catch-up actually waits for FastAPI to be ready instead
+// of guessing a short fixed backoff. Every startup catch-up below now
+// calls this FIRST, then still runs its existing
+// withConnectionRefusedBackoff-wrapped attempt as a second, narrower
+// safety net for the rare case a specific route races FastAPI's last
+// moment of startup even after /health itself answers.
+//
+// Returns true once healthy, false if the full budget elapses without
+// success — the caller proceeds either way (an exhausted wait still
+// attempts the real catch-up once, via the existing backoff wrapper,
+// rather than silently giving up and waiting for tomorrow).
+// ---------------------------------------------------------------------------
+export async function waitForFastApiHealthy(maxWaitMs = 5 * 60 * 1000, pollIntervalMs = 2000): Promise<boolean> {
+  const { pyClient } = await import("./pyClient");
+  const deadline = Date.now() + maxWaitMs;
+  for (;;) {
+    try {
+      await pyClient.get("/health");
+      return true;
+    } catch {
+      if (Date.now() + pollIntervalMs > deadline) return false;
+      await new Promise((r) => setTimeout(r, pollIntervalMs));
+    }
+  }
+}

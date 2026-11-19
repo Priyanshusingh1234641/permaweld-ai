@@ -1,7 +1,7 @@
 import cron from "node-cron";
 import { pyClient } from "./pyClient";
 import { isJobEnabled } from "./automationConfigClient";
-import { OverlapGuard, pushRunHistory, shouldRunCatchUpNow, withConnectionRefusedBackoff } from "./automationJobGuards";
+import { OverlapGuard, pushRunHistory, shouldRunCatchUpNow, waitForFastApiHealthy, withConnectionRefusedBackoff } from "./automationJobGuards";
 import { getScheduleFor } from "../config/scheduleConfig";
 
 const JOB_KEY = "morningBriefing";
@@ -101,10 +101,10 @@ export function startMorningBriefingScheduler(): void {
   // the MD opens the app before then).
   if (shouldRunCatchUpNow(SCHEDULE, new Date(), "12:00")) {
     console.log("[morningBriefingScheduler] today's 8:30am slot already passed (before the noon cutoff) — running a one-time startup catch-up");
-    void withConnectionRefusedBackoff(async () => {
+    void waitForFastApiHealthy().then(() => withConnectionRefusedBackoff(async () => {
       await runMorningBriefingJob();
       return { connectionRefused: status.lastError?.includes("ECONNREFUSED") ?? false };
-    });
+    }));
   }
 
   console.log("Morning briefing scheduler started: pre-computes the MD's 8:30am briefing — isolated from other schedulers");

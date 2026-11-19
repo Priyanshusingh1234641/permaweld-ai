@@ -1,7 +1,7 @@
 import cron from "node-cron";
 import { pyClient } from "./pyClient";
 import { isJobEnabled } from "./automationConfigClient";
-import { OverlapGuard, pushRunHistory, shouldRunCatchUpNow, withConnectionRefusedBackoff } from "./automationJobGuards";
+import { OverlapGuard, pushRunHistory, shouldRunCatchUpNow, waitForFastApiHealthy, withConnectionRefusedBackoff } from "./automationJobGuards";
 import { getScheduleFor } from "../config/scheduleConfig";
 
 const JOB_KEY = "tenderDeadlineReminder";
@@ -99,10 +99,10 @@ export function startTenderDeadlineReminderScheduler(): void {
   // tomorrow.
   if (shouldRunCatchUpNow(SCHEDULE, new Date())) {
     console.log("[tenderDeadlineReminderScheduler] today's 9:15am slot already passed — running a one-time startup catch-up");
-    void withConnectionRefusedBackoff(async () => {
+    void waitForFastApiHealthy().then(() => withConnectionRefusedBackoff(async () => {
       await runTenderDeadlineReminderSweep();
       return { connectionRefused: status.lastError?.includes("ECONNREFUSED") ?? false };
-    });
+    }));
   }
 
   console.log("Tender deadline reminder scheduler started: daily 9:15am sweep — isolated from other schedulers");

@@ -1,7 +1,7 @@
 import cron from "node-cron";
 import { pyClient } from "./pyClient";
 import { isJobEnabled } from "./automationConfigClient";
-import { OverlapGuard, pushRunHistory, shouldRunCatchUpNow, withConnectionRefusedBackoff } from "./automationJobGuards";
+import { OverlapGuard, pushRunHistory, shouldRunCatchUpNow, waitForFastApiHealthy, withConnectionRefusedBackoff } from "./automationJobGuards";
 import { getScheduleFor } from "../config/scheduleConfig";
 
 const JOB_KEY = "tallyIngestion";
@@ -286,10 +286,10 @@ export function startTallyIngestionScheduler(): void {
   // silently waiting until tomorrow.
   if (shouldRunCatchUpNow(SCHEDULE, new Date())) {
     console.log("[tallyIngestionScheduler] today's 5:30am slot already passed — running a one-time startup catch-up");
-    void withConnectionRefusedBackoff(async () => {
+    void waitForFastApiHealthy().then(() => withConnectionRefusedBackoff(async () => {
       await runTallyIngestionJob();
       return { connectionRefused: status.lastError?.includes("ECONNREFUSED") ?? false };
-    });
+    }));
   }
 
   console.log("Tally ingestion scheduler started: historical sync (5:30am) — isolated from other schedulers");

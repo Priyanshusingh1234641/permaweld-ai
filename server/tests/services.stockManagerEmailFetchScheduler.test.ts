@@ -1,9 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const pyClientPost = vi.fn();
+const pyClientGet = vi.fn();
 
 vi.mock("../src/services/pyClient", () => ({
-  pyClient: { post: pyClientPost },
+  // Fix, 2026-11-19 — the startup catch-up now calls waitForFastApiHealthy()
+  // (GET /health) before the real fetch job; `get` must resolve by
+  // default so these tests exercise the real catch-up body, not an
+  // infinite real-time poll.
+  pyClient: { post: pyClientPost, get: pyClientGet },
 }));
 
 // MASTER TASK v4, Phase 0 — read-only mailbox fetch for the stock
@@ -16,6 +21,7 @@ describe("stockManagerEmailFetchScheduler", () => {
     vi.resetModules();
     vi.doUnmock("node-cron");
     vi.useRealTimers();
+    pyClientGet.mockResolvedValue({ status: "ok" }); // GET /health — default healthy, per-test override where needed
   });
 
   afterEach(() => {
@@ -151,6 +157,46 @@ describe("stockManagerEmailFetchScheduler", () => {
     const { status } = getStockManagerEmailFetchSchedulerStatus();
     expect(status.lastResult).toBe("success");
     expect(status.history[0].trigger).toBe("catchup");
+  });
+
+  // Fix, 2026-11-19 — the original motivating finding (real log evidence,
+  // week of 2026-11-13..19): every startup catch-up failed with
+  // "connect ECONNREFUSED 127.0.0.1:8000" because FastAPI was not yet
+  // listening. The catch-up must now wait for GET /health to succeed
+  // before attempting the real fetch, rather than racing it.
+  it("waits for GET /health to succeed before attempting the catch-up fetch, never racing FastAPI's boot", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 10, 11, 14, 10)); // Wed Nov 11 2026, 2:10 PM — well past 10:30
+    const scheduleMock = vi.fn();
+    vi.doMock("node-cron", () => ({ default: { schedule: scheduleMock, validate: () => true } }));
+
+    // FastAPI refuses the first 2 health checks (still booting), then
+    // comes up — the real-world ECONNREFUSED-then-ready sequence.
+    pyClientGet
+      .mockRejectedValueOnce(new Error("connect ECONNREFUSED 127.0.0.1:8000"))
+      .mockRejectedValueOnce(new Error("connect ECONNREFUSED 127.0.0.1:8000"))
+      .mockResolvedValueOnce({ status: "ok" });
+    pyClientPost.mockImplementation((path: string) => {
+      if (path === "/agent-core/operations/automation-config") return Promise.resolve({ jobs: {} });
+      return Promise.resolve({ status: "OK", todays_report_received: true });
+    });
+    const { startStockManagerEmailFetchScheduler, getStockManagerEmailFetchSchedulerStatus } = await import(
+      "../src/services/stockManagerEmailFetchScheduler"
+    );
+
+    startStockManagerEmailFetchScheduler();
+    // The real fetch must not have been attempted yet — still waiting on /health.
+    await vi.advanceTimersByTimeAsync(10);
+    expect(pyClientPost).not.toHaveBeenCalledWith("/stock-manager-reports/email-fetch?role=md", {});
+
+    // Advance past the 2s poll interval twice (health check retries), then let the real fetch run.
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(pyClientGet).toHaveBeenCalledWith("/health");
+    expect(pyClientGet).toHaveBeenCalledTimes(3);
+    expect(pyClientPost).toHaveBeenCalledWith("/stock-manager-reports/email-fetch?role=md", {});
+    const { status } = getStockManagerEmailFetchSchedulerStatus();
+    expect(status.lastResult).toBe("success");
   });
 
   it("does NOT run a catch-up fetch on startup when today's main time has not yet passed", async () => {

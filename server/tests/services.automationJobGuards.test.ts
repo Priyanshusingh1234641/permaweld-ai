@@ -1,12 +1,18 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   OverlapGuard,
   hasSimpleCronTimePassedToday,
   pushRunHistory,
   shouldRunCatchUpNow,
+  waitForFastApiHealthy,
   withConnectionRefusedBackoff,
   MAX_RUN_HISTORY,
 } from "../src/services/automationJobGuards";
+
+const pyClientGet = vi.fn();
+vi.mock("../src/services/pyClient", () => ({
+  pyClient: { get: pyClientGet, post: vi.fn() },
+}));
 
 // Phase 64 — pure unit tests for the shared cross-cutting helpers every
 // scheduler file now uses (overlap protection + bounded run history).
@@ -193,5 +199,53 @@ describe("withConnectionRefusedBackoff", () => {
     const attempt = vi.fn().mockResolvedValue({ connectionRefused: false });
     await withConnectionRefusedBackoff(attempt);
     expect(attempt).toHaveBeenCalledTimes(1); // succeeds immediately — defaults never even get exercised here
+  });
+});
+
+// Fix, 2026-11-19 — withConnectionRefusedBackoff's own ~17s budget was
+// confirmed not enough in practice (every startup catch-up failed with
+// ECONNREFUSED the week of 2026-11-13..19, after a cold boot). This polls
+// the real GET /health endpoint directly for up to 5 minutes instead.
+describe("waitForFastApiHealthy", () => {
+  beforeEach(() => {
+    pyClientGet.mockReset();
+  });
+
+  it("returns true immediately when FastAPI is already healthy, no polling delay", async () => {
+    pyClientGet.mockResolvedValue({ status: "ok" });
+    const result = await waitForFastApiHealthy(5000, 100);
+    expect(result).toBe(true);
+    expect(pyClientGet).toHaveBeenCalledTimes(1);
+    expect(pyClientGet).toHaveBeenCalledWith("/health");
+  });
+
+  it("polls at the given interval until FastAPI becomes healthy", async () => {
+    vi.useFakeTimers();
+    pyClientGet
+      .mockRejectedValueOnce(new Error("ECONNREFUSED"))
+      .mockRejectedValueOnce(new Error("ECONNREFUSED"))
+      .mockResolvedValueOnce({ status: "ok" });
+
+    const promise = waitForFastApiHealthy(60_000, 1000);
+    await vi.advanceTimersByTimeAsync(2500);
+    const result = await promise;
+
+    expect(result).toBe(true);
+    expect(pyClientGet).toHaveBeenCalledTimes(3);
+    vi.useRealTimers();
+  });
+
+  it("gives up and returns false once the full wait budget elapses, never polling forever", async () => {
+    vi.useFakeTimers();
+    pyClientGet.mockRejectedValue(new Error("ECONNREFUSED"));
+
+    const promise = waitForFastApiHealthy(3000, 1000);
+    await vi.advanceTimersByTimeAsync(5000);
+    const result = await promise;
+
+    expect(result).toBe(false);
+    // ~3000ms budget / 1000ms interval — bounded, not unbounded polling
+    expect(pyClientGet.mock.calls.length).toBeLessThanOrEqual(4);
+    vi.useRealTimers();
   });
 });
