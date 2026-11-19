@@ -8,20 +8,19 @@ import { pyClient } from "../services/pyClient";
 const router = Router();
 router.use(requireAuth);
 
-// Product catalog/summary reads are open to every desk — Quotation and
-// Invoices (desk1/desk2) need the same product list + auto-price lookups
-// that login_dashboard.py's get_product_list()/get_product_details() gave
-// every page unrestricted. Only the write action below is desk4/md-only.
-//
-// Phase 10.1 re-verified this is a genuine, currently-real cross-desk need
-// for /summary specifically (not just /products): web/src/pages/
-// DataEntry.tsx (open to every desk — no requireRole beyond requireAuth on
-// dataEntry.routes.ts) reads `/api/stock/summary`'s `categories[x].total_bal`
-// field directly, to show current per-category stock balances while a desk
-// user is entering data. Restricting this endpoint would break that real,
-// working page for desk1/desk2/desk3 — left open deliberately, confirmed
-// by evidence, not by unreviewed assumption. See PHASE10_1_SECURITY_FIX_REPORT.md.
-router.get("/summary", async (_req, res, next) => {
+// RBAC audit fix (2026-11-19, Fix 1) — the Phase 10.1 reasoning above this
+// comment (preserved in git history) was real for the OLD web/ app's
+// DataEntry.tsx, which read `/api/stock/summary`'s `categories[x].total_bal`
+// for every desk. That page no longer exists: next-app's own data-entry
+// "Stock In" tab (the only one that ever called useStockSummary()) is
+// gated to md/desk4 only (next-app/lib/domain/data-entry-tabs.ts's
+// tabsForRole()) — confirmed by grep, no desk1/2/3 component calls
+// useStockSummary() at all today. Re-audited live (2026-11-19): desk1 and
+// desk2 were able to read this endpoint's real `total_value` (full
+// inventory valuation, ~Rs 54L) with no legitimate caller needing it.
+// Restricted to md/desk4 (the only roles with a real Stock Overview/Stock
+// In need) to match actual usage, same as /dispatch-log below already was.
+router.get("/summary", requireRole("md", "desk4"), async (_req, res, next) => {
   try {
     const { value, hit } = await getOrSet("stock:summary", 60 * 1000, () => pyClient.get("/stock/summary"));
     res.set("X-Cache", hit ? "HIT" : "MISS").json(value);
@@ -32,12 +31,39 @@ router.get("/summary", async (_req, res, next) => {
 
 const productsQuery = z.object({ category: z.string().optional() });
 
-router.get("/products", validate(productsQuery, "query"), async (req, res, next) => {
+// RBAC audit fix (2026-11-19, Fix 1) — /products never carried a value
+// field (always just product names), so desk1/desk2's real, confirmed
+// need here (Quotation/Tender/Invoice product pickers — see
+// new-quotation-tab.tsx, new-tender-tab.tsx, new-invoice-tab.tsx) was
+// never a valuation leak. It WAS, however, open to desk3, which has no
+// product-picking page anywhere in next-app (confirmed by grep — no
+// desk3-reachable component imports useStockProducts/getStockProducts).
+// Restricted to the roles with a real caller. desk1/desk2 additionally
+// get a quantity-only `availability` array (item/qty/unit, sourced from
+// utils.stock_loader.get_product_availability() — never
+// get_stock_summary()'s total_value or any other valuation figure) so
+// they can check real stock levels while building a quote/tender, which
+// the plain name list alone never allowed. `products` itself (the plain
+// name list every picker dropdown already renders) is byte-identical
+// across every role — zero frontend changes needed.
+router.get("/products", requireRole("md", "desk1", "desk2", "desk4"), validate(productsQuery, "query"), async (req, res, next) => {
   try {
     const { category } = req.query as unknown as z.infer<typeof productsQuery>;
     const { value, hit } = await getOrSet(`stock:products:${category ?? "all"}`, 60 * 1000, () =>
       pyClient.get("/stock/products", { category })
     );
+    if (req.user!.role === "desk1" || req.user!.role === "desk2") {
+      const { value: availabilityResp } = await getOrSet(`stock:products-availability:${category ?? "all"}`, 60 * 1000, () =>
+        pyClient.get<{ products: unknown; reportDate: string | null }>("/stock/products/availability", { category })
+      );
+      // `products` stays the plain name list from the call above (so
+      // every existing picker dropdown keeps working byte-identically);
+      // the quantity-only rows land under a distinct `availability` key,
+      // never overwriting `products`.
+      return res
+        .set("X-Cache", hit ? "HIT" : "MISS")
+        .json({ ...(value as object), availability: availabilityResp.products, reportDate: availabilityResp.reportDate });
+    }
     res.set("X-Cache", hit ? "HIT" : "MISS").json(value);
   } catch (err) {
     next(err);

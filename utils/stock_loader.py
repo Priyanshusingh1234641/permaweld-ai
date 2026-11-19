@@ -597,6 +597,38 @@ def get_product_list(category: str = None) -> list:
     return sorted(df["product_name"].dropna().unique().tolist())
 
 
+# RBAC audit fix (2026-11-19, Fix 1) — a quantity-only "is this item
+# available" view for roles that build quotations/tenders (desk1/desk2)
+# but must never see inventory value/valuation: item name, current
+# quantity, and unit only. Deliberately a SEPARATE function from
+# get_product_details() above (which also carries qty_in/dispatched —
+# fine for md/desk4's own detail lookup, but more than this view needs)
+# and never touches total_value/get_stock_summary()'s category
+# aggregates at all. See server/src/routes/stock.routes.ts's own
+# role-based dispatch between this and the full get_product_list().
+def get_product_availability(category: str = None) -> list:
+    df = load_stock_data()
+    if df.empty or "product_name" not in df.columns:
+        return []
+    if category and "category" in df.columns:
+        df = df[df["category"].str.upper() == category.upper()]
+    df = df.dropna(subset=["product_name"]).sort_values("product_name")
+    out = []
+    seen = set()
+    for _, r in df.iterrows():
+        name = str(r.get("product_name", "")).strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        unit = str(r.get("size") or r.get("pack") or "")
+        out.append({
+            "item": name,
+            "qty": float(r.get("current_stock", 0) or 0),
+            "unit": unit,
+        })
+    return out
+
+
 def get_product_details(product_name: str) -> dict:
     df = load_stock_data()
     if df.empty or "product_name" not in df.columns:

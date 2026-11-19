@@ -29,6 +29,19 @@ def products(category: str | None = None):
     return {"products": data}
 
 
+# RBAC audit fix (2026-11-19, Fix 1) — quantity-only availability view
+# (item/qty/unit, no value) for server/src/routes/stock.routes.ts's own
+# desk1/desk2 branch. Never reads get_stock_summary()'s total_value or
+# any other valuation figure.
+@router.get("/products/availability")
+def products_availability(category: str | None = None):
+    from utils.stock_loader import get_product_availability, get_stock_quantity_freshness
+    data, _ = get_or_set(f"stock:products-availability:{category or 'all'}", ttl=60,
+                          loader=lambda: get_product_availability(category))
+    freshness = get_stock_quantity_freshness()
+    return {"products": data, "reportDate": freshness.get("report_date")}
+
+
 @router.get("/products/{product_name}")
 def product_detail(product_name: str):
     from utils.stock_loader import get_product_details
