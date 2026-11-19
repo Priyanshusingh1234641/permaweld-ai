@@ -126,7 +126,7 @@ describe("dataIngestionScheduler", () => {
       // after /data-ingestion/refresh resolves; resolve it immediately
       // (isolated, best-effort — not what this test is about) so only
       // the /data-ingestion/refresh call is the one gated by resolveFirst.
-      if (path === "/data-accuracy/refresh") return Promise.resolve({});
+      if (path === "/data-accuracy/refresh?role=md") return Promise.resolve({});
       return new Promise((resolve) => (resolveFirst = resolve));
     });
     const { runDataIngestionJobNow, getDataIngestionSchedulerStatus } = await import("../src/services/dataIngestionScheduler");
@@ -144,18 +144,27 @@ describe("dataIngestionScheduler", () => {
 
   // Fix 2 (F2, 2026-11-12) — this scheduler's existing 30-minute cycle now
   // also keeps the Data Accuracy report cache warm in the background.
-  it("also refreshes the data-accuracy report cache after a successful run", async () => {
+  //
+  // Fix, 2026-11-19 — `role` must go in the URL query string, not the
+  // JSON body: FastAPI's refresh(role: str) has no path/body annotation,
+  // so a bare scalar parameter like this is interpreted as a QUERY
+  // parameter (the same convention every other role-gated POST route in
+  // this app already uses). The original call sent {role: "md"} as the
+  // body with no query string at all, which FastAPI correctly rejected
+  // with 422 "field required: role" — confirmed live, 4 times, in
+  // logs/express_task.log before this fix.
+  it("also refreshes the data-accuracy report cache after a successful run, with role as a query param not a body field", async () => {
     pyClientPost.mockResolvedValue({ sources: [], changed_count: 0, failed_count: 0, not_available_count: 0 });
     const { runDataIngestionJobNow } = await import("../src/services/dataIngestionScheduler");
 
     await runDataIngestionJobNow();
 
-    expect(pyClientPost).toHaveBeenCalledWith("/data-accuracy/refresh", { role: "md" }, 90_000);
+    expect(pyClientPost).toHaveBeenCalledWith("/data-accuracy/refresh?role=md", {}, 90_000);
   });
 
   it("a data-accuracy report refresh failure is isolated — dataIngestion's own status stays success", async () => {
     pyClientPost.mockImplementation(async (path: string) => {
-      if (path === "/data-accuracy/refresh") throw new Error("tally down");
+      if (path === "/data-accuracy/refresh?role=md") throw new Error("tally down");
       return { sources: [], changed_count: 0, failed_count: 0, not_available_count: 0 };
     });
     const { runDataIngestionJobNow, getDataIngestionSchedulerStatus } = await import("../src/services/dataIngestionScheduler");

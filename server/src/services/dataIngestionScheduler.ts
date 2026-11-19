@@ -136,8 +136,21 @@ async function runDataIngestionJob(): Promise<void> {
 
     // Fix 2 (F2) — isolated: a failure here must never change
     // dataIngestion's own status/history recorded just above.
+    //
+    // Fix, 2026-11-19 — this was sending {role: "md"} as the JSON BODY,
+    // but FastAPI's refresh(role: str) (fastapi_service/routers/
+    // data_accuracy.py) has no path/body annotation, so it's interpreted
+    // as a QUERY parameter — the exact same convention every other
+    // role-gated POST route in this app already uses (e.g.
+    // stockManagerEmailFetchScheduler.ts's own
+    // "/stock-manager-reports/email-fetch?role=md"). With no `role`
+    // query param present, FastAPI correctly rejected every real call
+    // with 422 Unprocessable Entity ("field required: role") — confirmed
+    // live, 4 occurrences in logs/express_task.log. `role` now goes in
+    // the URL query string, with an empty body, matching that
+    // established convention.
     try {
-      await pyClient.post("/data-accuracy/refresh", { role: "md" }, 90_000);
+      await pyClient.post("/data-accuracy/refresh?role=md", {}, 90_000);
     } catch (refreshErr: any) {
       console.warn("[dataIngestionScheduler] data-accuracy report refresh failed (isolated, non-fatal):", refreshErr.message);
     }
