@@ -76,3 +76,68 @@ describe("resetUserPassword", () => {
     expect(() => resetUserPassword("not_a_real_user", "newHash")).toThrow("Unknown user: not_a_real_user");
   });
 });
+
+// RBAC audit fix (2026-11-19, Fix 2) — setUserActive() is the one place
+// `active` is ever changed, mirroring resetUserPassword()'s own test
+// shape above.
+describe("setUserActive", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("sets active to false and persists it", async () => {
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(usersFixture()));
+    const writeSpy = vi.mocked(fs.writeFileSync);
+    const { setUserActive } = await import("../src/auth/users");
+
+    const updated = setUserActive("desk4", false);
+
+    expect(updated.active).toBe(false);
+    const written = JSON.parse(writeSpy.mock.calls[0][1] as string);
+    expect(written.desk4.active).toBe(false);
+  });
+
+  it("sets active back to true (re-enable)", async () => {
+    const fixture = usersFixture();
+    fixture.desk4.active = false;
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(fixture));
+    const { setUserActive } = await import("../src/auth/users");
+
+    const updated = setUserActive("desk4", true);
+
+    expect(updated.active).toBe(true);
+  });
+
+  it("never touches tokenVersion", async () => {
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(usersFixture()));
+    const { setUserActive } = await import("../src/auth/users");
+
+    const updated = setUserActive("desk4", false); // fixture's desk4 has tokenVersion: 3
+
+    expect(updated.tokenVersion).toBe(3);
+  });
+
+  it("preserves every other field (role, name, desk, password) unchanged", async () => {
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(usersFixture()));
+    const { setUserActive } = await import("../src/auth/users");
+
+    const updated = setUserActive("desk4", false);
+
+    expect(updated.role).toBe("desk4");
+    expect(updated.name).toBe("Desk Four");
+    expect(updated.desk).toBe("Stock");
+    expect(updated.password).toBe("oldhash4");
+  });
+
+  it("throws for an unknown username rather than silently creating one", async () => {
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(usersFixture()));
+    const { setUserActive } = await import("../src/auth/users");
+
+    expect(() => setUserActive("not_a_real_user", false)).toThrow("Unknown user: not_a_real_user");
+  });
+});

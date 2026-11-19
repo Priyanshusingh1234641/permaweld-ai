@@ -156,7 +156,7 @@ function DeleteUserDialog({ username, disabledReason, onConfirm }: { username: s
 // live action against users.json.
 export function UsersTab() {
   const { data, isLoading, isError, refetch } = useAdminUsers();
-  const { add, remove, resetPassword } = useAdminUserMutations();
+  const { add, remove, resetPassword, setActive } = useAdminUserMutations();
   const currentUsername = useAuthStore((s) => s.user?.username);
   const [newUser, setNewUser] = React.useState<NewUserFormState>(emptyNewUser);
   const [resetTarget, setResetTarget] = React.useState<string | null>(null);
@@ -166,6 +166,12 @@ export function UsersTab() {
   const [status, setStatus] = React.useState<SaveStatus>(null);
 
   const mdCount = data ? Object.values(data.users).filter((u) => u.role === "md").length : 0;
+  // RBAC audit fix (2026-11-19, Fix 2) — scoped to ACTIVE md users only,
+  // matching admin.routes.ts's own POST /users/:username/active guard
+  // exactly (an already-disabled md doesn't count as the one remaining
+  // admin). Deliberately a separate count from mdCount above, which
+  // delete's own, unrelated guard still uses unchanged.
+  const activeMdCount = data ? Object.values(data.users).filter((u) => u.role === "md" && u.active).length : 0;
 
   async function handleAdd(e: React.FormEvent) {
     e.preventDefault();
@@ -186,6 +192,25 @@ export function UsersTab() {
     if (username === currentUsername) return "You cannot delete your own account.";
     if (role === "md" && mdCount <= 1) return "Cannot delete the last MD user.";
     return null;
+  }
+
+  // RBAC audit fix (2026-11-19, Fix 2) — same mirroring convention as
+  // deleteDisabledReason() above, for the new reversible Disable action.
+  // Only ever applies to the DISABLE direction — re-enabling a user is
+  // never blocked.
+  function disableDisabledReason(username: string, role: string): string | null {
+    if (username === currentUsername) return "You cannot disable your own account.";
+    if (role === "md" && activeMdCount <= 1) return "Cannot disable the last active MD user.";
+    return null;
+  }
+
+  async function handleToggleActive(username: string, nextActive: boolean) {
+    try {
+      await setActive.mutateAsync({ username, active: nextActive });
+      setStatus({ type: "success", text: `${username} ${nextActive ? "enabled" : "disabled"}` });
+    } catch (err) {
+      setStatus({ type: "error", text: describeError(err).description });
+    }
   }
 
   async function handleResetPassword(username: string) {
@@ -217,6 +242,9 @@ export function UsersTab() {
             <div key={username} className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border p-3 text-sm">
               <div>
                 <b className="text-foreground">{username}</b>{" "}
+                {!u.active && (
+                  <span className="rounded-full bg-danger/10 px-2 py-0.5 text-xs font-medium text-danger">Disabled</span>
+                )}{" "}
                 <span className="text-muted-foreground">
                   — {u.name} ({ROLE_LABELS[u.role] ?? u.role}, {u.desk})
                 </span>
@@ -274,6 +302,15 @@ export function UsersTab() {
                 )}
                 <Button size="sm" variant="outline" onClick={() => setEditTarget(username)}>
                   Edit
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  title={u.active ? disableDisabledReason(username, u.role) ?? "Disable this user" : "Re-enable this user"}
+                  disabled={(u.active && Boolean(disableDisabledReason(username, u.role))) || setActive.isPending}
+                  onClick={() => handleToggleActive(username, !u.active)}
+                >
+                  {u.active ? "Disable" : "Enable"}
                 </Button>
                 <DeleteUserDialog
                   username={username}

@@ -11,6 +11,7 @@ import {
   getUsers,
   resetUserPassword,
   runBackupNow,
+  setUserActive,
 } from "@/lib/api/admin";
 import type { EditUserFormState, NewUserFormState } from "@/types/admin";
 
@@ -25,7 +26,8 @@ export function useAdminUserMutations() {
   const edit = useMutation({ mutationFn: ({ username, patch }: { username: string; patch: EditUserFormState }) => editUser(username, patch), onSuccess: invalidate });
   const remove = useMutation({ mutationFn: deleteUser, onSuccess: invalidate });
   const resetPassword = useMutation({ mutationFn: ({ username, newPassword }: { username: string; newPassword: string }) => resetUserPassword(username, newPassword) });
-  return { add, edit, remove, resetPassword };
+  const setActive = useMutation({ mutationFn: ({ username, active }: { username: string; active: boolean }) => setUserActive(username, active), onSuccess: invalidate });
+  return { add, edit, remove, resetPassword, setActive };
 }
 
 export function useLoginHistory() {

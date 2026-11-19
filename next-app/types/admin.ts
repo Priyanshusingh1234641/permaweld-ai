@@ -3,6 +3,10 @@ export interface AdminUserRow {
   role: string;
   name: string;
   desk: string;
+  // RBAC audit fix (2026-11-19, Fix 2) — server/src/routes/admin.routes.ts's
+  // GET /users always sends this (true for every pre-existing user record
+  // with no `active` field at all), never undefined.
+  active: boolean;
 }
 
 export const ROLE_LABELS: Record<string, string> = {

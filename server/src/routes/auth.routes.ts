@@ -51,6 +51,15 @@ router.post("/login", validate(loginSchema), (req, res) => {
     return res.status(401).json({ error: "Invalid username or password" });
   }
 
+  // RBAC audit fix (2026-11-19, Fix 2) — checked only AFTER the password
+  // itself is confirmed correct, so a wrong-password guess never reveals
+  // whether a disabled account even exists; a correct password on a
+  // disabled account is the only case that gets this distinct message.
+  if (user.active === false) {
+    recordLogin(username, user.role, user.name, "failed");
+    return res.status(401).json({ error: "This account has been disabled. Contact an administrator." });
+  }
+
   if (!isBcrypt || user.needsReset) {
     // Legacy unsalted-SHA256 account — force a password reset before issuing a real session.
     const resetToken = signResetToken(username);
@@ -73,6 +82,14 @@ router.post("/reset-password", validate(resetSchema), async (req, res) => {
   }
   const user = getUser(username);
   if (!user) return res.status(404).json({ error: "User not found" });
+
+  // RBAC audit fix (2026-11-19, Fix 2) — this path (a legacy SHA256
+  // account's forced reset) ends in the same issueSession() every other
+  // login does; a disabled account must not get a session out of it
+  // either.
+  if (user.active === false) {
+    return res.status(401).json({ error: "This account has been disabled. Contact an administrator." });
+  }
 
   const bcryptHash = await bcrypt.hash(newPassword, 12);
   const updated = resetUserPassword(username, bcryptHash);
@@ -99,6 +116,12 @@ router.post("/refresh", (req, res) => {
     // for not needing a server-side session store on every request.
     if ((user.tokenVersion ?? 0) !== tokenVersion) {
       return res.status(401).json({ error: "Session invalidated — please log in again" });
+    }
+    // RBAC audit fix (2026-11-19, Fix 2) — a disabled user must not be
+    // able to mint a fresh access token off a refresh token issued
+    // before they were disabled.
+    if (user.active === false) {
+      return res.status(401).json({ error: "This account has been disabled. Contact an administrator." });
     }
     const accessToken = signAccessToken({ username, role: user.role, name: user.name });
     return res.json({ accessToken, user: { username, role: user.role, name: user.name } });

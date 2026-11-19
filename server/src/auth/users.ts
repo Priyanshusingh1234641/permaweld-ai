@@ -17,6 +17,14 @@ export interface UserRecord {
   // rejects a mismatch, forcing a real re-login. Absent (pre-existing
   // user record) is treated as 0.
   tokenVersion?: number;
+  // RBAC audit fix (2026-11-19, Fix 2) — md-only Enable/Disable
+  // (admin.routes.ts's POST /users/:username/active). Absent (every
+  // pre-existing user record) is treated as active — only an explicit
+  // `false` disables a user. Checked in auth.routes.ts's /login,
+  // /reset-password, and /refresh, and in middleware/auth.ts's
+  // requireAuth (Fix 3) so a disabled user is rejected on their very
+  // next request, not just at their next login.
+  active?: boolean;
 }
 
 export function loadUsers(): Record<string, UserRecord> {
@@ -71,6 +79,23 @@ export function resetUserPassword(username: string, passwordHash: string): UserR
     needsReset: false,
     tokenVersion: (existing.tokenVersion ?? 0) + 1,
   };
+  users[username] = updated;
+  saveUsers(users);
+  return updated;
+}
+
+// RBAC audit fix (2026-11-19, Fix 2) — the one place `active` is ever
+// changed, mirroring resetUserPassword()'s own "one place, one patch
+// shape" convention. Deliberately does NOT touch tokenVersion — a
+// disabled user's already-issued access token is still rejected on the
+// very next request by requireAuth's own `active` check (Fix 3), so
+// there's no stale-session gap to additionally close by forcing a
+// re-login the way a password reset does.
+export function setUserActive(username: string, active: boolean): UserRecord {
+  const users = loadUsers();
+  const existing = users[username];
+  if (!existing) throw new Error(`Unknown user: ${username}`);
+  const updated: UserRecord = { ...existing, active };
   users[username] = updated;
   saveUsers(users);
   return updated;

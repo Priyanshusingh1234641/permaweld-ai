@@ -17,9 +17,9 @@ import type { AdminUserRow } from "@/types/admin";
 
 function usersFixture(): Record<string, AdminUserRow> {
   return {
-    md1: { role: "md", name: "MD One", desk: "Office" },
-    md2: { role: "md", name: "MD Two", desk: "Office" },
-    desk4: { role: "desk4", name: "Desk Four", desk: "Stock" },
+    md1: { role: "md", name: "MD One", desk: "Office", active: true },
+    md2: { role: "md", name: "MD Two", desk: "Office", active: true },
+    desk4: { role: "desk4", name: "Desk Four", desk: "Stock", active: true },
   };
 }
 
@@ -33,6 +33,7 @@ describe("UsersTab", () => {
     vi.spyOn(adminApi, "getUsers").mockResolvedValue({ users: usersFixture() });
     vi.spyOn(adminApi, "resetUserPassword").mockResolvedValue({ status: "ok" });
     vi.spyOn(adminApi, "deleteUser").mockResolvedValue({ status: "ok" });
+    vi.spyOn(adminApi, "setUserActive").mockResolvedValue({ status: "ok" });
   });
 
   afterEach(() => {
@@ -180,6 +181,101 @@ describe("UsersTab", () => {
       await user.click(screen.getByRole("button", { name: /confirm delete/i }));
 
       await screen.findByText("Cannot delete the last MD user");
+    });
+  });
+
+  // RBAC audit fix (2026-11-19, Fix 2) — reversible Enable/Disable,
+  // mirroring Delete's own two guard rails (never yourself, never the
+  // last one), scoped to ACTIVE md users for the second rule.
+  describe("Enable/Disable (Fix 2)", () => {
+    it("shows a Disabled badge for a disabled user, and the button reads Enable", async () => {
+      vi.spyOn(adminApi, "getUsers").mockResolvedValue({
+        users: { ...usersFixture(), desk4: { role: "desk4", name: "Desk Four", desk: "Stock", active: false } },
+      });
+      renderWithQueryClient(<UsersTab />);
+      await screen.findByText("desk4");
+
+      expect(screen.getByText("Disabled")).toBeInTheDocument();
+      const row = screen.getByText("desk4").closest("div")!.parentElement!;
+      expect(within(row).getByRole("button", { name: /^enable$/i })).toBeInTheDocument();
+    });
+
+    it("clicking Disable on an active user calls the real API with active:false", async () => {
+      const user = userEvent.setup();
+      renderWithQueryClient(<UsersTab />);
+      await screen.findByText("desk4");
+
+      const row = screen.getByText("desk4").closest("div")!.parentElement!;
+      await user.click(within(row).getByRole("button", { name: /^disable$/i }));
+
+      await waitFor(() => expect(adminApi.setUserActive).toHaveBeenCalledWith("desk4", false));
+      await screen.findByText("desk4 disabled");
+    });
+
+    it("clicking Enable on a disabled user calls the real API with active:true", async () => {
+      vi.spyOn(adminApi, "getUsers").mockResolvedValue({
+        users: { ...usersFixture(), desk4: { role: "desk4", name: "Desk Four", desk: "Stock", active: false } },
+      });
+      const user = userEvent.setup();
+      renderWithQueryClient(<UsersTab />);
+      await screen.findByText("desk4");
+
+      const row = screen.getByText("desk4").closest("div")!.parentElement!;
+      await user.click(within(row).getByRole("button", { name: /^enable$/i }));
+
+      await waitFor(() => expect(adminApi.setUserActive).toHaveBeenCalledWith("desk4", true));
+      await screen.findByText("desk4 enabled");
+    });
+
+    it("disables the Disable button for the currently logged-in user's own row", async () => {
+      renderWithQueryClient(<UsersTab />);
+      await screen.findByText("desk4");
+
+      const ownRow = screen.getByText("md1").closest("div")!.parentElement!;
+      const disableBtn = within(ownRow).getByRole("button", { name: /^disable$/i });
+      expect(disableBtn).toBeDisabled();
+      expect(disableBtn).toHaveAttribute("title", "You cannot disable your own account.");
+    });
+
+    it("disables the Disable button for the last ACTIVE md user, even for a different logged-in md", async () => {
+      // Logged in as md2 (itself already disabled, a stale-token edge
+      // case — mirrors routes.admin.test.ts's own equivalent server-side
+      // test) viewing md1's row: md1 is the only ACTIVE md left, so
+      // disabling md1 must still be blocked regardless of who's asking.
+      loginAs("md2");
+      vi.spyOn(adminApi, "getUsers").mockResolvedValue({
+        users: { md1: usersFixture().md1, md2: { ...usersFixture().md2, active: false }, desk4: usersFixture().desk4 },
+      });
+      renderWithQueryClient(<UsersTab />);
+      await screen.findByText("desk4");
+
+      const row = screen.getByText("md1").closest("div")!.parentElement!;
+      const disableBtn = within(row).getByRole("button", { name: /^disable$/i });
+      expect(disableBtn).toBeDisabled();
+      expect(disableBtn).toHaveAttribute("title", "Cannot disable the last active MD user.");
+    });
+
+    it("never disables the Enable button, even for the last active md's own row", async () => {
+      vi.spyOn(adminApi, "getUsers").mockResolvedValue({
+        users: { md1: { ...usersFixture().md1, active: false }, desk4: usersFixture().desk4 },
+      });
+      renderWithQueryClient(<UsersTab />);
+      await screen.findByText("desk4");
+
+      const row = screen.getByText("md1").closest("div")!.parentElement!;
+      expect(within(row).getByRole("button", { name: /^enable$/i })).not.toBeDisabled();
+    });
+
+    it("a failed disable surfaces a real error instead of failing silently", async () => {
+      vi.spyOn(adminApi, "setUserActive").mockRejectedValue(new ApiError(400, { error: "Cannot disable the last active MD user" }));
+      const user = userEvent.setup();
+      renderWithQueryClient(<UsersTab />);
+      await screen.findByText("desk4");
+
+      const row = screen.getByText("desk4").closest("div")!.parentElement!;
+      await user.click(within(row).getByRole("button", { name: /^disable$/i }));
+
+      await screen.findByText("Cannot disable the last active MD user");
     });
   });
 });

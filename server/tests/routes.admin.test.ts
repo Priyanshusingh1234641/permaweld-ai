@@ -16,6 +16,7 @@ const createUser = vi.fn();
 const updateUser = vi.fn();
 const renameUser = vi.fn();
 const resetUserPassword = vi.fn();
+const setUserActive = vi.fn();
 const pyClientPost = vi.fn();
 
 vi.mock("../src/auth/users", () => ({
@@ -25,6 +26,7 @@ vi.mock("../src/auth/users", () => ({
   updateUser: (...a: unknown[]) => updateUser(...a),
   renameUser: (...a: unknown[]) => renameUser(...a),
   resetUserPassword: (...a: unknown[]) => resetUserPassword(...a),
+  setUserActive: (...a: unknown[]) => setUserActive(...a),
 }));
 
 vi.mock("../src/auth/loginHistory", () => ({
@@ -217,6 +219,121 @@ describe("admin routes — reset-password rule, audit log, delete safety", () =>
 
       expect(res.status).toBe(403);
       expect(deleteUser).not.toHaveBeenCalled();
+    });
+  });
+
+  // RBAC audit fix (2026-11-19, Fix 2) — Enable/Disable, mirroring
+  // delete's own two guard rails (never yourself, never the last one),
+  // scoped to ACTIVE md users for the second rule.
+  describe("POST /users/:username/active", () => {
+    it("disables a non-md user and writes an audit log entry", async () => {
+      loadUsers.mockReturnValue(usersFixture());
+      const app = await makeApp();
+      const res = await request(app)
+        .post("/api/admin/users/desk4/active")
+        .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
+        .send({ active: false });
+
+      expect(res.status).toBe(200);
+      expect(setUserActive).toHaveBeenCalledWith("desk4", false);
+      expect(pyClientPost).toHaveBeenCalledWith("/audit-log/record?role=md", {
+        actor: "md1",
+        action: "user.disabled",
+        details: { target_username: "desk4", target_role: "desk4" },
+      });
+    });
+
+    it("re-enables a user", async () => {
+      loadUsers.mockReturnValue(usersFixture());
+      const app = await makeApp();
+      const res = await request(app)
+        .post("/api/admin/users/desk4/active")
+        .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
+        .send({ active: true });
+
+      expect(res.status).toBe(200);
+      expect(setUserActive).toHaveBeenCalledWith("desk4", true);
+      expect(pyClientPost).toHaveBeenCalledWith("/audit-log/record?role=md", expect.objectContaining({ action: "user.enabled" }));
+    });
+
+    it("refuses to disable the caller's own account", async () => {
+      loadUsers.mockReturnValue(usersFixture());
+      const app = await makeApp();
+      const res = await request(app)
+        .post("/api/admin/users/md1/active")
+        .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
+        .send({ active: false });
+
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ error: "Cannot disable yourself" });
+      expect(setUserActive).not.toHaveBeenCalled();
+    });
+
+    it("allows disabling an md user when at least one other ACTIVE md remains", async () => {
+      loadUsers.mockReturnValue(usersFixture()); // md1 + md2, both active
+      const app = await makeApp();
+      const res = await request(app)
+        .post("/api/admin/users/md2/active")
+        .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
+        .send({ active: false });
+
+      expect(res.status).toBe(200);
+      expect(setUserActive).toHaveBeenCalledWith("md2", false);
+    });
+
+    it("refuses to disable the last ACTIVE md user, even when the caller's own stored record is already inactive (a stale-token edge case)", async () => {
+      // md_caller still holds a valid (unexpired) access token claiming
+      // role "md", but their own stored record was already disabled —
+      // the exact gap Fix 3's requireAuth check closes. For THIS guard,
+      // what matters is that solo_md is the only currently-active md —
+      // disabling them must still be blocked regardless of who's asking.
+      loadUsers.mockReturnValue({
+        md_caller: { password: "h", role: "md", name: "MD Caller", desk: "Office", active: false },
+        solo_md: { password: "h", role: "md", name: "Solo MD", desk: "Office" },
+      });
+      const app = await makeApp();
+      const res = await request(app)
+        .post("/api/admin/users/solo_md/active")
+        .set("Authorization", `Bearer ${tokenFor("md_caller", "md")}`)
+        .send({ active: false });
+
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ error: "Cannot disable the last active MD user" });
+      expect(setUserActive).not.toHaveBeenCalled();
+    });
+
+    it("returns 404 for a user that does not exist, never reaching setUserActive", async () => {
+      loadUsers.mockReturnValue(usersFixture());
+      const app = await makeApp();
+      const res = await request(app)
+        .post("/api/admin/users/not_a_real_user/active")
+        .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
+        .send({ active: false });
+
+      expect(res.status).toBe(404);
+      expect(setUserActive).not.toHaveBeenCalled();
+    });
+
+    it("returns 403 for a non-md role, never reaching setUserActive", async () => {
+      const app = await makeApp();
+      const res = await request(app)
+        .post("/api/admin/users/desk4/active")
+        .set("Authorization", `Bearer ${tokenFor("desk1", "desk1")}`)
+        .send({ active: false });
+
+      expect(res.status).toBe(403);
+      expect(setUserActive).not.toHaveBeenCalled();
+    });
+
+    it("rejects a non-boolean active field with a clean 400", async () => {
+      const app = await makeApp();
+      const res = await request(app)
+        .post("/api/admin/users/desk4/active")
+        .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
+        .send({ active: "false" });
+
+      expect(res.status).toBe(400);
+      expect(setUserActive).not.toHaveBeenCalled();
     });
   });
 });

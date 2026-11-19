@@ -28,6 +28,15 @@ export function resetUserPassword(username: string, newPassword: string) {
   return apiPost<{ status: string }>(`/api/admin/users/${encodeURIComponent(username)}/reset-password`, { newPassword });
 }
 
+// RBAC audit fix (2026-11-19, Fix 2) — reversible alternative to delete;
+// server/src/routes/admin.routes.ts's own guard rails (never yourself,
+// never the last active md) are the real enforcement, mirrored
+// client-side in users-tab.tsx for the same immediate-feedback reason
+// deleteDisabledReason() already mirrors delete's rules.
+export function setUserActive(username: string, active: boolean) {
+  return apiPost<{ status: string }>(`/api/admin/users/${encodeURIComponent(username)}/active`, { active });
+}
+
 export function getLoginHistory() {
   return apiGet<{ history: LoginHistoryRow[] }>("/api/admin/login-history");
 }

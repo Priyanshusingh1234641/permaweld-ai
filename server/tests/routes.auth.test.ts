@@ -127,3 +127,82 @@ describe("auth routes — session invalidation via tokenVersion", () => {
     expect(res.body).toEqual({ error: "Missing refresh token" });
   });
 });
+
+// RBAC audit fix (2026-11-19, Fix 2) — a disabled user (UserRecord.active
+// === false) must not be able to log in, finish a legacy forced reset, or
+// refresh an existing session into a new access token.
+describe("auth routes — disabled accounts (Fix 2, 2026-11-19)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it(
+    "login rejects a disabled user even with the CORRECT password, and records it as a failed attempt",
+    async () => {
+      getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk4", name: "Desk Four", desk: "Stock", hashAlg: "bcrypt", active: false });
+      const { default: app } = await import("../src/app");
+
+      const res = await request(app).post("/api/auth/login").send({ username: "desk4", password: "correctpw" });
+
+      expect(res.status).toBe(401);
+      expect(res.body).toEqual({ error: "This account has been disabled. Contact an administrator." });
+      expect(recordLogin).toHaveBeenCalledWith("desk4", "desk4", "Desk Four", "failed");
+    },
+    15000
+  );
+
+  it(
+    "login with a WRONG password on a disabled account still returns the generic invalid-credentials message, never revealing the account is disabled",
+    async () => {
+      getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk4", name: "Desk Four", desk: "Stock", hashAlg: "bcrypt", active: false });
+      const { default: app } = await import("../src/app");
+
+      const res = await request(app).post("/api/auth/login").send({ username: "desk4", password: "wrongpw" });
+
+      expect(res.status).toBe(401);
+      expect(res.body).toEqual({ error: "Invalid username or password" });
+    },
+    15000
+  );
+
+  it(
+    "login succeeds for the same user once active is true (or absent)",
+    async () => {
+      getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk4", name: "Desk Four", desk: "Stock", hashAlg: "bcrypt" });
+      const { default: app } = await import("../src/app");
+
+      const res = await request(app).post("/api/auth/login").send({ username: "desk4", password: "correctpw" });
+
+      expect(res.status).toBe(200);
+    },
+    15000
+  );
+
+  it("reset-password rejects a disabled account, never calling resetUserPassword", async () => {
+    getUser.mockReturnValue({ role: "desk4", name: "Desk Four", desk: "Stock", active: false });
+    const { default: app } = await import("../src/app");
+    const resetToken = signResetToken("desk4");
+
+    const res = await request(app).post("/api/auth/reset-password").send({ resetToken, newPassword: "brandnewpw123" });
+
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({ error: "This account has been disabled. Contact an administrator." });
+    expect(resetUserPassword).not.toHaveBeenCalled();
+  });
+
+  it("refresh rejects a disabled account even with a tokenVersion-matching refresh token", async () => {
+    getUser.mockReturnValue({ role: "desk4", name: "Desk Four", tokenVersion: 2, active: false });
+    const { default: app } = await import("../src/app");
+    const token = signRefreshToken("desk4", 2);
+
+    const res = await request(app).post("/api/auth/refresh").set("Cookie", `refresh_token=${token}`);
+
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({ error: "This account has been disabled. Contact an administrator." });
+  });
+});

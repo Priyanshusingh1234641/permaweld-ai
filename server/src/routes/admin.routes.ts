@@ -1,7 +1,7 @@
 import bcrypt from "bcrypt";
 import { Router } from "express";
 import { z } from "zod";
-import { createUser, deleteUser, loadUsers, renameUser, resetUserPassword, updateUser } from "../auth/users";
+import { createUser, deleteUser, loadUsers, renameUser, resetUserPassword, setUserActive, updateUser } from "../auth/users";
 import { clearHistory, getHistory } from "../auth/loginHistory";
 import { requireAuth, requireMd } from "../middleware/auth";
 import { validate } from "../middleware/validate";
@@ -41,7 +41,7 @@ router.use(requireAuth);
 router.get("/users", requireMd, (_req, res) => {
   const users = loadUsers();
   const safe = Object.fromEntries(
-    Object.entries(users).map(([username, u]) => [username, { role: u.role, name: u.name, desk: u.desk }])
+    Object.entries(users).map(([username, u]) => [username, { role: u.role, name: u.name, desk: u.desk, active: u.active !== false }])
   );
   res.json({ users: safe });
 });
@@ -105,6 +105,39 @@ router.delete("/users/:username", requireMd, async (req, res) => {
 
   deleteUser(username);
   await recordAdminAudit(req.user!.username, "user.deleted", { target_username: username, target_role: target.role });
+  res.json({ status: "ok" });
+});
+
+// RBAC audit fix (2026-11-19, Fix 2) — a reversible alternative to delete
+// for a user who should temporarily (or indefinitely) lose access without
+// losing their account/history. Mirrors delete's own two guard rails
+// exactly (never yourself, never the last one) but scoped to ACTIVE md
+// users for the second rule — a disabled md user doesn't count as the
+// one remaining admin, since they themselves can no longer administer
+// anything (see auth/users.ts's setUserActive() and the active checks in
+// routes/auth.routes.ts's /login, /reset-password, /refresh, and
+// middleware/auth.ts's requireAuth for where this actually takes effect).
+const setActiveSchema = z.object({ active: z.boolean() });
+
+router.post("/users/:username/active", requireMd, validate(setActiveSchema), async (req, res) => {
+  const { username } = req.params;
+  const { active } = req.body as z.infer<typeof setActiveSchema>;
+
+  if (!active && username === req.user?.username) {
+    return res.status(400).json({ error: "Cannot disable yourself" });
+  }
+
+  const users = loadUsers();
+  const target = users[username];
+  if (!target) return res.status(404).json({ error: "User not found" });
+
+  if (!active && target.role === "md") {
+    const activeMdCount = Object.values(users).filter((u) => u.role === "md" && u.active !== false).length;
+    if (activeMdCount <= 1) return res.status(400).json({ error: "Cannot disable the last active MD user" });
+  }
+
+  setUserActive(username, active);
+  await recordAdminAudit(req.user!.username, active ? "user.enabled" : "user.disabled", { target_username: username, target_role: target.role });
   res.json({ status: "ok" });
 });
 
