@@ -1,5 +1,5 @@
 "use client";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
@@ -10,21 +10,17 @@ import {
   TrendingUp,
   Boxes,
   FileBarChart,
-  Brain,
   Sparkles,
   LineChart,
 } from "lucide-react";
 import { usePageHeader } from "@/hooks/use-page-header";
 import { RequireRole } from "@/components/shared/auth-guard";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
-import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { Card, CardContent } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
 import { HealthBadge, Badge } from "@/components/ui/badge";
-import { AiOrb, deriveOrbState } from "@/components/voice/ai-orb";
+import { AiOrb } from "@/components/voice/ai-orb";
 import { CommandDeckGrid } from "@/components/dashboard/command-deck-grid";
-import { BusinessAiChatPanel } from "@/components/dashboard/business-ai-chat-panel";
-import { VoiceConversationPanel } from "@/components/voice/voice-conversation-panel";
-import { VoiceHistory } from "@/components/voice/voice-history";
-import { useVoiceConversation } from "@/hooks/use-voice-conversation";
+import { useVoiceDockState } from "@/hooks/use-voice-dock-state";
 import { useDailySummary } from "@/hooks/use-daily-intelligence";
 import { useVoiceStore } from "@/stores/voice-store";
 import { useUiStore } from "@/stores/ui-store";
@@ -34,14 +30,27 @@ import { useAuthStore } from "@/stores/auth-store";
 // Deliberately additive — does not replace /command-center (the existing
 // MD financial daily briefing) or /agents (the existing agent-registry
 // "AI Command Center" voice intent's target). This page is pure
-// COMPOSITION of already-existing, already-tested pieces: the central
-// orb is a new presentational component driven entirely by the EXISTING
-// useVoiceConversation() state machine (Phase 62); the right panel reuses
-// BusinessAiChatPanel (Phase 42), VoiceConversationPanel (Phase 62), and
-// VoiceHistory + useVoiceStore (Phase 6) UNCHANGED; the shortcuts below
-// are plain <Link> navigations to pages that already exist in nav-config.
-// No new agent, no new backend endpoint, no new approval/memory system —
-// see PHASE71_JARVIS_VOICE_BUSINESS_OS_REPORT.md.
+// COMPOSITION of already-existing, already-tested pieces: the shortcuts
+// below are plain <Link> navigations to pages that already exist in
+// nav-config. No new agent, no new backend endpoint, no new approval/
+// memory system — see PHASE71_JARVIS_VOICE_BUSINESS_OS_REPORT.md.
+//
+// Unify-the-assistant fix — this page used to stand up its OWN
+// useVoiceConversation() instance for the hero orb, PLUS a right-column
+// Card hosting BusinessAiChatPanel ("Chat" tab) and VoiceConversationPanel
+// ("Voice" tab, itself calling useVoiceConversation() YET AGAIN) — three
+// independent conversation/recognition sessions on one page, on top of
+// the fourth the globally-mounted <VoiceAssistant/> (app/(dashboard)/
+// layout.tsx) already runs. stores/voice-store.ts's own
+// recognitionOwnerId comment documents this exact "up to four instances"
+// finding — a lock there only ever treated the SYMPTOM (two real mic
+// sessions fighting for the browser's SpeechRecognition). This page now
+// has none of its own: the hero orb and the ?ask= param both open and
+// feed the SAME one shared panel every other entry point uses (see
+// stores/voice-store.ts's submitTextQuestion, and
+// hooks/use-voice-dock-state.ts's own default-open-dock list, extended
+// here to include this page) — no second conversationId, no second
+// history, no second recognition session.
 //
 // md-only for this first increment (RequireRole allow={["md"]}), matching
 // every data source this page's real-figures strip reuses
@@ -176,17 +185,26 @@ function CommandDeckContent() {
   usePageHeader("Command Deck", "Permaweld AI — your business operating system");
   useCommandDeckIconRail();
   const greetingName = useAuthStore((s) => s.user?.name);
-  // Dashboard 3D/motion redesign — the new dashboard header search bar
-  // links here as /command-deck?ask=<question>; read once, passed straight
-  // through to BusinessAiChatPanel's own existing initialQuestion prop.
-  const askParam = useSearchParams().get("ask") ?? undefined;
-  const conversation = useVoiceConversation();
-  const history = useVoiceStore((s) => s.history);
-  const orbState = deriveOrbState({
-    isSupported: conversation.isSupported,
-    conversationState: conversation.conversationState,
-    errorMessage: conversation.errorMessage,
-  });
+  const setAssistantOpen = useVoiceStore((s) => s.setAssistantOpen);
+  const submitTextQuestion = useVoiceStore((s) => s.submitTextQuestion);
+  const { isDocked } = useVoiceDockState();
+
+  // Unify-the-assistant fix — this used to be read once and passed
+  // straight to BusinessAiChatPanel's own initialQuestion prop (a SECOND
+  // chat surface this page no longer hosts at all). Now runs through the
+  // exact same submitTextQuestion() bridge the header bar's "Ask
+  // Permaweld AI…" input uses, landing in the one shared panel/history
+  // every entry point shares. Fires at most once per mount (hasAsked
+  // ref), same guard shape BusinessAiChatPanel's own hasAutoSubmitted
+  // ref used to have.
+  const askParam = useSearchParams().get("ask");
+  const hasAsked = useRef(false);
+  useEffect(() => {
+    const trimmed = askParam?.trim();
+    if (!trimmed || hasAsked.current) return;
+    hasAsked.current = true;
+    submitTextQuestion(trimmed);
+  }, [askParam, submitTextQuestion]);
 
   return (
     // Command Deck redesign (UI-match pass) — the ENTIRE AI workspace
@@ -214,120 +232,73 @@ function CommandDeckContent() {
           <p className="text-sm text-muted-foreground">Here&apos;s what&apos;s happening with your business today.</p>
         </div>
       )}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_360px]">
-        {/* Center — Business Command Deck */}
-        <div className="space-y-6">
-          {/* Hero card — plain ambient ai-workspace tokens (white glass
-              card), matching the reference's light bento-card look rather
-              than the previous fixed dark/gold gradient. */}
-          <Card className="overflow-hidden border-accent/30 bg-surface">
-            <CardContent className="flex flex-col items-center gap-4 p-8 text-center sm:p-12">
-              {/* Mandatory PERMAWELD branding — exact spelling, always
-                  visible across every orb state (idle/listening/thinking/
-                  speaking/etc.), never obstructing the orb below it. No
-                  official logo asset exists in this repository today (none
-                  under next-app/public, confirmed before writing this) —
-                  clean text branding per the directive's own fallback
-                  instruction, to be swapped for the real asset once provided. */}
-              <div>
-                <p className="font-display text-2xl font-bold tracking-[0.2em] text-accent sm:text-4xl">PERMAWELD</p>
-                <p className="mt-1 text-[10px] font-medium tracking-[0.35em] text-muted-foreground sm:text-xs">
-                  AI Business Intelligence
-                </p>
-              </div>
+      {/* Unify-the-assistant fix — single column now (was
+          lg:grid-cols-[1fr_360px], reserving its own right column for a
+          Card this page no longer renders). The shared JARVIS panel
+          reserves its own gutter globally (DashboardMain, driven by
+          hooks/use-voice-dock-state.ts) once docked — a second,
+          page-local reservation here would double up. */}
+      <div className="space-y-6">
+        {/* Hero card — plain ambient ai-workspace tokens (white glass
+            card), matching the reference's light bento-card look rather
+            than the previous fixed dark/gold gradient. */}
+        <Card className="overflow-hidden border-accent/30 bg-surface">
+          <CardContent className="flex flex-col items-center gap-4 p-8 text-center sm:p-12">
+            {/* Mandatory PERMAWELD branding — exact spelling, always
+                visible regardless of the shared panel's own state, never
+                obstructing the orb below it. No official logo asset
+                exists in this repository today (none under
+                next-app/public, confirmed before writing this) — clean
+                text branding per the directive's own fallback
+                instruction, to be swapped for the real asset once provided. */}
+            <div>
+              <p className="font-display text-2xl font-bold tracking-[0.2em] text-accent sm:text-4xl">PERMAWELD</p>
+              <p className="mt-1 text-[10px] font-medium tracking-[0.35em] text-muted-foreground sm:text-xs">
+                AI Business Intelligence
+              </p>
+            </div>
 
-              {/* Mic-activation fix — clicking/activating the orb while
-                  idle starts the SAME existing continuous-conversation
-                  pipeline the "Start Continuous Conversation" button in
-                  the Voice tab already uses (conversation.startConversation,
-                  hooks/use-voice-conversation.ts) — reused directly, not a
-                  second recognition path, and the only one that correctly
-                  drives this page's own `conversation.conversationState`
-                  (so the orb itself visually reflects listening/
-                  processing/speaking afterward, not just at the click). */}
-              <AiOrb state={orbState} onActivate={conversation.startConversation} />
+            {/* Unify-the-assistant fix — opens the one shared panel
+                (components/voice/voice-assistant.tsx) instead of driving
+                a second, page-local useVoiceConversation() instance. Once
+                open, hooks/use-voice-dock-state.ts's default-open-dock
+                list (extended to include /command-deck) means it docks
+                right here on wide screens exactly as before — just with
+                zero duplicate conversation/recognition state behind it. */}
+            <AiOrb state="stopped" onActivate={() => setAssistantOpen(true)} />
 
-              <div>
-                <p className="font-display text-lg font-semibold text-foreground">Permaweld AI</p>
-                <p className="text-sm text-muted-foreground">
-                  {conversation.isSupported ? "Voice input ready — text chat also available" : "Voice unavailable in this browser — text chat still works"}
-                </p>
-              </div>
+            <div>
+              <p className="font-display text-lg font-semibold text-foreground">Permaweld AI</p>
+              <p className="text-sm text-muted-foreground">Tap the orb, or ask in the panel — voice and text both work.</p>
+            </div>
 
-              {/* Audit Findings 1/2 fix — rendered as its own block, never
-                  merged into the voice-readiness text above: the two must
-                  stay visibly and logically independent. */}
-              <AutomationHealthIndicator />
-            </CardContent>
-          </Card>
+            {/* Audit Findings 1/2 fix — rendered as its own block, never
+                merged into the voice-readiness text above: the two must
+                stay visibly and logically independent. */}
+            <AutomationHealthIndicator />
 
-          <section className="space-y-3">
-            <h2 className="font-display text-sm font-semibold text-foreground">Today&apos;s Business</h2>
-            <CommandDeckGrid />
-          </section>
-
-          <section className="space-y-3">
-            <h2 className="font-display text-sm font-semibold text-foreground">Quick Access</h2>
-            <ShortcutGrid />
-          </section>
-        </div>
-
-        {/* Right — persistent Permaweld AI panel. Local accent-on-active-tab
-            override only (className on these specific instances) — the
-            shared Tabs/TabsTrigger primitives in components/ui/tabs.tsx are
-            used across many other pages and are deliberately left
-            untouched. */}
-        <Card className="h-fit border-t-2 border-t-accent/60">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-1.5">
-              <Sparkles className="size-4 text-accent" />
-              Permaweld AI
-            </CardTitle>
-            <CardDescription>{conversation.isSupported ? "Voice Input Ready" : "Text chat only"}</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <Tabs defaultValue="chat">
-              <TabsList className="w-full">
-                <TabsTrigger value="chat" className="flex-1 data-[state=active]:text-accent">
-                  Chat
-                </TabsTrigger>
-                <TabsTrigger value="voice" className="flex-1 data-[state=active]:text-accent">
-                  Voice
-                </TabsTrigger>
-                <TabsTrigger value="actions" className="flex-1 data-[state=active]:text-accent">
-                  Actions
-                </TabsTrigger>
-                <TabsTrigger value="memory" className="flex-1 data-[state=active]:text-accent">
-                  Memory
-                </TabsTrigger>
-              </TabsList>
-              <TabsContent value="chat">
-                <BusinessAiChatPanel initialQuestion={askParam} />
-              </TabsContent>
-              <TabsContent value="voice">
-                <VoiceConversationPanel />
-              </TabsContent>
-              <TabsContent value="actions">
-                <p className="mb-2 text-xs font-semibold tracking-wide text-muted-foreground">Command History (this session)</p>
-                <VoiceHistory history={history} />
-              </TabsContent>
-              <TabsContent value="memory">
-                <div className="space-y-2 rounded-[var(--radius-control)] border border-border bg-surface-muted/40 p-4">
-                  <div className="flex items-center gap-2">
-                    <Brain className="size-4 text-muted-foreground" />
-                    <p className="text-sm font-medium text-foreground">AI Memory & Privacy</p>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    Manage conversation memory consent, saved preferences, and deletion from the dedicated AI Memory page.
-                  </p>
-                  <Link href="/ai-memory" className="text-xs font-medium text-primary hover:underline">
-                    Open AI Memory &amp; Privacy →
-                  </Link>
-                </div>
-              </TabsContent>
-            </Tabs>
+            {/* Unify-the-assistant fix — a real, honest CTA only when the
+                shared panel ISN'T already visible docked alongside this
+                content (narrow viewports, or a wide one where the panel
+                was explicitly closed) — never a second copy of the panel
+                itself, never shown redundantly once it's already on screen. */}
+            {!isDocked && (
+              <Button variant="outline" onClick={() => setAssistantOpen(true)}>
+                <Sparkles className="mr-1.5 size-3.5" /> Open Permaweld AI
+              </Button>
+            )}
           </CardContent>
         </Card>
+
+        <section className="space-y-3">
+          <h2 className="font-display text-sm font-semibold text-foreground">Today&apos;s Business</h2>
+          <CommandDeckGrid />
+        </section>
+
+        <section className="space-y-3">
+          <h2 className="font-display text-sm font-semibold text-foreground">Quick Access</h2>
+          <ShortcutGrid />
+        </section>
       </div>
     </div>
   );

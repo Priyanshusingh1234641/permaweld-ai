@@ -183,16 +183,37 @@ interface VoiceState {
   history: VoiceHistoryEntry[];
   addHistoryEntry: (entry: VoiceHistoryEntry) => void;
   clearHistory: () => void;
+  // Unify-the-assistant fix — the bridge a caller with NO access to the
+  // one lifted useVoiceConversation() instance (voice-assistant.tsx,
+  // mounted once at the layout root) uses to run a TYPED question
+  // through that exact same handleTranscript() pipeline instead of
+  // standing up a second one. submitTextQuestion() opens the panel and
+  // records the question; voice-assistant.tsx's own effect is the only
+  // place that ever reads pendingTextQuestion, immediately clearing it
+  // (never replayed, never left for a later mount to pick up stale).
+  // Used by the header bar's "Ask Permaweld AI…" input (previously
+  // navigated to /command-deck?ask=, a dead end for every non-md role
+  // since that page is md-only) and Command Deck's own ?ask= query param
+  // (previously passed straight to a second, duplicate chat panel).
+  pendingTextQuestion: string | null;
+  submitTextQuestion: (question: string) => void;
+  clearPendingTextQuestion: () => void;
   // Command Deck mic-activation fix — a single shared lock preventing two
-  // independent useVoiceRecognition() instances (there are currently up
-  // to four: the global VoiceAssistant, Command Deck's own
+  // independent useVoiceRecognition() instances (there used to be up to
+  // four: the global VoiceAssistant, Command Deck's own
   // useVoiceConversation(), VoiceConversationPanel's separate
   // useVoiceConversation() call, and useWakeWord()'s passive listener —
   // all of them funnel through the same low-level hook, so a lock there
-  // covers every caller with this one small addition, never a per-caller
-  // change) from ever running a REAL browser SpeechRecognition session at
-  // the same time. Deliberately NOT a new state-management layer: reuses
-  // this exact existing store, the same "small, cohesive, self-contained"
+  // covered every caller with this one small addition, never a
+  // per-caller change) from ever running a REAL browser SpeechRecognition
+  // session at the same time. The unify-the-assistant fix later removed
+  // the two duplicate instances on Command Deck entirely rather than
+  // just locking around them — only the global VoiceAssistant and
+  // useWakeWord()'s passive listener remain, and this lock is kept
+  // between exactly those two (a real, ongoing need: the wake-word
+  // listener must still yield the mic to a real command/conversation
+  // turn). Deliberately NOT a new state-management layer: reuses this
+  // exact existing store, the same "small, cohesive, self-contained"
   // convention this file's own top comment already describes.
   recognitionOwnerId: string | null;
   // Returns true if `ownerId` now holds the lock (either it already did,
@@ -243,6 +264,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
   history: [],
   addHistoryEntry: (entry) => set((s) => ({ history: [entry, ...s.history].slice(0, MAX_HISTORY) })),
   clearHistory: () => set({ history: [] }),
+  pendingTextQuestion: null,
+  submitTextQuestion: (question) => set({ assistantOpen: true, pendingTextQuestion: question }),
+  clearPendingTextQuestion: () => set({ pendingTextQuestion: null }),
   recognitionOwnerId: null,
   acquireRecognitionLock: (ownerId) => {
     const current = get().recognitionOwnerId;

@@ -1,11 +1,11 @@
 "use client";
 import * as React from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
 import { Search, Sun, Moon, Monitor, ChevronDown, Bell, Menu } from "lucide-react";
 import { useUiStore } from "@/stores/ui-store";
 import { useAuthStore } from "@/stores/auth-store";
+import { useVoiceStore } from "@/stores/voice-store";
 import { useAlertHistory } from "@/hooks/use-alert-history";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import {
@@ -58,13 +58,18 @@ function NotificationBell() {
   );
 }
 
-// MASTER TASK v2, Part A.3 — the reference's own `.top .tools .search`:
-// a real input that submits straight to the AI, not a command-palette
-// trigger. Replaces the old per-page AskSearchBar/DeskPageHeader copies
-// (now removed) — ONE implementation, always visible, routes through the
-// same /command-deck?ask= entry point every other "ask" surface uses.
+// Unify-the-assistant fix — this used to navigate to
+// /command-deck?ask=<question>, a dead end for every non-md role (that
+// page is RequireRole allow={["md"]}) and a second, duplicate chat
+// surface from the one every other entry point (the floating orb,
+// Command Deck's own orb) already opens. Now opens that SAME globally-
+// mounted panel (components/voice/voice-assistant.tsx, one instance at
+// the layout root — see stores/voice-store.ts's submitTextQuestion) and
+// runs the question through its real handleTranscript() pipeline —
+// works identically for every role, on every page, with the question
+// landing in the one shared conversation history voice turns already use.
 function HeaderAskInput() {
-  const router = useRouter();
+  const submitTextQuestion = useVoiceStore((s) => s.submitTextQuestion);
   const [q, setQ] = React.useState("");
   return (
     <form
@@ -73,7 +78,7 @@ function HeaderAskInput() {
         e.preventDefault();
         const trimmed = q.trim();
         if (!trimmed) return;
-        router.push(`/command-deck?ask=${encodeURIComponent(trimmed)}`);
+        submitTextQuestion(trimmed);
         setQ("");
       }}
     >

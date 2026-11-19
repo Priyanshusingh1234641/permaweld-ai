@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { screen, waitFor } from "@testing-library/react";
 import { renderWithQueryClient } from "./test-utils";
 import { SalesImportPanel } from "@/components/stock/sales-import-panel";
@@ -8,8 +8,8 @@ import type { SalesImportPreview, SalesImportCommitResult } from "@/types/sales-
 
 // Phase 98 — Stock module -> Sales tab -> "Import Sales/Dispatch Excel".
 // lib/api/sales-import.ts is mocked here exactly like
-// tests/voice-conversation-panel-ui-actions.test.tsx mocks lib/api/ai-chat.ts
-// — no real network call, no real file I/O; this only exercises the
+// tests/business-ai-chat-panel.test.tsx mocks lib/api/ai-chat.ts — no
+// real network call, no real file I/O; this only exercises the
 // component's own rendering/state logic against the real, typed response
 // shapes fastapi_service/services/sales_excel_import.py actually returns.
 

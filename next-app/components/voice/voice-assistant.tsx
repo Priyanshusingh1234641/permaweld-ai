@@ -3,7 +3,7 @@ import * as React from "react";
 import { usePathname } from "next/navigation";
 import { Mic, MicOff, RotateCw, Send, Settings, Square, Volume2, VolumeX, X } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
-import { useVoiceDockState } from "@/hooks/use-voice-dock-state";
+import { DEFAULT_OPEN_DOCK_PATHS, useVoiceDockState } from "@/hooks/use-voice-dock-state";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -49,6 +49,8 @@ export function VoiceAssistant() {
   const setOpen = useVoiceStore((s) => s.setAssistantOpen);
   const history = useVoiceStore((s) => s.history);
   const clearHistory = useVoiceStore((s) => s.clearHistory);
+  const pendingTextQuestion = useVoiceStore((s) => s.pendingTextQuestion);
+  const clearPendingTextQuestion = useVoiceStore((s) => s.clearPendingTextQuestion);
 
   // MASTER TASK v2, Part B — "the JARVIS chat panel docked open on the
   // right of /dashboard by default on >=1440px screens; closing it
@@ -218,11 +220,8 @@ export function VoiceAssistant() {
   // same real pipeline sendChip() above already established for chips —
   // never a second/fake text path.
   const [typedText, setTypedText] = React.useState("");
-  async function sendTyped(e: React.FormEvent) {
-    e.preventDefault();
-    const trimmed = typedText.trim();
+  async function runTyped(trimmed: string) {
     if (!trimmed || pendingTranscript) return;
-    setTypedText("");
     setPendingTranscript(trimmed);
     try {
       await conversation.handleTranscript(trimmed);
@@ -230,6 +229,36 @@ export function VoiceAssistant() {
       setPendingTranscript(null);
     }
   }
+  async function sendTyped(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = typedText.trim();
+    if (!trimmed || pendingTranscript) return;
+    setTypedText("");
+    await runTyped(trimmed);
+  }
+
+  // Unify-the-assistant fix — the ONE place pendingTextQuestion
+  // (stores/voice-store.ts) is ever consumed: a question submitted from
+  // a component with no access to this lifted conversation instance
+  // (the header bar's "Ask Permaweld AI…" input, or Command Deck's own
+  // ?ask= query param) runs through the exact same runTyped() path a
+  // typed message in this panel already uses — never a second/fake
+  // text path, never a second useVoiceConversation() instance. Cleared
+  // immediately (before the async call resolves) so it can never be
+  // replayed by a later mount/remount of this component. This is a
+  // genuine effect (synchronizing with the external, cross-component
+  // voice store, not a value derivable from props/state alone) — same
+  // justification as every other targeted react-hooks/set-state-in-effect
+  // disable already in this file (e.g. the recognitionStatus effect
+  // above); runTyped's own setPendingTranscript call is the one flagged.
+  React.useEffect(() => {
+    if (!pendingTextQuestion) return;
+    const question = pendingTextQuestion;
+    clearPendingTextQuestion();
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void runTyped(question);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingTextQuestion]);
 
   // Live-review fix — a real, visible mic button in the input bar itself
   // (reference: input · wave · mic · send), additive to the existing orb
@@ -271,15 +300,19 @@ export function VoiceAssistant() {
 
   // MASTER TASK v2, Part B — closes whichever surface is currently
   // showing the panel: the Dialog overlay everywhere else, or just the
-  // docked-on-dashboard preference when that's what's actually visible
+  // docked-by-default preference when that's what's actually visible
   // (never both — isDockedContext already means the Dialog isn't open).
-  // Live-review fix — only /dashboard has a separate "docked by default"
+  // Live-review fix — only pages in DEFAULT_OPEN_DOCK_PATHS
+  // (use-voice-dock-state.ts) have a separate "docked by default"
   // preference distinct from assistantOpen (dockClosed); on every other
   // page, docked is just a wide-viewport rendering of the same open
   // state, so closing it there means actually closing the panel, exactly
-  // like closing the Dialog overlay does.
+  // like closing the Dialog overlay does. Unify-the-assistant fix — reads
+  // the SAME exported list use-voice-dock-state.ts uses to decide this in
+  // the first place, rather than a second, independently-hardcoded
+  // pathname check that could silently drift from it.
   function closePanel() {
-    if (isDockedContext && pathname === "/dashboard") {
+    if (isDockedContext && DEFAULT_OPEN_DOCK_PATHS.includes(pathname)) {
       setDockClosed(true);
     } else {
       handleOpenChange(false);

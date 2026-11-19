@@ -6,44 +6,34 @@ import { useVoiceStore } from "@/stores/voice-store";
 import { CommandDeckContent } from "@/app/(dashboard)/command-deck/page";
 import * as dailyIntelligenceApi from "@/lib/api/daily-intelligence";
 import * as dailySnapshotApi from "@/lib/api/daily-snapshot";
-import * as aiChatApi from "@/lib/api/ai-chat";
 import type { DailySummary } from "@/types/daily-summary";
 
-// Matches tests/voice-conversation-mode.test.ts's own mock — the voice
-// pipeline reused unchanged by this page calls useRouter() internally
-// (use-voice-commands.ts, for its deterministic navigation intents).
+// Dashboard 3D/motion redesign — CommandDeckContent reads
+// useSearchParams() for the header search bar's ?ask= handoff (see
+// app/(dashboard)/dashboard/page.tsx). Empty by default, same established
+// pattern tests/invoices-page-default-tab.test.tsx already uses for a
+// page that reads a search param but isn't testing it here — a mutable
+// variable (not vi.doMock + resetModules, which doesn't reliably
+// re-apply to an already-hoisted vi.mock) so the one "?ask=" test below
+// can set it before rendering, matching
+// tests/voice-assistant-global-hologram.test.tsx's own mockPathname
+// convention for the same reason.
+let mockSearchParams = new URLSearchParams("");
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: vi.fn() }),
-  // Phase 90 — both BusinessAiChatPanel and use-voice-commands.ts now also
-  // read usePathname() to send screen context.
+  useSearchParams: () => mockSearchParams,
+  // Unify-the-assistant fix — hooks/use-voice-dock-state.ts now reads
+  // usePathname() too (this page is in its DEFAULT_OPEN_DOCK_PATHS list).
   usePathname: () => "/command-deck",
-  // Dashboard 3D/motion redesign — CommandDeckContent now reads
-  // useSearchParams() for the new header search bar's ?ask= handoff (see
-  // app/(dashboard)/dashboard/page.tsx). Empty by default, same
-  // established pattern tests/invoices-page-default-tab.test.tsx already
-  // uses for a page that reads a search param but isn't testing it here.
-  useSearchParams: () => new URLSearchParams(""),
 }));
 
-// Phase 71 — Command Deck page tests. This page is pure composition of
-// already-tested pieces (BusinessAiChatPanel, VoiceConversationPanel,
-// VoiceHistory, AiOrb) — these tests check the composition itself
-// (renders, shows real data, honest loading/error states, shortcuts are
-// real links to real existing pages), not the internals of the reused
-// components, which already have their own test coverage elsewhere
-// (tests/business-ai-chat-panel.test.tsx; voice-* components are covered
-// by voice-conversation-mode.test.ts / voice-feedback-component.test.tsx
-// / etc.).
-//
-// Phase 72 — one integration test below confirms a chat-triggered
-// ui_action, once clicked, shows up in THIS page's own Actions tab
-// (reused useVoiceStore history, Phase 6) — proving the cross-component
-// wiring end-to-end, not just each piece in isolation.
-//
-// In jsdom (no window.SpeechRecognition / window.speechSynthesis), the
-// underlying voice hooks correctly and honestly report isSupported=false
-// — never a crash — so the orb is expected to render in its "offline"
-// state here, exactly matching what a real unsupported browser would show.
+// Unify-the-assistant fix — this page no longer stands up its own
+// useVoiceConversation()/BusinessAiChatPanel/VoiceConversationPanel; it
+// only opens the ONE shared panel (components/voice/voice-assistant.tsx,
+// tested on its own — see tests/voice-assistant-*.test.tsx) via
+// stores/voice-store.ts's setAssistantOpen/submitTextQuestion. These
+// tests cover what THIS page still owns directly: the hero orb/CTA
+// wiring into that store, the real business-figures strip, and the
+// shortcut links — not the panel's own internals.
 
 function makeDailySummary(overrides: Partial<DailySummary> = {}): DailySummary {
   return {
@@ -63,6 +53,8 @@ function makeDailySummary(overrides: Partial<DailySummary> = {}): DailySummary {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  useVoiceStore.setState({ assistantOpen: false, pendingTextQuestion: null });
+  mockSearchParams = new URLSearchParams("");
 });
 
 describe("CommandDeckContent", () => {
@@ -90,16 +82,10 @@ describe("CommandDeckContent", () => {
     });
   });
 
-  it("renders the Permaweld AI orb and panel immediately, independent of the business-figures fetch", () => {
+  it("renders the Permaweld AI orb immediately, independent of the business-figures fetch", () => {
     vi.spyOn(dailyIntelligenceApi, "getDailySummary").mockReturnValue(new Promise(() => {}));
     renderWithQueryClient(<CommandDeckContent />);
-    // "Permaweld AI" legitimately appears twice — the hero card title and
-    // the persistent right panel's own CardTitle — both real, intentional.
-    expect(screen.getAllByText("Permaweld AI").length).toBeGreaterThan(0);
-    // Mic-activation fix — this page always passes onActivate, so the orb
-    // is a real, keyboard-accessible button here (role="status" is only
-    // the non-interactive fallback for a caller that omits onActivate —
-    // see tests/ai-orb.test.tsx for that contract directly).
+    expect(screen.getByText("Permaweld AI")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Permaweld AI:/ })).toBeInTheDocument();
   });
 
@@ -126,34 +112,55 @@ describe("CommandDeckContent", () => {
     expect(screen.getByRole("link", { name: /Generate MIS PDF/ })).toHaveAttribute("href", "/daily-report");
   });
 
-  it("shows the four AI panel tabs, defaulting to Chat (the existing BusinessAiChatPanel, reused unchanged)", () => {
+  // Unify-the-assistant fix — this page no longer derives the orb's state
+  // from a page-local useVoiceConversation() instance at all (that
+  // instance is gone); it always renders "stopped" — the real state
+  // (listening/thinking/speaking/offline) is owned entirely by the one
+  // shared panel now, shown there once it's open.
+  it("the orb always renders in its stopped (Idle) state — real conversation state now lives only in the shared panel", () => {
     renderWithQueryClient(<CommandDeckContent />);
-    expect(screen.getByRole("tab", { name: "Chat" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "Voice" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "Actions" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "Memory" })).toBeInTheDocument();
-    expect(screen.getByText("Ask Business AI")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Permaweld AI: Idle/ })).toBeInTheDocument();
   });
 
-  it("the Memory tab links out to the existing AI Memory & Privacy page rather than rebuilding it", async () => {
+  it("activating the orb opens the one shared assistant panel (stores/voice-store.ts), never a page-local one", async () => {
     const { default: userEvent } = await import("@testing-library/user-event");
-    renderWithQueryClient(<CommandDeckContent />);
     const user = userEvent.setup();
-    await user.click(screen.getByRole("tab", { name: "Memory" }));
-    expect(screen.getByRole("link", { name: /Open AI Memory & Privacy/ })).toHaveAttribute("href", "/ai-memory");
+    renderWithQueryClient(<CommandDeckContent />);
+
+    expect(useVoiceStore.getState().assistantOpen).toBe(false);
+    await user.click(screen.getByRole("button", { name: /Permaweld AI:/ }));
+    expect(useVoiceStore.getState().assistantOpen).toBe(true);
   });
 
-  it("the orb honestly shows offline when the browser has no voice recognition support (jsdom has none), and the button is disabled rather than silently unclickable", () => {
+  // jsdom's matchMedia polyfill (vitest.setup.ts) always reports
+  // matches:false, so isDocked is always false here — the CTA always
+  // renders in this test environment, exactly as it would in a real
+  // narrow-viewport browser.
+  it("shows an 'Open Permaweld AI' CTA when the shared panel isn't already docked here, and it opens the same store flag", async () => {
+    const { default: userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
     renderWithQueryClient(<CommandDeckContent />);
-    const orbButton = screen.getByRole("button", { name: "Permaweld AI: Offline" });
-    expect(orbButton).toBeInTheDocument();
-    expect(orbButton).toBeDisabled();
+
+    const cta = screen.getByRole("button", { name: /Open Permaweld AI/ });
+    await user.click(cta);
+    expect(useVoiceStore.getState().assistantOpen).toBe(true);
+  });
+
+  // Unify-the-assistant fix — the ?ask= query param used to be handed
+  // straight to a second, page-local BusinessAiChatPanel; it now runs
+  // through the exact same submitTextQuestion() bridge the header bar's
+  // own "Ask Permaweld AI…" input uses.
+  it("a non-empty ?ask= param is submitted through the shared store, opening the panel", () => {
+    mockSearchParams = new URLSearchParams("ask=What+is+outstanding");
+
+    renderWithQueryClient(<CommandDeckContent />);
+
+    expect(useVoiceStore.getState().assistantOpen).toBe(true);
+    expect(useVoiceStore.getState().pendingTextQuestion).toBe("What is outstanding");
   });
 
   // JARVIS Workspace upgrade — mandatory PERMAWELD branding, exact
-  // spelling, always rendered above the orb regardless of its state
-  // (this test renders with no pending business-figures fetch, i.e. the
-  // orb's default "offline" state in jsdom — see the test above).
+  // spelling, always rendered above the orb regardless of its state.
   it("shows the mandatory PERMAWELD branding above the orb", () => {
     renderWithQueryClient(<CommandDeckContent />);
     expect(screen.getByText("PERMAWELD")).toBeInTheDocument();
@@ -161,46 +168,8 @@ describe("CommandDeckContent", () => {
   });
 
   // -------------------------------------------------------------------
-  // Phase 72 — a chat-triggered ui_action, once clicked, shows up in this
-  // SAME page's own Actions tab (reused useVoiceStore — Phase 6, never a
-  // second history store).
-  // -------------------------------------------------------------------
-  it("a clicked chat ui_action is recorded into the Actions tab history", async () => {
-    useVoiceStore.getState().clearHistory();
-    vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue({
-      answer: "Sir, ABC Engineers ka profile yeh hai.",
-      status: "ok",
-      tool_calls: [{ tool_name: "get_customer_360", status: "executed", duration_ms: 100 }],
-      model: "claude-sonnet-5",
-      input_tokens: 100,
-      output_tokens: 20,
-      duration_ms: 500,
-      request_id: "req-cd-1",
-      ui_actions: [{ type: "OPEN_CUSTOMER", parameters: { canonical_customer_id: "cust_1", display_name: "ABC Engineers" }, risk_level: "READ_ONLY" }],
-      active_context: null,
-    });
-    const { default: userEvent } = await import("@testing-library/user-event");
-    const user = userEvent.setup();
-
-    renderWithQueryClient(<CommandDeckContent />);
-    await user.type(screen.getByPlaceholderText(/Show me outstanding/), "ABC Engineers profile?");
-    await user.click(screen.getByRole("button", { name: /^ask$/i }));
-
-    const link = await screen.findByRole("link", { name: /Open customer: ABC Engineers/ });
-    await user.click(link);
-
-    await user.click(screen.getByRole("tab", { name: "Actions" }));
-    expect(await screen.findByText(/Open customer: ABC Engineers/)).toBeInTheDocument();
-    expect(screen.getByText(/Completed/)).toBeInTheDocument();
-  });
-
-  // -------------------------------------------------------------------
   // Audit Findings 1/2 fix — the automation-health indicator must be
-  // honest and must never be conflated with the browser's voice-support
-  // badge. jsdom has no window.SpeechRecognition, so conversation.isSupported
-  // is always false here (asserted elsewhere, e.g. the "Offline" orb test
-  // above) — these tests confirm the automation indicator reflects REAL
-  // automation_status data regardless, proving the two are independent.
+  // honest and must never be conflated with anything else on this page.
   // -------------------------------------------------------------------
   it("shows a prominent, distinctly-styled paused state when the Kill Switch is active", async () => {
     vi.spyOn(dailyIntelligenceApi, "getDailySummary").mockResolvedValue(
@@ -228,17 +197,5 @@ describe("CommandDeckContent", () => {
     expect(await screen.findByText("STATUS UNAVAILABLE")).toBeInTheDocument();
     expect(screen.queryByText("HEALTHY")).not.toBeInTheDocument();
     expect(screen.queryByText("RUNNING")).not.toBeInTheDocument();
-  });
-
-  it("the voice-readiness line and the automation-health indicator are independent — real automation data renders even though jsdom reports voice as unsupported", async () => {
-    vi.spyOn(dailyIntelligenceApi, "getDailySummary").mockResolvedValue(
-      makeDailySummary({ automation_status: { system_status: "degraded", kill_switch: { active: false }, active_workflows: 1 } })
-    );
-    renderWithQueryClient(<CommandDeckContent />);
-    // Voice is honestly reported unsupported in jsdom (no window.SpeechRecognition) ...
-    expect(screen.getByText("Voice unavailable in this browser — text chat still works")).toBeInTheDocument();
-    // ... yet the automation indicator still shows the real, unrelated automation data.
-    expect(await screen.findByText("DEGRADED")).toBeInTheDocument();
-    expect(await screen.findByText("RUNNING")).toBeInTheDocument();
   });
 });
