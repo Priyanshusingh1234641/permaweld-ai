@@ -15,6 +15,7 @@ import os
 import socket
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from unittest import mock
 
 import health_monitor as hm
@@ -128,13 +129,13 @@ class TestSendAlertNeverOpensRealSmtp(unittest.TestCase):
 
 class TestMainEndToEndSimulatedFailure(unittest.TestCase):
     """The core "verify monitoring detects a simulated failure without
-    disrupting real services" requirement: main() is run twice against an
-    injected, guaranteed-unreachable check config (never the real
-    Express/FastAPI/next-app processes) — first simulating a fresh outage
-    (alert fires), then simulating recovery (a second alert fires) — with
-    state and log files redirected to a temp directory and the email
-    function replaced by a mock, so nothing here touches real
-    logs/health_monitor_state.json or sends a real email."""
+    disrupting real services" requirement, updated for the owner's
+    2026-11-20 throttle request (only after >10 minutes down, max 1/hour
+    — see TestAlertCooldownAndDownDurationGate below for the throttle's
+    own unit tests). `now` is injected throughout so these tests never
+    need a real sleep. State and log files are redirected to a temp
+    directory and the email function is always a mock — nothing here
+    touches real logs/health_monitor_state.json or sends a real email."""
 
     def setUp(self):
         self.tmpdir = tempfile.TemporaryDirectory()
@@ -148,27 +149,50 @@ class TestMainEndToEndSimulatedFailure(unittest.TestCase):
         hm.LOG_FILE = self._orig_log_file
         self.tmpdir.cleanup()
 
-    def test_simulated_outage_then_recovery_each_trigger_exactly_one_alert(self):
+    def test_a_fresh_down_transition_does_not_alert_before_10_minutes(self):
         down_port = _closed_port()
         fake_checks_down = {"express": {"kind": "tcp", "host": "127.0.0.1", "port": down_port}}
 
         mock_send = mock.Mock(return_value=True)
         mock_run = mock.Mock(return_value=True)
+        t0 = datetime(2026, 1, 1, 12, 0, 0)
         with mock.patch.object(hm, "CHECKS", fake_checks_down):
-            result1 = hm.main(send_email_fn=mock_send, run_fn=mock_run)
+            result = hm.main(send_email_fn=mock_send, run_fn=mock_run, now=t0)
 
-        self.assertFalse(result1["results"]["express"][0])
-        self.assertEqual(len(result1["transitions"]), 1)
-        self.assertTrue(result1["alert_sent"])
-        mock_send.assert_called_once()
-        self.assertIn("DOWN", mock_send.call_args[0][0])
-        # express is down -> exactly one recovery attempt, for its mapped task
+        self.assertFalse(result["results"]["express"][0])
+        self.assertEqual(len(result["transitions"]), 1)  # raw transition still logged
+        self.assertFalse(result["alert_sent"])  # but not yet alerted — under 10 minutes down
+        mock_send.assert_not_called()
+        # recovery attempts are NOT throttled — still made every poll while down
         mock_run.assert_called_once_with("PermaweldExpress")
 
         self.assertTrue(os.path.isfile(hm.STATE_FILE))
         with open(hm.STATE_FILE) as f:
             state = json.load(f)
         self.assertFalse(state["express"]["ok"])
+        self.assertEqual(state["express"]["down_since"], t0.isoformat())
+        self.assertFalse(state["express"]["alerted_down"])
+
+    def test_alerts_once_the_down_duration_crosses_10_minutes(self):
+        down_port = _closed_port()
+        fake_checks_down = {"express": {"kind": "tcp", "host": "127.0.0.1", "port": down_port}}
+        t0 = datetime(2026, 1, 1, 12, 0, 0)
+        with mock.patch.object(hm, "CHECKS", fake_checks_down):
+            hm.main(send_email_fn=mock.Mock(return_value=True), run_fn=mock.Mock(return_value=True), now=t0)
+            mock_send = mock.Mock(return_value=True)
+            t1 = t0 + timedelta(minutes=11)
+            result = hm.main(send_email_fn=mock_send, run_fn=mock.Mock(return_value=True), now=t1)
+
+        self.assertTrue(result["alert_sent"])
+        mock_send.assert_called_once()
+        self.assertIn("DOWN", mock_send.call_args[0][0])
+
+    def test_recovery_sends_no_email_for_a_blip_that_was_never_alerted(self):
+        down_port = _closed_port()
+        fake_checks_down = {"express": {"kind": "tcp", "host": "127.0.0.1", "port": down_port}}
+        t0 = datetime(2026, 1, 1, 12, 0, 0)
+        with mock.patch.object(hm, "CHECKS", fake_checks_down):
+            hm.main(send_email_fn=mock.Mock(return_value=True), run_fn=mock.Mock(return_value=True), now=t0)
 
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.bind(("127.0.0.1", 0))
@@ -176,18 +200,39 @@ class TestMainEndToEndSimulatedFailure(unittest.TestCase):
         up_port = srv.getsockname()[1]
         try:
             fake_checks_up = {"express": {"kind": "tcp", "host": "127.0.0.1", "port": up_port}}
-            mock_send2 = mock.Mock(return_value=True)
-            mock_run2 = mock.Mock(return_value=True)
+            mock_send = mock.Mock(return_value=True)
+            t1 = t0 + timedelta(minutes=3)  # recovered well before the 10-minute mark
             with mock.patch.object(hm, "CHECKS", fake_checks_up):
-                result2 = hm.main(send_email_fn=mock_send2, run_fn=mock_run2)
+                result = hm.main(send_email_fn=mock_send, run_fn=mock.Mock(return_value=True), now=t1)
+            self.assertFalse(result["alert_sent"])
+            mock_send.assert_not_called()
+        finally:
+            srv.close()
 
-            self.assertTrue(result2["results"]["express"][0])
-            self.assertEqual(len(result2["transitions"]), 1)
-            self.assertTrue(result2["alert_sent"])
-            mock_send2.assert_called_once()
-            self.assertIn("recovered", mock_send2.call_args[0][0])
-            # express is healthy now -> no recovery attempt needed
-            mock_run2.assert_not_called()
+    def test_recovery_after_a_real_alerted_outage_sends_exactly_one_recovered_email(self):
+        down_port = _closed_port()
+        fake_checks_down = {"express": {"kind": "tcp", "host": "127.0.0.1", "port": down_port}}
+        t0 = datetime(2026, 1, 1, 12, 0, 0)
+        with mock.patch.object(hm, "CHECKS", fake_checks_down):
+            hm.main(send_email_fn=mock.Mock(return_value=True), run_fn=mock.Mock(return_value=True), now=t0)
+            t1 = t0 + timedelta(minutes=11)
+            hm.main(send_email_fn=mock.Mock(return_value=True), run_fn=mock.Mock(return_value=True), now=t1)  # real DOWN alert fires here
+
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        up_port = srv.getsockname()[1]
+        try:
+            fake_checks_up = {"express": {"kind": "tcp", "host": "127.0.0.1", "port": up_port}}
+            mock_send = mock.Mock(return_value=True)
+            mock_run = mock.Mock(return_value=True)
+            t2 = t1 + timedelta(hours=2)  # well past the 1-hour cooldown from t1's real send
+            with mock.patch.object(hm, "CHECKS", fake_checks_up):
+                result = hm.main(send_email_fn=mock_send, run_fn=mock_run, now=t2)
+            self.assertTrue(result["alert_sent"])
+            mock_send.assert_called_once()
+            self.assertIn("recovered", mock_send.call_args[0][0])
+            mock_run.assert_not_called()
         finally:
             srv.close()
 
@@ -195,22 +240,107 @@ class TestMainEndToEndSimulatedFailure(unittest.TestCase):
         down_port = _closed_port()
         fake_checks_down = {"express": {"kind": "tcp", "host": "127.0.0.1", "port": down_port}}
 
-        mock_send = mock.Mock(return_value=True)
         mock_run = mock.Mock(return_value=True)
+        t0 = datetime(2026, 1, 1, 12, 0, 0)
         with mock.patch.object(hm, "CHECKS", fake_checks_down):
-            hm.main(send_email_fn=mock_send, run_fn=mock_run)  # first poll — alerts (DOWN)
-            mock_send.reset_mock()
+            hm.main(send_email_fn=mock.Mock(return_value=True), run_fn=mock_run, now=t0)  # first poll — down, not yet alerted
             mock_run.reset_mock()
-            result = hm.main(send_email_fn=mock_send, run_fn=mock_run)  # second poll — still down, same state
+            result = hm.main(send_email_fn=mock.Mock(return_value=True), run_fn=mock_run, now=t0 + timedelta(minutes=5))  # second poll — still down, no new transition
 
         self.assertEqual(result["transitions"], [])
         self.assertFalse(result["alert_sent"])
-        mock_send.assert_not_called()
-        # No *alert* on the second poll (no state change), but the service
-        # is still down, so a recovery attempt is still made every poll —
-        # this is deliberate (see attempt_recovery()'s docstring) and
-        # distinct from the alert-only-on-transition behavior above.
+        # No *alert* on the second poll, but the service is still down,
+        # so a recovery attempt is still made every poll — deliberate
+        # (see attempt_recovery()'s docstring), unaffected by the
+        # alert-email throttle above.
         mock_run.assert_called_once_with("PermaweldExpress")
+
+
+class TestAlertCooldownAndDownDurationGate(unittest.TestCase):
+    """Owner request, 2026-11-20: "Health-check emails: only after a
+    service is down > 10 minutes, max 1 per hour." Unit tests for
+    compute_alert_worthy() directly, plus one end-to-end cooldown test
+    through main()."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self._orig_state_file = hm.STATE_FILE
+        self._orig_log_file = hm.LOG_FILE
+        hm.STATE_FILE = os.path.join(self.tmpdir.name, "state.json")
+        hm.LOG_FILE = os.path.join(self.tmpdir.name, "log.txt")
+
+    def tearDown(self):
+        hm.STATE_FILE = self._orig_state_file
+        hm.LOG_FILE = self._orig_log_file
+        self.tmpdir.cleanup()
+
+    def test_withholds_a_fresh_down_under_10_minutes(self):
+        results = {"express": (False, "unreachable")}
+        t0 = datetime(2026, 1, 1, 12, 0, 0)
+        candidates, next_state = hm.compute_alert_worthy(results, prev_state={}, now=t0)
+        self.assertEqual(candidates, [])
+        self.assertFalse(next_state["express"]["alerted_down"])
+        self.assertEqual(next_state["express"]["down_since"], t0.isoformat())
+
+    def test_fires_once_11_minutes_have_elapsed(self):
+        results = {"express": (False, "unreachable")}
+        prev_state = {"express": {"ok": False, "down_since": "2026-01-01T12:00:00", "alerted_down": False}}
+        candidates, next_state = hm.compute_alert_worthy(results, prev_state, now=datetime(2026, 1, 1, 12, 11, 0))
+        self.assertEqual(len(candidates), 1)
+        self.assertFalse(candidates[0][1])  # still down
+        self.assertTrue(next_state["express"]["alerted_down"])
+
+    def test_never_refires_for_the_same_episode(self):
+        results = {"express": (False, "unreachable")}
+        prev_state = {"express": {"ok": False, "down_since": "2026-01-01T12:00:00", "alerted_down": True}}
+        candidates, _ = hm.compute_alert_worthy(results, prev_state, now=datetime(2026, 1, 1, 14, 0, 0))
+        self.assertEqual(candidates, [])
+
+    def test_recovery_candidate_only_if_the_episode_was_alerted(self):
+        results = {"express": (True, "ok")}
+        prev_state = {"express": {"ok": False, "down_since": "2026-01-01T12:00:00", "alerted_down": True}}
+        candidates, next_state = hm.compute_alert_worthy(results, prev_state, now=datetime(2026, 1, 1, 12, 15, 0))
+        self.assertEqual(len(candidates), 1)
+        self.assertTrue(candidates[0][1])
+        self.assertFalse(next_state["express"]["alerted_down"])
+        self.assertIsNone(next_state["express"]["down_since"])
+
+    def test_no_recovery_candidate_for_an_unalerted_blip(self):
+        results = {"express": (True, "ok")}
+        prev_state = {"express": {"ok": False, "down_since": "2026-01-01T12:00:00", "alerted_down": False}}
+        candidates, _ = hm.compute_alert_worthy(results, prev_state, now=datetime(2026, 1, 1, 12, 3, 0))
+        self.assertEqual(candidates, [])
+
+    def test_main_suppresses_a_second_eligible_alert_within_the_cooldown_hour(self):
+        down_port = _closed_port()
+        down_port2 = _closed_port()
+        fake_checks_down = {"express": {"kind": "tcp", "host": "127.0.0.1", "port": down_port}}
+        # fastapi joins "down" at the SAME poll express's own alert fires
+        # (t1) — its own down_since starts at t1, so it crosses its own
+        # 10-minute mark at t1+11min, independent of express's episode.
+        fake_checks_both_down = {
+            "express": {"kind": "tcp", "host": "127.0.0.1", "port": down_port},
+            "fastapi": {"kind": "tcp", "host": "127.0.0.1", "port": down_port2},
+        }
+        t0 = datetime(2026, 1, 1, 12, 0, 0)
+        t1 = t0 + timedelta(minutes=11)
+        with mock.patch.object(hm, "CHECKS", fake_checks_down):
+            hm.main(send_email_fn=mock.Mock(return_value=True), run_fn=mock.Mock(return_value=True), now=t0)
+        with mock.patch.object(hm, "CHECKS", fake_checks_both_down):
+            result1 = hm.main(send_email_fn=mock.Mock(return_value=True), run_fn=mock.Mock(return_value=True), now=t1)
+        self.assertTrue(result1["alert_sent"])  # express's own alert fires here; fastapi not yet eligible (just started)
+
+        # fastapi has now been down for 11 minutes since t1 — eligible on
+        # its own, but still well within the 1-hour cooldown from t1's
+        # real send, so it must be suppressed, not sent.
+        mock_send3 = mock.Mock(return_value=True)
+        t2 = t1 + timedelta(minutes=11)
+        with mock.patch.object(hm, "CHECKS", fake_checks_both_down):
+            result2 = hm.main(send_email_fn=mock_send3, run_fn=mock.Mock(return_value=True), now=t2)
+
+        self.assertTrue(result2["cooldown_suppressed"])
+        self.assertFalse(result2["alert_sent"])
+        mock_send3.assert_not_called()
 
 
 class TestAttemptRecoveryNeverTouchesRealSchtasks(unittest.TestCase):

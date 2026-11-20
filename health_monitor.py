@@ -251,17 +251,83 @@ def send_alert(transitions: list, send_email_fn) -> bool:
     return send_email_fn(subject, body)
 
 
-def main(send_email_fn=None, run_fn=None) -> dict:
+# Owner request, 2026-11-20 — "Health-check emails: only after a service
+# is down > 10 minutes, max 1 per hour." Two independent throttles,
+# layered ON TOP OF the existing transition-only alerting
+# (diff_transitions/send_alert above, both left UNCHANGED —
+# result["transitions"] still reports every raw state change for
+# logging/observability exactly as before). The actual decision to send
+# an email now additionally requires:
+#   1. A DOWN service must have been continuously down for at least
+#      DOWN_ALERT_MIN_DURATION_SECONDS before it is eligible to alert at
+#      all — tracked per-service via "down_since" in the persisted
+#      state, so a service that blips down and recovers within that
+#      window never generates an email.
+#   2. No more than one alert email total within any rolling
+#      ALERT_COOLDOWN_SECONDS window, even if multiple services are
+#      flapping — tracked via the persisted state's own
+#      "_meta.last_alert_sent_at".
+# A given down episode is alerted at most once (no repeated "still down"
+# nagging every 5-minute poll); the matching "recovered" notice only
+# fires if that specific episode was actually alerted in the first
+# place — a blip nobody was told about also gets no "it's back" email.
+DOWN_ALERT_MIN_DURATION_SECONDS = 10 * 60
+ALERT_COOLDOWN_SECONDS = 60 * 60
+
+
+def _parse_iso(ts: str | None):
+    if not ts:
+        return None
+    try:
+        return datetime.fromisoformat(ts)
+    except (ValueError, TypeError):
+        return None
+
+
+def compute_alert_worthy(results: dict, prev_state: dict, now: datetime) -> tuple[list, dict]:
+    """Pure function — decides which services are eligible to alert RIGHT
+    NOW (the 10-minute-down gate for a DOWN candidate; "previously
+    alerted" for a RECOVERED candidate), and the per-service state
+    ("down_since"/"alerted_down") that should be persisted next. Does NOT
+    apply the 1-hour global cooldown — only main() knows whether this
+    poll's candidates will actually be sent, so only main() can decide
+    whether a pending DOWN candidate should keep waiting its turn."""
+    candidates: list = []
+    next_state: dict = {}
+    for name, (ok, detail) in results.items():
+        prev = prev_state.get(name) if isinstance(prev_state.get(name), dict) else {}
+        if ok:
+            if prev.get("alerted_down"):
+                candidates.append((name, True, detail))
+            next_state[name] = {"down_since": None, "alerted_down": False}
+            continue
+        down_since_iso = prev.get("down_since") or now.isoformat()
+        already_alerted = bool(prev.get("alerted_down"))
+        down_since_dt = _parse_iso(down_since_iso) or now
+        elapsed_seconds = (now - down_since_dt).total_seconds()
+        if not already_alerted and elapsed_seconds >= DOWN_ALERT_MIN_DURATION_SECONDS:
+            candidates.append((name, False, detail))
+            next_state[name] = {"down_since": down_since_iso, "alerted_down": True}
+        else:
+            next_state[name] = {"down_since": down_since_iso, "alerted_down": already_alerted}
+    return candidates, next_state
+
+
+def main(send_email_fn=None, run_fn=None, now: datetime | None = None) -> dict:
     """send_email_fn defaults to a real AlertAgent's send_email — imported
     lazily inside main() (not at module level) so importing this module for
     unit testing never requires alerts/alert_agent.py's pandas/dotenv
     dependencies to be importable, and never has a side effect. run_fn
     defaults to the real _schtasks_run, same lazy-injection reasoning —
-    see attempt_recovery()."""
+    see attempt_recovery(). `now` is injected the same way, purely for
+    deterministic tests of the 10-minute/1-hour throttles below — real
+    runs never pass it."""
     if send_email_fn is None:
         from alerts.alert_agent import AlertAgent
 
         send_email_fn = AlertAgent().send_email
+    if now is None:
+        now = datetime.now()
 
     results = run_checks()
     prev_state = load_state()
@@ -269,21 +335,54 @@ def main(send_email_fn=None, run_fn=None) -> dict:
 
     for name, (ok, detail) in results.items():
         log(f"{'OK' if ok else 'DOWN'}  {name}: {detail}")
+    if transitions:
+        log(f"State change detected ({len(transitions)} service(s)) this poll.")
+    else:
+        log("No state change since last check.")
+
+    candidates, next_per_service = compute_alert_worthy(results, prev_state, now)
 
     alert_sent = False
-    if transitions:
-        alert_sent = send_alert(transitions, send_email_fn)
-        log(f"State change detected ({len(transitions)} service(s)) — alert_sent={alert_sent}")
-    else:
-        log("No state change since last check — no alert sent.")
+    cooldown_suppressed = False
+    meta = prev_state.get("_meta") if isinstance(prev_state.get("_meta"), dict) else {}
+    last_alert_sent_at = meta.get("last_alert_sent_at")
+    if candidates:
+        last_sent_dt = _parse_iso(last_alert_sent_at)
+        cooldown_active = last_sent_dt is not None and (now - last_sent_dt).total_seconds() < ALERT_COOLDOWN_SECONDS
+        if cooldown_active:
+            cooldown_suppressed = True
+            log(f"Alert suppressed by the 1-hour cooldown ({len(candidates)} candidate(s)); last alert sent at {last_alert_sent_at}.")
+            # A still-pending DOWN candidate gets to retry on a later
+            # poll instead of being marked "already alerted" for an
+            # email that never actually went out.
+            for name, ok, _detail in candidates:
+                if not ok:
+                    next_per_service[name]["alerted_down"] = False
+        else:
+            alert_sent = send_alert(candidates, send_email_fn)
+            log(f"{len(candidates)} alert-worthy candidate(s) — alert_sent={alert_sent}.")
+            if alert_sent:
+                last_alert_sent_at = now.isoformat()
 
     recovery_attempts = attempt_recovery(results, run_fn=run_fn)
     if recovery_attempts:
         log(f"Recovery attempted for {len(recovery_attempts)} task(s): {recovery_attempts}")
 
-    save_state({name: {"ok": ok, "detail": detail, "checked_at": datetime.now().isoformat()} for name, (ok, detail) in results.items()})
+    new_state = {
+        name: {"ok": ok, "detail": detail, "checked_at": now.isoformat(), **next_per_service.get(name, {})}
+        for name, (ok, detail) in results.items()
+    }
+    new_state["_meta"] = {"last_alert_sent_at": last_alert_sent_at}
+    save_state(new_state)
 
-    return {"results": results, "transitions": transitions, "alert_sent": alert_sent, "recovery_attempts": recovery_attempts}
+    return {
+        "results": results,
+        "transitions": transitions,
+        "alert_sent": alert_sent,
+        "alert_candidates": candidates,
+        "cooldown_suppressed": cooldown_suppressed,
+        "recovery_attempts": recovery_attempts,
+    }
 
 
 if __name__ == "__main__":
