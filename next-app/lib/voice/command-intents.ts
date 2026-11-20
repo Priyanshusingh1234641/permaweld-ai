@@ -1,11 +1,15 @@
 import {
   ACCOUNTS_ROLES,
   ADMIN_ROLES,
+  DATA_ENTRY_ROLES,
   INTELLIGENCE_ROLES,
+  INVOICES_ROLES,
   QUOTATION_ROLES,
+  RAG_SEARCH_ROLES,
   SALES_ROLES,
   STOCK_ROLES,
   TALLY_ROLES,
+  TENDER_ROLES,
 } from "@/lib/domain/roles";
 import type { Role } from "@/types/auth";
 import type { VoiceIntent } from "@/types/voice";
@@ -41,7 +45,9 @@ export const VOICE_INTENTS: VoiceIntent[] = [
     label: "Dashboard",
     route: "/dashboard",
     roles: ["md"],
-    triggers: ["open dashboard", "show dashboard", "go to dashboard", "dashboard"],
+    triggers: ["open dashboard", "show dashboard", "go to dashboard", "dashboard",
+      "dashboard kholo", "dashboard dikhao",
+    ],
   },
   {
     id: "sales",
@@ -49,7 +55,9 @@ export const VOICE_INTENTS: VoiceIntent[] = [
     label: "Sales",
     route: "/sales",
     roles: SALES_ROLES,
-    triggers: ["open sales", "show sales", "take me to sales", "go to sales", "sales"],
+    triggers: ["open sales", "show sales", "take me to sales", "go to sales", "sales",
+      "sales kholo", "sales dikhao",
+    ],
   },
   {
     id: "quotations",
@@ -57,7 +65,9 @@ export const VOICE_INTENTS: VoiceIntent[] = [
     label: "Quotations",
     route: "/quotations",
     roles: QUOTATION_ROLES,
-    triggers: ["open quotations", "show quotations", "take me to quotations", "create quotation", "new quotation"],
+    triggers: ["open quotations", "show quotations", "take me to quotations", "create quotation", "new quotation",
+      "quotations kholo", "quotations dikhao",
+    ],
   },
   {
     id: "tally",
@@ -72,7 +82,9 @@ export const VOICE_INTENTS: VoiceIntent[] = [
     // below still matches "open tally" via substring containment — see
     // command-matcher.ts's longest-match-wins rule and
     // VOICE_COMMAND_IMPLEMENTATION.md's collision-avoidance notes.
-    triggers: ["tally", "show tally", "go to tally", "live tally"],
+    triggers: ["tally", "show tally", "go to tally", "live tally",
+      "live tally kholo", "live tally dikhao",
+    ],
   },
   {
     id: "tally_connect",
@@ -80,7 +92,9 @@ export const VOICE_INTENTS: VoiceIntent[] = [
     label: "Tally Connect",
     route: "/tally-connect",
     roles: TALLY_ROLES,
-    triggers: ["tally connect", "connect tally", "open tally connect"],
+    triggers: ["tally connect", "connect tally", "open tally connect",
+      "tally connect kholo", "tally connect dikhao",
+    ],
   },
   {
     id: "tally_sync",
@@ -88,7 +102,9 @@ export const VOICE_INTENTS: VoiceIntent[] = [
     label: "Tally Sync",
     route: "/tally-sync",
     roles: TALLY_ROLES,
-    triggers: ["tally sync", "sync tally", "open tally sync"],
+    triggers: ["tally sync", "sync tally", "open tally sync",
+      "tally sync kholo", "tally sync dikhao",
+    ],
   },
   {
     id: "reports",
@@ -96,7 +112,9 @@ export const VOICE_INTENTS: VoiceIntent[] = [
     label: "Reports",
     route: "/reports",
     roles: INTELLIGENCE_ROLES,
-    triggers: ["open reports", "show reports", "go to reports", "reports"],
+    triggers: ["open reports", "show reports", "go to reports", "reports",
+      "reports kholo", "reports dikhao",
+    ],
   },
   {
     id: "forecasting",
@@ -104,7 +122,9 @@ export const VOICE_INTENTS: VoiceIntent[] = [
     label: "Forecasting",
     route: "/forecasting",
     roles: INTELLIGENCE_ROLES,
-    triggers: ["open forecasting", "show forecasting", "go to forecasting", "forecasting"],
+    triggers: ["open forecasting", "show forecasting", "go to forecasting", "forecasting",
+      "forecasting kholo", "forecasting dikhao",
+    ],
   },
   {
     id: "daily_intelligence",
@@ -112,7 +132,9 @@ export const VOICE_INTENTS: VoiceIntent[] = [
     label: "Daily Intelligence",
     route: "/daily-intelligence",
     roles: INTELLIGENCE_ROLES,
-    triggers: ["open daily intelligence", "show daily intelligence", "daily intelligence", "dollar intelligence", "daily briefing"],
+    triggers: ["open daily intelligence", "show daily intelligence", "daily intelligence", "dollar intelligence", "daily briefing",
+      "daily intelligence kholo", "daily intelligence dikhao",
+    ],
   },
   {
     id: "analytics",
@@ -120,7 +142,9 @@ export const VOICE_INTENTS: VoiceIntent[] = [
     label: "Analytics",
     route: "/analytics",
     roles: INTELLIGENCE_ROLES,
-    triggers: ["open analytics", "show analytics", "go to analytics", "analytics"],
+    triggers: ["open analytics", "show analytics", "go to analytics", "analytics",
+      "analytics kholo", "analytics dikhao",
+    ],
   },
   {
     id: "ai_command_center",
@@ -128,7 +152,9 @@ export const VOICE_INTENTS: VoiceIntent[] = [
     label: "AI Command Center",
     route: "/agents",
     roles: ["md"],
-    triggers: ["open ai command center", "show ai command center", "show agents", "show agent status", "ai command center", "agent status"],
+    triggers: ["open ai command center", "show ai command center", "show agents", "show agent status", "ai command center", "agent status",
+      "ai command center kholo", "ai command center dikhao",
+    ],
   },
   // Phase 71 — deliberately disjoint trigger phrases from "ai command
   // center" above (that intent is unchanged and still targets /agents):
@@ -140,7 +166,9 @@ export const VOICE_INTENTS: VoiceIntent[] = [
     label: "Command Deck",
     route: "/command-deck",
     roles: ["md"],
-    triggers: ["open command deck", "show command deck", "command deck"],
+    triggers: ["open command deck", "show command deck", "command deck",
+      "command deck kholo", "command deck dikhao",
+    ],
   },
   {
     id: "admin_users",
@@ -154,7 +182,9 @@ export const VOICE_INTENTS: VoiceIntent[] = [
     // phrase naming Settings goes to admin_settings instead (below); the
     // two trigger lists are disjoint by construction, so this never
     // produces a false ambiguity.
-    triggers: ["admin users", "open admin users", "user management", "manage users", "open admin", "show admin", "admin"],
+    triggers: ["admin users", "open admin users", "user management", "manage users", "open admin", "show admin", "admin",
+      "admin users kholo", "admin users dikhao",
+    ],
   },
   {
     id: "admin_settings",
@@ -162,7 +192,9 @@ export const VOICE_INTENTS: VoiceIntent[] = [
     label: "Admin Settings",
     route: "/admin/settings",
     roles: ADMIN_ROLES,
-    triggers: ["admin settings", "open admin settings", "open settings", "show settings"],
+    triggers: ["admin settings", "open admin settings", "open settings", "show settings",
+      "admin settings kholo", "admin settings dikhao",
+    ],
   },
   // Smart Features Phase 7 — MD Daily Command Center. md-only, matching
   // /agent-core-test/daily-summary's own role gate the page is built on.
@@ -172,7 +204,384 @@ export const VOICE_INTENTS: VoiceIntent[] = [
     label: "Command Center",
     route: "/command-center",
     roles: ["md"],
-    triggers: ["open command center", "show command center", "command center", "daily command center", "md command center"],
+    triggers: ["open command center", "show command center", "command center", "daily command center", "md command center",
+      "command center kholo", "command center dikhao",
+    ],
+  },
+
+  // ------------------------------------------------------------------
+  // JARVIS Phase B — Universal Voice Navigation. The 34 real nav-config.ts
+  // routes that had NO local voice-navigation coverage before this phase
+  // (see NAV_GROUPS in components/layout/nav-config.ts — every roles
+  // array below is copied verbatim from that file / lib/domain/roles.ts,
+  // same convention as every intent above). Pure `kind: "navigation"`,
+  // so the existing use-voice-commands.ts handler (role check via
+  // checkVoicePermission, then router.push + an honest "Opening X"
+  // response) applies unchanged — no new execution code anywhere.
+  // ------------------------------------------------------------------
+  {
+    id: "data_entry",
+    kind: "navigation",
+    label: "Data Entry",
+    route: "/data-entry",
+    roles: DATA_ENTRY_ROLES,
+    triggers: ["open data entry", "show data entry", "go to data entry", "data entry",
+      "data entry kholo", "data entry dikhao",
+    ],
+  },
+  // Deliberately does NOT include a bare "sales" trigger: that's already
+  // the Sales nav intent's own bare trigger above. Every trigger here is
+  // longer than "open sales"/"show sales"/"sales" so longest-match-wins
+  // resolves "open sales intelligence" to this intent, not /sales — same
+  // disambiguation pattern as ai_command_center vs command_deck above.
+  {
+    id: "sales_intelligence",
+    kind: "navigation",
+    label: "Sales Intelligence",
+    route: "/sales-intelligence",
+    roles: SALES_ROLES,
+    triggers: ["open sales intelligence", "show sales intelligence", "go to sales intelligence", "sales intelligence",
+      "sales intelligence kholo", "sales intelligence dikhao",
+    ],
+  },
+  // "invoices" (plural) is a distinct whole word from blocked_invoice's
+  // singular "invoice" triggers below — word-boundary matching means
+  // "invoice" never matches inside "invoices", so this can never be
+  // mistaken for the write-action refusal.
+  {
+    id: "invoices",
+    kind: "navigation",
+    label: "Invoices",
+    route: "/invoices",
+    roles: INVOICES_ROLES,
+    triggers: ["open invoices", "show invoices", "go to invoices", "take me to invoices", "invoices",
+      "invoices kholo", "invoices dikhao",
+    ],
+  },
+  {
+    id: "tender",
+    kind: "navigation",
+    label: "Tender",
+    route: "/tender",
+    roles: TENDER_ROLES,
+    triggers: ["open tender", "show tender", "go to tender", "tender",
+      "tender kholo", "tender dikhao",
+    ],
+  },
+  {
+    id: "visits",
+    kind: "navigation",
+    label: "Visits",
+    route: "/visits",
+    roles: SALES_ROLES,
+    triggers: ["open visits", "show visits", "go to visits", "visits",
+      "visits kholo", "visits dikhao",
+    ],
+  },
+  {
+    id: "pnl",
+    kind: "navigation",
+    label: "P&L",
+    route: "/pnl",
+    roles: ACCOUNTS_ROLES,
+    triggers: ["open pnl", "show pnl", "open p and l", "show p and l", "profit and loss", "pnl", "pnl dikhao"],
+  },
+  {
+    id: "cash_flow",
+    kind: "navigation",
+    label: "Cash Flow",
+    route: "/cash-flow",
+    roles: ACCOUNTS_ROLES,
+    triggers: ["open cash flow", "show cash flow", "go to cash flow", "cash flow",
+      "cash flow kholo", "cash flow dikhao",
+    ],
+  },
+  // Deliberately NOT a bare substring of the existing "reports" intent's
+  // own triggers ("open reports"/"show reports"/"reports") — "gst
+  // report" keeps the whole phrase distinct, never a false tie.
+  {
+    id: "gst",
+    kind: "navigation",
+    label: "GST",
+    route: "/gst",
+    roles: ACCOUNTS_ROLES,
+    triggers: ["open gst", "show gst", "go to gst", "gst report", "show gst report", "gst", "gst dikhao", "gst batao"],
+  },
+  {
+    id: "salary",
+    kind: "navigation",
+    label: "Salary",
+    route: "/salary",
+    roles: ACCOUNTS_ROLES,
+    triggers: ["open salary", "show salary", "go to salary", "salary", "salary dikhao"],
+  },
+  {
+    id: "working_capital",
+    kind: "navigation",
+    label: "Working Capital",
+    route: "/working-capital",
+    roles: ACCOUNTS_ROLES,
+    triggers: ["open working capital", "show working capital", "go to working capital", "working capital",
+      "working capital kholo", "working capital dikhao",
+    ],
+  },
+  {
+    id: "customer_lookup",
+    kind: "navigation",
+    label: "Customer Lookup",
+    route: "/customer-lookup",
+    roles: INTELLIGENCE_ROLES,
+    triggers: ["open customer lookup", "show customer lookup", "go to customer lookup", "customer lookup", "find customer", "look up customer",
+      "customer lookup kholo", "customer lookup dikhao",
+    ],
+  },
+  {
+    id: "customer_identity_review",
+    kind: "navigation",
+    label: "Customer Identity Review",
+    route: "/customer-identity-review",
+    roles: INTELLIGENCE_ROLES,
+    triggers: ["open customer identity review", "show customer identity review", "customer identity review",
+      "customer identity review kholo", "customer identity review dikhao",
+    ],
+  },
+  {
+    id: "pattern_intelligence",
+    kind: "navigation",
+    label: "Pattern Intelligence",
+    route: "/pattern-intelligence",
+    roles: INTELLIGENCE_ROLES,
+    triggers: ["open pattern intelligence", "show pattern intelligence", "pattern intelligence",
+      "pattern intelligence kholo", "pattern intelligence dikhao",
+    ],
+  },
+  // Stock Overview (/stock) is a DIFFERENT page from the existing "stock"
+  // QUERY intent below (/stock-intelligence). Deliberately no bare
+  // "stock" trigger here — every phrase is "stock overview", longer than
+  // the query intent's "open stock"/"show stock"/"current stock", so
+  // "open stock overview" resolves here via longest-match-wins, never a
+  // false tie with Stock Intelligence.
+  {
+    id: "stock_overview",
+    kind: "navigation",
+    label: "Stock Overview",
+    route: "/stock",
+    roles: STOCK_ROLES,
+    triggers: ["stock overview", "open stock overview", "show stock overview", "go to stock overview",
+      "stock page kholo", "stock page dikhao",
+    ],
+  },
+  // Same reasoning as stock_overview above — "stock movement" is always
+  // longer than any trigger on the existing "stock" query intent, so the
+  // full phrase always wins over Stock Intelligence's own triggers.
+  {
+    id: "stock_movement",
+    kind: "navigation",
+    label: "Stock Movement",
+    route: "/stock-movement",
+    roles: STOCK_ROLES,
+    triggers: ["stock movement", "open stock movement", "show stock movement", "go to stock movement",
+      "stock movement kholo", "stock movement dikhao",
+    ],
+  },
+  {
+    id: "import_planning",
+    kind: "navigation",
+    label: "Import Planning",
+    route: "/import-planning",
+    roles: TALLY_ROLES,
+    triggers: ["open import planning", "show import planning", "import planning",
+      "import planning kholo", "import planning dikhao",
+    ],
+  },
+  {
+    id: "purchase_history",
+    kind: "navigation",
+    label: "Purchase History",
+    route: "/purchase-history",
+    roles: TALLY_ROLES,
+    triggers: ["open purchase history", "show purchase history", "purchase history", "purchase history dikhao"],
+  },
+  {
+    id: "historical_intelligence",
+    kind: "navigation",
+    label: "Historical Intelligence",
+    route: "/historical-intelligence",
+    roles: INTELLIGENCE_ROLES,
+    triggers: ["open historical intelligence", "show historical intelligence", "historical intelligence",
+      "historical intelligence kholo", "historical intelligence dikhao",
+    ],
+  },
+  {
+    id: "quarter_validation",
+    kind: "navigation",
+    label: "Quarter Validation",
+    route: "/quarter-validation",
+    roles: INTELLIGENCE_ROLES,
+    triggers: ["open quarter validation", "show quarter validation", "quarter validation",
+      "quarter validation kholo", "quarter validation dikhao",
+    ],
+  },
+  {
+    id: "predictions",
+    kind: "navigation",
+    label: "Predictions",
+    route: "/predictions",
+    roles: INTELLIGENCE_ROLES,
+    triggers: ["open predictions", "show predictions", "go to predictions", "predictions",
+      "predictions kholo", "predictions dikhao",
+    ],
+  },
+  {
+    id: "presentation_maker",
+    kind: "navigation",
+    label: "Presentation Maker",
+    route: "/presentation",
+    roles: INTELLIGENCE_ROLES,
+    triggers: ["open presentation maker", "show presentation maker", "presentation maker", "open presentation", "make a presentation",
+      "presentation maker kholo", "presentation maker dikhao",
+    ],
+  },
+  {
+    id: "doc_reader",
+    kind: "navigation",
+    label: "Doc Reader",
+    route: "/doc-reader",
+    roles: RAG_SEARCH_ROLES,
+    triggers: ["open doc reader", "show doc reader", "go to doc reader", "doc reader", "document reader",
+      "doc reader kholo", "doc reader dikhao",
+    ],
+  },
+  {
+    id: "rag_search",
+    kind: "navigation",
+    label: "RAG Search",
+    route: "/rag-search",
+    roles: RAG_SEARCH_ROLES,
+    triggers: ["open rag search", "show rag search", "rag search", "search documents", "document search",
+      "rag search kholo", "rag search dikhao",
+    ],
+  },
+  {
+    id: "agent_insights",
+    kind: "navigation",
+    label: "Agent Insights",
+    route: "/insights",
+    roles: ["md"],
+    triggers: ["open agent insights", "show agent insights", "agent insights",
+      "agent insights kholo", "agent insights dikhao",
+    ],
+  },
+  {
+    id: "recommendations",
+    kind: "navigation",
+    label: "Recommendations",
+    route: "/recommendations",
+    roles: INTELLIGENCE_ROLES,
+    triggers: ["open recommendations", "show recommendations", "go to recommendations", "recommendations",
+      "recommendations kholo", "recommendations dikhao",
+    ],
+  },
+  // roles: [] means "every authenticated role" (checkVoicePermission's own
+  // semantics, same idiom critical_issues/alert_history above already
+  // use) — matches nav-config.ts's ALL_DESK_ROLES gate on this exact page.
+  {
+    id: "ai_memory",
+    kind: "navigation",
+    label: "AI Memory & Privacy",
+    route: "/ai-memory",
+    roles: [],
+    triggers: ["open ai memory", "show ai memory", "ai memory", "ai memory and privacy", "open privacy settings",
+      "ai memory kholo", "ai memory dikhao",
+    ],
+  },
+  {
+    id: "learning_intelligence",
+    kind: "navigation",
+    label: "Learning Intelligence",
+    route: "/learning-intelligence",
+    roles: ["md"],
+    triggers: ["open learning intelligence", "show learning intelligence", "learning intelligence",
+      "learning intelligence kholo", "learning intelligence dikhao",
+    ],
+  },
+  {
+    id: "learning_review",
+    kind: "navigation",
+    label: "Learning Data Review",
+    route: "/learning-review",
+    roles: ["md"],
+    triggers: ["open learning review", "show learning review", "learning data review", "open learning data review",
+      "learning data review kholo", "learning data review dikhao",
+    ],
+  },
+  // Deliberately disjoint from daily_summary/daily_intelligence's own
+  // triggers below ("daily business summary", "daily intelligence",
+  // "daily briefing") — "report" vs "summary"/"intelligence"/"briefing"
+  // are different whole words, so none can ever be mistaken for another.
+  {
+    id: "daily_report",
+    kind: "navigation",
+    label: "Daily Business Report",
+    route: "/daily-report",
+    roles: ["md"],
+    triggers: ["open daily business report", "show daily business report", "daily business report", "daily report",
+      "daily business report kholo", "daily business report dikhao",
+    ],
+  },
+  {
+    id: "quotation_followup",
+    kind: "navigation",
+    label: "Customer Follow-up",
+    route: "/quotation-followup",
+    roles: ["md", "desk1", "desk2"],
+    triggers: ["open customer follow up", "show customer follow up", "customer follow up", "quotation follow up",
+      "customer follow up kholo", "customer follow up dikhao",
+    ],
+  },
+  {
+    id: "automation_center",
+    kind: "navigation",
+    label: "Automation Center",
+    route: "/automation",
+    roles: ["md"],
+    triggers: ["open automation center", "show automation center", "automation center", "open automation",
+      "automation center kholo", "automation center dikhao",
+    ],
+  },
+  {
+    id: "approval_center",
+    kind: "navigation",
+    label: "Approval Center",
+    route: "/approvals",
+    roles: ["md"],
+    triggers: ["open approval center", "show approval center", "approval center", "open approvals", "show approvals",
+      "approvals kholo", "approvals dikhao",
+    ],
+  },
+  {
+    id: "action_center",
+    kind: "navigation",
+    label: "Action Center",
+    route: "/action-center",
+    roles: ["md"],
+    triggers: ["open action center", "show action center", "action center",
+      "action center kholo", "action center dikhao",
+    ],
+  },
+  // "check email"/"check my email" are deliberately disjoint from
+  // blocked_email's own "send email"/"send an email" triggers below —
+  // different leading verb, so opening Gmail can never be mistaken for
+  // the blocked send-email action.
+  {
+    id: "gmail",
+    kind: "navigation",
+    label: "Gmail",
+    route: "/gmail",
+    roles: RAG_SEARCH_ROLES,
+    triggers: ["open gmail", "show gmail", "go to gmail", "gmail", "check email", "check my email",
+      "gmail kholo", "gmail dikhao",
+    ],
   },
 
   // ------------------------------------------------------------------
@@ -361,6 +770,7 @@ export const VOICE_INTENTS: VoiceIntent[] = [
       "open report digest", "show report digest", "report digest",
       "open business report digest", "show business report digest", "business report digest",
       "show test mode outbox", "open test mode outbox",
+      "business report digest kholo", "business report digest dikhao",
     ],
   },
   // MASTER TASK v3, Part 2 built this page but never added a voice
@@ -372,7 +782,9 @@ export const VOICE_INTENTS: VoiceIntent[] = [
     label: "Data Accuracy",
     route: "/data-accuracy",
     roles: ["md"],
-    triggers: ["open data accuracy", "show data accuracy", "data accuracy", "check data accuracy"],
+    triggers: ["open data accuracy", "show data accuracy", "data accuracy", "check data accuracy",
+      "data accuracy kholo", "data accuracy dikhao",
+    ],
   },
 
   // ------------------------------------------------------------------
