@@ -94,6 +94,20 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
         elements.append(Paragraph(f"<b>Data freshness:</b> {freshness_note}", self.normal_style if report.get("all_sources_fresh") else self.alert_style))
         elements.append(Spacer(1, 6))
 
+        # Owner request, 2026-11-20 — "show data-as-of next to each
+        # figure." report["data_freshness"] is keyed by the exact
+        # display names _freshness_snapshot() uses (report_engine.py's
+        # own addition) — one real as-of date per data source, shown as
+        # a caption under each metrics table rather than cluttering
+        # every individual tile, since all figures in a table share the
+        # same underlying source and as-of date.
+        freshness = report.get("data_freshness") or {}
+
+        def _as_of_caption(*display_names: str) -> str | None:
+            dates = {freshness.get(n, {}).get("data_as_of") for n in display_names}
+            dates.discard(None)
+            return f"Data as of {', '.join(sorted(dates))}." if dates else None
+
         elements += self._section_header("EXECUTIVE SUMMARY", "\U0001F4CA")
         elements.append(self._metrics_table([
             ("Opening Outstanding", _inr(out["opening_total"]), DARK_BLUE),
@@ -101,6 +115,9 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
             ("Today's Invoices", _inr(out["today_invoices_total"]), MED_GREEN),
             ("Implied Payments/Adj.", _inr(out["implied_payments_and_adjustments"]), AMBER),
         ]))
+        outstanding_caption = _as_of_caption("Outstanding (Tally sync)", "Sales (Tally sync)")
+        if outstanding_caption:
+            elements.append(Paragraph(f"<i>{outstanding_caption}</i>", self.normal_style))
         elements.append(Spacer(1, 4))
         elements.append(self._metrics_table([
             ("Closing Stock (units)", _num(stk["closing_total_units"]), DARK_GREEN if isinstance(stk["closing_total_units"], (int, float)) else RED),
@@ -108,6 +125,9 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
             ("Low Stock Items", str(len(stk["low_stock"])), AMBER if stk["low_stock"] else DARK_GREEN),
             ("Negative Stock Items", str(len(stk["negative_stock"])), RED if stk["negative_stock"] else DARK_GREEN),
         ]))
+        stock_caption = _as_of_caption("Stock (stock-manager report)")
+        if stock_caption:
+            elements.append(Paragraph(f"<i>{stock_caption}</i>", self.normal_style))
         elements.append(Spacer(1, 8))
 
         if not report.get("opening_setup_verified"):

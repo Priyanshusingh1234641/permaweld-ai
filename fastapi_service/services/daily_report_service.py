@@ -334,18 +334,47 @@ def _now_ist_display() -> str:
     return datetime.now(ist).strftime("%d %B %Y, %I:%M %p IST")
 
 
+def _inr_for_email(value: Any) -> str:
+    """Owner request, 2026-11-20 — the email body used to show a raw,
+    unformatted float (e.g. "20280671.03") with no currency prefix or
+    grouping at all; reuses the same shared Indian-grouping helper
+    every other Indian-currency consumer in this app already uses."""
+    try:
+        from agent_core.llm.system_prompt import apply_indian_number_grouping
+
+        return apply_indian_number_grouping(f"Rs {float(value):,.2f}")
+    except (TypeError, ValueError):
+        return "NOT AVAILABLE"
+
+
+def _as_of_suffix(report: dict[str, Any], display_name: str) -> str:
+    """Owner request, 2026-11-20 — "show data-as-of next to each
+    figure." Reads report["data_freshness"] (report_engine.py's own
+    per-source freshness, keyed by display name — see
+    _freshness_snapshot()'s real Tally-sync/stock-manager-report
+    sources). Empty string when no as-of date is known, never a
+    fabricated one."""
+    info = (report.get("data_freshness") or {}).get(display_name) or {}
+    as_of = info.get("data_as_of")
+    return f" (data as of {as_of})" if as_of else ""
+
+
 def _send_email(report: dict[str, Any], pdf_bytes: bytes, recipients: list[str], report_date_str: str) -> dict[str, Any]:
     from report_sender import send_email_with_pdf
 
     out = report["outstanding"]
     stk = report["stock"]
+    outstanding_as_of = _as_of_suffix(report, "Outstanding (Tally sync)")
+    sales_as_of = _as_of_suffix(report, "Sales (Tally sync)")
+    stock_as_of = _as_of_suffix(report, "Stock (stock-manager report)")
+
     subject = f"Permaweld Daily Business Report — {report_date_str}"
     body = (
         f"Daily Business Report for {report_date_str}\n\n"
-        f"Closing Outstanding: {out['closing_total']}\n"
-        f"Today's Invoices: {out['today_invoices_total']}\n"
-        f"Closing Stock (units): {stk['closing_total_units']}\n"
-        f"Today's Dispatch (units): {stk['dispatch_today_total_qty']}\n"
+        f"Closing Outstanding: {_inr_for_email(out['closing_total'])}{outstanding_as_of}\n"
+        f"Today's Invoices: {_inr_for_email(out['today_invoices_total'])}{sales_as_of}\n"
+        f"Closing Stock (units): {stk['closing_total_units']}{stock_as_of}\n"
+        f"Today's Dispatch (units): {stk['dispatch_today_total_qty']}{stock_as_of}\n"
         f"Exceptions: {len(report['exceptions'])}\n\n"
         "See the attached PDF for full details."
     )

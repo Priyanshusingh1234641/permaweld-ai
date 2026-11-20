@@ -494,6 +494,97 @@ class TestPdfGeneration:
         assert isinstance(pdf_bytes, (bytes, bytearray))
 
 
+class TestPdfShowsDataAsOfNextToEachFigure:
+    """Owner request, 2026-11-20: "show data-as-of next to each
+    figure." report["data_freshness"] (report_engine.py's own
+    addition) drives a caption under each metrics table."""
+
+    def _build_report_with_freshness(self, monkeypatch):
+        _mock_canonical_outstanding(monkeypatch, 100000.0)
+        _mock_outstanding(monkeypatch, [{"client_name": "Acme Ltd", "total_outstanding": 100000.0, "aging_category": "0-30"}])
+        _mock_sales(monkeypatch, [], {})
+        _mock_stock(monkeypatch, [{"product_name": "Omega 95", "current_stock": 5.0}], [])
+        freshness = [
+            {"source_id": "outstanding", "display_name": "Outstanding (Tally sync)", "status": "STALE", "data_as_of": "2026-10-09"},
+            {"source_id": "sales", "display_name": "Sales (Tally sync)", "status": "STALE", "data_as_of": "2026-10-09"},
+            {"source_id": "stock_manager_report", "display_name": "Stock (stock-manager report)", "status": "FRESH", "data_as_of": "2026-11-20"},
+        ]
+        return compute_daily_report(date(2026, 11, 20), None, None, freshness)
+
+    def test_rendered_pdf_shows_the_real_as_of_dates(self, monkeypatch):
+        from agent_core.daily_reporting.pdf_report import DailyBusinessReportPDF
+        from pypdf import PdfReader
+
+        report = self._build_report_with_freshness(monkeypatch)
+        pdf_bytes = DailyBusinessReportPDF().generate_daily_business_report(report, "20 November 2026, 05:00 PM IST")
+        full_text = "".join(p.extract_text() for p in PdfReader(io.BytesIO(pdf_bytes)).pages)
+        assert "Data as of 2026-10-09" in full_text  # outstanding + sales share one Tally sync date
+        assert "Data as of 2026-11-20" in full_text  # stock's own, different, real date
+
+    def test_no_caption_at_all_when_no_freshness_data_is_known(self, monkeypatch):
+        from agent_core.daily_reporting.pdf_report import DailyBusinessReportPDF
+        from pypdf import PdfReader
+
+        _mock_canonical_outstanding(monkeypatch, 100000.0)
+        _mock_outstanding(monkeypatch, [{"client_name": "Acme Ltd", "total_outstanding": 100000.0, "aging_category": "0-30"}])
+        _mock_sales(monkeypatch, [], {})
+        _mock_stock(monkeypatch, [{"product_name": "Omega 95", "current_stock": 5.0}], [])
+        report = compute_daily_report(date(2026, 9, 30), None, None, None)  # freshness_summary=None
+        pdf_bytes = DailyBusinessReportPDF().generate_daily_business_report(report, "now")
+        full_text = "".join(p.extract_text() for p in PdfReader(io.BytesIO(pdf_bytes)).pages)
+        assert "Data as of" not in full_text  # never a fabricated date
+
+
+class TestEmailBodyShowsDataAsOfAndIndianCurrency:
+    """Owner request, 2026-11-20: same "data-as-of next to each figure"
+    requirement, for the actual EMAIL BODY text (not just the PDF) —
+    plus the real bug caught while fixing this: the body used to show a
+    raw, unformatted float with no currency prefix or grouping at all."""
+
+    def test_email_body_includes_inr_formatting_and_as_of_dates(self, monkeypatch):
+        import services.daily_report_service as svc
+
+        captured = {}
+
+        def fake_send_email_with_pdf(to_emails, subject, body, pdf_bytes, filename, body_html):
+            captured["body"] = body
+            return {"success": True, "message": "sent"}
+
+        monkeypatch.setattr("report_sender.send_email_with_pdf", fake_send_email_with_pdf)
+
+        report = {
+            "outstanding": {"closing_total": 20280671.03, "today_invoices_total": 0},
+            "stock": {"closing_total_units": 3583, "dispatch_today_total_qty": 0},
+            "exceptions": [],
+            "data_freshness": {
+                "Outstanding (Tally sync)": {"status": "STALE", "data_as_of": "2026-10-09"},
+                "Sales (Tally sync)": {"status": "STALE", "data_as_of": "2026-10-09"},
+                "Stock (stock-manager report)": {"status": "FRESH", "data_as_of": "2026-11-20"},
+            },
+        }
+        svc._send_email(report, b"%PDF-1.4", ["md@example.com"], "2026-11-20")
+
+        body = captured["body"]
+        assert "Closing Outstanding: Rs 2,02,80,671.03 (data as of 2026-10-09)" in body
+        assert "Closing Stock (units): 3583 (data as of 2026-11-20)" in body
+
+    def test_no_as_of_suffix_when_freshness_is_unknown(self, monkeypatch):
+        import services.daily_report_service as svc
+
+        captured = {}
+        monkeypatch.setattr("report_sender.send_email_with_pdf", lambda *a, **k: captured.setdefault("body", a[2]) or {"success": True})
+
+        report = {
+            "outstanding": {"closing_total": 100000.0, "today_invoices_total": 0},
+            "stock": {"closing_total_units": 10, "dispatch_today_total_qty": 0},
+            "exceptions": [],
+            "data_freshness": {},
+        }
+        svc._send_email(report, b"%PDF-1.4", ["md@example.com"], "2026-09-30")
+
+        assert "data as of" not in captured["body"]
+
+
 # ---------------------------------------------------------------------------
 # J. Duplicate report prevention and delivery retry behavior
 # ---------------------------------------------------------------------------

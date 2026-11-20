@@ -154,3 +154,59 @@ describe("scheduler Kill Switch gate (runJobNow)", () => {
     expect(history[0].result).toBe("success");
   });
 });
+
+// Owner request, 2026-11-20 — "Evening Summary: show data-as-of next to
+// each figure." Reuses the EXISTING /data-accuracy/report endpoint
+// (already cached — a plain file read, never a live Tally fan-out).
+describe("eveningSummary data-as-of disclosure", () => {
+  it("includes the real Tally/stock-manager as-of dates next to each figure", async () => {
+    pyClientPost.mockImplementation(async (path: string) => {
+      if (path === "/agent-core/operations/automation-config") return { jobs: {} };
+      if (path === "/agent-core/operations/kill-switch") return { active: false };
+      if (path === "/notifications/send-email") return { success: true };
+      throw new Error(`unexpected post to ${path}`);
+    });
+    pyClientGet.mockImplementation(async (path: string) => {
+      if (path === "/sales/years") return { years: ["2025-26", "2026-27"] };
+      if (path === "/overview") return { total_revenue: 1000000, total_clients: 10, total_outstanding: 500000, out_of_stock: 3, pending_invoices: 5 };
+      if (path === "/data-accuracy/report") return { tally_data_as_of: "2026-10-09", stock_manager_report_vs_tally: { report_date: "2026-11-20" } };
+      throw new Error(`unexpected get ${path}`);
+    });
+    const { runJobNow } = await import("../src/services/scheduler");
+
+    await runJobNow("eveningSummary");
+
+    const call = pyClientPost.mock.calls.find((c) => c[0] === "/notifications/send-email");
+    expect(call).toBeDefined();
+    const body = (call as unknown as [string, { body_text: string }])[1].body_text;
+    expect(body).toContain("Total Revenue (2026-27): Rs 10,00,000 (Tally data as of 2026-10-09)");
+    expect(body).toContain("Total Outstanding: Rs 5,00,000 (Tally data as of 2026-10-09)");
+    expect(body).toContain("Out of Stock: 3 products (stock report: 2026-11-20)");
+    expect(body).toContain("Pending Invoices: 5 (Tally data as of 2026-10-09)");
+  });
+
+  it("never blocks the real send when the freshness lookup itself fails", async () => {
+    pyClientPost.mockImplementation(async (path: string) => {
+      if (path === "/agent-core/operations/automation-config") return { jobs: {} };
+      if (path === "/agent-core/operations/kill-switch") return { active: false };
+      if (path === "/notifications/send-email") return { success: true };
+      throw new Error(`unexpected post to ${path}`);
+    });
+    pyClientGet.mockImplementation(async (path: string) => {
+      if (path === "/sales/years") return { years: ["2026-27"] };
+      if (path === "/overview") return { total_revenue: 1000000, total_clients: 10, total_outstanding: 500000, out_of_stock: 3, pending_invoices: 5 };
+      if (path === "/data-accuracy/report") throw new Error("FastAPI unreachable");
+      throw new Error(`unexpected get ${path}`);
+    });
+    const { runJobNow } = await import("../src/services/scheduler");
+
+    await runJobNow("eveningSummary");
+
+    const call = pyClientPost.mock.calls.find((c) => c[0] === "/notifications/send-email");
+    expect(call).toBeDefined();
+    const body = (call as unknown as [string, { body_text: string }])[1].body_text;
+    expect(body).toContain("Total Revenue (2026-27): Rs 10,00,000");
+    expect(body).not.toContain("Tally data as of");
+    expect(body).not.toContain("stock report:");
+  });
+});

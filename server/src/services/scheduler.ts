@@ -158,14 +158,37 @@ async function eveningSummary() {
   const year = years[years.length - 1];
   const overview = await pyClient.get("/overview", { year });
 
+  // Owner request, 2026-11-20 — "show data-as-of next to each figure."
+  // Reuses the EXISTING, already-cached /data-accuracy/report endpoint
+  // (a plain file read, never a live Tally fan-out — see that route's
+  // own comment) rather than adding a new one: it already carries both
+  // the real Tally sync date (tally_data_as_of — covers Revenue/
+  // Outstanding/Pending Invoices, all Tally-sourced) and the real
+  // stock-manager report date (stock_manager_report_vs_tally.report_date
+  // — covers Out of Stock). Never lets a freshness-lookup failure block
+  // the real send — falls back to no as-of suffix, same philosophy
+  // report_date_str's own "data as of" disclosure uses elsewhere.
+  let tallyAsOf: string | null = null;
+  let stockAsOf: string | null = null;
+  try {
+    const accuracy = await pyClient.get("/data-accuracy/report", { role: "md" });
+    tallyAsOf = accuracy?.tally_data_as_of ?? null;
+    stockAsOf = accuracy?.stock_manager_report_vs_tally?.report_date ?? null;
+  } catch {
+    // Freshness is a disclosure, never a precondition for sending — an
+    // unreachable/erroring lookup here must never block the real send.
+  }
+  const tallySuffix = tallyAsOf ? ` (Tally data as of ${tallyAsOf})` : "";
+  const stockSuffix = stockAsOf ? ` (stock report: ${stockAsOf})` : "";
+
   const lines = [
     `Permaweld Evening Summary — ${new Date().toLocaleDateString("en-IN")}`,
     "",
-    `Total Revenue (${year}): Rs ${overview.total_revenue.toLocaleString("en-IN")}`,
+    `Total Revenue (${year}): Rs ${overview.total_revenue.toLocaleString("en-IN")}${tallySuffix}`,
     `Total Clients: ${overview.total_clients}`,
-    `Total Outstanding: Rs ${overview.total_outstanding.toLocaleString("en-IN")}`,
-    `Out of Stock: ${overview.out_of_stock} products`,
-    `Pending Invoices: ${overview.pending_invoices}`,
+    `Total Outstanding: Rs ${overview.total_outstanding.toLocaleString("en-IN")}${tallySuffix}`,
+    `Out of Stock: ${overview.out_of_stock} products${stockSuffix}`,
+    `Pending Invoices: ${overview.pending_invoices}${tallySuffix}`,
   ];
 
   await pyClient.post("/notifications/send-email", {
