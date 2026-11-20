@@ -368,10 +368,17 @@ def compute_daily_report(
     if freshness_summary:
         for source in freshness_summary:
             status = source.get("status")
+            # Real bug fix, 2026-11-20 — "data as of <date>" is now
+            # included whenever the source actually has one, so a
+            # genuinely-stale source produces a clear, dated disclosure
+            # (owner's own explicit instruction) instead of a vague
+            # "may not reflect the latest data" with no date at all.
+            as_of = source.get("data_as_of")
+            as_of_clause = f" Data as of {as_of}." if as_of else ""
             if status in ("FAILED", "NOT_AVAILABLE"):
-                exceptions.append(f"Source '{source.get('display_name', source.get('source_id'))}' is {status}: {source.get('last_error') or 'no further detail'}.")
+                exceptions.append(f"Source '{source.get('display_name', source.get('source_id'))}' is {status}: {source.get('last_error') or 'no further detail'}.{as_of_clause}")
             elif status == "STALE":
-                exceptions.append(f"Source '{source.get('display_name', source.get('source_id'))}' has a detected but not-yet-refreshed change (STALE) — figures below may not reflect the very latest data.")
+                exceptions.append(f"Source '{source.get('display_name', source.get('source_id'))}' has a detected but not-yet-refreshed change (STALE) — figures below may not reflect the very latest data.{as_of_clause}")
             elif status == "NEVER_SYNCED":
                 exceptions.append(f"Source '{source.get('display_name', source.get('source_id'))}' has never been refreshed through the Data Ingestion pipeline — figures below reflect whatever the underlying loader currently holds, unverified for change since last process start.")
 
@@ -388,4 +395,13 @@ def compute_daily_report(
         "exceptions": exceptions,
         "has_exceptions": len(exceptions) > 0,
         "all_sources_fresh": all_data_fresh,
+        # Real bug fix, 2026-11-20 — per-source freshness/as-of date,
+        # keyed by display_name, so a caller (the PDF, the email body)
+        # can show "data as of <date>" next to EACH figure rather than
+        # only in the Exceptions section. Empty dict when no
+        # freshness_summary was supplied at all (e.g. a bare unit test).
+        "data_freshness": {
+            s.get("display_name", s.get("source_id")): {"status": s.get("status"), "data_as_of": s.get("data_as_of")}
+            for s in (freshness_summary or [])
+        },
     }

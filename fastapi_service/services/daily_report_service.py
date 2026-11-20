@@ -13,10 +13,13 @@ calculation/persistence logic; this module only sequences them safely:
   2. Check reporting is enabled (Section 10: "keep live delivery
      disabled by default" — a config flag, MD-controlled, never
      defaulted on).
-  3. Check Phase 55 data freshness for the sources this report depends
-     on (Section 7: "verify required data refreshes have completed...
-     if stale, incomplete or inconsistent, do not send a misleading
-     report as verified").
+  3. Check real data freshness for the sources this report depends on
+     (_freshness_snapshot() — the real Tally sync date for outstanding/
+     sales, the real stock-manager report store for stock; fixed
+     2026-11-20, previously checked two permanently-absent Excel files
+     under DATA_SOURCE=tally). Genuine staleness is disclosed as a
+     "data as of <date>" exception with the real date, never used to
+     silently skip a real send — owner's own explicit instruction.
   4. Compute the report (agent_core.daily_reporting.report_engine),
      using the most recent persisted report's closing figures — or the
      Section 2 MD-entered opening balance if none exists yet — as this
@@ -36,13 +39,103 @@ from __future__ import annotations
 from datetime import date as date_cls
 from typing import Any
 
-SOURCES_FOR_DAILY_REPORT = ("sales_data.xlsx", "outstanding_data.xlsx", "stock_data.xlsx")
+# Real bug fix, 2026-11-20 — these 3 Excel filenames are pre-Tally-
+# migration sources. Under DATA_SOURCE=tally, outstanding_data.xlsx and
+# stock_data.xlsx are never produced again (confirmed: neither exists on
+# disk), so _freshness_snapshot() used to report them NOT_AVAILABLE
+# every single day forever — a permanent false alarm that silently
+# blocked every real send (see send_daily_report()'s own history). Kept
+# here only as a comment of what this USED to check; no longer read.
+_LEGACY_SOURCES_FOR_DAILY_REPORT = ("sales_data.xlsx", "outstanding_data.xlsx", "stock_data.xlsx")
+
+# No numeric "Rule 4" freshness-threshold document exists anywhere in
+# this repo (checked). These day-based cutoffs reuse the SAME AMBER/RED
+# thresholds agent_core/stock_manager_reports/freshness.py already
+# established for the stock side (24h / 7 days), expressed in whole
+# days since a Tally voucher date is date-only, not a timestamp.
+TALLY_FRESH_WITHIN_DAYS = 1
+TALLY_STALE_WITHIN_DAYS = 7
+
+
+def _tally_sync_freshness(display_name: str) -> dict[str, Any]:
+    """Real bug fix, 2026-11-20 — outstanding and sales are both
+    Tally-sourced today (smart_accounts.calculate_outstanding_analysis()
+    is explicitly tagged "tally_balance_sheet_group"); freshness for
+    both must be checked against the REAL Tally sync state —
+    agent_core.tally_history.data_as_of.get_tally_data_as_of_date(), the
+    one function every other Tally-freshness consumer in this app
+    already uses — never a file that is permanently absent under
+    DATA_SOURCE=tally. Owner's own explicit instruction: genuine
+    staleness must show a "data as of <date>" warning, never silently
+    block the real send — see send_daily_report()."""
+    from datetime import date
+
+    from agent_core.tally_history.data_as_of import get_tally_data_as_of_date
+
+    as_of = get_tally_data_as_of_date()
+    if as_of is None:
+        return {
+            "source_id": display_name.lower().replace(" ", "_"),
+            "display_name": display_name,
+            "status": "NEVER_SYNCED",
+            "data_as_of": None,
+            "last_error": "Tally has never successfully synced any voucher.",
+        }
+    age_days = (date.today() - date.fromisoformat(as_of)).days
+    if age_days <= TALLY_FRESH_WITHIN_DAYS:
+        status = "FRESH"
+    elif age_days <= TALLY_STALE_WITHIN_DAYS:
+        status = "STALE"
+    else:
+        status = "FAILED"
+    return {
+        "source_id": display_name.lower().replace(" ", "_"),
+        "display_name": display_name,
+        "status": status,
+        "data_as_of": as_of,
+        "last_error": None,
+    }
+
+
+def _stock_manager_report_freshness() -> dict[str, Any]:
+    """Real bug fix, 2026-11-20 — stock freshness must be checked
+    against the REAL stock-manager report store (the same source the
+    Stock Overview page already uses), never the permanently-absent
+    stock_data.xlsx."""
+    from datetime import date
+
+    from agent_core.stock_manager_reports.freshness import compute_freshness
+    from agent_core.stock_manager_reports.store import get_stock_report_store
+
+    latest = get_stock_report_store().get_latest_report()
+    if latest is None:
+        return {
+            "source_id": "stock_manager_report",
+            "display_name": "Stock (stock-manager report)",
+            "status": "NEVER_SYNCED",
+            "data_as_of": None,
+            "last_error": "No stock-manager report has ever been received.",
+        }
+    report_date = latest["report_date"]
+    if not isinstance(report_date, date):
+        report_date = date.fromisoformat(str(report_date))
+    fresh = compute_freshness(report_date, latest.get("ingested_at"))
+    status = {"ok": "FRESH", "amber": "STALE", "red": "FAILED"}[fresh["status"]]
+    return {
+        "source_id": "stock_manager_report",
+        "display_name": "Stock (stock-manager report)",
+        "status": status,
+        "data_as_of": fresh["report_date"],
+        "last_error": None,
+    }
 
 
 def _freshness_snapshot() -> list[dict[str, Any]]:
-    from services.data_ingestion import check_status
-
-    return [check_status(sid) for sid in SOURCES_FOR_DAILY_REPORT]
+    return [
+        _tally_sync_freshness("Outstanding (Tally sync)"),
+        _tally_sync_freshness("Sales (Tally sync)"),
+        _stock_manager_report_freshness(),
+    ]
 
 
 def _resolve_opening(report_date_str: str) -> dict[str, Any] | None:
@@ -177,18 +270,20 @@ def send_daily_report(
             delivery_store.record(report_date_str, channel, recipients or [], "SKIPPED", "Daily reporting is disabled in configuration.", username, is_test)
         return {**results, "status": "skipped", "reason": "Daily reporting is disabled in configuration."}
 
+    # Real bug fix, 2026-11-20 — this used to silently SKIP the real
+    # send whenever a source wasn't fresh (per the Section 7 comment
+    # this block used to carry). That block was refusing EVERY real
+    # send, forever, because the underlying freshness check was looking
+    # at two Excel files that no longer exist under DATA_SOURCE=tally
+    # (see _freshness_snapshot()'s own fix). Owner's own explicit
+    # instruction: "If a source is genuinely stale, still send but show
+    # a clear 'data as of <date>' warning instead of silently
+    # blocking." report["exceptions"] (now sourced from the real Tally
+    # sync date / stock-manager report freshness) already carries that
+    # warning text with the real as-of date — generate_pdf_for_report()
+    # already renders it in the Exceptions section, and it is never
+    # used here to block a send.
     report = compute_and_persist_report(report_date, role)
-    if report["exceptions"] and not is_test:
-        # Section 7: "If required data is stale, incomplete or
-        # inconsistent, do not send a misleading report as verified."
-        # A real send is refused when there ARE exceptions AND at least
-        # one source is not fresh — a report with only informational
-        # exceptions (e.g. "opening not set yet") but fully fresh sources
-        # is still sent, since nothing about ITS figures is unreliable.
-        if not report.get("all_sources_fresh", True):
-            for channel in channels or ["email"]:
-                delivery_store.record(report_date_str, channel, recipients or [], "SKIPPED", "One or more required sources are stale/unavailable — refusing to send a possibly-misleading report.", username, is_test)
-            return {**results, "status": "skipped", "reason": "One or more required sources are stale/unavailable.", "report": report}
 
     generated_at_ist = _now_ist_display()
     pdf_bytes = generate_pdf_for_report(report, generated_at_ist)

@@ -550,7 +550,21 @@ class TestDeliveryOrchestration:
         monkeypatch.setattr("agent_core.daily_reporting.report_store.get_daily_report_store", lambda: DailyReportStore(store_dir=tmp_path / "rs"))
         monkeypatch.setattr("agent_core.daily_reporting.config_store.get_daily_report_config_store", lambda: DailyReportConfigStore(store_dir=tmp_path / "cfg"))
         monkeypatch.setattr("agent_core.daily_reporting.delivery_log.get_delivery_log_store", lambda: DeliveryLogStore(store_dir=tmp_path / "dl"))
-        monkeypatch.setattr("services.data_ingestion.check_status", lambda sid: {"source_id": sid, "display_name": sid, "status": "FRESH"})
+        # Real bug fix, 2026-11-20 — _freshness_snapshot() no longer
+        # calls services.data_ingestion.check_status() at all (it used
+        # to check two permanently-absent, pre-Tally-migration Excel
+        # files); mock its real replacements instead, at the same
+        # "always FRESH" intent this fixture always had.
+        monkeypatch.setattr(
+            svc,
+            "_tally_sync_freshness",
+            lambda display_name: {"source_id": display_name.lower().replace(" ", "_"), "display_name": display_name, "status": "FRESH", "data_as_of": "2026-09-30", "last_error": None},
+        )
+        monkeypatch.setattr(
+            svc,
+            "_stock_manager_report_freshness",
+            lambda: {"source_id": "stock_manager_report", "display_name": "Stock (stock-manager report)", "status": "FRESH", "data_as_of": "2026-09-30", "last_error": None},
+        )
         return svc
 
     def test_send_is_skipped_when_kill_switch_is_active_never_bypassed(self, monkeypatch, tmp_path):
@@ -640,6 +654,186 @@ class TestDeliveryOrchestration:
         svc.send_daily_report(date(2026, 9, 30), "md", "md1", recipients=["x@example.com"], channels=["email"], is_test=True)
 
         assert len(send_calls) == 1  # the real send only happened once
+
+
+# ---------------------------------------------------------------------------
+# K2. Real bug fix, 2026-11-20 — freshness must check REAL sources (Tally
+# sync date for outstanding/sales, the stock-manager report store for
+# stock), never the two permanently-absent pre-Tally-migration Excel
+# files, and genuine staleness must never silently block a real send.
+# ---------------------------------------------------------------------------
+
+
+class TestRealFreshnessSources:
+    def test_tally_sync_freshness_fresh_within_a_day(self, monkeypatch):
+        import services.daily_report_service as svc
+        from datetime import date
+
+        today = date.today().isoformat()
+        monkeypatch.setattr("agent_core.tally_history.data_as_of.get_tally_data_as_of_date", lambda: today)
+        result = svc._tally_sync_freshness("Outstanding (Tally sync)")
+        assert result["status"] == "FRESH"
+        assert result["data_as_of"] == today
+        assert result["display_name"] == "Outstanding (Tally sync)"
+
+    def test_tally_sync_freshness_stale_between_2_and_7_days(self, monkeypatch):
+        import services.daily_report_service as svc
+        from datetime import date, timedelta
+
+        old = (date.today() - timedelta(days=5)).isoformat()
+        monkeypatch.setattr("agent_core.tally_history.data_as_of.get_tally_data_as_of_date", lambda: old)
+        result = svc._tally_sync_freshness("Sales (Tally sync)")
+        assert result["status"] == "STALE"
+        assert result["data_as_of"] == old
+
+    def test_tally_sync_freshness_failed_past_7_days_but_still_has_a_real_date(self, monkeypatch):
+        import services.daily_report_service as svc
+        from datetime import date, timedelta
+
+        old = (date.today() - timedelta(days=40)).isoformat()
+        monkeypatch.setattr("agent_core.tally_history.data_as_of.get_tally_data_as_of_date", lambda: old)
+        result = svc._tally_sync_freshness("Outstanding (Tally sync)")
+        assert result["status"] == "FAILED"
+        assert result["data_as_of"] == old  # the real date is still disclosed, never dropped
+
+    def test_tally_sync_freshness_never_synced_when_no_voucher_exists(self, monkeypatch):
+        import services.daily_report_service as svc
+
+        monkeypatch.setattr("agent_core.tally_history.data_as_of.get_tally_data_as_of_date", lambda: None)
+        result = svc._tally_sync_freshness("Outstanding (Tally sync)")
+        assert result["status"] == "NEVER_SYNCED"
+        assert result["data_as_of"] is None
+
+    def test_stock_manager_report_freshness_fresh_when_ingested_today(self, monkeypatch):
+        import services.daily_report_service as svc
+        from datetime import date, datetime, timezone
+
+        class FakeStore:
+            def get_latest_report(self):
+                return {"report_date": date.today(), "ingested_at": datetime.now(timezone.utc).isoformat()}
+
+        monkeypatch.setattr("agent_core.stock_manager_reports.store.get_stock_report_store", lambda: FakeStore())
+        result = svc._stock_manager_report_freshness()
+        assert result["status"] == "FRESH"
+        assert result["data_as_of"] == date.today().isoformat()
+
+    def test_stock_manager_report_freshness_never_synced_when_no_report_exists(self, monkeypatch):
+        import services.daily_report_service as svc
+
+        class FakeStore:
+            def get_latest_report(self):
+                return None
+
+        monkeypatch.setattr("agent_core.stock_manager_reports.store.get_stock_report_store", lambda: FakeStore())
+        result = svc._stock_manager_report_freshness()
+        assert result["status"] == "NEVER_SYNCED"
+        assert result["data_as_of"] is None
+
+    def test_freshness_snapshot_no_longer_references_the_legacy_excel_files(self, monkeypatch):
+        import services.daily_report_service as svc
+        from datetime import date, datetime, timezone
+
+        monkeypatch.setattr("agent_core.tally_history.data_as_of.get_tally_data_as_of_date", lambda: date.today().isoformat())
+
+        class FakeStore:
+            def get_latest_report(self):
+                return {"report_date": date.today(), "ingested_at": datetime.now(timezone.utc).isoformat()}
+
+        monkeypatch.setattr("agent_core.stock_manager_reports.store.get_stock_report_store", lambda: FakeStore())
+        snapshot = svc._freshness_snapshot()
+        display_names = [s["display_name"] for s in snapshot]
+        assert not any("xlsx" in d.lower() for d in display_names)
+        assert any("tally" in d.lower() for d in display_names)
+        assert any("stock-manager" in d.lower() for d in display_names)
+        assert all(s["status"] == "FRESH" for s in snapshot)
+
+
+class TestReportEngineShowsDatedWarningInsteadOfBlocking:
+    def test_exception_text_includes_the_real_as_of_date_when_stale(self):
+        from agent_core.daily_reporting.report_engine import compute_daily_report
+        from datetime import date
+
+        freshness = [{"source_id": "outstanding", "display_name": "Outstanding (Tally sync)", "status": "STALE", "data_as_of": "2026-10-09"}]
+        report = compute_daily_report(date(2026, 11, 20), None, None, freshness)
+        assert any("2026-10-09" in e for e in report["exceptions"])
+        assert any("Data as of 2026-10-09" in e for e in report["exceptions"])
+
+    def test_data_freshness_field_is_keyed_by_display_name(self):
+        from agent_core.daily_reporting.report_engine import compute_daily_report
+        from datetime import date
+
+        freshness = [
+            {"source_id": "outstanding", "display_name": "Outstanding (Tally sync)", "status": "STALE", "data_as_of": "2026-10-09"},
+            {"source_id": "stock_manager_report", "display_name": "Stock (stock-manager report)", "status": "FRESH", "data_as_of": "2026-11-20"},
+        ]
+        report = compute_daily_report(date(2026, 11, 20), None, None, freshness)
+        assert report["data_freshness"]["Outstanding (Tally sync)"] == {"status": "STALE", "data_as_of": "2026-10-09"}
+        assert report["data_freshness"]["Stock (stock-manager report)"] == {"status": "FRESH", "data_as_of": "2026-11-20"}
+
+    def test_data_freshness_is_empty_dict_with_no_freshness_summary(self):
+        from agent_core.daily_reporting.report_engine import compute_daily_report
+        from datetime import date
+
+        report = compute_daily_report(date(2026, 11, 20), None, None, None)
+        assert report["data_freshness"] == {}
+
+
+class TestStaleDataNeverSilentlyBlocksARealSend:
+    """Owner's own explicit instruction, 2026-11-20: "If a source is
+    genuinely stale, still send but show a clear 'data as of <date>'
+    warning instead of silently blocking." The old code refused every
+    real send whenever any source wasn't fresh — this is the regression
+    test for that removed behavior."""
+
+    def _wire_stores(self, monkeypatch, tmp_path, enabled: bool = True):
+        import services.daily_report_service as svc
+
+        monkeypatch.setattr("agent_core.daily_reporting.opening_balances.get_opening_balance_store", lambda: OpeningBalanceStore(store_dir=tmp_path / "ob"))
+        monkeypatch.setattr("agent_core.daily_reporting.report_store.get_daily_report_store", lambda: DailyReportStore(store_dir=tmp_path / "rs"))
+        cfg_store = DailyReportConfigStore(store_dir=tmp_path / "cfg")
+        cfg_store.update("md", "test_setup", enabled=enabled, recipient_emails=["placeholder@example.com"])
+        monkeypatch.setattr("agent_core.daily_reporting.config_store.get_daily_report_config_store", lambda: cfg_store)
+        monkeypatch.setattr("agent_core.daily_reporting.delivery_log.get_delivery_log_store", lambda: DeliveryLogStore(store_dir=tmp_path / "dl"))
+        from agent_core.operations import kill_switch as ks
+
+        class FakeSwitch:
+            is_active = False
+
+        monkeypatch.setattr(ks, "get_kill_switch", lambda: FakeSwitch())
+        return svc
+
+    def test_a_stale_source_still_sends_with_a_dated_warning_not_a_skip(self, monkeypatch, tmp_path):
+        svc = self._wire_stores(monkeypatch, tmp_path)
+        monkeypatch.setattr(svc, "_tally_sync_freshness", lambda display_name: {"source_id": "x", "display_name": display_name, "status": "FAILED", "data_as_of": "2026-10-09", "last_error": None})
+        monkeypatch.setattr(svc, "_stock_manager_report_freshness", lambda: {"source_id": "stock_manager_report", "display_name": "Stock (stock-manager report)", "status": "FRESH", "data_as_of": "2026-11-20", "last_error": None})
+        sent = []
+        monkeypatch.setattr(svc, "_send_email", lambda *a, **k: sent.append(1) or {"success": True, "message": "sent"})
+
+        result = svc.send_daily_report(date(2026, 9, 30), "md", "md1", recipients=["x@example.com"], channels=["email"], is_test=False)
+
+        assert result["status"] == "completed"
+        assert result["channels"]["email"]["status"] == "sent"
+        assert len(sent) == 1  # genuinely attempted the real send — never silently skipped
+        assert any("2026-10-09" in e for e in result["report"]["exceptions"])  # the dated warning is present
+
+    def test_real_current_production_freshness_does_not_block_todays_real_send(self, monkeypatch, tmp_path):
+        """Owner's own explicit request: "Verify tonight's 7 PM live run
+        will send." Deliberately does NOT mock _tally_sync_freshness/
+        _stock_manager_report_freshness or the business-data loaders —
+        this exercises the REAL current Tally/stock-manager state and
+        real current sales/outstanding/stock data (read-only). Only the
+        storage layer (tmp_path) and the actual SMTP call are isolated,
+        so this can never touch the real data/daily_reporting/ store or
+        send a real email."""
+        svc = self._wire_stores(monkeypatch, tmp_path)
+        sent = []
+        monkeypatch.setattr(svc, "_send_email", lambda *a, **k: sent.append(1) or {"success": True, "message": "sent"})
+
+        result = svc.send_daily_report(date.today(), "md", "test_user", recipients=["placeholder@example.com"], channels=["email"], is_test=False)
+
+        assert result["status"] == "completed"
+        assert result["channels"]["email"]["status"] == "sent"
+        assert len(sent) == 1  # today's real send is never silently skipped by staleness
 
 
 # ---------------------------------------------------------------------------
