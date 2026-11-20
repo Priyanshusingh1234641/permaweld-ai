@@ -309,10 +309,23 @@ def send_email(html_body, stats):
         try:
             from agent_core.notifications.test_mode_outbox import send_test_mode
 
-            send_test_mode(channel="email", to=[MD_EMAIL] if MD_EMAIL else [], subject=subject, body=html_body, source="run_evening_summary")
+            send_test_mode(channel="email", to=[MD_EMAIL] if MD_EMAIL else [], subject=subject, body=html_body, source="run_evening_summary", reason="blocked: live send disabled")
         except Exception:  # noqa: BLE001 — a blocked send must never itself raise
             pass
         return False
+
+    from agent_core.notifications.live_send_gate import is_recipient_allowed
+
+    if not is_recipient_allowed(MD_EMAIL):
+        log(f"blocked: not in allowlist. Report: {subject}")
+        try:
+            from agent_core.notifications.test_mode_outbox import send_test_mode
+
+            send_test_mode(channel="email", to=[MD_EMAIL] if MD_EMAIL else [], subject=subject, body=html_body, source="run_evening_summary", reason="blocked: not in allowlist")
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
     if not GMAIL_USER or not GMAIL_PASSWORD or not MD_EMAIL:
         log("Email not configured")
         return False

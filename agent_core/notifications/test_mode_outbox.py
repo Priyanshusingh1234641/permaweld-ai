@@ -59,11 +59,16 @@ def send_test_mode(
     source: str,
     attachment_name: str | None = None,
     outbox_dir: Path | str | None = None,
+    reason: str | None = None,
 ) -> dict[str, Any]:
     """Records one notification to the TEST MODE outbox. Never sends
     anything real, regardless of `channel`. `source` names the feature
     that queued this (e.g. "stock_alert", "md_briefing",
     "daily_business_report") so the preview page can group/filter.
+    `reason` (optional) distinguishes WHY this was blocked instead of
+    sent — e.g. "blocked: live send disabled" or "blocked: not in
+    allowlist" (agent_core/notifications/live_send_gate.py) — left as
+    None for callers that don't track a specific reason.
     `outbox_dir` is injectable for tests; defaults to the real local
     outbox. Returns the stored record (including a generated `id`)."""
     if channel not in ("email", "whatsapp", "sms"):
@@ -83,6 +88,7 @@ def send_test_mode(
         "attachment_name": attachment_name,
         "source": source,
         "mode": "TEST_MODE",  # never anything else — this module has no live-send code path at all
+        "reason": reason,
     }
     records.append(record)
 

@@ -116,10 +116,21 @@ def send_whatsapp_with_pdf(pdf_path: str, caption: str = "", to_number: str = No
         try:
             from agent_core.notifications.test_mode_outbox import send_test_mode
 
-            send_test_mode(channel="whatsapp", to=[_to_for_block] if _to_for_block else [], subject=None, body=caption or f"[PDF] {pdf_path}", source="whatsapp_sender", attachment_name=pdf_path)
+            send_test_mode(channel="whatsapp", to=[_to_for_block] if _to_for_block else [], subject=None, body=caption or f"[PDF] {pdf_path}", source="whatsapp_sender", attachment_name=pdf_path, reason="blocked: live send disabled")
         except Exception:  # noqa: BLE001
             pass
         return {"success": False, "provider": "none", "message": "blocked: live send disabled", "pdf_url": ""}
+
+    from agent_core.notifications.live_send_gate import is_recipient_allowed
+
+    if not is_recipient_allowed(_to_for_block):
+        try:
+            from agent_core.notifications.test_mode_outbox import send_test_mode
+
+            send_test_mode(channel="whatsapp", to=[_to_for_block] if _to_for_block else [], subject=None, body=caption or f"[PDF] {pdf_path}", source="whatsapp_sender", attachment_name=pdf_path, reason="blocked: not in allowlist")
+        except Exception:  # noqa: BLE001
+            pass
+        return {"success": False, "provider": "none", "message": "blocked: not in allowlist", "pdf_url": ""}
 
     from datetime import datetime as _dt
     _now = _dt.now().strftime("%d %b %Y  |  %I:%M %p")
@@ -223,10 +234,21 @@ def send_whatsapp(message: str, to_number: str = None) -> dict:
         try:
             from agent_core.notifications.test_mode_outbox import send_test_mode
 
-            send_test_mode(channel="whatsapp", to=[_to] if _to else [], subject=None, body=message, source="whatsapp_sender")
+            send_test_mode(channel="whatsapp", to=[_to] if _to else [], subject=None, body=message, source="whatsapp_sender", reason="blocked: live send disabled")
         except Exception:  # noqa: BLE001
             pass
         return {"success": False, "provider": "none", "message": "blocked: live send disabled"}
+
+    from agent_core.notifications.live_send_gate import is_recipient_allowed
+
+    if not is_recipient_allowed(_to):
+        try:
+            from agent_core.notifications.test_mode_outbox import send_test_mode
+
+            send_test_mode(channel="whatsapp", to=[_to] if _to else [], subject=None, body=message, source="whatsapp_sender", reason="blocked: not in allowlist")
+        except Exception:  # noqa: BLE001
+            pass
+        return {"success": False, "provider": "none", "message": "blocked: not in allowlist"}
 
     # 1. Twilio (most reliable)
     if TWILIO_SID and TWILIO_TOKEN and _to:

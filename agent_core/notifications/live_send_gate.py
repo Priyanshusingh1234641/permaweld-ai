@@ -34,6 +34,49 @@ def is_live_send_enabled() -> bool:
     return os.getenv("LIVE_SEND_ENABLED", "false").strip().lower() == "true"
 
 
+# Owner request, 2026-11-20 — "I want to start receiving emails MYSELF
+# only, safely." A second, independent gate checked by every real-send
+# function AFTER is_live_send_enabled() passes, before touching
+# SMTP/Twilio/Meta Cloud API/CallMeBot/Green API at all: even with
+# LIVE_SEND_ENABLED=true, a recipient not on this list is blocked and
+# recorded to the TEST MODE outbox instead, exactly like a disabled
+# gate — never silently dropped, never raises. Unset/empty means NOBODY
+# is allowed (fails closed, same posture as LIVE_SEND_ENABLED itself
+# defaulting to disabled) — this is deliberate: the owner must opt a
+# recipient IN, never opt everyone in by default.
+def get_allowed_recipients() -> set[str]:
+    """Comma-separated LIVE_SEND_ALLOWED_RECIPIENTS, case-insensitive,
+    whitespace-trimmed — same parsing convention as REPORT_EMAIL_TO
+    elsewhere in this codebase (server/src/services/scheduler.ts's own
+    recipientList(), fastapi_service/routers/notifications.py)."""
+    raw = os.getenv("LIVE_SEND_ALLOWED_RECIPIENTS", "")
+    return {r.strip().lower() for r in raw.split(",") if r.strip()}
+
+
+def is_recipient_allowed(recipient: str | None) -> bool:
+    """True only if `recipient` (case-insensitive, trimmed) is in
+    LIVE_SEND_ALLOWED_RECIPIENTS. Works for an email address or a
+    WhatsApp number alike — this module only checks membership, never
+    parses or validates the recipient's shape."""
+    if not recipient:
+        return False
+    return recipient.strip().lower() in get_allowed_recipients()
+
+
+def filter_allowed_recipients(recipients: list[str]) -> tuple[list[str], list[str]]:
+    """Splits `recipients` into (allowed, blocked), preserving input
+    order and each entry's original casing/whitespace. Lets a
+    multi-recipient sender (report_sender.send_email_with_pdf) send
+    only to the allowed subset while recording the rest to the TEST
+    MODE outbox — never an all-or-nothing block just because one
+    recipient in the list isn't allowlisted."""
+    allowed: list[str] = []
+    blocked: list[str] = []
+    for r in recipients:
+        (allowed if is_recipient_allowed(r) else blocked).append(r)
+    return allowed, blocked
+
+
 class LiveSendBlockedInTestsError(RuntimeError):
     """Raised by the root conftest.py's safety-net fixture when a test
     tries to construct a real SMTP connection or reach a real send/

@@ -45,10 +45,27 @@ def send_email_with_pdf(
         try:
             from agent_core.notifications.test_mode_outbox import send_test_mode
 
-            send_test_mode(channel="email", to=to_emails, subject=subject, body=body_html or body_text, source="report_sender", attachment_name=pdf_filename)
+            send_test_mode(channel="email", to=to_emails, subject=subject, body=body_html or body_text, source="report_sender", attachment_name=pdf_filename, reason="blocked: live send disabled")
         except Exception:  # noqa: BLE001 — a blocked send must never itself raise
             pass
         return {"success": False, "message": "blocked: live send disabled"}
+
+    # Owner request, 2026-11-20 — recipient allowlist. Sends only to the
+    # allowed subset; the rest are recorded to the outbox instead of
+    # silently dropped, never an all-or-nothing block.
+    from agent_core.notifications.live_send_gate import filter_allowed_recipients
+
+    allowed_emails, blocked_emails = filter_allowed_recipients(to_emails)
+    if blocked_emails:
+        try:
+            from agent_core.notifications.test_mode_outbox import send_test_mode
+
+            send_test_mode(channel="email", to=blocked_emails, subject=subject, body=body_html or body_text, source="report_sender", attachment_name=pdf_filename, reason="blocked: not in allowlist")
+        except Exception:  # noqa: BLE001
+            pass
+    if not allowed_emails:
+        return {"success": False, "message": "blocked: not in allowlist"}
+    to_emails = allowed_emails
 
     if not GMAIL_USER or not GMAIL_PASS:
         return {"success": False, "message": "GMAIL_USER or GMAIL_APP_PASSWORD not set in .env"}
@@ -117,10 +134,21 @@ def send_whatsapp(phone: str, message: str, apikey: str) -> dict:
         try:
             from agent_core.notifications.test_mode_outbox import send_test_mode
 
-            send_test_mode(channel="whatsapp", to=[phone] if phone else [], subject=None, body=message, source="report_sender_callmebot")
+            send_test_mode(channel="whatsapp", to=[phone] if phone else [], subject=None, body=message, source="report_sender_callmebot", reason="blocked: live send disabled")
         except Exception:  # noqa: BLE001
             pass
         return {"success": False, "message": "blocked: live send disabled"}
+
+    from agent_core.notifications.live_send_gate import is_recipient_allowed
+
+    if not is_recipient_allowed(phone):
+        try:
+            from agent_core.notifications.test_mode_outbox import send_test_mode
+
+            send_test_mode(channel="whatsapp", to=[phone] if phone else [], subject=None, body=message, source="report_sender_callmebot", reason="blocked: not in allowlist")
+        except Exception:  # noqa: BLE001
+            pass
+        return {"success": False, "message": "blocked: not in allowlist"}
 
     if not phone or not apikey:
         return {"success": False, "message": "Phone or API key not set"}
@@ -165,10 +193,21 @@ def send_whatsapp_twilio(to_number: str, message: str) -> dict:
         try:
             from agent_core.notifications.test_mode_outbox import send_test_mode
 
-            send_test_mode(channel="whatsapp", to=[to_number] if to_number else [], subject=None, body=message, source="report_sender_twilio")
+            send_test_mode(channel="whatsapp", to=[to_number] if to_number else [], subject=None, body=message, source="report_sender_twilio", reason="blocked: live send disabled")
         except Exception:  # noqa: BLE001
             pass
         return {"success": False, "message": "blocked: live send disabled"}
+
+    from agent_core.notifications.live_send_gate import is_recipient_allowed
+
+    if not is_recipient_allowed(to_number):
+        try:
+            from agent_core.notifications.test_mode_outbox import send_test_mode
+
+            send_test_mode(channel="whatsapp", to=[to_number] if to_number else [], subject=None, body=message, source="report_sender_twilio", reason="blocked: not in allowlist")
+        except Exception:  # noqa: BLE001
+            pass
+        return {"success": False, "message": "blocked: not in allowlist"}
 
     if not TWILIO_SID or not TWILIO_TOKEN:
         return {"success": False, "message": "Twilio credentials not set in .env"}

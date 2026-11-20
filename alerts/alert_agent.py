@@ -109,11 +109,25 @@ class AlertAgent:
             try:
                 from agent_core.notifications.test_mode_outbox import send_test_mode
 
-                send_test_mode(channel="email", to=[to] if to else [], subject=subject, body=body, source="alert_agent")
+                send_test_mode(channel="email", to=[to] if to else [], subject=subject, body=body, source="alert_agent", reason="blocked: live send disabled")
             except Exception:  # noqa: BLE001 — a blocked send must never itself raise
                 pass
             self.alerts_sent.append({"subject": subject, "time": str(datetime.now()), "sent": False, "blocked": "live_send_disabled"})
             return False
+
+        from agent_core.notifications.live_send_gate import is_recipient_allowed
+
+        if not is_recipient_allowed(to):
+            print(f"blocked: not in allowlist. Alert: {subject}")
+            try:
+                from agent_core.notifications.test_mode_outbox import send_test_mode
+
+                send_test_mode(channel="email", to=[to] if to else [], subject=subject, body=body, source="alert_agent", reason="blocked: not in allowlist")
+            except Exception:  # noqa: BLE001
+                pass
+            self.alerts_sent.append({"subject": subject, "time": str(datetime.now()), "sent": False, "blocked": "not_in_allowlist"})
+            return False
+
         if not GMAIL_USER or not GMAIL_PASSWORD:
             print(f"⚠️ Email not configured. Alert: {subject}")
             self.alerts_sent.append({"subject": subject, "time": str(datetime.now()), "sent": False})

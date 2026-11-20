@@ -80,10 +80,23 @@ def send_email(subject: str, html_body: str) -> bool:
         try:
             from agent_core.notifications.test_mode_outbox import send_test_mode
 
-            send_test_mode(channel="email", to=[MD_EMAIL] if MD_EMAIL else [], subject=subject, body=html_body, source="run_daily_alerts")
+            send_test_mode(channel="email", to=[MD_EMAIL] if MD_EMAIL else [], subject=subject, body=html_body, source="run_daily_alerts", reason="blocked: live send disabled")
         except Exception:  # noqa: BLE001 — a blocked send must never itself raise
             pass
         return False
+
+    from agent_core.notifications.live_send_gate import is_recipient_allowed
+
+    if not is_recipient_allowed(MD_EMAIL):
+        log(f"blocked: not in allowlist. Alert: {subject}")
+        try:
+            from agent_core.notifications.test_mode_outbox import send_test_mode
+
+            send_test_mode(channel="email", to=[MD_EMAIL] if MD_EMAIL else [], subject=subject, body=html_body, source="run_daily_alerts", reason="blocked: not in allowlist")
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
     try:
         msg = MIMEMultipart("alternative")
         msg["Subject"] = subject

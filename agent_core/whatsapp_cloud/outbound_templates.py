@@ -57,13 +57,18 @@ def send_approved_template(template_name: str, to_number: str, params: dict[str,
     if not is_whatsapp_enabled():
         return _blocked(to_number, body, template_name, "WHATSAPP_ENABLED is not true.")
 
+    from agent_core.notifications.live_send_gate import is_recipient_allowed
+
+    if not is_recipient_allowed(to_number):
+        return _blocked(to_number, body, template_name, "blocked: not in allowlist")
+
     return _send_via_meta_cloud_api(to_number, body, template_name, approved_by)
 
 
 def _blocked(to_number: str, body: str, template_name: str, reason: str) -> dict[str, Any]:
     from agent_core.notifications.test_mode_outbox import send_test_mode
 
-    outbox_record = send_test_mode(channel="whatsapp", to=[to_number], subject=None, body=body, source="whatsapp_cloud_api")
+    outbox_record = send_test_mode(channel="whatsapp", to=[to_number], subject=None, body=body, source="whatsapp_cloud_api", reason=reason)
     return {"status": "blocked", "reason": reason, "template": template_name, "outbox_id": outbox_record["id"]}
 
 
