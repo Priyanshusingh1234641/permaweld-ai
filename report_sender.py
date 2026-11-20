@@ -28,6 +28,31 @@ def _mask_email(addr: str) -> str:
     return (local[:3] if len(local) >= 3 else local) + "***@" + domain
 
 
+def _validate_pdf_bytes(data: bytes) -> tuple[bool, str]:
+    """Owner request, 2026-11-20 — "check it is a real, non-empty, valid
+    file BEFORE attaching." Three checks, in order:
+      1. non-empty
+      2. starts with the real PDF magic bytes (%PDF-) — rules out an
+         HTML/text file that was merely saved with a .pdf name
+      3. actually opens with pypdf and has at least one page — rules
+         out a truncated/corrupt file that only LOOKS like a PDF from
+         its header
+    Returns (is_valid, reason) — reason is only meaningful when False."""
+    if not data:
+        return False, "empty (0 bytes)"
+    if not data.lstrip(b"\x00\t\n\r ")[:5].startswith(b"%PDF-"):
+        return False, "does not start with the PDF magic bytes (%PDF-) — likely HTML/text saved with a .pdf name, or corrupted"
+    try:
+        from pypdf import PdfReader
+
+        page_count = len(PdfReader(io.BytesIO(data)).pages)
+    except Exception as e:  # noqa: BLE001 — any parse failure means "not a real, openable PDF"
+        return False, f"pypdf could not open it: {type(e).__name__}: {e}"
+    if page_count < 1:
+        return False, "opened but has 0 pages"
+    return True, ""
+
+
 def _sendmail_with_full_response(server: "smtplib.SMTP", from_addr: str, to_addrs: list, msg_string: str):
     """Real bug fix, 2026-11-20 — smtplib.SMTP.sendmail() computes the
     final DATA command's own (code, reply_text) internally (e.g. Gmail's
@@ -164,12 +189,30 @@ def send_email_with_pdf(
             alt.attach(MIMEText(html, "html"))
         msg.attach(alt)
 
-        # PDF attachment
-        part = MIMEBase("application", "octet-stream")
-        part.set_payload(pdf_bytes)
-        encode_base64(part)
-        part.add_header("Content-Disposition", f'attachment; filename="{pdf_filename}"')
-        msg.attach(part)
+        # PDF attachment — owner request, 2026-11-20: validate BEFORE
+        # attaching, and skip the attachment entirely (never attach a
+        # broken one) when it fails validation or no bytes were given
+        # at all. Content-Type is now the real application/pdf — the
+        # old code used the generic application/octet-stream
+        # regardless of content, which combined with a 0-byte payload
+        # on every /send-email call (that endpoint always passes
+        # pdf_bytes=b"") produced a file Gmail could not open.
+        attachment_included = False
+        attachment_skip_reason: str | None = None
+        if pdf_bytes:
+            is_valid, reason = _validate_pdf_bytes(pdf_bytes)
+            if is_valid:
+                safe_filename = pdf_filename if pdf_filename.lower().endswith(".pdf") else f"{pdf_filename}.pdf"
+                part = MIMEBase("application", "pdf")
+                part.set_payload(pdf_bytes)
+                encode_base64(part)
+                part.add_header("Content-Disposition", "attachment", filename=safe_filename)
+                msg.attach(part)
+                attachment_included = True
+            else:
+                attachment_skip_reason = reason
+        else:
+            attachment_skip_reason = "no PDF bytes provided"
 
         # Send — see _sendmail_with_full_response()'s own docstring for
         # why this isn't a bare server.sendmail() call any more.
@@ -201,6 +244,8 @@ def send_email_with_pdf(
             "smtp_data_reply_code": data_code,
             "smtp_data_reply_text": data_text,
             "refused_recipients": {_mask_email(k): v for k, v in refused.items()},
+            "attachment_included": attachment_included,
+            "attachment_skip_reason": attachment_skip_reason,
         }
 
     except Exception as e:

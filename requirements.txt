@@ -4,6 +4,12 @@ openpyxl==3.1.2
 chromadb==0.4.22
 python-dotenv==1.0.0
 reportlab==4.1.0
+# Owner request, 2026-11-20 — report_sender.py's _validate_pdf_bytes()
+# opens an attachment with this BEFORE sending, to catch an empty/
+# corrupt/HTML-saved-as-.pdf file instead of silently attaching it.
+# Was already present as a transitive dependency in this environment;
+# declared directly here so it is never an accidental one.
+pypdf==6.19.0
 schedule==1.2.1
 requests==2.31.0
 # Phase 63 — the Gmail integration (agents/gmail_agent.py,
