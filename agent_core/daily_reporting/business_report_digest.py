@@ -32,7 +32,12 @@ from typing import Any
 
 
 def _fmt_inr(value: float) -> str:
-    return f"Rs {value:,.0f}"
+    """Real bug fix, 2026-11-20 — now reuses the SAME shared Indian-
+    grouping helper every other Indian-currency consumer in this app
+    uses, instead of plain Western 3-digit comma grouping."""
+    from agent_core.llm.system_prompt import apply_indian_number_grouping
+
+    return apply_indian_number_grouping(f"Rs {value:,.0f}")
 
 
 def build_collections_section(outstanding_data: dict[str, Any]) -> list[str]:

@@ -39,6 +39,23 @@ def _safe_filename_component(value: str, max_length: int = 30) -> str:
     cleaned = re.sub(r"[^A-Za-z0-9 _-]", "_", value or "")
     return cleaned.replace(" ", "_")[:max_length] or "unknown"
 
+
+# Real bug fix, 2026-11-20 — every currency figure in this shared PDF
+# base class used to be plain Western 3-digit comma grouping ("Rs
+# 2,280,671") despite the "Rs" prefix implying Indian currency. Reuses
+# the SAME shared Indian-grouping helper every other Indian-currency
+# consumer in this app already uses, producing the real lakh/crore
+# grouping ("Rs 22,80,671"). No literal ₹ symbol — reportlab's default
+# Helvetica font has no glyph for U+20B9 and silently renders it as a
+# black-square placeholder (confirmed by direct test).
+def _inr(value) -> str:
+    try:
+        from agent_core.llm.system_prompt import apply_indian_number_grouping
+
+        return apply_indian_number_grouping(f"Rs {float(value):,.0f}")
+    except (TypeError, ValueError):
+        return "NOT AVAILABLE"
+
 # ── Colors ────────────────────────────────────────────────────
 DARK_GREEN  = colors.HexColor("#1B5E20")
 MED_GREEN   = colors.HexColor("#2E7D32")
@@ -388,7 +405,7 @@ class PermaweldPDFGenerator:
             if "client_name" in reg.columns and "gross_total" in reg.columns:
                 top_cl = reg.groupby("client_name")["gross_total"].sum().nlargest(10).reset_index()
                 top_cl.columns = ["Client", "Revenue (Rs)"]
-                top_cl["Revenue (Rs)"] = top_cl["Revenue (Rs)"].apply(lambda x: f"Rs {x:,.0f}")
+                top_cl["Revenue (Rs)"] = top_cl["Revenue (Rs)"].apply(lambda x: _inr(x))
                 elements.append(Paragraph("Top 10 Clients by Revenue", self.subheading_style))
                 elements.append(self._data_table(top_cl, col_widths=[120*mm, 60*mm]))
                 elements.append(Spacer(1, 4))
@@ -400,7 +417,7 @@ class PermaweldPDFGenerator:
                 reg["month_num"] = reg["date"].dt.to_period("M")
                 monthly = reg.groupby(["month_num","month"])["gross_total"].sum().reset_index().sort_values("month_num")
                 monthly = monthly[["month","gross_total"]].rename(columns={"month":"Month","gross_total":"Revenue (Rs)"})
-                monthly["Revenue (Rs)"] = monthly["Revenue (Rs)"].apply(lambda x: f"Rs {x:,.0f}")
+                monthly["Revenue (Rs)"] = monthly["Revenue (Rs)"].apply(lambda x: _inr(x))
                 elements.append(Paragraph("Monthly Revenue Trend", self.subheading_style))
                 elements.append(self._data_table(monthly, col_widths=[90*mm, 90*mm]))
         except Exception as e:
@@ -431,7 +448,7 @@ class PermaweldPDFGenerator:
                 if "client_name" in billing.columns and "outstanding_amount" in billing.columns:
                     top_out = billing.groupby("client_name")["outstanding_amount"].sum().nlargest(10).reset_index()
                     top_out.columns = ["Client","Outstanding (Rs)"]
-                    top_out["Outstanding (Rs)"] = top_out["Outstanding (Rs)"].apply(lambda x: f"Rs {x:,.0f}")
+                    top_out["Outstanding (Rs)"] = top_out["Outstanding (Rs)"].apply(lambda x: _inr(x))
                     elements.append(Paragraph("Top Outstanding Clients", self.subheading_style))
                     elements.append(self._data_table(top_out, col_widths=[120*mm, 60*mm]))
 
@@ -441,7 +458,7 @@ class PermaweldPDFGenerator:
                     mdf["month"] = pd.Categorical(mdf["month"], categories=month_order, ordered=True)
                     mdf = mdf.sort_values("month").dropna()
                     mdf.columns = ["Month","Billing (Rs)"]
-                    mdf["Billing (Rs)"] = mdf["Billing (Rs)"].apply(lambda x: f"Rs {x:,.0f}")
+                    mdf["Billing (Rs)"] = mdf["Billing (Rs)"].apply(lambda x: _inr(x))
                     elements.append(Spacer(1, 6))
                     elements.append(Paragraph("Month-wise Billing", self.subheading_style))
                     elements.append(self._data_table(mdf, col_widths=[90*mm, 90*mm]))
@@ -587,7 +604,7 @@ class PermaweldPDFGenerator:
                 total_rev = pd.to_numeric(client_sales.get("gross_total", pd.Series()), errors="coerce").sum()
                 elements += self._section_header("SALES HISTORY", "📦")
                 elements.append(self._metrics_table([
-                    ("Total Revenue",  f"Rs {total_rev:,.0f}",    DARK_GREEN),
+                    ("Total Revenue",  _inr(total_rev),    DARK_GREEN),
                     ("Transactions",   str(len(client_sales)),     DARK_BLUE),
                     ("Products",       str(client_sales["product"].nunique() if "product" in client_sales.columns else 0), DARK_BLUE),
                     ("Period",         "2023-24",                  MED_GREEN),
@@ -613,9 +630,9 @@ class PermaweldPDFGenerator:
                     total_rec = pd.to_numeric(cb.get("payment_received",   pd.Series()), errors="coerce").sum()
                     total_out = pd.to_numeric(cb.get("outstanding_amount", pd.Series()), errors="coerce").sum()
                     elements.append(self._metrics_table([
-                        ("Total Invoiced", f"Rs {total_inv:,.0f}", DARK_BLUE),
-                        ("Collected",      f"Rs {total_rec:,.0f}", DARK_GREEN),
-                        ("Outstanding",    f"Rs {total_out:,.0f}", RED),
+                        ("Total Invoiced", _inr(total_inv), DARK_BLUE),
+                        ("Collected",      _inr(total_rec), DARK_GREEN),
+                        ("Outstanding",    _inr(total_out), RED),
                         ("Invoices",       str(len(cb)),            DARK_BLUE),
                     ]))
                     elements.append(Spacer(1, 6))
@@ -640,7 +657,7 @@ class PermaweldPDFGenerator:
                         po = len(ct[ct["po_status"].astype(str).str.lower().str.contains("order received|received", na=False)]) if "po_status" in ct.columns else 0
                         elements.append(self._metrics_table([
                             ("Total Tenders",  str(len(ct)),            DARK_BLUE),
-                            ("Total Value",    f"Rs {tv:,.0f}",         DARK_BLUE),
+                            ("Total Value",    _inr(tv),         DARK_BLUE),
                             ("PO Received",    str(po),                 DARK_GREEN),
                             ("PO Pending",     str(len(ct)-po),         AMBER),
                         ]))
@@ -702,7 +719,7 @@ class PermaweldPDFGenerator:
                     month_sales["gross_total"] = pd.to_numeric(month_sales["gross_total"], errors="coerce").fillna(0)
                 total_rev = month_sales["gross_total"].sum() if "gross_total" in month_sales.columns else 0
                 elements.append(self._metrics_table([
-                    ("Month Revenue",  f"Rs {total_rev:,.0f}", DARK_GREEN),
+                    ("Month Revenue",  _inr(total_rev), DARK_GREEN),
                     ("Transactions",   str(len(month_sales)),  DARK_BLUE),
                     ("Clients",        str(month_sales["client_name"].nunique() if "client_name" in month_sales.columns else 0), DARK_BLUE),
                     ("Month",          f"{month} {year}",      MED_GREEN),
@@ -713,7 +730,7 @@ class PermaweldPDFGenerator:
                 if "client_name" in month_sales.columns and "gross_total" in month_sales.columns:
                     cl_wise = month_sales.groupby("client_name")["gross_total"].sum().reset_index().sort_values("gross_total", ascending=False)
                     cl_wise.columns = ["Client","Revenue (Rs)"]
-                    cl_wise["Revenue (Rs)"] = cl_wise["Revenue (Rs)"].apply(lambda x: f"Rs {x:,.0f}")
+                    cl_wise["Revenue (Rs)"] = cl_wise["Revenue (Rs)"].apply(lambda x: _inr(x))
                     elements.append(Paragraph("Client-wise Sales", self.subheading_style))
                     elements.append(self._data_table(cl_wise, col_widths=[120*mm, 60*mm]))
                     elements.append(Spacer(1, 4))
@@ -739,9 +756,9 @@ class PermaweldPDFGenerator:
                     total_rec = pd.to_numeric(month_bill.get("payment_received",   pd.Series()), errors="coerce").sum()
                     total_out = pd.to_numeric(month_bill.get("outstanding_amount", pd.Series()), errors="coerce").sum()
                     elements.append(self._metrics_table([
-                        ("Billed",      f"Rs {total_inv:,.0f}", DARK_BLUE),
-                        ("Collected",   f"Rs {total_rec:,.0f}", DARK_GREEN),
-                        ("Outstanding", f"Rs {total_out:,.0f}", RED),
+                        ("Billed",      _inr(total_inv), DARK_BLUE),
+                        ("Collected",   _inr(total_rec), DARK_GREEN),
+                        ("Outstanding", _inr(total_out), RED),
                         ("Invoices",    str(len(month_bill)),   DARK_BLUE),
                     ]))
                     elements.append(Spacer(1, 6))

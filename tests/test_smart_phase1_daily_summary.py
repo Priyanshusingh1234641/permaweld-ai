@@ -173,7 +173,7 @@ class TestBuildDailyBriefingNeverFabricates(unittest.TestCase):
         empty = {"data": {}, "findings": [], "recommendations": []}
         briefing = build_daily_briefing(empty, outstanding, empty, empty)
         joined = " ".join(briefing["sections"]["outstanding"])
-        self.assertIn("1,234,567", joined)
+        self.assertIn("12,34,567", joined)  # Indian lakh grouping (real bug fix, 2026-11-20) — same real number, 1234567
         self.assertIn("3 overdue", joined)
 
 
@@ -229,7 +229,7 @@ class TestRecommendationFeed(unittest.TestCase):
 
         customer_items = [f for f in feed if f["recommendation"] == "Review Acme Industries"]
         self.assertEqual(len(customer_items), 1)
-        self.assertIn("250,000", customer_items[0]["why"])
+        self.assertIn("2,50,000", customer_items[0]["why"])  # Indian lakh grouping (real bug fix, 2026-11-20) — same real number, 250000
         self.assertEqual(customer_items[0]["severity"], "high")
         self.assertEqual(customer_items[0]["related_page"], "/outstanding")
 

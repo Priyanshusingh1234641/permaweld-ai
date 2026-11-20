@@ -37,10 +37,22 @@ UNAVAILABLE = "NOT_AVAILABLE"
 
 
 def _inr(value: Any) -> str:
+    """Real bug fix, 2026-11-20 — used to be plain Western 3-digit
+    comma grouping ("Rs 2,280,671") despite the "Rs" prefix implying
+    Indian currency; now reuses the SAME shared Indian-grouping helper
+    every other Indian-currency consumer in this app already uses
+    (agent_core/collection_intelligence/payment_chaser.py,
+    followup_draft.py), producing the real lakh/crore grouping ("Rs
+    22,80,671"). A literal ₹ symbol is deliberately NOT used here —
+    reportlab's default Helvetica font has no glyph for U+20B9 and
+    silently renders it as a black-square placeholder (confirmed by
+    direct test), which would be its own broken-PDF bug."""
     if value == UNAVAILABLE or value is None:
         return "NOT AVAILABLE"
     try:
-        return f"Rs {float(value):,.0f}"
+        from agent_core.llm.system_prompt import apply_indian_number_grouping
+
+        return apply_indian_number_grouping(f"Rs {float(value):,.0f}")
     except (TypeError, ValueError):
         return "NOT AVAILABLE"
 
@@ -122,7 +134,7 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
         if out["customers"]:
             df = pd.DataFrame(out["customers"])
             df = df.rename(columns={"client_name": "Client", "closing_balance": "Closing Balance", "aging_category": "Aging", "due_date": "Due Date"})
-            df["Closing Balance"] = df["Closing Balance"].apply(lambda v: f"Rs {v:,.0f}")
+            df["Closing Balance"] = df["Closing Balance"].apply(lambda v: _inr(v))
             elements.append(self._data_table(df, col_widths=[70 * mm, 40 * mm, 45 * mm, 30 * mm], max_rows=25))
         else:
             elements.append(Paragraph("No customer-wise outstanding data available.", self.normal_style))
@@ -130,7 +142,7 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
 
         if out["aging"]:
             elements.append(Paragraph("Ageing Summary (real, from source aging columns)", self.subheading_style))
-            aging_df = pd.DataFrame([{"Bucket": k, "Amount": f"Rs {v:,.0f}"} for k, v in out["aging"].items()])
+            aging_df = pd.DataFrame([{"Bucket": k, "Amount": _inr(v)} for k, v in out["aging"].items()])
             elements.append(self._data_table(aging_df, col_widths=[90 * mm, 90 * mm]))
         else:
             elements.append(Paragraph("Ageing information NOT AVAILABLE — no reliable due-date/ageing columns found in the source.", self.alert_style))

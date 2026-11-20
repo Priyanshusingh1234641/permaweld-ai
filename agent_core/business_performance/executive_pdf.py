@@ -26,10 +26,18 @@ from utils.pdf_generator import AMBER, DARK_BLUE, DARK_GREEN, MED_GRAY, MED_GREE
 
 
 def _fmt_inr(value: Any) -> str:
+    """Real bug fix, 2026-11-20 — now reuses the SAME shared Indian-
+    grouping helper every other Indian-currency consumer in this app
+    uses, instead of plain Western 3-digit comma grouping. No literal
+    ₹ symbol here either — reportlab's default Helvetica font has no
+    glyph for it (confirmed by direct test: silently renders as a
+    black-square placeholder)."""
     if value is None:
         return "NOT AVAILABLE"
     try:
-        return f"Rs {float(value):,.0f}"
+        from agent_core.llm.system_prompt import apply_indian_number_grouping
+
+        return apply_indian_number_grouping(f"Rs {float(value):,.0f}")
     except (TypeError, ValueError):
         return "NOT AVAILABLE"
 

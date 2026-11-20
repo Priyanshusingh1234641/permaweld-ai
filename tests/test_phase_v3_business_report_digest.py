@@ -31,7 +31,7 @@ class TestBuildCollectionsSection(unittest.TestCase):
         outstanding_data = {"collection_priority": {"top_priority": [{"client": "VALV Technologies", "total_pending": 4575096.54, "risk": "CRITICAL"}]}}
         lines = build_collections_section(outstanding_data)
         self.assertIn("VALV Technologies", lines[1])
-        self.assertIn("Rs 4,575,097", lines[1])  # _fmt_inr's own Western-grouping format, rounded to the rupee
+        self.assertIn("Rs 45,75,097", lines[1])  # _fmt_inr's own Indian lakh/crore-grouping format, rounded to the rupee (real bug fix, 2026-11-20)
         self.assertIn("CRITICAL", lines[1])
 
     def test_no_data_is_honest_not_hidden(self):
