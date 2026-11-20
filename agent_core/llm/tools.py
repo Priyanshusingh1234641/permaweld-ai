@@ -67,6 +67,21 @@ TOOL_ROLE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "record_task_progress": ("md", "desk1", "desk2", "desk3", "desk4"),  # Phase 92 — pure bookkeeping (agent_core/llm/conversation_context.py's TaskProgress, scoped to THIS conversation only), never a business-data lookup — same "any authenticated role" convention as get_conversation_memory/get_preferences (Phase 66).
     "get_daily_briefing": ("md",),  # Phase 94 — matches /daily-summary's own existing role gate and get_recommendations' own md-only restriction (same 4-agent dispatch). Executor lives in fastapi_service/routers/ai_chat.py (layering — see that file's own docstring), same as get_recommendations/get_collection_intelligence/get_financial_summary.
     "query_metric": ("md",),  # MASTER TASK v3 Part 3 — the Data Analyst AI's general metrics tool spans every business domain (sales/purchase/outstanding/stock across any customer/product/state), broader than any single desk's own scope — same md-only gate as get_business_intelligence/get_tally_intelligence, the closest existing precedent for a cross-cutting data tool.
+    # Unify-the-assistant, Step 2 — four new read-only domain tools, each
+    # role-gated identically to the real page/endpoint it mirrors.
+    "get_dispatch_info": ("md", "desk4"),  # matches server/src/routes/stock.routes.ts's own requireRole("md","desk4") on GET /dispatch-log
+    "get_tender_status": ("md", "desk2"),  # matches server/src/routes/tender.routes.ts's own requireRole("md","desk2") and gem_extension.py's ALLOWED_LEAD_ROLES
+    "get_visit_schedule": ("md", "desk1"),  # matches server/src/routes/visitTracker.routes.ts's own requireRole("md","desk1") (SALES_ROLES)
+    "get_data_accuracy_report": ("md",),  # matches fastapi_service/routers/data_accuracy.py's own _require_md
+    # Unify-the-assistant, Step 2 — executors for these two live in
+    # fastapi_service/routers/ai_chat.py (layering — see that file's own
+    # docstring), same reason get_recommendations/get_daily_briefing/
+    # get_collection_intelligence/get_financial_summary already do: their
+    # real data sources are fastapi_service.* modules agent_core/llm/
+    # tools.py is not allowed to import. Role/schema still live here,
+    # same as every one of those.
+    "get_pending_approvals": ("md",),  # matches fastapi_service/services/unified_approvals_service.py's own _require_md
+    "get_alerts": ("md", "desk1", "desk2", "desk3", "desk4"),  # matches server/src/routes/alerts.routes.ts's own requireAuth-only gate (ALL_DESK_ROLES) and alerts.py's KNOWN_ROLES
 }
 
 ALLOWED_TOOL_NAMES = frozenset(TOOL_ROLE_REQUIREMENTS.keys())
@@ -798,6 +813,139 @@ def tool_get_purchase_history(args: dict[str, Any], role: str, username: str = "
 
 
 # ---------------------------------------------------------------------------
+# Unify-the-assistant, Step 2 — "ask anything" domain coverage. Four new
+# read-only tools, each a thin wrapper around an EXISTING real data
+# source every corresponding page already uses — never a second
+# computation, never a new backend endpoint. See the tool-coverage table
+# in reference/UNIFY_ASSISTANT_TOOL_COVERAGE.md for the full
+# domain-by-domain audit (which domains already had a tool, which of
+# these four closed a real gap, and why the others — purchases,
+# quotations/RFQs, invoices, schedules — needed no new tool at all).
+# ---------------------------------------------------------------------------
+def tool_get_dispatch_info(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    """Real dispatch/delivery records — WHERE (delivery place), WHEN
+    (invoice/docket/delivery dates), and the LR/docket number a specific
+    customer's shipment went out on. Mirrors server/src/routes/
+    stock.routes.ts's own GET /dispatch-log exactly (the identical
+    get_dispatch_df() read, md/desk4-only there too — matches
+    TOOL_ROLE_REQUIREMENTS below) — never a second dispatch data source.
+    Optionally filtered by customer_name; returns the most recent
+    matching records first."""
+    from utils.stock_loader import get_dispatch_df
+
+    df = get_dispatch_df()
+    if df.empty:
+        return {"status": "DATA_NOT_AVAILABLE", "reason": "No dispatch records are available."}
+
+    customer_name = (args.get("customer_name") or "").strip()
+    if customer_name:
+        if "customer" not in df.columns:
+            return {"status": "DATA_NOT_AVAILABLE", "reason": "Dispatch records have no customer column."}
+        matches = df[df["customer"].str.lower().str.contains(customer_name.lower(), na=False, regex=False)]
+        if matches.empty:
+            return {"status": "NOT_FOUND", "reason": f"No dispatch records found for '{customer_name}'."}
+    else:
+        matches = df
+
+    limit = 20
+    rows = matches.tail(limit).iloc[::-1].fillna("").to_dict(orient="records")  # most recent first
+    records = [
+        {
+            "customer": r.get("customer", ""),
+            "product": r.get("product", ""),
+            "qty": r.get("qty", ""),
+            "delivery_place": r.get("delivery_place", ""),
+            "inv_date": str(r.get("inv_date", "")),
+            "inv_no": r.get("inv_no", ""),
+            "courier": r.get("courier", ""),
+            "lr_or_docket_no": r.get("dkt_no", ""),
+            "dkt_date": str(r.get("dkt_date", "")),
+            "delivery_date": str(r.get("delivery_date", "")),
+            "remarks": r.get("remarks", ""),
+        }
+        for r in rows
+    ]
+    return {"status": "OBSERVED", "count": len(records), "total_matching": len(matches), "records": records}
+
+
+def tool_get_tender_status(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    """Real tender pipeline status (win rate, PO-status breakdown, top
+    clients/products by tender value) plus GeM portal leads awaiting
+    review. Mirrors server/src/routes/tender.routes.ts's own
+    GET /tender/overview (utils.tender_loader.get_tender_summary()) and
+    fastapi_service/routers/gem_extension.py's own GET /leads
+    (agent_core.gem_tender_extension.tender_lead_store) exactly — never
+    a second tender or lead data source. GeM leads are a lighter,
+    separate record from a tracked tender offer (a human reviews a lead
+    before it becomes a real tender) — both are reported here since a
+    user asking "what's happening with tenders" means both in practice."""
+    from utils.tender_loader import get_tender_summary
+
+    fiscal_year = args.get("fiscal_year")
+    summary = get_tender_summary(fiscal_year)
+
+    from agent_core.gem_tender_extension.tender_lead_store import get_gem_tender_lead_store
+
+    leads = get_gem_tender_lead_store().list_all()
+    new_leads = [l for l in leads if l.get("status") == "new"]
+
+    return {
+        "status": "OBSERVED",
+        "tender_summary": summary,
+        "gem_leads_total": len(leads),
+        "gem_leads_awaiting_review": len(new_leads),
+        "gem_leads_awaiting_review_preview": [
+            {"client_name": l.get("client_name"), "offer_no": l.get("offer_no"), "items_summary": l.get("items_summary"), "captured_at": l.get("captured_at")}
+            for l in new_leads[:10]
+        ],
+    }
+
+
+def tool_get_visit_schedule(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    """Real customer visit records and upcoming follow-ups. Mirrors
+    fastapi_service/routers/visit_tracker.py's own GET /visit-tracker
+    and GET /visit-tracker/followups-due exactly (the identical
+    visit_tracker.load_visits()/get_followups_due() reads) — never a
+    second visit data source. Optionally filtered by customer_name;
+    defaults to follow-ups due in the next 7 days when no customer is
+    given, since that is the real, recurring question this tool exists
+    to answer ("who do I need to follow up with")."""
+    from visit_tracker import load_visits, get_followups_due
+
+    customer_name = (args.get("customer_name") or "").strip()
+    if customer_name:
+        df = load_visits()
+        if df.empty or "Client Name" not in df.columns:
+            return {"status": "DATA_NOT_AVAILABLE", "reason": "No visit records are available."}
+        matches = df[df["Client Name"].astype(str).str.lower().str.contains(customer_name.lower(), na=False, regex=False)]
+        if matches.empty:
+            return {"status": "NOT_FOUND", "reason": f"No visit records found for '{customer_name}'."}
+        rows = matches.tail(10).iloc[::-1].fillna("").to_dict(orient="records")
+        return {"status": "OBSERVED", "mode": "customer_history", "count": len(rows), "visits": rows}
+
+    days = args.get("days_ahead") or 7
+    due = get_followups_due(days=days)
+    if due.empty:
+        return {"status": "OBSERVED", "mode": "followups_due", "days_ahead": days, "count": 0, "followups": []}
+    rows = due.fillna("").to_dict(orient="records")
+    return {"status": "OBSERVED", "mode": "followups_due", "days_ahead": days, "count": len(rows), "followups": rows}
+
+
+def tool_get_data_accuracy_report(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    """Real data-accuracy findings — app-vs-Tally reconciliation across
+    sales/outstanding/stock, stock-manager-report-vs-Tally, dispatch/
+    invoice risk, and Tally connectivity. Mirrors
+    fastapi_service/routers/data_accuracy.py's own GET /report exactly
+    (agent_core.data_accuracy.service.get_report() — the SAME cached
+    report that route serves instantly, never a fresh live Tally fan-out
+    triggered by a chat question) — never a second check. md-only
+    (matches that route's own _require_md)."""
+    from agent_core.data_accuracy.service import get_report
+
+    return {"status": "OBSERVED", "report": get_report()}
+
+
+# ---------------------------------------------------------------------------
 # Phase 64 — Advanced Business Automation visibility + control.
 #
 # get_automation_status is read-only, mirroring the existing Automation
@@ -1182,6 +1330,10 @@ AGENT_CORE_TOOL_EXECUTORS: dict[str, Callable[[dict[str, Any], str, str], dict[s
     "generate_stock_report_pdf": tool_generate_stock_report_pdf,
     "record_task_progress": tool_record_task_progress,
     "query_metric": tool_query_metric,
+    "get_dispatch_info": tool_get_dispatch_info,
+    "get_tender_status": tool_get_tender_status,
+    "get_visit_schedule": tool_get_visit_schedule,
+    "get_data_accuracy_report": tool_get_data_accuracy_report,
 }
 
 
@@ -1742,6 +1894,99 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             },
             "required": ["metric"],
         },
+    },
+    # Unify-the-assistant, Step 2 — six new read-only domain tools closing
+    # real "ask anything" gaps: dispatch, tenders/GeM leads, visits,
+    # data-accuracy, pending approvals, and alerts. Each wraps an
+    # existing, already-tested data source (see each tool's own
+    # docstring for exactly which) — no new computation, no new endpoint.
+    {
+        "name": "get_dispatch_info",
+        "description": (
+            "Get real dispatch/delivery records for a customer — WHERE the shipment went (delivery place), WHEN "
+            "(invoice/docket/delivery dates), and the LR/docket number (courier + docket no). Optionally filtered "
+            "by customer_name (recommended — the full ledger is large); omit it to get the most recent records "
+            "across all customers. Use this for 'where is the shipment for X', 'what was the LR number for X's "
+            "last order', or 'when was X's order delivered' — never for stock levels (use "
+            "get_inventory_intelligence) or sales figures (use get_sales_intelligence)."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "customer_name": {"type": "string", "description": "The customer's name as mentioned by the user. Omit for the most recent records across all customers."},
+            },
+        },
+    },
+    {
+        "name": "get_tender_status",
+        "description": (
+            "Get real tender pipeline status (win rate, PO-status breakdown, top clients/products by tender "
+            "value) plus GeM portal leads captured by the browser extension and awaiting human review. A GeM "
+            "lead is NOT yet a tracked tender — it is something the extension spotted matching a keyword; a "
+            "human still reviews it before it becomes a real tender via the existing Tender Parser flow. "
+            "Optionally scoped to one fiscal_year (e.g. '2025-26'); omit for all-time. Use this for 'how are "
+            "tenders going', 'what's our win rate', or 'any new GeM leads' — never for a single, already-tracked "
+            "tender's own detail (use get_quotation_by_reference if it was converted to a quotation)."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "fiscal_year": {"type": "string", "description": "Optional — e.g. '2025-26' for 1-Apr-2025 to 31-Mar-2026. Omit for all-time."},
+            },
+        },
+    },
+    {
+        "name": "get_visit_schedule",
+        "description": (
+            "Get real customer visit records and upcoming follow-ups. With customer_name: that customer's own "
+            "recent visit history (what was discussed, outcome, next action). Without it: who is due for a "
+            "follow-up in the next N days (days_ahead, default 7) — the real, recurring 'who do I need to follow "
+            "up with' question. Use this for visit/follow-up questions specifically — never for sales or "
+            "outstanding figures about a customer (use get_sales_intelligence/get_outstanding_intelligence with "
+            "that customer's name instead)."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "customer_name": {"type": "string", "description": "The customer's name as mentioned by the user. When given, returns their own visit history instead of the follow-ups-due list."},
+                "days_ahead": {"type": "integer", "description": "Only used when customer_name is omitted — how many days ahead to check for due follow-ups. Default 7."},
+            },
+        },
+    },
+    {
+        "name": "get_data_accuracy_report",
+        "description": (
+            "Get the real, already-computed Data Accuracy report — app-vs-Tally reconciliation across sales, "
+            "outstanding, and stock, stock-manager-report-vs-Tally comparison, dispatch/invoice risk findings, "
+            "and Tally connectivity status. This is the SAME cached report the Data Accuracy page shows instantly "
+            "(never a fresh live Tally fan-out triggered by this question) — findings may be a few minutes to a "
+            "few hours old; the report itself carries its own as-of timestamp. Use this for 'is our data "
+            "accurate', 'any discrepancies with Tally', or 'is Tally connected' — md-only."
+        ),
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "get_pending_approvals",
+        "description": (
+            "Get the real list of items currently pending MD approval, aggregated across every source (RFQ "
+            "drafts, payment chasers, challan extractions, tender drafts, outbound WhatsApp messages, management "
+            "actions) — the same unified queue the Approval Center page shows, never a fabricated or partial "
+            "list. Use this for 'what's pending my approval', 'how many approvals are waiting', or 'anything "
+            "needing my sign-off' — md-only, read-only (approving/rejecting stays in the Approval Center itself, "
+            "never done via chat)."
+        ),
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "get_alerts",
+        "description": (
+            "Get the real, current business alerts (critical/high-priority items across outstanding, billing, "
+            "stock, and tender) for the caller's own role — the same list the Alert Center page shows, already "
+            "filtered to only the groups this role is allowed to see (e.g. desk4/Stock never sees outstanding "
+            "alerts). Use this for 'any alerts', 'what needs attention', or 'anything critical right now' — never "
+            "for a general business summary (use get_business_intelligence or the relevant domain tool instead)."
+        ),
+        "input_schema": {"type": "object", "properties": {}},
     },
 ]
 

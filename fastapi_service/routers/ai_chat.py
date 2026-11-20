@@ -95,7 +95,14 @@ def _tool_get_recommendations(args: dict[str, Any], role: str, username: str = "
         feed = build_recommendation_feed(sales, outstanding, stock, risks)
     except Exception:
         return {"status": "NOT_AVAILABLE", "reason": "Recommendation feed could not be computed right now."}
-    return {"status": "OBSERVED" if feed else "NOT_AVAILABLE", "recommendations": feed[:10]}
+
+    from agent_core.llm.actions import build_ui_action
+
+    # Phase 83A — backfill: /recommendations's own RecommendationsContent
+    # renders this exact build_recommendation_feed() response via
+    # useDailySummary (same query key/cache), confirmed by reading that
+    # page before adding this.
+    return {"status": "OBSERVED" if feed else "NOT_AVAILABLE", "recommendations": feed[:10], "ui_action": build_ui_action("OPEN_RECOMMENDATIONS", {})}
 
 
 # ---------------------------------------------------------------------------
@@ -240,6 +247,7 @@ def _tool_get_collection_intelligence(args: dict[str, Any], role: str, username:
 
     from agent_core.customer_history.keys import normalize_customer_name
     from agent_core.llm.tools import _data_freshness, _resolve_customer_identity
+    from agent_core.llm.actions import build_ui_action
 
     try:
         dashboard, _ = get_or_set(f"ai-tool:collection-intelligence:{role}", 300, lambda: get_dashboard(role))
@@ -275,6 +283,22 @@ def _tool_get_collection_intelligence(args: dict[str, Any], role: str, username:
             "collection_priority": matches[0] if matches else None,
             "recorded_receipts": receipts,
             "outstanding_freshness": outstanding_freshness,
+            # Phase 83A — backfill: /outstanding's own useCollectionDashboard
+            # hook renders this exact get_dashboard() response (confirmed by
+            # reading that page before adding this). Reuses the EXISTING
+            # OPEN_OUTSTANDING action type already used by
+            # get_outstanding_intelligence — same destination page.
+            "ui_action": build_ui_action("OPEN_OUTSTANDING", {}),
+            # Phase 83B — identity["resolved"] already guaranteed a real
+            # VERIFIED customer above.
+            "_context_update": {
+                "active_customer": {
+                    "customer_name": identity["display_name"],
+                    "canonical_customer_id": identity["canonical_customer_id"],
+                    "confidence": "VERIFIED",
+                    "source": "get_collection_intelligence",
+                }
+            },
         }
 
     top_priorities = sorted(dashboard.get("collection_priorities") or [], key=lambda c: c.get("total_outstanding") or 0, reverse=True)[:10]
@@ -285,6 +309,7 @@ def _tool_get_collection_intelligence(args: dict[str, Any], role: str, username:
         "cash_visibility": dashboard.get("cash_visibility"),
         "outstanding_freshness": outstanding_freshness,
         "data_authority_note": dashboard.get("data_authority_note"),
+        "ui_action": build_ui_action("OPEN_OUTSTANDING", {}),
     }
 
 
@@ -314,11 +339,35 @@ def _tool_get_quotation_by_reference(args: dict[str, Any], role: str, username: 
     # suggest opening "the" quotation — Claude is expected to ask the user
     # which one they mean first (see this tool's own schema description).
     ui_action = None
+    context_update = None
     if len(matches) == 1:
         from agent_core.llm.actions import build_ui_action
 
-        ui_action = build_ui_action("OPEN_QUOTATION", {"quote_no": matches[0]["quote_no"]})
-    return {"status": "OBSERVED", "match_count": len(matches), "quotations": matches[:5], "ui_action": ui_action}
+        quote = matches[0]
+        ui_action = build_ui_action("OPEN_QUOTATION", {"quote_no": quote["quote_no"]})
+        # Phase 83B — an unambiguous (exactly one match) resolution
+        # becomes this conversation's active_document, and — when the
+        # quote record itself names a client — ALSO its active_customer,
+        # satisfying the "document → customer" relationship (Section 9):
+        # a later "show its outstanding" should resolve back to this same
+        # customer. client_name/client fallback mirrors
+        # routers.quotation.intelligence_summary()'s own identical
+        # fallback for the same two possible field names.
+        client_name = quote.get("client_name") or quote.get("client") or None
+        context_update = {
+            "active_document": {
+                "document_type": "quotation",
+                "document_reference": quote["quote_no"],
+                "customer_name": client_name,
+                "canonical_customer_id": None,
+                "confidence": "VERIFIED",
+                "source": "get_quotation_by_reference",
+            }
+        }
+    result = {"status": "OBSERVED", "match_count": len(matches), "quotations": matches[:5], "ui_action": ui_action}
+    if context_update:
+        result["_context_update"] = context_update
+    return result
 
 
 def _tool_get_invoice_by_reference(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
@@ -335,11 +384,28 @@ def _tool_get_invoice_by_reference(args: dict[str, Any], role: str, username: st
 
     # Phase 72 — same single-match-only rule as the quotation tool above.
     ui_action = None
+    context_update = None
     if len(matches) == 1:
         from agent_core.llm.actions import build_ui_action
 
-        ui_action = build_ui_action("OPEN_INVOICE", {"invoice_no": matches[0]["invoice_no"]})
-    return {"status": "OBSERVED", "match_count": len(matches), "invoices": matches[:5], "ui_action": ui_action}
+        invoice = matches[0]
+        ui_action = build_ui_action("OPEN_INVOICE", {"invoice_no": invoice["invoice_no"]})
+        # Phase 83B — same document→customer linkage as the quotation
+        # tool above (see its own comment for the full reasoning).
+        context_update = {
+            "active_document": {
+                "document_type": "invoice",
+                "document_reference": invoice["invoice_no"],
+                "customer_name": invoice.get("client_name"),
+                "canonical_customer_id": None,
+                "confidence": "VERIFIED",
+                "source": "get_invoice_by_reference",
+            }
+        }
+    result = {"status": "OBSERVED", "match_count": len(matches), "invoices": matches[:5], "ui_action": ui_action}
+    if context_update:
+        result["_context_update"] = context_update
+    return result
 
 
 # Phase 83B Part 7 — closes the Phase 83 audit's "no tool resolves 'the
@@ -510,6 +576,164 @@ def _tool_generate_quotation_pdf(args: dict[str, Any], role: str, username: str 
     return {"status": "PDF_READY", "quote_no": quote_no, "client": matches[0].get("client"), "download_url": download_url, "ui_action": ui_action}
 
 
+# Phase 73B — the first genuinely WRITE-capable business tool outside
+# control_automation (agent_core/llm/tools.py). Lives here, not
+# agent_core/llm/tools.py, for the same layering reason
+# _tool_get_quotation_by_reference above does: routers.data_entry is a
+# fastapi_service-layer-only dependency (agent_core never imports
+# fastapi_service).
+#
+# Reuses control_automation's exact propose/confirm shape (same module,
+# agent_core.communication.send_confirmation, built for the Email
+# Copilot's confirm-before-send gate): the first call (no
+# confirmation_token) NEVER writes anything — it only resolves the
+# customer via the SAME _resolve_customer_identity() every other tool
+# uses (VERIFIED only; never fuzzy-merges, never creates), validates the
+# amount, runs the existing-pattern advisory duplicate check (mirrors
+# check_duplicate_quotation's same-day/same-amount shape, never blocks),
+# and issues a confirmation_token. Only a second call presenting that
+# exact token executes the real write, via the EXACT SAME
+# _write_outstanding_entry() the manual Data Entry form's
+# outstanding_update() route also calls — one implementation, two
+# callers, never two.
+#
+# User-binding (Phase 73B's one extension to send_confirmation.py's
+# existing design, made WITHOUT touching that module): the store's
+# `role` argument is a plain opaque string it only ever hashes — passing
+# the composite f"{role}|{username}" makes issue()/consume() enforce
+# both role AND individual-user binding for free, so a token issued for
+# one user can never be consumed by another, even one with the same
+# role.
+#
+# Defense in depth: role is re-checked here even though
+# TOOL_ROLE_REQUIREMENTS["record_payment_received"] (agent_core/llm/
+# tools.py) already gates this tool centrally before any executor runs
+# — this tool is reachable only in-process (never through Express's
+# requireRole("md","desk3") on /outstanding-update), so it must not rely
+# solely on that earlier check holding.
+#
+# "reference" (returned on DONE) is generated HERE, by this tool, purely
+# for the AI's reply and the audit trail — outstanding_entries.xlsx
+# itself has no record-id column and nothing before Phase 73B ever
+# generated one. This is a new, phase-introduced convention, not a
+# pre-existing one.
+def _tool_record_payment_received(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    import uuid
+
+    from agent_core.communication.send_confirmation import get_send_confirmation_store
+    from agent_core.integrations.activity_logging import persist_activity_log
+    from agent_core.llm.tools import _resolve_customer_identity
+    from agent_core.logging.agent_activity_models import AgentActivityLog
+    from routers.data_entry import (
+        OutstandingEntryValidationError,
+        _check_duplicate_outstanding,
+        _write_outstanding_entry,
+    )
+
+    if role not in ("md", "desk3"):
+        return {"status": "UNAUTHORIZED", "reason": f"role {role!r} may not record a received payment."}
+
+    def _audit(trigger: str, status: str, decision_summary: str, error: str | None = None) -> None:
+        try:
+            persist_activity_log(AgentActivityLog(
+                agent_name="record_payment_received",
+                trigger=trigger,
+                action=f"record_payment_received.{trigger}()",
+                result=status,
+                status="success" if status in ("CONFIRMATION_REQUIRED", "DONE") else "failed",
+                input_summary=f"role={role} username={username}",
+                tools_used=[],
+                decision_summary=decision_summary,
+                risk_level="medium",
+                error=error,
+            ))
+        except OSError:
+            pass  # logging must never break the actual response — same rule every other _log() helper follows
+
+    customer_name = args.get("customer_name")
+    canonical_customer_id = args.get("canonical_customer_id")
+    confirmation_token = args.get("confirmation_token")
+
+    identity = _resolve_customer_identity(customer_name, canonical_customer_id)
+    if not identity["resolved"]:
+        return {"status": identity["status"], "reason": identity["reason"]}
+    display_name = identity["display_name"]
+
+    amount_received = args.get("amount_received")
+    try:
+        amount_received = float(amount_received)
+    except (TypeError, ValueError):
+        return {"status": "INVALID_AMOUNT", "reason": "amount_received must be a positive number."}
+    if amount_received <= 0:
+        return {"status": "INVALID_AMOUNT", "reason": "amount_received must be greater than zero."}
+
+    payment_date = args.get("payment_date")
+    if not payment_date:
+        return {"status": "MISSING_INPUT", "reason": "payment_date is required (YYYY-MM-DD)."}
+
+    invoice_no = args.get("invoice_no") or ""
+    payment_mode = args.get("payment_mode") or ""
+    transaction_no = args.get("transaction_no") or ""
+    remarks = args.get("remarks") or ""
+
+    # The exact payload that is hashed into the confirmation token — any
+    # field changing between propose and confirm invalidates the token.
+    payload = {
+        "client_name": display_name,
+        "amount_received": amount_received,
+        "payment_date": str(payment_date),
+        "invoice_no": invoice_no,
+        "payment_mode": payment_mode,
+        "transaction_no": transaction_no,
+        "remarks": remarks,
+    }
+    confirmation_key = f"{role}|{username}"
+    store = get_send_confirmation_store()
+
+    if not confirmation_token:
+        dup = _check_duplicate_outstanding(display_name, payload["payment_date"], amount_received)
+        token = store.issue(confirmation_key, payload)
+        _audit("propose", "CONFIRMATION_REQUIRED", f"client={display_name} amount={amount_received} date={payload['payment_date']}")
+        return {
+            "status": "CONFIRMATION_REQUIRED",
+            **payload,
+            "possible_duplicate": dup["found"],
+            "duplicate_warnings": dup["messages"],
+            "confirmation_token": token,
+            "message": (
+                f"State this intended action to the user in plain words and wait for their explicit, unambiguous "
+                f"confirmation before proceeding: record a payment of {amount_received} received from "
+                f"{display_name} on {payload['payment_date']}. This will modify real business data "
+                f"(outstanding_entries.xlsx)."
+                + (" " + " ".join(dup["messages"]) if dup["found"] else "")
+                + " Only call record_payment_received again with this exact confirmation_token after that explicit "
+                "confirmation — never infer confirmation from ordinary conversation."
+            ),
+        }
+
+    if not store.consume(confirmation_token, confirmation_key, payload):
+        _audit("execute", "CONFIRMATION_EXPIRED_OR_INVALID", f"client={display_name} amount={amount_received}", error="CONFIRMATION_EXPIRED_OR_INVALID")
+        return {"status": "CONFIRMATION_EXPIRED_OR_INVALID", "reason": "Please state the payment again so a fresh confirmation can be requested."}
+
+    try:
+        _write_outstanding_entry(
+            payload["payment_date"], display_name, invoice_no, amount_received,
+            payment_mode, transaction_no, remarks,
+        )
+    except OutstandingEntryValidationError as exc:
+        _audit("execute", "ERROR", f"client={display_name} amount={amount_received}", error=str(exc))
+        return {"status": "ERROR", "reason": str(exc)}
+
+    reference = f"PAY-{uuid.uuid4().hex[:12].upper()}"
+    _audit("execute", "DONE", f"client={display_name} amount={amount_received} date={payload['payment_date']} reference={reference}")
+    return {
+        "status": "DONE",
+        "reference": reference,
+        **payload,
+        "note": "reference is generated by this tool for tracking purposes (Phase 73B) — outstanding_entries.xlsx itself has no record-id column.",
+    }
+
+
 # Phase 79 — migrates /ca-chat's one unique capability (P&L/GST/Salary/
 # Working-Capital/OD Q&A, per the Phase 78 read-only audit) into the main
 # tool-calling path. Lives here, not agent_core/llm/tools.py, for the same
@@ -561,6 +785,42 @@ def _tool_get_financial_summary(args: dict[str, Any], role: str, username: str =
     }
 
 
+# Unify-the-assistant, Step 2 — lives here, not agent_core/llm/tools.py,
+# for the same layering reason _tool_get_recommendations above does:
+# services.unified_approvals_service is a fastapi_service-layer module.
+# Read-only — list_unified_pending() itself never approves/rejects
+# anything; that stays Approval-Center-only, by design (never done via
+# chat). _require_md inside list_unified_pending() is defense-in-depth
+# behind TOOL_ROLE_REQUIREMENTS["get_pending_approvals"] (agent_core/llm/
+# tools.py), same pattern as _tool_get_collection_intelligence's own
+# PermissionError handling above.
+def _tool_get_pending_approvals(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    from services.unified_approvals_service import list_unified_pending
+
+    try:
+        result = list_unified_pending(role)
+    except PermissionError as exc:
+        return {"status": "UNAUTHORIZED", "reason": str(exc)}
+    return {"status": "OBSERVED", **result}
+
+
+# Unify-the-assistant, Step 2 — lives here for the same layering reason:
+# routers.alerts (_compute_alerts) and agent_core.alerts.legacy_alert_access
+# are the real data source server/src/routes/alerts.routes.ts's own
+# GET /alerts already uses. Reused verbatim — never a second alerts
+# computation — including the per-role group filtering, so a desk role
+# gets exactly the same groups via chat it would see on the Alert Center
+# page, never more.
+def _tool_get_alerts(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    from services.cache import get_or_set
+    from routers.alerts import _compute_alerts
+    from agent_core.alerts.legacy_alert_access import filter_legacy_alerts_for_role
+
+    data, _ = get_or_set("alerts:all", 120, _compute_alerts)
+    filtered = filter_legacy_alerts_for_role(data, role)
+    return {"status": "OBSERVED", **filtered}
+
+
 @router.post("")
 @router.post("/")
 def ai_chat(body: AiChatRequest) -> dict[str, Any]:
@@ -606,16 +866,25 @@ def ai_chat(body: AiChatRequest) -> dict[str, Any]:
             body.username,
             extra_tool_executors={
                 "get_recommendations": _tool_get_recommendations,
+                "get_daily_briefing": _tool_get_daily_briefing,
                 "get_business_intelligence": _tool_get_business_intelligence_cached,
                 "get_sales_intelligence": _tool_get_sales_intelligence_cached,
                 "get_collection_intelligence": _tool_get_collection_intelligence,
                 "get_quotation_by_reference": _tool_get_quotation_by_reference,
                 "get_invoice_by_reference": _tool_get_invoice_by_reference,
+                "get_latest_invoice_for_customer": _tool_get_latest_invoice_for_customer,
+                "get_latest_quotation_for_customer": _tool_get_latest_quotation_for_customer,
                 "generate_quotation_pdf": _tool_generate_quotation_pdf,
+                "record_payment_received": _tool_record_payment_received,
+                "get_financial_summary": _tool_get_financial_summary,
+                "get_pending_approvals": _tool_get_pending_approvals,
+                "get_alerts": _tool_get_alerts,
             },
             channel=channel,
             history=[m.model_dump() for m in body.history],
             conversation_id=body.conversation_id,
+            current_screen=body.current_screen,
+            voice_language=body.voice_language,
         )
     except Exception:  # noqa: BLE001 — see module docstring
         return {
@@ -628,6 +897,7 @@ def ai_chat(body: AiChatRequest) -> dict[str, Any]:
             "duration_ms": None,
             "request_id": None,
             "ui_actions": [],
+            "speech_text": None,
         }
 
 
@@ -673,6 +943,8 @@ def _stream_events(body: "AiChatStreamRequest") -> Any:
             "get_latest_quotation_for_customer": _tool_get_latest_quotation_for_customer,
             "generate_quotation_pdf": _tool_generate_quotation_pdf,
             "get_financial_summary": _tool_get_financial_summary,
+            "get_pending_approvals": _tool_get_pending_approvals,
+            "get_alerts": _tool_get_alerts,
         },
         history=[m.model_dump() for m in body.history],
         conversation_id=body.conversation_id,
