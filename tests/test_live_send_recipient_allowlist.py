@@ -73,6 +73,9 @@ class TestReportSenderEmailAllowlist(unittest.TestCase):
         with patch.dict("os.environ", {"LIVE_SEND_ENABLED": "true", "LIVE_SEND_ALLOWED_RECIPIENTS": "allowed@example.com"}), \
              patch("smtplib.SMTP_SSL") as mock_smtp:
             mock_server = MagicMock()
+            mock_server.mail.return_value = (250, b"OK")
+            mock_server.rcpt.return_value = (250, b"OK")
+            mock_server.data.return_value = (250, b"2.0.0 OK  1700000000 test123 - gsmtp")
             mock_smtp.return_value.__enter__.return_value = mock_server
             result = report_sender.send_email_with_pdf(
                 to_emails=["allowed@example.com", "blocked@example.com"], subject="s", body_text="b", pdf_bytes=b"%PDF-1.4",
@@ -81,9 +84,12 @@ class TestReportSenderEmailAllowlist(unittest.TestCase):
         self.assertTrue(any(r["to"] == ["blocked@example.com"] and r["reason"] == "blocked: not in allowlist" for r in records))
         if result["success"]:
             # GMAIL_USER/GMAIL_APP_PASSWORD happened to be configured locally —
-            # confirm the real send call only ever named the allowed recipient.
-            sent_to = mock_server.sendmail.call_args[0][1]
-            self.assertEqual(sent_to, ["allowed@example.com"])
+            # confirm the real send call (now the low-level mail/rcpt/data
+            # transaction, not a bare sendmail()) only ever named the
+            # allowed recipient.
+            rcpt_addrs = [c.args[0] for c in mock_server.rcpt.call_args_list]
+            self.assertEqual(rcpt_addrs, ["allowed@example.com"])
+            self.assertEqual(result["smtp_data_reply_code"], 250)
         else:
             # No Gmail credentials configured locally — still proves the
             # allowlist filter itself did not block the allowed recipient

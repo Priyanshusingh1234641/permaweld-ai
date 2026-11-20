@@ -8,6 +8,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text      import MIMEText
 from email.mime.base      import MIMEBase
 from email.encoders       import encode_base64
+from email.utils          import formatdate, make_msgid
 from datetime             import datetime
 from dotenv               import load_dotenv
 
@@ -15,6 +16,62 @@ load_dotenv()
 
 GMAIL_USER = os.getenv("GMAIL_USER", "")
 GMAIL_PASS = os.getenv("GMAIL_APP_PASSWORD", "")
+
+
+def _mask_email(addr: str) -> str:
+    """Owner request, 2026-11-20 — debug output must never print a real
+    address. local[:3] + '***@' + domain, same masking style used
+    throughout this session's own reporting."""
+    if not addr or "@" not in addr:
+        return "***"
+    local, _, domain = addr.partition("@")
+    return (local[:3] if len(local) >= 3 else local) + "***@" + domain
+
+
+def _sendmail_with_full_response(server: "smtplib.SMTP", from_addr: str, to_addrs: list, msg_string: str):
+    """Real bug fix, 2026-11-20 — smtplib.SMTP.sendmail() computes the
+    final DATA command's own (code, reply_text) internally (e.g. Gmail's
+    "250 2.0.0 OK  <ts> <id> - gsmtp", which embeds Gmail's own queue
+    id) but DISCARDS it — it only ever returns the dict of REFUSED
+    recipients, never the accepting server's own reply. This is a
+    line-for-line reimplementation of sendmail()'s own transaction
+    (same SMTPSenderRefused/SMTPRecipientsRefused/SMTPDataError
+    exceptions, on the exact same conditions — the error-handling
+    contract callers already depend on is unchanged), with one
+    addition: the DATA command's real (code, text) is returned instead
+    of thrown away, so a caller can show the actual SMTP conversation
+    result rather than just "no exception was raised."
+    Returns (refused_recipients_dict, data_reply_code, data_reply_text).
+    """
+    server.ehlo_or_helo_if_needed()
+    (code, resp) = server.mail(from_addr)
+    if code != 250:
+        if code == 421:
+            server.close()
+        else:
+            server._rset()
+        raise smtplib.SMTPSenderRefused(code, resp, from_addr)
+    refused: dict = {}
+    for addr in to_addrs:
+        (code, resp) = server.rcpt(addr)
+        if code not in (250, 251):
+            refused[addr] = (code, resp)
+        if code == 421:
+            server.close()
+            raise smtplib.SMTPRecipientsRefused(refused)
+    if len(refused) == len(to_addrs):
+        # every recipient refused — nothing was sent
+        server._rset()
+        raise smtplib.SMTPRecipientsRefused(refused)
+    (data_code, data_resp) = server.data(msg_string)
+    if data_code != 250:
+        if data_code == 421:
+            server.close()
+        else:
+            server._rset()
+        raise smtplib.SMTPDataError(data_code, data_resp)
+    data_text = data_resp.decode("utf-8", errors="replace") if isinstance(data_resp, bytes) else data_resp
+    return refused, data_code, data_text
 
 TWILIO_SID   = os.getenv("TWILIO_ACCOUNT_SID", "")
 TWILIO_TOKEN = os.getenv("TWILIO_AUTH_TOKEN", "")
@@ -75,6 +132,14 @@ def send_email_with_pdf(
         msg["From"]    = f"Permaweld Reports <{GMAIL_USER}>"
         msg["To"]      = ", ".join(to_emails)
         msg["Subject"] = subject
+        # Real bug fix, 2026-11-20 — this message had NO Date or
+        # Message-ID header at all. Both are near-universal spam-filter
+        # signals (a legitimate MTA always sets them); a receiving
+        # mailbox is far more likely to silently route a header-missing
+        # message to Spam than to bounce it, which is consistent with
+        # "SMTP said success, but it never showed up in the inbox."
+        msg["Date"] = formatdate(localtime=True)
+        msg["Message-ID"] = make_msgid(domain=(GMAIL_USER.split("@")[-1] if "@" in GMAIL_USER else None))
 
         # Body
         alt = MIMEMultipart("alternative")
@@ -106,13 +171,37 @@ def send_email_with_pdf(
         part.add_header("Content-Disposition", f'attachment; filename="{pdf_filename}"')
         msg.attach(part)
 
-        # Send
+        # Send — see _sendmail_with_full_response()'s own docstring for
+        # why this isn't a bare server.sendmail() call any more.
         context = ssl.create_default_context()
         with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=context) as server:
             server.login(GMAIL_USER, GMAIL_PASS)
-            server.sendmail(GMAIL_USER, to_emails, msg.as_string())
+            refused, data_code, data_text = _sendmail_with_full_response(server, GMAIL_USER, to_emails, msg.as_string())
 
-        return {"success": True, "message": f"Email sent to {', '.join(to_emails)}"}
+        # Real bug fix, 2026-11-20 — "success" must only be True when
+        # SMTP actually accepted EVERY recipient, never just "no
+        # exception happened to be raised." A partial refusal (some
+        # recipients accepted, others not — the specific silent-failure
+        # shape sendmail()'s own return value could reveal but the old
+        # code never inspected) now correctly reports success=False.
+        success = not refused
+        message = (
+            f"Email sent to {', '.join(to_emails)}" if success
+            else f"SMTP refused {len(refused)}/{len(to_emails)} recipient(s): {list(refused.keys())}"
+        )
+        return {
+            "success": success,
+            "message": message,
+            "smtp_host": "smtp.gmail.com",
+            "smtp_port": 465,
+            "from_masked": _mask_email(GMAIL_USER),
+            "to_masked": [_mask_email(e) for e in to_emails],
+            "message_id": msg["Message-ID"],
+            "date_header": msg["Date"],
+            "smtp_data_reply_code": data_code,
+            "smtp_data_reply_text": data_text,
+            "refused_recipients": {_mask_email(k): v for k, v in refused.items()},
+        }
 
     except Exception as e:
         return {"success": False, "message": str(e)}
