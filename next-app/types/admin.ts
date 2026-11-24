@@ -3,6 +3,10 @@ export interface AdminUserRow {
   role: string;
   name: string;
   desk: string;
+  // Email-code login verification — server/src/routes/admin.routes.ts's
+  // GET /users always sends this (empty string for a user with no email
+  // set yet), never undefined.
+  email: string;
   // RBAC audit fix (2026-11-19, Fix 2) — server/src/routes/admin.routes.ts's
   // GET /users always sends this (true for every pre-existing user record
   // with no `active` field at all), never undefined.
@@ -23,6 +27,7 @@ export interface NewUserFormState {
   name: string;
   role: string;
   desk: string;
+  email: string;
 }
 
 export interface EditUserFormState {
@@ -30,6 +35,7 @@ export interface EditUserFormState {
   name: string;
   role: string;
   desk: string;
+  email: string;
 }
 
 export interface LoginHistoryRow {

@@ -222,6 +222,91 @@ describe("admin routes — reset-password rule, audit log, delete safety", () =>
     });
   });
 
+  // Email-code login verification prep — md-only, audited email field.
+  describe("PUT /users/:username (email field)", () => {
+    it("rejects a malformed email with a clean 400, never reaching updateUser", async () => {
+      const app = await makeApp();
+      const res = await request(app)
+        .put("/api/admin/users/desk4")
+        .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
+        .send({ email: "not-an-email" });
+
+      expect(res.status).toBe(400);
+      expect(updateUser).not.toHaveBeenCalled();
+    });
+
+    it("accepts an empty string (clearing the email) without validation error", async () => {
+      loadUsers.mockReturnValue(usersFixture());
+      const app = await makeApp();
+      const res = await request(app)
+        .put("/api/admin/users/desk4")
+        .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
+        .send({ email: "" });
+
+      expect(res.status).toBe(200);
+      expect(updateUser).toHaveBeenCalledWith("desk4", { email: "" });
+    });
+
+    it("writes a user.email_changed audit entry when the email actually changes, with old and new values", async () => {
+      loadUsers.mockReturnValue(usersFixture());
+      const app = await makeApp();
+      await request(app)
+        .put("/api/admin/users/desk4")
+        .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
+        .send({ email: "desk4@permaweld.com" });
+
+      expect(pyClientPost).toHaveBeenCalledWith("/audit-log/record?role=md", {
+        actor: "md1",
+        action: "user.email_changed",
+        details: { target_username: "desk4", old_email: "", new_email: "desk4@permaweld.com" },
+      });
+    });
+
+    it("does NOT write an audit entry for an edit that never touches email", async () => {
+      loadUsers.mockReturnValue(usersFixture());
+      const app = await makeApp();
+      await request(app)
+        .put("/api/admin/users/desk4")
+        .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
+        .send({ name: "Renamed Desk Four" });
+
+      expect(pyClientPost).not.toHaveBeenCalledWith("/audit-log/record?role=md", expect.objectContaining({ action: "user.email_changed" }));
+    });
+
+    it("does NOT write an audit entry when the submitted email equals the existing one", async () => {
+      loadUsers.mockReturnValue({ ...usersFixture(), desk4: { ...usersFixture().desk4, email: "desk4@permaweld.com" } });
+      const app = await makeApp();
+      await request(app)
+        .put("/api/admin/users/desk4")
+        .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
+        .send({ email: "desk4@permaweld.com" });
+
+      expect(pyClientPost).not.toHaveBeenCalledWith("/audit-log/record?role=md", expect.objectContaining({ action: "user.email_changed" }));
+    });
+
+    it("returns 403 for a non-md role, never reaching updateUser", async () => {
+      const app = await makeApp();
+      const res = await request(app)
+        .put("/api/admin/users/desk4")
+        .set("Authorization", `Bearer ${tokenFor("desk1", "desk1")}`)
+        .send({ email: "desk4@permaweld.com" });
+
+      expect(res.status).toBe(403);
+      expect(updateUser).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("GET /users (email projection)", () => {
+    it("always sends email as a string, empty when unset", async () => {
+      loadUsers.mockReturnValue(usersFixture());
+      const app = await makeApp();
+      const res = await request(app).get("/api/admin/users").set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.users.desk4.email).toBe("");
+    });
+  });
+
   // RBAC audit fix (2026-11-19, Fix 2) — Enable/Disable, mirroring
   // delete's own two guard rails (never yourself, never the last one),
   // scoped to ACTIVE md users for the second rule.

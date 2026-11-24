@@ -11,7 +11,7 @@ import { ROLE_LABELS, type AdminUserRow, type EditUserFormState, type NewUserFor
 import { describeError } from "@/lib/utils/error";
 
 function emptyNewUser(): NewUserFormState {
-  return { username: "", password: "", name: "", role: "desk1", desk: "" };
+  return { username: "", password: "", name: "", role: "desk1", desk: "", email: "" };
 }
 
 // The real backend rule — server/src/routes/admin.routes.ts's own
@@ -31,7 +31,7 @@ function passwordRuleError(password: string): string | null {
 // Port of web/src/pages/Admin.tsx's EditUserRow — inline edit form for one
 // user row.
 function EditUserRow({ username, user, onDone }: { username: string; user: AdminUserRow; onDone: () => void }) {
-  const [form, setForm] = React.useState<EditUserFormState>({ newUsername: username, name: user.name, role: user.role, desk: user.desk });
+  const [form, setForm] = React.useState<EditUserFormState>({ newUsername: username, name: user.name, role: user.role, desk: user.desk, email: user.email });
   const { edit } = useAdminUserMutations();
   const [error, setError] = React.useState("");
 
@@ -58,6 +58,12 @@ function EditUserRow({ username, user, onDone }: { username: string; user: Admin
           ))}
         </select>
         <Input placeholder="Desk" value={form.desk} onChange={(e) => setForm({ ...form, desk: e.target.value })} />
+        <Input
+          type="email"
+          placeholder="Email (for login codes)"
+          value={form.email}
+          onChange={(e) => setForm({ ...form, email: e.target.value })}
+        />
       </div>
       <div className="mt-2 flex gap-2">
         <Button size="sm" onClick={handleSave} disabled={edit.isPending}>
@@ -247,6 +253,7 @@ export function UsersTab() {
                 )}{" "}
                 <span className="text-muted-foreground">
                   — {u.name} ({ROLE_LABELS[u.role] ?? u.role}, {u.desk})
+                  {u.email ? `, ${u.email}` : ""}
                 </span>
               </div>
               <div className="flex flex-wrap items-start gap-2">
@@ -329,6 +336,12 @@ export function UsersTab() {
         <Input type="password" placeholder="Password (min 8 chars)" value={newUser.password} onChange={(e) => setNewUser({ ...newUser, password: e.target.value })} />
         <Input placeholder="Full Name" value={newUser.name} onChange={(e) => setNewUser({ ...newUser, name: e.target.value })} />
         <Input placeholder="Desk" value={newUser.desk} onChange={(e) => setNewUser({ ...newUser, desk: e.target.value })} />
+        <Input
+          type="email"
+          placeholder="Email (for login codes)"
+          value={newUser.email}
+          onChange={(e) => setNewUser({ ...newUser, email: e.target.value })}
+        />
         <select className={nativeSelectClass} value={newUser.role} onChange={(e) => setNewUser({ ...newUser, role: e.target.value })}>
           {Object.entries(ROLE_LABELS).map(([r, label]) => (
             <option key={r} value={r}>

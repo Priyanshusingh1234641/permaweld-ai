@@ -8,6 +8,12 @@ export interface UserRecord {
   role: string;
   name: string;
   desk: string;
+  // Email-code login verification (LOGIN_EMAIL_CODE_MODE) — set only via
+  // the md-only /admin/users PUT (admin.routes.ts, audited as
+  // "user.email_changed"). The ONLY address a login code is ever sent to
+  // for this user; desk1's code goes to desk1's own email, never a shared
+  // or admin-chosen address.
+  email?: string;
   hashAlg?: "legacy_sha256" | "bcrypt";
   needsReset?: boolean;
   // Bumped on every password reset (self-service or admin-triggered) so

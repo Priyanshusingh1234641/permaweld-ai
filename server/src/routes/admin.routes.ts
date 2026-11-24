@@ -41,10 +41,15 @@ router.use(requireAuth);
 router.get("/users", requireMd, (_req, res) => {
   const users = loadUsers();
   const safe = Object.fromEntries(
-    Object.entries(users).map(([username, u]) => [username, { role: u.role, name: u.name, desk: u.desk, active: u.active !== false }])
+    Object.entries(users).map(([username, u]) => [username, { role: u.role, name: u.name, desk: u.desk, email: u.email ?? "", active: u.active !== false }])
   );
   res.json({ users: safe });
 });
+
+// Empty string means "no email set" (never sent as an actual recipient —
+// auth.routes.ts's /login treats that as the "no email on file" case),
+// so it must be allowed alongside a real address, not just .email().
+const emailField = z.union([z.string().email(), z.literal("")]);
 
 const addUserSchema = z.object({
   username: z.string().min(1),
@@ -52,6 +57,7 @@ const addUserSchema = z.object({
   name: z.string().min(1),
   role: z.string().min(1),
   desk: z.string().min(1),
+  email: emailField.optional(),
 });
 
 router.post("/users", requireMd, validate(addUserSchema), async (req, res, next) => {
@@ -60,6 +66,7 @@ router.post("/users", requireMd, validate(addUserSchema), async (req, res, next)
     const hash = await bcrypt.hash(body.password, 12);
     createUser(body.username, {
       password: hash, role: body.role, name: body.name, desk: body.desk,
+      email: body.email || undefined,
       hashAlg: "bcrypt", needsReset: false,
     });
     res.json({ status: "ok" });
@@ -73,14 +80,27 @@ const editUserSchema = z.object({
   name: z.string().min(1).optional(),
   role: z.string().min(1).optional(),
   desk: z.string().min(1).optional(),
+  email: emailField.optional(),
 });
 
-router.put("/users/:username", requireMd, validate(editUserSchema), (req, res, next) => {
+router.put("/users/:username", requireMd, validate(editUserSchema), async (req, res, next) => {
   try {
     const { username } = req.params;
     const { newUsername, ...patch } = req.body as z.infer<typeof editUserSchema>;
+    const before = loadUsers()[username];
     updateUser(username, patch);
     if (newUsername && newUsername !== username) renameUser(username, newUsername);
+    // Audited separately from every other field — an md-set email is the
+    // one and only address LOGIN_EMAIL_CODE_MODE will ever send this
+    // user's login code to (auth.routes.ts's /login), so who changed it
+    // and when matters distinctly from a name/desk/role edit.
+    if (patch.email !== undefined && patch.email !== (before?.email ?? "")) {
+      await recordAdminAudit(req.user!.username, "user.email_changed", {
+        target_username: newUsername || username,
+        old_email: before?.email ?? "",
+        new_email: patch.email,
+      });
+    }
     res.json({ status: "ok" });
   } catch (err) {
     next(err);
