@@ -1,0 +1,124 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// notify.ts is the single place a login code or an md "login blocked"
+// alert is ever sent — both reuse the existing plain-text email path
+// (fastapi_service/routers/notifications.py's /send-email ->
+// report_sender.send_email_with_pdf), which already returns
+// {success:false, message:"blocked: ..."} when a recipient can't
+// actually receive mail. auth.routes.ts's own tests (routes.auth.test.ts)
+// check that /login inspects that result correctly; these tests check
+// notify.ts's own behavior in isolation, plus the exact email copy
+// (spec item 5).
+
+const pyClientPost = vi.fn();
+const loadUsers = vi.fn();
+
+vi.mock("../src/services/pyClient", () => ({
+  pyClient: { post: (...a: unknown[]) => pyClientPost(...a) },
+}));
+
+vi.mock("../src/auth/users", () => ({
+  loadUsers: (...a: unknown[]) => loadUsers(...a),
+}));
+
+describe("notify — loginCodeEmailBody / sendLoginCode", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("the email body matches the spec text EXACTLY, with only the code substituted", async () => {
+    const { loginCodeEmailBody } = await import("../src/services/notify");
+    expect(loginCodeEmailBody("123456")).toBe(
+      "Your Permaweld AI login code is 123456. Valid for 10 minutes. If this wasn't you, contact Priyanshu."
+    );
+  });
+
+  it("sendLoginCode posts to the existing plain-text /notifications/send-email path with pdf_bytes omitted", async () => {
+    pyClientPost.mockResolvedValue({ success: true, message: "sent" });
+    const { sendLoginCode } = await import("../src/services/notify");
+
+    const result = await sendLoginCode("desk1@permaweld.com", "654321");
+
+    expect(pyClientPost).toHaveBeenCalledWith("/notifications/send-email", {
+      to_emails: ["desk1@permaweld.com"],
+      subject: "Your Permaweld AI login code",
+      body_text: "Your Permaweld AI login code is 654321. Valid for 10 minutes. If this wasn't you, contact Priyanshu.",
+    });
+    expect(result).toEqual({ success: true, message: "sent" });
+  });
+
+  it("propagates a blocked result (allowlist/live-send-disabled) unchanged — the caller decides what to do", async () => {
+    pyClientPost.mockResolvedValue({ success: false, message: "blocked: not in allowlist" });
+    const { sendLoginCode } = await import("../src/services/notify");
+
+    const result = await sendLoginCode("notallowed@example.com", "654321");
+
+    expect(result).toEqual({ success: false, message: "blocked: not in allowlist" });
+  });
+
+  it("never throws even if the underlying call rejects — surfaces success:false instead", async () => {
+    pyClientPost.mockRejectedValue(new Error("FastAPI unreachable"));
+    const { sendLoginCode } = await import("../src/services/notify");
+
+    const result = await sendLoginCode("desk1@permaweld.com", "654321");
+
+    expect(result.success).toBe(false);
+  });
+});
+
+describe("notify — alertMd", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("notifies every ACTIVE md user's own email", async () => {
+    loadUsers.mockReturnValue({
+      md1: { role: "md", email: "md1@permaweld.com", active: true },
+      md2: { role: "md", email: "md2@permaweld.com" },
+      desk1: { role: "desk1", email: "desk1@permaweld.com" },
+    });
+    pyClientPost.mockResolvedValue({ success: true, message: "sent" });
+    const { alertMd } = await import("../src/services/notify");
+
+    await alertMd("Login blocked for desk1: no email on file.");
+
+    const recipients = pyClientPost.mock.calls.map((c) => c[1].to_emails[0]);
+    expect(recipients.sort()).toEqual(["md1@permaweld.com", "md2@permaweld.com"]);
+  });
+
+  it("skips an md user with no email, and a disabled md user", async () => {
+    loadUsers.mockReturnValue({
+      md1: { role: "md", email: "md1@permaweld.com" },
+      md2: { role: "md" }, // no email
+      md3: { role: "md", email: "md3@permaweld.com", active: false }, // disabled
+    });
+    pyClientPost.mockResolvedValue({ success: true, message: "sent" });
+    const { alertMd } = await import("../src/services/notify");
+
+    await alertMd("test");
+
+    expect(pyClientPost).toHaveBeenCalledTimes(1);
+    expect(pyClientPost.mock.calls[0][1].to_emails).toEqual(["md1@permaweld.com"]);
+  });
+
+  it("never throws, even if every send fails", async () => {
+    loadUsers.mockReturnValue({ md1: { role: "md", email: "md1@permaweld.com" } });
+    pyClientPost.mockRejectedValue(new Error("down"));
+    const { alertMd } = await import("../src/services/notify");
+
+    await expect(alertMd("test")).resolves.toBeUndefined();
+  });
+
+  it("never throws even if loadUsers itself throws", async () => {
+    loadUsers.mockImplementation(() => {
+      throw new Error("disk error");
+    });
+    const { alertMd } = await import("../src/services/notify");
+
+    await expect(alertMd("test")).resolves.toBeUndefined();
+  });
+});
