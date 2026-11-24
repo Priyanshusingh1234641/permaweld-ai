@@ -134,7 +134,10 @@ describe("auth routes — session invalidation via tokenVersion", () => {
     const { default: app } = await import("../src/app");
     const token = signRefreshToken("desk4", 2);
 
-    const res = await request(app).post("/api/auth/refresh").set("Cookie", `refresh_token=${token}`);
+    const res = await request(app)
+      .post("/api/auth/refresh")
+      .set("Cookie", `refresh_token=${token}; csrf_token=matching-csrf`)
+      .set("X-CSRF-Token", "matching-csrf");
 
     expect(res.status).toBe(200);
     expect(res.body.accessToken).toBeTruthy();
@@ -152,10 +155,72 @@ describe("auth routes — session invalidation via tokenVersion", () => {
     const { default: app } = await import("../src/app");
     const staleToken = signRefreshToken("desk4", 2);
 
-    const res = await request(app).post("/api/auth/refresh").set("Cookie", `refresh_token=${staleToken}`);
+    const res = await request(app)
+      .post("/api/auth/refresh")
+      .set("Cookie", `refresh_token=${staleToken}; csrf_token=matching-csrf`)
+      .set("X-CSRF-Token", "matching-csrf");
 
     expect(res.status).toBe(401);
     expect(res.body).toEqual({ error: "Session invalidated — please log in again" });
+  });
+
+  it("refresh is REJECTED when the CSRF header doesn't match the cookie, even with a perfectly valid refresh token", async () => {
+    getUser.mockReturnValue({ role: "desk4", name: "Desk Four", tokenVersion: 2 });
+    const { default: app } = await import("../src/app");
+    const token = signRefreshToken("desk4", 2);
+
+    const res = await request(app)
+      .post("/api/auth/refresh")
+      .set("Cookie", `refresh_token=${token}; csrf_token=real-token`)
+      .set("X-CSRF-Token", "forged-token");
+
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ error: "Invalid or missing CSRF token" });
+  });
+
+  it("refresh rotates both the refresh token (fresh lastActivityAt) and the CSRF token on success", async () => {
+    getUser.mockReturnValue({ role: "desk4", name: "Desk Four", tokenVersion: 2 });
+    const { default: app } = await import("../src/app");
+    const token = signRefreshToken("desk4", 2, Date.now() - 60000);
+
+    const res = await request(app)
+      .post("/api/auth/refresh")
+      .set("Cookie", `refresh_token=${token}; csrf_token=matching-csrf`)
+      .set("X-CSRF-Token", "matching-csrf");
+
+    expect(res.status).toBe(200);
+    const newRefreshToken = extractRefreshToken(res);
+    expect(newRefreshToken).not.toBe(token);
+    expect(verifyRefreshToken(newRefreshToken).lastActivityAt).toBeGreaterThan(Date.now() - 5000);
+    const cookies = (res.headers["set-cookie"] as unknown as string[]) ?? [];
+    expect(cookies.some((c) => c.startsWith("csrf_token="))).toBe(true);
+  });
+
+  it("refresh rejects a stale session once lastActivityAt is more than 30 minutes old (idle logout backstop)", async () => {
+    getUser.mockReturnValue({ role: "desk4", name: "Desk Four", tokenVersion: 2 });
+    const { default: app } = await import("../src/app");
+    const idleToken = signRefreshToken("desk4", 2, Date.now() - 31 * 60 * 1000);
+
+    const res = await request(app)
+      .post("/api/auth/refresh")
+      .set("Cookie", `refresh_token=${idleToken}; csrf_token=matching-csrf`)
+      .set("X-CSRF-Token", "matching-csrf");
+
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({ error: "Session expired due to inactivity — please log in again." });
+  });
+
+  it("refresh still succeeds just under the 30-minute idle window", async () => {
+    getUser.mockReturnValue({ role: "desk4", name: "Desk Four", tokenVersion: 2 });
+    const { default: app } = await import("../src/app");
+    const freshEnoughToken = signRefreshToken("desk4", 2, Date.now() - 29 * 60 * 1000);
+
+    const res = await request(app)
+      .post("/api/auth/refresh")
+      .set("Cookie", `refresh_token=${freshEnoughToken}; csrf_token=matching-csrf`)
+      .set("X-CSRF-Token", "matching-csrf");
+
+    expect(res.status).toBe(200);
   });
 
   it("self-service reset-password bumps the session's own tokenVersion to match the new, post-reset value", async () => {
@@ -251,7 +316,10 @@ describe("auth routes — disabled accounts (Fix 2, 2026-11-19)", () => {
     const { default: app } = await import("../src/app");
     const token = signRefreshToken("desk4", 2);
 
-    const res = await request(app).post("/api/auth/refresh").set("Cookie", `refresh_token=${token}`);
+    const res = await request(app)
+      .post("/api/auth/refresh")
+      .set("Cookie", `refresh_token=${token}; csrf_token=matching-csrf`)
+      .set("X-CSRF-Token", "matching-csrf");
 
     expect(res.status).toBe(401);
     expect(res.body).toEqual({ error: "This account has been disabled. Contact an administrator." });
@@ -604,4 +672,50 @@ describe("auth routes — account lockout", () => {
     },
     15000
   );
+});
+
+// CSRF (server/src/middleware/csrf.ts) — double-submit cookie on the two
+// routes authenticated solely by the refresh cookie.
+describe("auth routes — CSRF on /logout", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("logs out and clears both cookies when the CSRF token matches", async () => {
+    const { default: app } = await import("../src/app");
+
+    const res = await request(app)
+      .post("/api/auth/logout")
+      .set("Cookie", "refresh_token=sometoken; csrf_token=matching-csrf")
+      .set("X-CSRF-Token", "matching-csrf");
+
+    expect(res.status).toBe(200);
+    const cookies = (res.headers["set-cookie"] as unknown as string[]) ?? [];
+    expect(cookies.some((c) => c.startsWith("refresh_token=;"))).toBe(true);
+    expect(cookies.some((c) => c.startsWith("csrf_token=;"))).toBe(true);
+  });
+
+  it("rejects logout with a 403 when the CSRF header is missing", async () => {
+    const { default: app } = await import("../src/app");
+
+    const res = await request(app).post("/api/auth/logout").set("Cookie", "refresh_token=sometoken; csrf_token=real-token");
+
+    expect(res.status).toBe(403);
+  });
+
+  it("rejects logout with a 403 when the CSRF header doesn't match the cookie", async () => {
+    const { default: app } = await import("../src/app");
+
+    const res = await request(app)
+      .post("/api/auth/logout")
+      .set("Cookie", "refresh_token=sometoken; csrf_token=real-token")
+      .set("X-CSRF-Token", "forged-token");
+
+    expect(res.status).toBe(403);
+  });
 });

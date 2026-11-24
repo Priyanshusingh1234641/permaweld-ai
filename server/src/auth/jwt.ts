@@ -33,13 +33,24 @@ export function verifyAccessToken(token: string): AccessClaims {
 // and routes/auth.routes.ts's /refresh for the invalidation check this
 // exists for. Defaults to 0 for any caller that omits it (none should,
 // but a stateless JWT system has no way to force the argument).
-export function signRefreshToken(username: string, tokenVersion: number = 0): string {
-  return jwt.sign({ username, tokenVersion }, env.jwtRefreshSecret, { expiresIn: "7d" });
+//
+// lastActivityAt (epoch ms, defaults to "now") backs idle logout: /refresh
+// re-signs this token with a fresh lastActivityAt on every successful
+// call and rejects once too much real time has passed since the
+// PREVIOUS one — see routes/auth.routes.ts's /refresh. Real enforcement
+// is the frontend's own activity-tracked timer (next-app/hooks/
+// use-idle-logout.ts); this is defense-in-depth, not a perfect backstop
+// (a background API call also counts as "activity" here).
+export function signRefreshToken(username: string, tokenVersion: number = 0, lastActivityAt: number = Date.now()): string {
+  return jwt.sign({ username, tokenVersion, lastActivityAt }, env.jwtRefreshSecret, { expiresIn: "7d" });
 }
 
-export function verifyRefreshToken(token: string): { username: string; tokenVersion: number } {
-  const claims = jwt.verify(token, env.jwtRefreshSecret) as { username: string; tokenVersion?: number };
-  return { username: claims.username, tokenVersion: claims.tokenVersion ?? 0 };
+export function verifyRefreshToken(token: string): { username: string; tokenVersion: number; lastActivityAt: number } {
+  const claims = jwt.verify(token, env.jwtRefreshSecret) as { username: string; tokenVersion?: number; lastActivityAt?: number };
+  // No lastActivityAt at all means a token minted before this fix — treat
+  // it as "just active" rather than instantly expiring every pre-existing
+  // session the moment this ships.
+  return { username: claims.username, tokenVersion: claims.tokenVersion ?? 0, lastActivityAt: claims.lastActivityAt ?? Date.now() };
 }
 
 // Email-code login verification — a password was already confirmed

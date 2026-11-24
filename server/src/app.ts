@@ -83,7 +83,24 @@ import voiceTtsRoutes from "./routes/voiceTts.routes";
 // from index.ts's prior single-file version — no behavior change.
 const app = express();
 
-app.use(helmet());
+// Explicit CSP (default-src 'self' matches next-app's same-origin rewrite
+// proxy — this API is never meant to serve a third-party script/style/
+// frame) and HSTS gated on env.isProd, same posture as every cookie's own
+// `secure: env.isProd` above: no TLS terminates in front of this process
+// in local dev (see PRODUCTION_READINESS_AUDIT.md), so forcing HSTS there
+// would just break plain-HTTP local access.
+app.use(
+  helmet({
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        frameAncestors: ["'none'"],
+        objectSrc: ["'none'"],
+      },
+    },
+    hsts: env.isProd ? { maxAge: 180 * 24 * 60 * 60, includeSubDomains: true } : false,
+  })
+);
 if (env.isProd && env.corsAllowedOrigins === false) {
   console.warn(
     "[CORS] No CORS_ALLOWED_ORIGINS (or legacy WEB_ORIGIN) configured in production — " +

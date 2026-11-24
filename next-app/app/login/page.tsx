@@ -4,9 +4,9 @@ import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { login, resetPassword } from "@/lib/api/auth";
+import { login, resendCode, resetPassword, verifyCode } from "@/lib/api/auth";
 import { ApiError } from "@/lib/api/client";
-import { isMustReset } from "@/types/auth";
+import { isMustReset, isPendingTwoFactor } from "@/types/auth";
 import { useAuthStore, ROLE_HOME } from "@/stores/auth-store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -23,14 +23,24 @@ const resetSchema = z.object({
 });
 type ResetForm = z.infer<typeof resetSchema>;
 
+// Email-code login verification (LOGIN_EMAIL_CODE_MODE) — the 6-digit
+// code, or an md's own recovery code (longer, alphanumeric), either one
+// accepted by the same field/endpoint (server/src/routes/auth.routes.ts's
+// /verify-code tells them apart by shape).
+const codeSchema = z.object({ code: z.string().min(1, "Enter the code") });
+type CodeForm = z.infer<typeof codeSchema>;
+
 export default function LoginPage() {
   const router = useRouter();
   const setSession = useAuthStore((s) => s.setSession);
   const [resetToken, setResetToken] = React.useState<string | null>(null);
+  const [loginToken, setLoginToken] = React.useState<string | null>(null);
   const [formError, setFormError] = React.useState<string | null>(null);
+  const [resendStatus, setResendStatus] = React.useState<string | null>(null);
 
   const loginForm = useForm<LoginForm>({ resolver: zodResolver(loginSchema) });
   const resetForm = useForm<ResetForm>({ resolver: zodResolver(resetSchema) });
+  const codeForm = useForm<CodeForm>({ resolver: zodResolver(codeSchema) });
 
   async function onLogin(values: LoginForm) {
     setFormError(null);
@@ -38,6 +48,10 @@ export default function LoginPage() {
       const data = await login(values.username, values.password);
       if (isMustReset(data)) {
         setResetToken(data.resetToken);
+        return;
+      }
+      if (isPendingTwoFactor(data)) {
+        setLoginToken(data.loginToken);
         return;
       }
       setSession(data.accessToken, data.user);
@@ -77,6 +91,36 @@ export default function LoginPage() {
     }
   }
 
+  async function onVerifyCode(values: CodeForm) {
+    if (!loginToken) return;
+    setFormError(null);
+    try {
+      const data = await verifyCode(loginToken, values.code);
+      setSession(data.accessToken, data.user);
+      router.push(ROLE_HOME[data.user.role] ?? "/dashboard");
+    } catch (err) {
+      const message = err instanceof ApiError && typeof (err.body as { error?: string })?.error === "string"
+        ? (err.body as { error: string }).error
+        : "Incorrect code.";
+      setFormError(message);
+    }
+  }
+
+  async function onResendCode() {
+    if (!loginToken) return;
+    setResendStatus(null);
+    setFormError(null);
+    try {
+      await resendCode(loginToken);
+      setResendStatus("A new code has been sent.");
+    } catch (err) {
+      const message = err instanceof ApiError && typeof (err.body as { error?: string })?.error === "string"
+        ? (err.body as { error: string }).error
+        : "Could not resend the code.";
+      setFormError(message);
+    }
+  }
+
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
       <div className="w-full max-w-sm animate-page-in rounded-[var(--radius-card)] border border-border bg-surface p-8 shadow-card">
@@ -86,7 +130,7 @@ export default function LoginPage() {
         <h1 className="font-display mb-1 text-center text-xl font-semibold tracking-tight text-foreground">Permaweld AI</h1>
         <p className="mb-6 text-center text-sm text-muted-foreground">Command Center</p>
 
-        {!resetToken ? (
+        {!resetToken && !loginToken && (
           <form onSubmit={loginForm.handleSubmit(onLogin)} className="space-y-4" noValidate>
             <div className="space-y-1.5">
               <Label htmlFor="username">Username</Label>
@@ -107,7 +151,9 @@ export default function LoginPage() {
               {loginForm.formState.isSubmitting ? "Signing in…" : "Sign in"}
             </Button>
           </form>
-        ) : (
+        )}
+
+        {resetToken && (
           <form onSubmit={resetForm.handleSubmit(onReset)} className="space-y-4" noValidate>
             <p className="text-sm text-muted-foreground">
               First-time security upgrade — set a new password (min 8 characters) to continue.
@@ -122,6 +168,29 @@ export default function LoginPage() {
             {formError && <p role="alert" className="text-sm text-danger">{formError}</p>}
             <Button type="submit" className="w-full" disabled={resetForm.formState.isSubmitting}>
               {resetForm.formState.isSubmitting ? "Saving…" : "Set password & continue"}
+            </Button>
+          </form>
+        )}
+
+        {loginToken && (
+          <form onSubmit={codeForm.handleSubmit(onVerifyCode)} className="space-y-4" noValidate>
+            <p className="text-sm text-muted-foreground">
+              We emailed you a 6-digit login code. Enter it below to continue (valid 10 minutes).
+            </p>
+            <div className="space-y-1.5">
+              <Label htmlFor="code">Login code</Label>
+              <Input id="code" autoFocus autoComplete="one-time-code" {...codeForm.register("code")} />
+              {codeForm.formState.errors.code && (
+                <p className="text-xs text-danger">{codeForm.formState.errors.code.message}</p>
+              )}
+            </div>
+            {formError && <p role="alert" className="text-sm text-danger">{formError}</p>}
+            {resendStatus && <p className="text-xs text-muted-foreground">{resendStatus}</p>}
+            <Button type="submit" className="w-full" disabled={codeForm.formState.isSubmitting}>
+              {codeForm.formState.isSubmitting ? "Verifying…" : "Verify & continue"}
+            </Button>
+            <Button type="button" variant="outline" className="w-full" onClick={onResendCode}>
+              Resend code
             </Button>
           </form>
         )}

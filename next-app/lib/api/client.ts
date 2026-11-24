@@ -17,8 +17,38 @@ export class ApiError extends Error {
   }
 }
 
+// CSRF (server/src/middleware/csrf.ts) — double-submit cookie. The
+// server sets a non-httpOnly csrf_token cookie alongside the httpOnly
+// refresh_token cookie at login/refresh; only the two cookie-only-
+// authenticated routes (/auth/refresh, /auth/logout) require it echoed
+// back as a header. Every other mutating route is Bearer-token
+// authenticated instead, which a cross-site page can't forge anyway.
+const CSRF_HEADER = "X-CSRF-Token";
+
+export function getCsrfToken(): string | null {
+  if (typeof document === "undefined") return null;
+  const match = document.cookie.match(/(?:^|; )csrf_token=([^;]*)/);
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+function withCsrfHeader(init: RequestInit = {}): RequestInit {
+  const csrf = getCsrfToken();
+  if (!csrf) return init;
+  const headers = new Headers(init.headers);
+  headers.set(CSRF_HEADER, csrf);
+  return { ...init, headers };
+}
+
+// For callers outside apiFetch (lib/api/auth.ts's standalone refresh())
+// that build their own fetch() call against a cookie-only-authenticated
+// route.
+export function getCsrfHeaders(): HeadersInit {
+  const csrf = getCsrfToken();
+  return csrf ? { [CSRF_HEADER]: csrf } : {};
+}
+
 async function refreshAccessToken(): Promise<string | null> {
-  const res = await fetch("/api/auth/refresh", { method: "POST", credentials: "include" });
+  const res = await fetch("/api/auth/refresh", withCsrfHeader({ method: "POST", credentials: "include" }));
   if (!res.ok) return null;
   const data = (await res.json()) as AuthSession;
   useAuthStore.getState().setSession(data.accessToken, data.user);
@@ -36,6 +66,14 @@ export async function apiFetch(path: string, init: RequestInit = {}): Promise<Re
   // prior feature needed FormData, so this was never exercised until now.
   if (init.body && !headers.has("Content-Type") && !(init.body instanceof FormData)) {
     headers.set("Content-Type", "application/json");
+  }
+
+  // /auth/logout is the one mutating route authenticated solely by the
+  // refresh cookie (no Authorization header makes sense once the user is
+  // logging out) — it needs the CSRF header too, same as refresh above.
+  if (path === "/api/auth/logout") {
+    const csrf = getCsrfToken();
+    if (csrf) headers.set(CSRF_HEADER, csrf);
   }
 
   let res = await fetch(path, { ...init, headers, credentials: "include" });

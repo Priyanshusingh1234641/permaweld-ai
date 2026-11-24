@@ -3,6 +3,7 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 import { useAuthStore } from "@/stores/auth-store";
 import { refresh } from "@/lib/api/auth";
+import { useIdleLogout } from "@/hooks/use-idle-logout";
 
 // Client-side session bootstrap + route guard — same approach
 // web/src/App.tsx uses (a silent POST /api/auth/refresh on load to restore
@@ -18,6 +19,11 @@ export function AuthGuard({ children }: { children: React.ReactNode }) {
   const setSession = useAuthStore((s) => s.setSession);
   const router = useRouter();
   const [bootstrapped, setBootstrapped] = React.useState(false);
+
+  // Idle logout (30 min of no real interaction) — the hook itself is a
+  // no-op while `user` is null, so this is safe to call unconditionally
+  // here regardless of bootstrap state.
+  useIdleLogout();
 
   React.useEffect(() => {
     let cancelled = false;

@@ -52,3 +52,73 @@ describe("LoginPage error handling", () => {
     expect(alert.textContent).toMatch(/invalid username or password/i);
   });
 });
+
+// Email-code login verification (LOGIN_EMAIL_CODE_MODE) — /login can
+// return {pendingTwoFactor, loginToken} instead of a real session.
+describe("LoginPage — email-code verification step", () => {
+  it("shows the code-entry form when login returns pendingTwoFactor, never a session yet", async () => {
+    vi.spyOn(authApi, "login").mockResolvedValue({ pendingTwoFactor: true, loginToken: "a-login-token" });
+    renderWithQueryClient(<LoginPage />);
+    await submit();
+
+    expect(await screen.findByLabelText("Login code")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Username")).not.toBeInTheDocument();
+  });
+
+  it("verifying the correct code completes the session and navigates", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(authApi, "login").mockResolvedValue({ pendingTwoFactor: true, loginToken: "a-login-token" });
+    vi.spyOn(authApi, "verifyCode").mockResolvedValue({ accessToken: "tok-1", user: { username: "desk1", role: "desk1", name: "Desk One" } });
+    renderWithQueryClient(<LoginPage />);
+    await submit();
+    await screen.findByLabelText("Login code");
+
+    await user.type(screen.getByLabelText("Login code"), "123456");
+    await user.click(screen.getByRole("button", { name: /verify & continue/i }));
+
+    await vi.waitFor(() => expect(authApi.verifyCode).toHaveBeenCalledWith("a-login-token", "123456"));
+  });
+
+  it("an incorrect code shows the server's own error message", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(authApi, "login").mockResolvedValue({ pendingTwoFactor: true, loginToken: "a-login-token" });
+    vi.spyOn(authApi, "verifyCode").mockRejectedValue(new ApiError(401, { error: "Incorrect code." }));
+    renderWithQueryClient(<LoginPage />);
+    await submit();
+    await screen.findByLabelText("Login code");
+
+    await user.type(screen.getByLabelText("Login code"), "000000");
+    await user.click(screen.getByRole("button", { name: /verify & continue/i }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/incorrect code/i);
+  });
+
+  it("Resend code calls the real API and shows a confirmation", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(authApi, "login").mockResolvedValue({ pendingTwoFactor: true, loginToken: "a-login-token" });
+    vi.spyOn(authApi, "resendCode").mockResolvedValue({ status: "ok" });
+    renderWithQueryClient(<LoginPage />);
+    await submit();
+    await screen.findByLabelText("Login code");
+
+    await user.click(screen.getByRole("button", { name: /resend code/i }));
+
+    expect(await screen.findByText(/a new code has been sent/i)).toBeInTheDocument();
+    expect(authApi.resendCode).toHaveBeenCalledWith("a-login-token");
+  });
+
+  it("a throttled resend shows the server's own cooldown message", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(authApi, "login").mockResolvedValue({ pendingTwoFactor: true, loginToken: "a-login-token" });
+    vi.spyOn(authApi, "resendCode").mockRejectedValue(new ApiError(429, { error: "Please wait 42s before requesting another code." }));
+    renderWithQueryClient(<LoginPage />);
+    await submit();
+    await screen.findByLabelText("Login code");
+
+    await user.click(screen.getByRole("button", { name: /resend code/i }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/wait 42s/i);
+  });
+});

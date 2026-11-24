@@ -20,11 +20,16 @@ import { isTrustedDevice, issueDeviceTrust } from "../auth/trustedDevices";
 import { alertMd, sendLoginCode } from "../services/notify";
 import { recordAudit } from "../services/auditLog";
 import { validate } from "../middleware/validate";
+import { CSRF_COOKIE, csrfCookieOpts, generateCsrfToken, requireCsrf } from "../middleware/csrf";
 
 const router = Router();
 
 const REFRESH_COOKIE = "refresh_token";
 const DEVICE_COOKIE = "device_token";
+// Idle logout — real enforcement is the frontend's own activity-tracked
+// timer (next-app/hooks/use-idle-logout.ts); this is the server-side
+// backstop, checked in /refresh below.
+const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 const cookieOpts = {
   httpOnly: true,
   secure: env.isProd,
@@ -48,6 +53,10 @@ function issueSession(res: import("express").Response, username: string, role: s
   // check it on every request, not just at /refresh.
   const accessToken = signAccessToken({ username, role, name, tokenVersion });
   res.cookie(REFRESH_COOKIE, signRefreshToken(username, tokenVersion), cookieOpts);
+  // CSRF (middleware/csrf.ts) — a fresh double-submit token every time a
+  // session is issued; /refresh rotates it again on every call, same as
+  // the refresh token itself.
+  res.cookie(CSRF_COOKIE, generateCsrfToken(), csrfCookieOpts);
   return { accessToken, user: { username, role, name } };
 }
 
@@ -238,10 +247,28 @@ router.post("/reset-password", validate(resetSchema), async (req, res) => {
 router.post("/refresh", (req, res) => {
   const token = req.cookies?.[REFRESH_COOKIE];
   if (!token) return res.status(401).json({ error: "Missing refresh token" });
+  // CSRF check runs AFTER the missing-cookie check above — an
+  // unauthenticated client (no refresh cookie at all) gets the plain
+  // "please log in" response, not a CSRF-specific one; a real forged
+  // cross-site request always HAS the victim's refresh cookie attached
+  // automatically by the browser, which is exactly the case this guards.
+  const cookieCsrf = req.cookies?.[CSRF_COOKIE];
+  const headerCsrf = req.headers["x-csrf-token"];
+  if (!cookieCsrf || !headerCsrf || cookieCsrf !== headerCsrf) {
+    return res.status(403).json({ error: "Invalid or missing CSRF token" });
+  }
   try {
-    const { username, tokenVersion } = verifyRefreshToken(token);
+    const { username, tokenVersion, lastActivityAt } = verifyRefreshToken(token);
     const user = getUser(username);
     if (!user) return res.status(401).json({ error: "Unknown user" });
+    // Idle logout (defense-in-depth — see IDLE_TIMEOUT_MS's own comment
+    // above). Checked before the rotation below so an idle-expired
+    // session is never silently extended.
+    if (Date.now() - lastActivityAt > IDLE_TIMEOUT_MS) {
+      res.clearCookie(REFRESH_COOKIE);
+      res.clearCookie(CSRF_COOKIE);
+      return res.status(401).json({ error: "Session expired due to inactivity — please log in again." });
+    }
     // Real session-invalidation check: a password reset (self-service or
     // admin-triggered, see auth/users.ts's resetUserPassword()) bumps the
     // user's own tokenVersion — a refresh token minted BEFORE that reset
@@ -267,14 +294,20 @@ router.post("/refresh", (req, res) => {
       return res.status(401).json({ error: "This account has been disabled. Contact an administrator." });
     }
     const accessToken = signAccessToken({ username, role: user.role, name: user.name, tokenVersion: user.tokenVersion ?? 0 });
+    // Rotate the refresh token (fresh lastActivityAt) and the CSRF token
+    // together on every successful refresh — same "touch on use" idea
+    // trustedDevices.ts's lastUsedAt already applies to devices.
+    res.cookie(REFRESH_COOKIE, signRefreshToken(username, tokenVersion, Date.now()), cookieOpts);
+    res.cookie(CSRF_COOKIE, generateCsrfToken(), csrfCookieOpts);
     return res.json({ accessToken, user: { username, role: user.role, name: user.name } });
   } catch {
     return res.status(401).json({ error: "Refresh token invalid or expired" });
   }
 });
 
-router.post("/logout", (_req, res) => {
+router.post("/logout", requireCsrf, (_req, res) => {
   res.clearCookie(REFRESH_COOKIE);
+  res.clearCookie(CSRF_COOKIE);
   res.json({ status: "ok" });
 });
 

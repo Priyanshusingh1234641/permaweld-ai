@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { apiFetch, apiGet, ApiError } from "@/lib/api/client";
+import { apiFetch, apiGet, ApiError, getCsrfHeaders, getCsrfToken } from "@/lib/api/client";
 import { useAuthStore } from "@/stores/auth-store";
 
 describe("apiFetch", () => {
@@ -104,6 +104,55 @@ describe("apiFetch", () => {
       );
 
       await expect(apiGet("/api/forecasting/ai-summary", { timeoutMs: 5 })).rejects.toThrow();
+    });
+  });
+
+  // CSRF (server/src/middleware/csrf.ts) — double-submit cookie read
+  // client-side and echoed back only on the two cookie-only-authenticated
+  // routes.
+  describe("CSRF token handling", () => {
+    afterEach(() => {
+      document.cookie = "csrf_token=; expires=Thu, 01 Jan 1970 00:00:00 GMT";
+    });
+
+    it("getCsrfToken reads the csrf_token cookie", () => {
+      document.cookie = "csrf_token=abc123";
+      expect(getCsrfToken()).toBe("abc123");
+    });
+
+    it("getCsrfToken returns null when no cookie is set", () => {
+      expect(getCsrfToken()).toBeNull();
+    });
+
+    it("getCsrfHeaders is empty when there is no csrf cookie", () => {
+      expect(getCsrfHeaders()).toEqual({});
+    });
+
+    it("getCsrfHeaders includes X-CSRF-Token when the cookie is set", () => {
+      document.cookie = "csrf_token=abc123";
+      expect(getCsrfHeaders()).toEqual({ "X-CSRF-Token": "abc123" });
+    });
+
+    it("apiFetch attaches X-CSRF-Token on /api/auth/logout", async () => {
+      document.cookie = "csrf_token=abc123";
+      const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ status: "ok" }), { status: 200 }));
+      vi.stubGlobal("fetch", fetchMock);
+
+      await apiFetch("/api/auth/logout", { method: "POST" });
+
+      const [, init] = fetchMock.mock.calls[0];
+      expect((init.headers as Headers).get("X-CSRF-Token")).toBe("abc123");
+    });
+
+    it("apiFetch does NOT attach X-CSRF-Token on an unrelated route", async () => {
+      document.cookie = "csrf_token=abc123";
+      const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+      vi.stubGlobal("fetch", fetchMock);
+
+      await apiFetch("/api/agent-core/operations/health");
+
+      const [, init] = fetchMock.mock.calls[0];
+      expect((init.headers as Headers).get("X-CSRF-Token")).toBeNull();
     });
   });
 });

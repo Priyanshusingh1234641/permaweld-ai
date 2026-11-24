@@ -20,10 +20,25 @@ export interface MustResetResponse {
   resetToken: string;
 }
 
-export type LoginResponse = AuthSession | MustResetResponse;
+// Email-code login verification (LOGIN_EMAIL_CODE_MODE) —
+// server/src/routes/auth.routes.ts's /login returns this instead of a
+// real session when a code was just sent; /verify-code (same AuthSession
+// shape as a normal login) completes it.
+export interface PendingTwoFactorResponse {
+  pendingTwoFactor: true;
+  loginToken: string;
+}
+
+export type VerifyCodeResponse = AuthSession;
+
+export type LoginResponse = AuthSession | MustResetResponse | PendingTwoFactorResponse;
 
 export function isMustReset(res: LoginResponse): res is MustResetResponse {
   return "mustReset" in res && res.mustReset === true;
+}
+
+export function isPendingTwoFactor(res: LoginResponse): res is PendingTwoFactorResponse {
+  return "pendingTwoFactor" in res && res.pendingTwoFactor === true;
 }
 
 // Shorthand for the still-md-only pages (dashboard, AI Command Center,
