@@ -12,6 +12,8 @@ data/
 *.db
 *.xlsx
 login_history.json
+otp_codes.json
+recovery_codes.json
 
 # Python
 __pycache__/
