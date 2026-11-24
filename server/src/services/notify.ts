@@ -1,0 +1,52 @@
+import { loadUsers } from "../auth/users";
+import { pyClient } from "./pyClient";
+
+// Reuses the existing plain-text email path exactly as
+// fastapi_service/routers/notifications.py's own /send-email callers do
+// (pdf_bytes=b"") — report_sender.send_email_with_pdf() already returns
+// {success:false, message:"blocked: not in allowlist"} / "blocked: live
+// send disabled" when a recipient can't actually receive mail, which the
+// callers below inspect to decide "block login, never silently skip the
+// code."
+interface SendEmailResult {
+  success: boolean;
+  message: string;
+}
+
+async function sendPlainEmail(toEmail: string, subject: string, bodyText: string): Promise<SendEmailResult> {
+  try {
+    return await pyClient.post<SendEmailResult>("/notifications/send-email", {
+      to_emails: [toEmail],
+      subject,
+      body_text: bodyText,
+    });
+  } catch (err: any) {
+    return { success: false, message: err?.message ?? "send failed" };
+  }
+}
+
+// Exact copy per the spec — nothing added, nothing omitted. `code` is the
+// only variable part.
+export function loginCodeEmailBody(code: string): string {
+  return `Your Permaweld AI login code is ${code}. Valid for 10 minutes. If this wasn't you, contact Priyanshu.`;
+}
+
+export function sendLoginCode(email: string, code: string): Promise<SendEmailResult> {
+  return sendPlainEmail(email, "Your Permaweld AI login code", loginCodeEmailBody(code));
+}
+
+// Best-effort — notifies every active md user's own email (skipping any
+// without one) that a login was blocked. Never throws: a notification
+// failure must never mask or block the real response already decided by
+// the caller.
+export async function alertMd(message: string): Promise<void> {
+  try {
+    const users = loadUsers();
+    const mdEmails = Object.values(users)
+      .filter((u) => u.role === "md" && u.active !== false && u.email)
+      .map((u) => u.email as string);
+    await Promise.all(mdEmails.map((email) => sendPlainEmail(email, "Permaweld AI — login blocked", message)));
+  } catch {
+    // Never let an alerting failure affect the login response.
+  }
+}

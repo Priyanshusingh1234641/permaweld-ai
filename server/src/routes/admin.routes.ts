@@ -5,31 +5,7 @@ import { createUser, deleteUser, loadUsers, renameUser, resetUserPassword, setUs
 import { clearHistory, getHistory } from "../auth/loginHistory";
 import { requireAuth, requireMd } from "../middleware/auth";
 import { validate } from "../middleware/validate";
-import { pyClient } from "../services/pyClient";
-
-// Best-effort audit log write — never blocks or fails the real admin
-// action it's recording. FastAPI's /audit-log/record (MASTER TASK v4,
-// Phase 7's hash-chained log, extended here with the one write endpoint
-// a caller outside that Python process needs) is the single shared
-// append point; this is the one place Express ever calls it, so every
-// admin-user action that should be audited goes through here, never a
-// bespoke pyClient.post() per call site.
-async function recordAdminAudit(actor: string, action: string, details: Record<string, unknown>): Promise<void> {
-  try {
-    // FastAPI's audit_log router takes `role` as a query param on every
-    // route (list_entries/verify_chain/record_entry all share that exact
-    // signature shape) — never part of the JSON body. pyClient.post()
-    // has no separate query-params slot the way pyClient.get() does, so
-    // it goes on the URL itself, same as every other POST-with-role
-    // caller in this codebase (e.g. stockManagerEmailFetchScheduler.ts's
-    // own "?role=md").
-    await pyClient.post("/audit-log/record?role=md", { actor, action, details });
-  } catch (err: any) {
-    // Never let a logging failure mask whether the real action (already
-    // completed by the time this runs) succeeded or failed.
-    console.warn(`[admin.routes] failed to write audit log entry for ${action}:`, err.message);
-  }
-}
+import { recordAudit as recordAdminAudit } from "../services/auditLog";
 
 const router = Router();
 router.use(requireAuth);

@@ -42,6 +42,36 @@ export function verifyRefreshToken(token: string): { username: string; tokenVers
   return { username: claims.username, tokenVersion: claims.tokenVersion ?? 0 };
 }
 
+// Email-code login verification — a password was already confirmed
+// correct, but the second factor hasn't been entered yet. Carries no
+// session claims (role/name/tokenVersion) at all — issueSession() is only
+// ever called after /verify-code succeeds, never before.
+export function signPendingTwoFactorToken(username: string): string {
+  return jwt.sign({ username, purpose: "2fa_pending" }, env.jwtSecret, { expiresIn: "10m" });
+}
+
+export function verifyPendingTwoFactorToken(token: string): { username: string } {
+  const claims = jwt.verify(token, env.jwtSecret) as { username: string; purpose: string };
+  if (claims.purpose !== "2fa_pending") throw new Error("Invalid pending-2FA token");
+  return { username: claims.username };
+}
+
+// Trusted device (LOGIN_EMAIL_CODE_MODE=new_device) — the raw token lives
+// in an httpOnly cookie; auth/trustedDevices.ts additionally checks the
+// id+hash pair against the user's own record so a single device can be
+// revoked (by md, or by resetUserPassword()/setUserActive(false)) without
+// waiting for the full 30-day expiry, the same server-side-revocation
+// pattern tokenVersion already uses for sessions.
+export function signDeviceToken(username: string, deviceId: string): string {
+  return jwt.sign({ username, deviceId, purpose: "trusted_device" }, env.jwtSecret, { expiresIn: "30d" });
+}
+
+export function verifyDeviceToken(token: string): { username: string; deviceId: string } {
+  const claims = jwt.verify(token, env.jwtSecret) as { username: string; deviceId: string; purpose: string };
+  if (claims.purpose !== "trusted_device") throw new Error("Invalid device token");
+  return { username: claims.username, deviceId: claims.deviceId };
+}
+
 export function signResetToken(username: string): string {
   // Short-lived token proving the user just authenticated with their legacy
   // password — only usable to set a new bcrypt password, not as a session.

@@ -37,6 +37,13 @@ export interface UserRecord {
   // decremented — once `Date.now() > lockedUntil` the lock is simply over.
   failedPasswordCount?: number;
   lockedUntil?: number;
+  // Trusted devices (server/src/auth/trustedDevices.ts) — LOGIN_EMAIL_CODE_
+  // MODE=new_device skips the second factor for a device whose id+hash
+  // appears here, unexpired. resetUserPassword()/setUserActive(false)
+  // clear this array (see below) — a compromised password or a disabled
+  // account must not leave an already-trusted device still able to skip
+  // the second factor.
+  trustedDevices?: { id: string; tokenHash: string; label: string; createdAt: string; lastUsedAt: string; expiresAt: string }[];
 }
 
 export function loadUsers(): Record<string, UserRecord> {
@@ -90,6 +97,11 @@ export function resetUserPassword(username: string, passwordHash: string): UserR
     hashAlg: "bcrypt",
     needsReset: false,
     tokenVersion: (existing.tokenVersion ?? 0) + 1,
+    // A changed password must not leave an already-trusted device still
+    // able to skip the second factor (trustedDevices.ts's
+    // isTrustedDevice()) — same "revoke everything on reset" posture
+    // tokenVersion already applies to sessions above.
+    trustedDevices: [],
   };
   users[username] = updated;
   saveUsers(users);
@@ -107,7 +119,14 @@ export function setUserActive(username: string, active: boolean): UserRecord {
   const users = loadUsers();
   const existing = users[username];
   if (!existing) throw new Error(`Unknown user: ${username}`);
-  const updated: UserRecord = { ...existing, active };
+  const updated: UserRecord = {
+    ...existing,
+    active,
+    // Disabling revokes every trusted device too (spec requirement) —
+    // only on disable, never on re-enable, mirroring this function's own
+    // existing "never touches tokenVersion" asymmetry above.
+    ...(active === false ? { trustedDevices: [] } : {}),
+  };
   users[username] = updated;
   saveUsers(users);
   return updated;

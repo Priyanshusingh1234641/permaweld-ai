@@ -9,19 +9,33 @@ import {
   signAccessToken,
   signRefreshToken,
   signResetToken,
+  signPendingTwoFactorToken,
+  verifyPendingTwoFactorToken,
   verifyRefreshToken,
   verifyResetToken,
 } from "../auth/jwt";
+import { canResend, generateCode, issueCode, resendCode, verifyAttempt } from "../auth/otp";
+import { clearFailedPassword, isLocked, recordFailedPassword } from "../auth/loginSecurity";
+import { isTrustedDevice, issueDeviceTrust } from "../auth/trustedDevices";
+import { alertMd, sendLoginCode } from "../services/notify";
+import { recordAudit } from "../services/auditLog";
 import { validate } from "../middleware/validate";
 
 const router = Router();
 
 const REFRESH_COOKIE = "refresh_token";
+const DEVICE_COOKIE = "device_token";
 const cookieOpts = {
   httpOnly: true,
   secure: env.isProd,
   sameSite: "strict" as const,
   maxAge: 7 * 24 * 60 * 60 * 1000,
+};
+const deviceCookieOpts = {
+  httpOnly: true,
+  secure: env.isProd,
+  sameSite: "strict" as const,
+  maxAge: 30 * 24 * 60 * 60 * 1000,
 };
 
 function legacySha256(password: string): string {
@@ -39,10 +53,29 @@ function issueSession(res: import("express").Response, username: string, role: s
 
 const loginSchema = z.object({ username: z.string().min(1), password: z.string().min(1) });
 
-router.post("/login", validate(loginSchema), (req, res) => {
+// Blocks login outright rather than ever silently skipping the required
+// code — spec requirement. Used for both "no email on file" and "the
+// code couldn't actually be delivered" (allowlist/live-send-disabled/SMTP
+// failure, surfaced by notify.sendLoginCode's own {success,message}).
+async function blockForUndeliverableCode(username: string, reason: string, auditAction: string): Promise<void> {
+  await recordAudit("system", auditAction, { username });
+  await alertMd(
+    `Login blocked for "${username}": ${reason}. LOGIN_EMAIL_CODE_MODE requires a login code for this account, but it could not be delivered.`
+  );
+}
+
+router.post("/login", validate(loginSchema), async (req, res) => {
   const { username, password } = req.body as z.infer<typeof loginSchema>;
   const user = getUser(username);
   if (!user) return res.status(401).json({ error: "Invalid username or password" });
+
+  // Account lockout — checked before the password compare so a locked
+  // account never even leaks whether THIS attempt's password was right;
+  // same generic message either way (spec requirement).
+  if (isLocked(user)) {
+    recordLogin(username, user.role, user.name, "failed");
+    return res.status(401).json({ error: "Invalid username or password" });
+  }
 
   const isBcrypt = user.hashAlg === "bcrypt";
   const passwordOk = isBcrypt
@@ -50,9 +83,11 @@ router.post("/login", validate(loginSchema), (req, res) => {
     : legacySha256(password) === user.password;
 
   if (!passwordOk) {
+    recordFailedPassword(username);
     recordLogin(username, user.role, user.name, "failed");
     return res.status(401).json({ error: "Invalid username or password" });
   }
+  clearFailedPassword(username);
 
   // RBAC audit fix (2026-11-19, Fix 2) — checked only AFTER the password
   // itself is confirmed correct, so a wrong-password guess never reveals
@@ -69,8 +104,107 @@ router.post("/login", validate(loginSchema), (req, res) => {
     return res.json({ mustReset: true, resetToken });
   }
 
+  // Email-code login verification (LOGIN_EMAIL_CODE_MODE). "off" and an
+  // already-trusted device (new_device mode only) both skip straight to
+  // the real session, exactly like before this feature existed.
+  const needsCode =
+    env.loginEmailCodeMode === "every_login" ||
+    (env.loginEmailCodeMode === "new_device" && !isTrustedDevice(username, req.cookies?.[DEVICE_COOKIE]));
+
+  if (!needsCode) {
+    recordLogin(username, user.role, user.name, "success");
+    return res.json(issueSession(res, username, user.role, user.name, user.tokenVersion ?? 0));
+  }
+
+  if (!user.email) {
+    await blockForUndeliverableCode(username, "no email on file", "login.blocked_no_email");
+    return res.status(403).json({ error: "No email is on file for this account. Contact your administrator." });
+  }
+
+  const code = generateCode();
+  const sendResult = await sendLoginCode(user.email, code);
+  if (!sendResult.success) {
+    await blockForUndeliverableCode(username, sendResult.message, "login.blocked_code_undeliverable");
+    return res.status(403).json({ error: "Unable to send your login code right now. Contact your administrator." });
+  }
+
+  await issueCode(username, code);
+  return res.json({ pendingTwoFactor: true, loginToken: signPendingTwoFactorToken(username) });
+});
+
+const verifyCodeSchema = z.object({ loginToken: z.string().min(1), code: z.string().min(1) });
+
+router.post("/verify-code", validate(verifyCodeSchema), async (req, res) => {
+  const { loginToken, code } = req.body as z.infer<typeof verifyCodeSchema>;
+  let username: string;
+  try {
+    ({ username } = verifyPendingTwoFactorToken(loginToken));
+  } catch {
+    return res.status(401).json({ error: "Login session expired — please log in again." });
+  }
+
+  const result = await verifyAttempt(username, code);
+  if (!result.ok) {
+    const messages: Record<string, string> = {
+      no_pending_code: "No pending login code — please log in again.",
+      expired: "That code has expired — please log in again.",
+      incorrect: "Incorrect code.",
+      too_many_attempts: "Too many incorrect attempts — request a new code.",
+    };
+    const status = result.reason === "no_pending_code" || result.reason === "expired" ? 400 : 401;
+    return res.status(status).json({ error: messages[result.reason] });
+  }
+
+  const user = getUser(username);
+  if (!user) return res.status(401).json({ error: "Unknown user" });
+  if (user.active === false) {
+    return res.status(401).json({ error: "This account has been disabled. Contact an administrator." });
+  }
+
+  if (env.loginEmailCodeMode === "new_device") {
+    const deviceToken = issueDeviceTrust(username, req.headers["user-agent"]?.toString().slice(0, 200) ?? "Unknown device");
+    res.cookie(DEVICE_COOKIE, deviceToken, deviceCookieOpts);
+  }
+
   recordLogin(username, user.role, user.name, "success");
   return res.json(issueSession(res, username, user.role, user.name, user.tokenVersion ?? 0));
+});
+
+const resendCodeSchema = z.object({ loginToken: z.string().min(1) });
+
+router.post("/resend-code", validate(resendCodeSchema), async (req, res) => {
+  const { loginToken } = req.body as z.infer<typeof resendCodeSchema>;
+  let username: string;
+  try {
+    ({ username } = verifyPendingTwoFactorToken(loginToken));
+  } catch {
+    return res.status(401).json({ error: "Login session expired — please log in again." });
+  }
+
+  const check = canResend(username);
+  if (!check.ok) {
+    const messages: Record<string, string> = {
+      no_pending_code: "No pending login — please log in again.",
+      cooldown: `Please wait ${check.retryAfterSeconds}s before requesting another code.`,
+      rate_limited: "Too many code requests — please try again later.",
+    };
+    return res.status(check.reason === "no_pending_code" ? 400 : 429).json({ error: messages[check.reason] });
+  }
+
+  const user = getUser(username);
+  if (!user || !user.email) {
+    return res.status(403).json({ error: "No email is on file for this account. Contact your administrator." });
+  }
+
+  const code = generateCode();
+  const sendResult = await sendLoginCode(user.email, code);
+  if (!sendResult.success) {
+    await blockForUndeliverableCode(username, sendResult.message, "login.blocked_code_undeliverable");
+    return res.status(403).json({ error: "Unable to send your login code right now. Contact your administrator." });
+  }
+
+  await resendCode(username, code);
+  return res.json({ status: "ok" });
 });
 
 const resetSchema = z.object({ resetToken: z.string().min(1), newPassword: z.string().min(8) });

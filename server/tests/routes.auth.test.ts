@@ -15,17 +15,60 @@ import { signRefreshToken, signResetToken, verifyAccessToken, verifyRefreshToken
 
 const getUser = vi.fn();
 const resetUserPassword = vi.fn();
+const updateUser = vi.fn();
 const recordLogin = vi.fn();
 
 vi.mock("../src/auth/users", () => ({
   getUser: (...a: unknown[]) => getUser(...a),
   resetUserPassword: (...a: unknown[]) => resetUserPassword(...a),
+  updateUser: (...a: unknown[]) => updateUser(...a),
 }));
 
 vi.mock("../src/auth/loginHistory", () => ({
   recordLogin: (...a: unknown[]) => recordLogin(...a),
   getHistory: vi.fn(() => []),
   clearHistory: vi.fn(),
+}));
+
+// Email-code login verification (LOGIN_EMAIL_CODE_MODE) — mocked at the
+// same module boundary as users/loginHistory above, so /login's own
+// branching is exercised against real request/response behavior while
+// the code/email/device internals stay isolated (each has its own
+// dedicated unit tests: auth.otp.test.ts, auth.loginSecurity.test.ts).
+const issueCode = vi.fn();
+const verifyAttempt = vi.fn();
+const canResend = vi.fn();
+const resendCodeFn = vi.fn();
+const generateCode = vi.fn(() => "654321");
+
+vi.mock("../src/auth/otp", () => ({
+  issueCode: (...a: unknown[]) => issueCode(...a),
+  verifyAttempt: (...a: unknown[]) => verifyAttempt(...a),
+  canResend: (...a: unknown[]) => canResend(...a),
+  resendCode: (...a: unknown[]) => resendCodeFn(...a),
+  generateCode: (...a: unknown[]) => generateCode(...a),
+}));
+
+const sendLoginCode = vi.fn();
+const alertMd = vi.fn();
+
+vi.mock("../src/services/notify", () => ({
+  sendLoginCode: (...a: unknown[]) => sendLoginCode(...a),
+  alertMd: (...a: unknown[]) => alertMd(...a),
+}));
+
+const recordAudit = vi.fn();
+
+vi.mock("../src/services/auditLog", () => ({
+  recordAudit: (...a: unknown[]) => recordAudit(...a),
+}));
+
+const isTrustedDevice = vi.fn();
+const issueDeviceTrust = vi.fn();
+
+vi.mock("../src/auth/trustedDevices", () => ({
+  isTrustedDevice: (...a: unknown[]) => isTrustedDevice(...a),
+  issueDeviceTrust: (...a: unknown[]) => issueDeviceTrust(...a),
 }));
 
 function bcryptHashFor(password: string) {
@@ -213,4 +256,352 @@ describe("auth routes — disabled accounts (Fix 2, 2026-11-19)", () => {
     expect(res.status).toBe(401);
     expect(res.body).toEqual({ error: "This account has been disabled. Contact an administrator." });
   });
+});
+
+// Email-code login verification — LOGIN_EMAIL_CODE_MODE=every_login.
+describe("auth routes — LOGIN_EMAIL_CODE_MODE=every_login", () => {
+  const ORIGINAL_ENV = { ...process.env };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.resetModules();
+    process.env.LOGIN_EMAIL_CODE_MODE = "every_login";
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.env = { ...ORIGINAL_ENV };
+  });
+
+  it(
+    "a correct password returns pendingTwoFactor + a loginToken, never a real session, after sending a code",
+    async () => {
+      getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", email: "desk1@permaweld.com" });
+      sendLoginCode.mockResolvedValue({ success: true, message: "sent" });
+      const { default: app } = await import("../src/app");
+
+      const res = await request(app).post("/api/auth/login").send({ username: "desk1", password: "correctpw" });
+
+      expect(res.status).toBe(200);
+      expect(res.body.pendingTwoFactor).toBe(true);
+      expect(typeof res.body.loginToken).toBe("string");
+      expect(res.body.accessToken).toBeUndefined();
+      expect(res.headers["set-cookie"]).toBeUndefined();
+      expect(sendLoginCode).toHaveBeenCalledWith("desk1@permaweld.com", "654321");
+      expect(issueCode).toHaveBeenCalledWith("desk1", "654321");
+    },
+    15000
+  );
+
+  it(
+    "never includes the raw code anywhere in the JSON response",
+    async () => {
+      getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", email: "desk1@permaweld.com" });
+      sendLoginCode.mockResolvedValue({ success: true, message: "sent" });
+      const { default: app } = await import("../src/app");
+
+      const res = await request(app).post("/api/auth/login").send({ username: "desk1", password: "correctpw" });
+
+      expect(JSON.stringify(res.body)).not.toContain("654321");
+    },
+    15000
+  );
+
+  it(
+    "blocks login with no email on file, never calling sendLoginCode, and alerts md",
+    async () => {
+      getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt" });
+      const { default: app } = await import("../src/app");
+
+      const res = await request(app).post("/api/auth/login").send({ username: "desk1", password: "correctpw" });
+
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({ error: "No email is on file for this account. Contact your administrator." });
+      expect(sendLoginCode).not.toHaveBeenCalled();
+      expect(alertMd).toHaveBeenCalled();
+      expect(recordAudit).toHaveBeenCalledWith("system", "login.blocked_no_email", { username: "desk1" });
+    },
+    15000
+  );
+
+  it(
+    "blocks login when the code can't be delivered (allowlist/live-send/SMTP failure), never issuing a pending code",
+    async () => {
+      getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", email: "desk1@permaweld.com" });
+      sendLoginCode.mockResolvedValue({ success: false, message: "blocked: not in allowlist" });
+      const { default: app } = await import("../src/app");
+
+      const res = await request(app).post("/api/auth/login").send({ username: "desk1", password: "correctpw" });
+
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({ error: "Unable to send your login code right now. Contact your administrator." });
+      expect(issueCode).not.toHaveBeenCalled();
+      expect(alertMd).toHaveBeenCalled();
+      expect(recordAudit).toHaveBeenCalledWith("system", "login.blocked_code_undeliverable", { username: "desk1" });
+    },
+    15000
+  );
+});
+
+// LOGIN_EMAIL_CODE_MODE=new_device.
+describe("auth routes — LOGIN_EMAIL_CODE_MODE=new_device", () => {
+  const ORIGINAL_ENV = { ...process.env };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.resetModules();
+    process.env.LOGIN_EMAIL_CODE_MODE = "new_device";
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.env = { ...ORIGINAL_ENV };
+  });
+
+  it(
+    "skips the code entirely and issues a real session when the device is already trusted",
+    async () => {
+      getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", email: "desk1@permaweld.com" });
+      isTrustedDevice.mockReturnValue(true);
+      const { default: app } = await import("../src/app");
+
+      const res = await request(app).post("/api/auth/login").send({ username: "desk1", password: "correctpw" }).set("Cookie", "device_token=sometoken");
+
+      expect(res.status).toBe(200);
+      expect(res.body.pendingTwoFactor).toBeUndefined();
+      expect(res.body.accessToken).toBeTruthy();
+      expect(sendLoginCode).not.toHaveBeenCalled();
+    },
+    15000
+  );
+
+  it(
+    "requires a code when the device is not trusted",
+    async () => {
+      getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", email: "desk1@permaweld.com" });
+      isTrustedDevice.mockReturnValue(false);
+      sendLoginCode.mockResolvedValue({ success: true, message: "sent" });
+      const { default: app } = await import("../src/app");
+
+      const res = await request(app).post("/api/auth/login").send({ username: "desk1", password: "correctpw" });
+
+      expect(res.status).toBe(200);
+      expect(res.body.pendingTwoFactor).toBe(true);
+    },
+    15000
+  );
+});
+
+// POST /verify-code.
+describe("auth routes — POST /verify-code", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("issues a real session on a correct code", async () => {
+    getUser.mockReturnValue({ role: "desk1", name: "Desk One", desk: "Sales", tokenVersion: 1 });
+    verifyAttempt.mockResolvedValue({ ok: true });
+    const { default: app } = await import("../src/app");
+    const { signPendingTwoFactorToken } = await import("../src/auth/jwt");
+    const loginToken = signPendingTwoFactorToken("desk1");
+
+    const res = await request(app).post("/api/auth/verify-code").send({ loginToken, code: "654321" });
+
+    expect(res.status).toBe(200);
+    expect(res.body.accessToken).toBeTruthy();
+    expect(recordLogin).toHaveBeenCalledWith("desk1", "desk1", "Desk One", "success");
+  });
+
+  it("sets a trusted-device cookie only in new_device mode", async () => {
+    const ORIGINAL_ENV = { ...process.env };
+    process.env.LOGIN_EMAIL_CODE_MODE = "new_device";
+    getUser.mockReturnValue({ role: "desk1", name: "Desk One", desk: "Sales" });
+    verifyAttempt.mockResolvedValue({ ok: true });
+    issueDeviceTrust.mockReturnValue("a-real-device-token");
+    const { default: app } = await import("../src/app");
+    const { signPendingTwoFactorToken } = await import("../src/auth/jwt");
+    const loginToken = signPendingTwoFactorToken("desk1");
+
+    const res = await request(app).post("/api/auth/verify-code").send({ loginToken, code: "654321" });
+
+    expect(issueDeviceTrust).toHaveBeenCalled();
+    const cookies = (res.headers["set-cookie"] as unknown as string[]) ?? [];
+    expect(cookies.some((c) => c.startsWith("device_token=a-real-device-token"))).toBe(true);
+    process.env = ORIGINAL_ENV;
+  });
+
+  it("rejects an invalid/expired loginToken", async () => {
+    const { default: app } = await import("../src/app");
+
+    const res = await request(app).post("/api/auth/verify-code").send({ loginToken: "garbage", code: "654321" });
+
+    expect(res.status).toBe(401);
+    expect(verifyAttempt).not.toHaveBeenCalled();
+  });
+
+  it("returns a generic 'Incorrect code' for a wrong code, never revealing attempts remaining", async () => {
+    verifyAttempt.mockResolvedValue({ ok: false, reason: "incorrect" });
+    const { default: app } = await import("../src/app");
+    const { signPendingTwoFactorToken } = await import("../src/auth/jwt");
+    const loginToken = signPendingTwoFactorToken("desk1");
+
+    const res = await request(app).post("/api/auth/verify-code").send({ loginToken, code: "000000" });
+
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({ error: "Incorrect code." });
+  });
+
+  it("returns a clear message after the 5th wrong attempt invalidates the code", async () => {
+    verifyAttempt.mockResolvedValue({ ok: false, reason: "too_many_attempts" });
+    const { default: app } = await import("../src/app");
+    const { signPendingTwoFactorToken } = await import("../src/auth/jwt");
+    const loginToken = signPendingTwoFactorToken("desk1");
+
+    const res = await request(app).post("/api/auth/verify-code").send({ loginToken, code: "000000" });
+
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({ error: "Too many incorrect attempts — request a new code." });
+  });
+
+  it("rejects a disabled account even with the correct code", async () => {
+    getUser.mockReturnValue({ role: "desk1", name: "Desk One", desk: "Sales", active: false });
+    verifyAttempt.mockResolvedValue({ ok: true });
+    const { default: app } = await import("../src/app");
+    const { signPendingTwoFactorToken } = await import("../src/auth/jwt");
+    const loginToken = signPendingTwoFactorToken("desk1");
+
+    const res = await request(app).post("/api/auth/verify-code").send({ loginToken, code: "654321" });
+
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({ error: "This account has been disabled. Contact an administrator." });
+  });
+});
+
+// POST /resend-code.
+describe("auth routes — POST /resend-code", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("resends a fresh code when allowed", async () => {
+    canResend.mockReturnValue({ ok: true });
+    getUser.mockReturnValue({ role: "desk1", name: "Desk One", email: "desk1@permaweld.com" });
+    sendLoginCode.mockResolvedValue({ success: true, message: "sent" });
+    const { default: app } = await import("../src/app");
+    const { signPendingTwoFactorToken } = await import("../src/auth/jwt");
+    const loginToken = signPendingTwoFactorToken("desk1");
+
+    const res = await request(app).post("/api/auth/resend-code").send({ loginToken });
+
+    expect(res.status).toBe(200);
+    expect(resendCodeFn).toHaveBeenCalledWith("desk1", "654321");
+  });
+
+  it("returns a 429 with the retry time during the 60s cooldown", async () => {
+    canResend.mockReturnValue({ ok: false, reason: "cooldown", retryAfterSeconds: 42 });
+    const { default: app } = await import("../src/app");
+    const { signPendingTwoFactorToken } = await import("../src/auth/jwt");
+    const loginToken = signPendingTwoFactorToken("desk1");
+
+    const res = await request(app).post("/api/auth/resend-code").send({ loginToken });
+
+    expect(res.status).toBe(429);
+    expect(res.body.error).toContain("42s");
+  });
+
+  it("returns a 429 once the 3/hour resend budget is exhausted", async () => {
+    canResend.mockReturnValue({ ok: false, reason: "rate_limited", retryAfterSeconds: 1800 });
+    const { default: app } = await import("../src/app");
+    const { signPendingTwoFactorToken } = await import("../src/auth/jwt");
+    const loginToken = signPendingTwoFactorToken("desk1");
+
+    const res = await request(app).post("/api/auth/resend-code").send({ loginToken });
+
+    expect(res.status).toBe(429);
+    expect(resendCodeFn).not.toHaveBeenCalled();
+  });
+
+  it("rejects an invalid/expired loginToken", async () => {
+    const { default: app } = await import("../src/app");
+
+    const res = await request(app).post("/api/auth/resend-code").send({ loginToken: "garbage" });
+
+    expect(res.status).toBe(401);
+    expect(canResend).not.toHaveBeenCalled();
+  });
+});
+
+// Account lockout — 5 wrong passwords locks for 15 minutes (loginSecurity.ts).
+describe("auth routes — account lockout", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it(
+    "a locked account gets the generic invalid-credentials message even with the CORRECT password",
+    async () => {
+      getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", lockedUntil: Date.now() + 10 * 60 * 1000 });
+      const { default: app } = await import("../src/app");
+
+      const res = await request(app).post("/api/auth/login").send({ username: "desk1", password: "correctpw" });
+
+      expect(res.status).toBe(401);
+      expect(res.body).toEqual({ error: "Invalid username or password" });
+    },
+    15000
+  );
+
+  it(
+    "a wrong password records a failed attempt via loginSecurity",
+    async () => {
+      getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt" });
+      const { default: app } = await import("../src/app");
+
+      await request(app).post("/api/auth/login").send({ username: "desk1", password: "wrongpw" });
+
+      expect(updateUser).toHaveBeenCalledWith("desk1", { failedPasswordCount: 1 });
+    },
+    15000
+  );
+
+  it(
+    "a correct password clears any prior failed-attempt count",
+    async () => {
+      getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", failedPasswordCount: 3 });
+      const { default: app } = await import("../src/app");
+
+      await request(app).post("/api/auth/login").send({ username: "desk1", password: "correctpw" });
+
+      expect(updateUser).toHaveBeenCalledWith("desk1", { failedPasswordCount: 0, lockedUntil: undefined });
+    },
+    15000
+  );
+
+  it(
+    "an expired lock (lockedUntil in the past) no longer blocks login",
+    async () => {
+      getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", lockedUntil: Date.now() - 1000 });
+      const { default: app } = await import("../src/app");
+
+      const res = await request(app).post("/api/auth/login").send({ username: "desk1", password: "correctpw" });
+
+      expect(res.status).toBe(200);
+    },
+    15000
+  );
 });
