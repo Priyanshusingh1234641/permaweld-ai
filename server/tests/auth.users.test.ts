@@ -75,6 +75,17 @@ describe("resetUserPassword", () => {
 
     expect(() => resetUserPassword("not_a_real_user", "newHash")).toThrow("Unknown user: not_a_real_user");
   });
+
+  it("revokes every trusted device (new_device mode) — a changed password must not leave one still skipping the second factor", async () => {
+    const fixture = usersFixture();
+    (fixture.desk4 as any).trustedDevices = [{ id: "dev-1", tokenHash: "h", label: "Chrome", createdAt: "x", lastUsedAt: "x", expiresAt: "x" }];
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(fixture));
+    const { resetUserPassword } = await import("../src/auth/users");
+
+    const updated = resetUserPassword("desk4", "newHash");
+
+    expect(updated.trustedDevices).toEqual([]);
+  });
 });
 
 // RBAC audit fix (2026-11-19, Fix 2) — setUserActive() is the one place
@@ -139,5 +150,27 @@ describe("setUserActive", () => {
     const { setUserActive } = await import("../src/auth/users");
 
     expect(() => setUserActive("not_a_real_user", false)).toThrow("Unknown user: not_a_real_user");
+  });
+
+  it("revokes every trusted device on disable", async () => {
+    const fixture = usersFixture();
+    (fixture.desk4 as any).trustedDevices = [{ id: "dev-1", tokenHash: "h", label: "Chrome", createdAt: "x", lastUsedAt: "x", expiresAt: "x" }];
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(fixture));
+    const { setUserActive } = await import("../src/auth/users");
+
+    const updated = setUserActive("desk4", false);
+
+    expect(updated.trustedDevices).toEqual([]);
+  });
+
+  it("does NOT touch trustedDevices on re-enable", async () => {
+    const fixture = usersFixture();
+    (fixture.desk4 as any).trustedDevices = [{ id: "dev-1", tokenHash: "h", label: "Chrome", createdAt: "x", lastUsedAt: "x", expiresAt: "x" }];
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(fixture));
+    const { setUserActive } = await import("../src/auth/users");
+
+    const updated = setUserActive("desk4", true);
+
+    expect(updated.trustedDevices).toHaveLength(1);
   });
 });

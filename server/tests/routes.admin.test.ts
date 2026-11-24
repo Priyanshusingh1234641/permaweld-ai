@@ -11,6 +11,7 @@ import { signAccessToken } from "../src/auth/jwt";
 // account.
 
 const loadUsers = vi.fn();
+const getUser = vi.fn();
 const deleteUser = vi.fn();
 const createUser = vi.fn();
 const updateUser = vi.fn();
@@ -21,6 +22,7 @@ const pyClientPost = vi.fn();
 
 vi.mock("../src/auth/users", () => ({
   loadUsers: (...a: unknown[]) => loadUsers(...a),
+  getUser: (...a: unknown[]) => getUser(...a),
   deleteUser: (...a: unknown[]) => deleteUser(...a),
   createUser: (...a: unknown[]) => createUser(...a),
   updateUser: (...a: unknown[]) => updateUser(...a),
@@ -293,6 +295,111 @@ describe("admin routes — reset-password rule, audit log, delete safety", () =>
 
       expect(res.status).toBe(403);
       expect(updateUser).not.toHaveBeenCalled();
+    });
+  });
+
+  // Trusted devices (LOGIN_EMAIL_CODE_MODE=new_device) — md-visible,
+  // revocable, never exposing a device's token hash.
+  describe("Trusted devices endpoints", () => {
+    function deviceFixture() {
+      return { id: "dev-1", tokenHash: "secrethash", label: "Chrome on Windows", createdAt: "2026-01-01T00:00:00.000Z", lastUsedAt: "2026-01-02T00:00:00.000Z", expiresAt: "2026-01-31T00:00:00.000Z" };
+    }
+
+    describe("GET /users/:username/devices", () => {
+      it("lists devices without ever exposing the tokenHash", async () => {
+        loadUsers.mockReturnValue(usersFixture());
+        getUser.mockReturnValue({ ...usersFixture().desk4, trustedDevices: [deviceFixture()] });
+        const app = await makeApp();
+
+        const res = await request(app).get("/api/admin/users/desk4/devices").set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
+
+        expect(res.status).toBe(200);
+        expect(res.body.devices).toEqual([{ id: "dev-1", label: "Chrome on Windows", createdAt: "2026-01-01T00:00:00.000Z", lastUsedAt: "2026-01-02T00:00:00.000Z", expiresAt: "2026-01-31T00:00:00.000Z" }]);
+        expect(JSON.stringify(res.body)).not.toContain("secrethash");
+      });
+
+      it("404s for a user that does not exist", async () => {
+        loadUsers.mockReturnValue(usersFixture());
+        const app = await makeApp();
+
+        const res = await request(app).get("/api/admin/users/not_a_real_user/devices").set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
+
+        expect(res.status).toBe(404);
+      });
+
+      it("returns 403 for a non-md role", async () => {
+        const app = await makeApp();
+        const res = await request(app).get("/api/admin/users/desk4/devices").set("Authorization", `Bearer ${tokenFor("desk1", "desk1")}`);
+        expect(res.status).toBe(403);
+      });
+    });
+
+    describe("DELETE /users/:username/devices/:deviceId", () => {
+      it("revokes one device and writes an audit entry", async () => {
+        loadUsers.mockReturnValue(usersFixture());
+        getUser.mockReturnValue({ ...usersFixture().desk4, trustedDevices: [deviceFixture()] });
+        const app = await makeApp();
+
+        const res = await request(app).delete("/api/admin/users/desk4/devices/dev-1").set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
+
+        expect(res.status).toBe(200);
+        expect(updateUser).toHaveBeenCalledWith("desk4", { trustedDevices: [] });
+        expect(pyClientPost).toHaveBeenCalledWith("/audit-log/record?role=md", {
+          actor: "md1",
+          action: "user.device_revoked",
+          details: { target_username: "desk4", device_id: "dev-1" },
+        });
+      });
+
+      it("404s for a device id that doesn't exist on that user", async () => {
+        loadUsers.mockReturnValue(usersFixture());
+        getUser.mockReturnValue({ ...usersFixture().desk4, trustedDevices: [] });
+        const app = await makeApp();
+
+        const res = await request(app).delete("/api/admin/users/desk4/devices/not-a-real-device").set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
+
+        expect(res.status).toBe(404);
+        expect(updateUser).not.toHaveBeenCalled();
+      });
+
+      it("returns 403 for a non-md role", async () => {
+        const app = await makeApp();
+        const res = await request(app).delete("/api/admin/users/desk4/devices/dev-1").set("Authorization", `Bearer ${tokenFor("desk1", "desk1")}`);
+        expect(res.status).toBe(403);
+      });
+    });
+
+    describe("POST /users/:username/devices/revoke-all", () => {
+      it("clears every trusted device and writes an audit entry", async () => {
+        loadUsers.mockReturnValue(usersFixture());
+        const app = await makeApp();
+
+        const res = await request(app).post("/api/admin/users/desk4/devices/revoke-all").set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
+
+        expect(res.status).toBe(200);
+        expect(updateUser).toHaveBeenCalledWith("desk4", { trustedDevices: [] });
+        expect(pyClientPost).toHaveBeenCalledWith("/audit-log/record?role=md", {
+          actor: "md1",
+          action: "user.devices_revoked_all",
+          details: { target_username: "desk4" },
+        });
+      });
+
+      it("404s for a user that does not exist", async () => {
+        loadUsers.mockReturnValue(usersFixture());
+        const app = await makeApp();
+
+        const res = await request(app).post("/api/admin/users/not_a_real_user/devices/revoke-all").set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
+
+        expect(res.status).toBe(404);
+        expect(updateUser).not.toHaveBeenCalled();
+      });
+
+      it("returns 403 for a non-md role", async () => {
+        const app = await makeApp();
+        const res = await request(app).post("/api/admin/users/desk4/devices/revoke-all").set("Authorization", `Bearer ${tokenFor("desk1", "desk1")}`);
+        expect(res.status).toBe(403);
+      });
     });
   });
 

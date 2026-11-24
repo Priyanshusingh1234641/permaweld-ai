@@ -38,6 +38,17 @@ export interface EditUserFormState {
   email: string;
 }
 
+// Trusted devices (LOGIN_EMAIL_CODE_MODE=new_device) —
+// server/src/auth/trustedDevices.ts's listDevices() never includes the
+// device's token hash.
+export interface TrustedDeviceRow {
+  id: string;
+  label: string;
+  createdAt: string;
+  lastUsedAt: string;
+  expiresAt: string;
+}
+
 export interface LoginHistoryRow {
   date: string;
   time: string;

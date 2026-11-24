@@ -17,9 +17,9 @@ import type { AdminUserRow } from "@/types/admin";
 
 function usersFixture(): Record<string, AdminUserRow> {
   return {
-    md1: { role: "md", name: "MD One", desk: "Office", active: true },
-    md2: { role: "md", name: "MD Two", desk: "Office", active: true },
-    desk4: { role: "desk4", name: "Desk Four", desk: "Stock", active: true },
+    md1: { role: "md", name: "MD One", desk: "Office", email: "", active: true },
+    md2: { role: "md", name: "MD Two", desk: "Office", email: "", active: true },
+    desk4: { role: "desk4", name: "Desk Four", desk: "Stock", email: "", active: true },
   };
 }
 
@@ -34,6 +34,9 @@ describe("UsersTab", () => {
     vi.spyOn(adminApi, "resetUserPassword").mockResolvedValue({ status: "ok" });
     vi.spyOn(adminApi, "deleteUser").mockResolvedValue({ status: "ok" });
     vi.spyOn(adminApi, "setUserActive").mockResolvedValue({ status: "ok" });
+    vi.spyOn(adminApi, "getDevices").mockResolvedValue({ devices: [] });
+    vi.spyOn(adminApi, "revokeDevice").mockResolvedValue({ status: "ok" });
+    vi.spyOn(adminApi, "revokeAllDevices").mockResolvedValue({ status: "ok" });
   });
 
   afterEach(() => {
@@ -190,7 +193,7 @@ describe("UsersTab", () => {
   describe("Enable/Disable (Fix 2)", () => {
     it("shows a Disabled badge for a disabled user, and the button reads Enable", async () => {
       vi.spyOn(adminApi, "getUsers").mockResolvedValue({
-        users: { ...usersFixture(), desk4: { role: "desk4", name: "Desk Four", desk: "Stock", active: false } },
+        users: { ...usersFixture(), desk4: { role: "desk4", name: "Desk Four", desk: "Stock", email: "", active: false } },
       });
       renderWithQueryClient(<UsersTab />);
       await screen.findByText("desk4");
@@ -214,7 +217,7 @@ describe("UsersTab", () => {
 
     it("clicking Enable on a disabled user calls the real API with active:true", async () => {
       vi.spyOn(adminApi, "getUsers").mockResolvedValue({
-        users: { ...usersFixture(), desk4: { role: "desk4", name: "Desk Four", desk: "Stock", active: false } },
+        users: { ...usersFixture(), desk4: { role: "desk4", name: "Desk Four", desk: "Stock", email: "", active: false } },
       });
       const user = userEvent.setup();
       renderWithQueryClient(<UsersTab />);
@@ -276,6 +279,71 @@ describe("UsersTab", () => {
       await user.click(within(row).getByRole("button", { name: /^disable$/i }));
 
       await screen.findByText("Cannot disable the last active MD user");
+    });
+  });
+
+  // Trusted devices (LOGIN_EMAIL_CODE_MODE=new_device) — md-only view +
+  // revoke per user row.
+  describe("Devices dialog", () => {
+    it("does not fetch devices until the dialog is opened", async () => {
+      renderWithQueryClient(<UsersTab />);
+      await screen.findByText("desk4");
+
+      expect(adminApi.getDevices).not.toHaveBeenCalled();
+    });
+
+    it("lists a user's trusted devices once opened", async () => {
+      vi.spyOn(adminApi, "getDevices").mockResolvedValue({
+        devices: [{ id: "dev-1", label: "Chrome on Windows", createdAt: "2026-01-01T00:00:00.000Z", lastUsedAt: "2026-01-02T00:00:00.000Z", expiresAt: "2026-01-31T00:00:00.000Z" }],
+      });
+      const user = userEvent.setup();
+      renderWithQueryClient(<UsersTab />);
+      await screen.findByText("desk4");
+
+      const row = screen.getByText("desk4").closest("div")!.parentElement!;
+      await user.click(within(row).getByRole("button", { name: /^devices$/i }));
+
+      expect(adminApi.getDevices).toHaveBeenCalledWith("desk4");
+      await screen.findByText("Chrome on Windows");
+    });
+
+    it("shows 'No trusted devices' for a user with none", async () => {
+      const user = userEvent.setup();
+      renderWithQueryClient(<UsersTab />);
+      await screen.findByText("desk4");
+
+      const row = screen.getByText("desk4").closest("div")!.parentElement!;
+      await user.click(within(row).getByRole("button", { name: /^devices$/i }));
+
+      await screen.findByText("No trusted devices.");
+    });
+
+    it("revoking one device calls the real API with that device's id", async () => {
+      vi.spyOn(adminApi, "getDevices").mockResolvedValue({
+        devices: [{ id: "dev-1", label: "Chrome on Windows", createdAt: "2026-01-01T00:00:00.000Z", lastUsedAt: "2026-01-02T00:00:00.000Z", expiresAt: "2026-01-31T00:00:00.000Z" }],
+      });
+      const user = userEvent.setup();
+      renderWithQueryClient(<UsersTab />);
+      await screen.findByText("desk4");
+
+      const row = screen.getByText("desk4").closest("div")!.parentElement!;
+      await user.click(within(row).getByRole("button", { name: /^devices$/i }));
+      await screen.findByText("Chrome on Windows");
+      await user.click(screen.getByRole("button", { name: /^revoke$/i }));
+
+      await waitFor(() => expect(adminApi.revokeDevice).toHaveBeenCalledWith("desk4", "dev-1"));
+    });
+
+    it("Revoke all is only offered when at least one device exists", async () => {
+      const user = userEvent.setup();
+      renderWithQueryClient(<UsersTab />);
+      await screen.findByText("desk4");
+
+      const row = screen.getByText("desk4").closest("div")!.parentElement!;
+      await user.click(within(row).getByRole("button", { name: /^devices$/i }));
+      await screen.findByText("No trusted devices.");
+
+      expect(screen.queryByRole("button", { name: /^revoke all$/i })).not.toBeInTheDocument();
     });
   });
 });

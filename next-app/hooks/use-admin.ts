@@ -7,9 +7,12 @@ import {
   editUser,
   getBackupList,
   getBackupStats,
+  getDevices,
   getLoginHistory,
   getUsers,
   resetUserPassword,
+  revokeAllDevices,
+  revokeDevice,
   runBackupNow,
   setUserActive,
 } from "@/lib/api/admin";
@@ -28,6 +31,18 @@ export function useAdminUserMutations() {
   const resetPassword = useMutation({ mutationFn: ({ username, newPassword }: { username: string; newPassword: string }) => resetUserPassword(username, newPassword) });
   const setActive = useMutation({ mutationFn: ({ username, active }: { username: string; active: boolean }) => setUserActive(username, active), onSuccess: invalidate });
   return { add, edit, remove, resetPassword, setActive };
+}
+
+export function useDevices(username: string | null) {
+  return useQuery({ queryKey: ["admin-devices", username], queryFn: () => getDevices(username!), enabled: Boolean(username) });
+}
+
+export function useDeviceMutations(username: string | null) {
+  const qc = useQueryClient();
+  const invalidate = () => qc.invalidateQueries({ queryKey: ["admin-devices", username] });
+  const revoke = useMutation({ mutationFn: (deviceId: string) => revokeDevice(username!, deviceId), onSuccess: invalidate });
+  const revokeAll = useMutation({ mutationFn: () => revokeAllDevices(username!), onSuccess: invalidate });
+  return { revoke, revokeAll };
 }
 
 export function useLoginHistory() {

@@ -66,3 +66,24 @@ export function isTrustedDevice(username: string, token: string | undefined): bo
   updateUser(username, { trustedDevices: updated });
   return true;
 }
+
+// md-visible listing — never the tokenHash itself, same "never expose
+// the hash" posture every password hash in this app already follows.
+export function listDevices(username: string): Omit<TrustedDevice, "tokenHash">[] {
+  const devices = getUser(username)?.trustedDevices ?? [];
+  return devices.map(({ tokenHash, ...safe }) => safe);
+}
+
+// Returns false if the device didn't exist — admin.routes.ts turns that
+// into a 404, never a silent no-op success.
+export function revokeDevice(username: string, deviceId: string): boolean {
+  const user = getUser(username);
+  const devices = user?.trustedDevices ?? [];
+  if (!devices.some((d) => d.id === deviceId)) return false;
+  updateUser(username, { trustedDevices: devices.filter((d) => d.id !== deviceId) });
+  return true;
+}
+
+export function revokeAllDevices(username: string): void {
+  updateUser(username, { trustedDevices: [] });
+}

@@ -3,6 +3,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { createUser, deleteUser, loadUsers, renameUser, resetUserPassword, setUserActive, updateUser } from "../auth/users";
 import { clearHistory, getHistory } from "../auth/loginHistory";
+import { listDevices, revokeAllDevices, revokeDevice } from "../auth/trustedDevices";
 import { requireAuth, requireMd } from "../middleware/auth";
 import { validate } from "../middleware/validate";
 import { recordAudit as recordAdminAudit } from "../services/auditLog";
@@ -154,6 +155,34 @@ router.post("/users/:username/reset-password", requireMd, validate(resetPassword
   } catch (err) {
     next(err);
   }
+});
+
+// Trusted devices (LOGIN_EMAIL_CODE_MODE=new_device) — md-visible and
+// revocable. Never exposes a device's token hash (listDevices already
+// strips it); revoking one simply removes it from the user's record, so
+// its cookie (if still held by a browser) stops passing
+// trustedDevices.ts's isTrustedDevice() check on the user's very next
+// login, without affecting any OTHER device the same user has trusted.
+router.get("/users/:username/devices", requireMd, (req, res) => {
+  const { username } = req.params;
+  if (!loadUsers()[username]) return res.status(404).json({ error: "User not found" });
+  res.json({ devices: listDevices(username) });
+});
+
+router.delete("/users/:username/devices/:deviceId", requireMd, async (req, res) => {
+  const { username, deviceId } = req.params;
+  if (!loadUsers()[username]) return res.status(404).json({ error: "User not found" });
+  if (!revokeDevice(username, deviceId)) return res.status(404).json({ error: "Device not found" });
+  await recordAdminAudit(req.user!.username, "user.device_revoked", { target_username: username, device_id: deviceId });
+  res.json({ status: "ok" });
+});
+
+router.post("/users/:username/devices/revoke-all", requireMd, async (req, res) => {
+  const { username } = req.params;
+  if (!loadUsers()[username]) return res.status(404).json({ error: "User not found" });
+  revokeAllDevices(username);
+  await recordAdminAudit(req.user!.username, "user.devices_revoked_all", { target_username: username });
+  res.json({ status: "ok" });
 });
 
 router.get("/login-history", requireMd, (_req, res) => {

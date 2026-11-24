@@ -5,10 +5,67 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogClose } from "@/components/ui/dialog";
 import { SectionSkeleton, ErrorState } from "@/components/shared/state-views";
-import { useAdminUserMutations, useAdminUsers } from "@/hooks/use-admin";
+import { useAdminUserMutations, useAdminUsers, useDeviceMutations, useDevices } from "@/hooks/use-admin";
 import { useAuthStore } from "@/stores/auth-store";
 import { ROLE_LABELS, type AdminUserRow, type EditUserFormState, type NewUserFormState } from "@/types/admin";
 import { describeError } from "@/lib/utils/error";
+
+// Trusted devices (LOGIN_EMAIL_CODE_MODE=new_device) — md-only view +
+// revoke, one dialog per user row. Structurally mirrors DeleteUserDialog
+// below (open state + a focused list of one user's own data), not its
+// destructive-confirmation styling.
+function DevicesDialog({ username }: { username: string }) {
+  const [open, setOpen] = React.useState(false);
+  const { data, isLoading, isError } = useDevices(open ? username : null);
+  const { revoke, revokeAll } = useDeviceMutations(username);
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+        Devices
+      </Button>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Trusted devices — {username}</DialogTitle>
+          <DialogDescription>
+            Devices that skip the login code under LOGIN_EMAIL_CODE_MODE=new_device. Revoking one requires that
+            device to pass the code again on its next login.
+          </DialogDescription>
+        </DialogHeader>
+        {isLoading && <p className="text-sm text-muted-foreground">Loading…</p>}
+        {isError && <p className="text-sm text-danger">Could not load devices.</p>}
+        {data && data.devices.length === 0 && <p className="text-sm text-muted-foreground">No trusted devices.</p>}
+        {data && data.devices.length > 0 && (
+          <div className="space-y-2">
+            {data.devices.map((d) => (
+              <div key={d.id} className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border p-2 text-sm">
+                <div>
+                  <div className="font-medium text-foreground">{d.label}</div>
+                  <div className="text-xs text-muted-foreground">
+                    Last used {new Date(d.lastUsedAt).toLocaleString()} — expires {new Date(d.expiresAt).toLocaleDateString()}
+                  </div>
+                </div>
+                <Button size="sm" variant="outline" disabled={revoke.isPending} onClick={() => revoke.mutate(d.id)}>
+                  Revoke
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+        <DialogFooter>
+          <DialogClose asChild>
+            <Button variant="outline">Close</Button>
+          </DialogClose>
+          {data && data.devices.length > 0 && (
+            <Button variant="destructive" disabled={revokeAll.isPending} onClick={() => revokeAll.mutate()}>
+              Revoke all
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 function emptyNewUser(): NewUserFormState {
   return { username: "", password: "", name: "", role: "desk1", desk: "", email: "" };
@@ -310,6 +367,7 @@ export function UsersTab() {
                 <Button size="sm" variant="outline" onClick={() => setEditTarget(username)}>
                   Edit
                 </Button>
+                <DevicesDialog username={username} />
                 <Button
                   size="sm"
                   variant="outline"
