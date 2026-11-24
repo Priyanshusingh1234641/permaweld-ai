@@ -63,6 +63,10 @@ class ApprovalIdRequest(BaseModel):
 class DecisionRequest(BaseModel):
     role: str
     username: str
+    # Multi-person accounts — the real person behind `username` (a
+    # shared login like "md" can be several people); optional so an
+    # older caller still validates.
+    person_name: Optional[str] = None
     note: Optional[str] = None
 
 
@@ -132,7 +136,7 @@ def approve_approval(approval_id: str, body: DecisionRequest):
     _require_approver(body.role)
     engine = get_approval_engine()
     try:
-        record = engine.approve(approval_id, body.username, body.role, note=body.note)
+        record = engine.approve(approval_id, body.username, body.role, note=body.note, person_name=body.person_name)
     except ApprovalNotFoundError:
         raise HTTPException(status_code=404, detail=f"No approval found for {approval_id}")
     except UnauthorizedApproverError:
@@ -143,7 +147,10 @@ def approve_approval(approval_id: str, body: DecisionRequest):
     _log("approval_engine", "approve", f"approval_id={approval_id}", result, "success", record.context.risk_level.value)
     from agent_core.integrations.audit_log import record_decision
 
-    record_decision("approval_engine", approval_id, "approved", body.username, reason=body.note)
+    record_decision(
+        "approval_engine", approval_id, "approved", body.username, reason=body.note,
+        extra={"person_name": body.person_name} if body.person_name else None,
+    )
     return result
 
 
@@ -152,7 +159,7 @@ def reject_approval(approval_id: str, body: DecisionRequest):
     _require_approver(body.role)
     engine = get_approval_engine()
     try:
-        record = engine.reject(approval_id, body.username, body.role, note=body.note)
+        record = engine.reject(approval_id, body.username, body.role, note=body.note, person_name=body.person_name)
     except ApprovalNotFoundError:
         raise HTTPException(status_code=404, detail=f"No approval found for {approval_id}")
     except UnauthorizedApproverError:
@@ -163,7 +170,10 @@ def reject_approval(approval_id: str, body: DecisionRequest):
     _log("approval_engine", "reject", f"approval_id={approval_id}", result, "success", record.context.risk_level.value)
     from agent_core.integrations.audit_log import record_decision
 
-    record_decision("approval_engine", approval_id, "rejected", body.username, reason=body.note)
+    record_decision(
+        "approval_engine", approval_id, "rejected", body.username, reason=body.note,
+        extra={"person_name": body.person_name} if body.person_name else None,
+    )
     return result
 
 
@@ -172,7 +182,7 @@ def begin_review(approval_id: str, body: DecisionRequest):
     _require_approver(body.role)
     engine = get_approval_engine()
     try:
-        record = engine.begin_review(approval_id, body.username, body.role)
+        record = engine.begin_review(approval_id, body.username, body.role, person_name=body.person_name)
     except ApprovalNotFoundError:
         raise HTTPException(status_code=404, detail=f"No approval found for {approval_id}")
     except UnauthorizedApproverError:

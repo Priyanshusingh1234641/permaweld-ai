@@ -273,6 +273,62 @@ class TestApproveReject(unittest.TestCase):
         self.assertEqual(updated.decision_reason, "looks correct")
         self.assertIsNotNone(updated.decided_at)
 
+    # Multi-person accounts — a shared login like "md" can be several
+    # real people; reviewer_name records WHICH one, alongside `reviewer`
+    # (the account username, unchanged).
+    def test_approve_records_reviewer_name_alongside_reviewer(self):
+        from agent_core.approval.approval_engine import ApprovalEngine
+
+        engine = ApprovalEngine()
+        record = engine.create(_candidate())
+        updated = engine.approve(record.approval_id, "md", "md", note="looks correct", person_name="Demo Person 02")
+        self.assertEqual(updated.reviewer, "md")
+        self.assertEqual(updated.reviewer_name, "Demo Person 02")
+
+    def test_reviewer_name_defaults_to_none_when_omitted(self):
+        from agent_core.approval.approval_engine import ApprovalEngine
+
+        engine = ApprovalEngine()
+        record = engine.create(_candidate())
+        updated = engine.approve(record.approval_id, "priya", "md", note="looks correct")
+        self.assertIsNone(updated.reviewer_name)
+
+    def test_reject_records_reviewer_name(self):
+        from agent_core.approval.approval_engine import ApprovalEngine
+
+        engine = ApprovalEngine()
+        record = engine.create(_candidate())
+        updated = engine.reject(record.approval_id, "md", "md", note="not now", person_name="Priyanshu")
+        self.assertEqual(updated.reviewer_name, "Priyanshu")
+
+    def test_begin_review_records_reviewer_name(self):
+        from agent_core.approval.approval_engine import ApprovalEngine
+
+        engine = ApprovalEngine()
+        record = engine.create(_candidate())
+        updated = engine.begin_review(record.approval_id, "md", "md", person_name="Demo Person 03")
+        self.assertEqual(updated.reviewer_name, "Demo Person 03")
+
+    def test_approval_record_round_trips_reviewer_name_through_to_dict_and_from_dict(self):
+        from agent_core.approval.approval_engine import ApprovalEngine
+        from agent_core.approval.approval_models import ApprovalRecord
+
+        engine = ApprovalEngine()
+        record = engine.create(_candidate())
+        updated = engine.approve(record.approval_id, "md", "md", person_name="Demo Person 02")
+        restored = ApprovalRecord.from_dict(updated.to_dict())
+        self.assertEqual(restored.reviewer_name, "Demo Person 02")
+
+    def test_a_pre_existing_record_with_no_reviewer_name_key_loads_correctly(self):
+        from agent_core.approval.approval_models import ApprovalContext, ApprovalRecord
+
+        context = ApprovalContext.from_candidate(_candidate(), None)
+        record = ApprovalRecord(context=context)
+        raw = record.to_dict()
+        del raw["reviewer_name"]
+        restored = ApprovalRecord.from_dict(raw)
+        self.assertIsNone(restored.reviewer_name)
+
     def test_reject_is_terminal(self):
         from agent_core.approval.approval_engine import ApprovalEngine, InvalidStateTransitionError
         from agent_core.approval.approval_models import ApprovalState

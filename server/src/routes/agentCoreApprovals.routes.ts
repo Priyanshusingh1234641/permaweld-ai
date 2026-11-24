@@ -81,12 +81,23 @@ const decisionSchema = z.object({
   note: z.string().optional(),
 });
 
+// Multi-person accounts — `person_name` (the token's own `name` claim,
+// never the request body) rides alongside role/username on the three
+// routes that actually set ApprovalRecord.reviewer/reviewer_name
+// (review/approve/reject). /execute doesn't track a reviewer identity at
+// all today (only `role`, via SafeActionExecutor — see its own module),
+// so there's nothing to extend there without inventing a new field with
+// no consumer; /unified/.../reject fans out across several OTHER draft
+// stores (WhatsApp/tender/challan/payment-chaser/RFQ), each with its own
+// unrelated `decided_by` convention — left untouched, same scope boundary.
+
 router.post("/:id/review", validate(decisionSchema), async (req, res, next) => {
   try {
     const data = await pyClient.post(`/agent-core/approvals/${encodeURIComponent(req.params.id)}/review`, {
       ...req.body,
       role: req.user!.role,
       username: req.user!.username,
+      person_name: req.user!.name,
     });
     res.json(data);
   } catch (err) {
@@ -100,6 +111,7 @@ router.post("/:id/approve", validate(decisionSchema), async (req, res, next) => 
       ...req.body,
       role: req.user!.role,
       username: req.user!.username,
+      person_name: req.user!.name,
     });
     res.json(data);
   } catch (err) {
@@ -113,6 +125,7 @@ router.post("/:id/reject", validate(decisionSchema), async (req, res, next) => {
       ...req.body,
       role: req.user!.role,
       username: req.user!.username,
+      person_name: req.user!.name,
     });
     res.json(data);
   } catch (err) {

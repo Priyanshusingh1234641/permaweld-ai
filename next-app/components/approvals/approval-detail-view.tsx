@@ -69,7 +69,7 @@ export function ApprovalDetailView({ id }: { id: string }) {
               <div>
                 <dt className="text-xs tracking-wide text-muted-foreground">Reviewer</dt>
                 <dd className="mt-1 text-foreground">
-                  {approval.reviewer} ({approval.reviewer_role})
+                  {approval.reviewer_name ?? approval.reviewer} ({approval.reviewer_role})
                 </dd>
               </div>
             )}

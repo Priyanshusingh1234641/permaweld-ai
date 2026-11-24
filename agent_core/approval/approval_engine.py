@@ -128,37 +128,37 @@ class ApprovalEngine:
             )
         record.state = target
 
-    def begin_review(self, approval_id: str, username: str, role: str) -> ApprovalRecord:
+    def begin_review(self, approval_id: str, username: str, role: str, person_name: str | None = None) -> ApprovalRecord:
         record = self.get(approval_id)
         if not can_approve(role):
             raise UnauthorizedApproverError(role)
         self._transition(record, ApprovalState.UNDER_REVIEW)
-        record.reviewer, record.reviewer_role = username, role
-        record.record_event("under_review", reviewer=username, role=role)
+        record.reviewer, record.reviewer_role, record.reviewer_name = username, role, person_name
+        record.record_event("under_review", reviewer=username, role=role, reviewer_name=person_name)
         self._store.save(record)
         return record
 
-    def approve(self, approval_id: str, username: str, role: str, note: str | None = None) -> ApprovalRecord:
+    def approve(self, approval_id: str, username: str, role: str, note: str | None = None, person_name: str | None = None) -> ApprovalRecord:
         record = self.get(approval_id)
         if not can_approve(role):
             raise UnauthorizedApproverError(role)
         self._transition(record, ApprovalState.APPROVED)
-        record.reviewer, record.reviewer_role = username, role
+        record.reviewer, record.reviewer_role, record.reviewer_name = username, role, person_name
         record.decision_reason = note
         record.decided_at = datetime.now(timezone.utc)
-        record.record_event("approved", reviewer=username, role=role, note=note)
+        record.record_event("approved", reviewer=username, role=role, reviewer_name=person_name, note=note)
         self._store.save(record)
         return record
 
-    def reject(self, approval_id: str, username: str, role: str, note: str | None = None) -> ApprovalRecord:
+    def reject(self, approval_id: str, username: str, role: str, note: str | None = None, person_name: str | None = None) -> ApprovalRecord:
         record = self.get(approval_id)
         if not can_approve(role):
             raise UnauthorizedApproverError(role)
         self._transition(record, ApprovalState.REJECTED)
-        record.reviewer, record.reviewer_role = username, role
+        record.reviewer, record.reviewer_role, record.reviewer_name = username, role, person_name
         record.decision_reason = note
         record.decided_at = datetime.now(timezone.utc)
-        record.record_event("rejected", reviewer=username, role=role, note=note)
+        record.record_event("rejected", reviewer=username, role=role, reviewer_name=person_name, note=note)
         self._store.save(record)
         return record
 

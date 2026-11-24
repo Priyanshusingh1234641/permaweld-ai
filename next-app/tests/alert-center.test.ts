@@ -113,6 +113,7 @@ function makeApproval(overrides: Partial<ApprovalRecord> = {}): ApprovalRecord {
     expires_at: null,
     reviewer: null,
     reviewer_role: null,
+    reviewer_name: null,
     decision_reason: null,
     decided_at: null,
     executed_action_type: null,

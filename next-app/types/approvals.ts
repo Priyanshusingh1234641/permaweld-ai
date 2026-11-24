@@ -54,6 +54,10 @@ export interface ApprovalRecord {
   expires_at: string | null;
   reviewer: string | null;
   reviewer_role: string | null;
+  // Multi-person accounts — the real person behind `reviewer` (a shared
+  // login like "md" can be several people). Absent on a record reviewed
+  // before this field existed — fall back to `reviewer` for display.
+  reviewer_name: string | null;
   decision_reason: string | null;
   decided_at: string | null;
   executed_action_type: string | null;

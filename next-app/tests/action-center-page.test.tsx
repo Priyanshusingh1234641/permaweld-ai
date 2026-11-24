@@ -160,6 +160,7 @@ describe("Action Center page", () => {
       expires_at: null,
       reviewer: "md.user",
       reviewer_role: "md",
+      reviewer_name: "Demo Person 02",
       decision_reason: null,
       decided_at: "2026-09-18T00:00:00Z",
       executed_action_type: null,

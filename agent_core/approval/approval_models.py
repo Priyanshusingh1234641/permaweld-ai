@@ -119,6 +119,10 @@ class ApprovalRecord:
     expires_at: datetime | None = None
     reviewer: str | None = None
     reviewer_role: str | None = None
+    # Multi-person accounts — the real person behind `reviewer` (a shared
+    # login like "md" can be several people). Additive/optional, same
+    # backward-compat guarantee as every other field here.
+    reviewer_name: str | None = None
     decision_reason: str | None = None
     decided_at: datetime | None = None
     executed_action_type: str | None = None
@@ -146,6 +150,7 @@ class ApprovalRecord:
             "expires_at": self.expires_at.isoformat() if self.expires_at else None,
             "reviewer": self.reviewer,
             "reviewer_role": self.reviewer_role,
+            "reviewer_name": self.reviewer_name,
             "decision_reason": self.decision_reason,
             "decided_at": self.decided_at.isoformat() if self.decided_at else None,
             "executed_action_type": self.executed_action_type,
@@ -165,6 +170,7 @@ class ApprovalRecord:
             expires_at=datetime.fromisoformat(raw["expires_at"]) if raw.get("expires_at") else None,
             reviewer=raw.get("reviewer"),
             reviewer_role=raw.get("reviewer_role"),
+            reviewer_name=raw.get("reviewer_name"),
             decision_reason=raw.get("decision_reason"),
             decided_at=datetime.fromisoformat(raw["decided_at"]) if raw.get("decided_at") else None,
             executed_action_type=raw.get("executed_action_type"),
