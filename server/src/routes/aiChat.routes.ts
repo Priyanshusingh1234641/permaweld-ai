@@ -176,6 +176,9 @@ router.post("/feedback", validate(feedbackSchema), async (req, res, next) => {
         ...req.body,
         role: req.user!.role,
         username: req.user!.username,
+        // Multi-person accounts — the PERSON who submitted this (falls
+        // back to the account's own shared name for a 0-person account).
+        person_name: req.user!.name,
       })
     );
   } catch (err) {

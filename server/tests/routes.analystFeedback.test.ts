@@ -71,6 +71,9 @@ describe("Analyst feedback routes — md only (MASTER TASK v3, Part 3)", () => {
     expect(pyClientPost).toHaveBeenCalledWith("/analyst-feedback", {
       role: "md",
       username: "test_md",
+      // Multi-person accounts — the token's own `name` claim, never a
+      // client-supplied value.
+      person_name: "Test md",
       question: "Omega Magna sales year-wise",
       rating: "up",
       tool_name: "query_metric",

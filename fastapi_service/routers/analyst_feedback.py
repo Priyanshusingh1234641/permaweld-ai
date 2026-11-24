@@ -23,6 +23,10 @@ def _require_md(role: str) -> None:
 class FeedbackRequest(BaseModel):
     role: str
     username: str
+    # Multi-person accounts — the real person who submitted this (a
+    # shared login like "md" can be several people); optional so an
+    # older caller/stored record without it still validates.
+    person_name: Optional[str] = None
     question: str
     rating: str
     tool_name: Optional[str] = None
@@ -43,6 +47,7 @@ def submit_feedback(body: FeedbackRequest):
         question=body.question,
         rating=body.rating,
         username=body.username,
+        person_name=body.person_name,
         tool_name=body.tool_name,
         tool_args=body.tool_args,
         comment=body.comment,

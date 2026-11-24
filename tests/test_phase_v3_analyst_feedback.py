@@ -61,6 +61,20 @@ class TestRecordFeedback(unittest.TestCase):
             record_feedback(f"q{i}", "up" if i % 2 else "down", "md_user", path=self._path)
         self.assertEqual(len(list_feedback(limit=100, path=self._path)), 10)
 
+    # Multi-person accounts — a shared login like "md" can be several
+    # real people; person_name records WHICH one, alongside the account
+    # username (unchanged).
+    def test_person_name_is_recorded_alongside_username(self):
+        record_feedback("q", "up", "md", person_name="Demo Person 02", path=self._path)
+        results = list_feedback(path=self._path)
+        self.assertEqual(results[0]["username"], "md")
+        self.assertEqual(results[0]["person_name"], "Demo Person 02")
+
+    def test_person_name_is_optional_and_defaults_to_none(self):
+        record_feedback("q", "up", "md_user", path=self._path)
+        results = list_feedback(path=self._path)
+        self.assertIsNone(results[0]["person_name"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -108,6 +108,52 @@ class TestItem9AnswerAndDataAsOf(unittest.TestCase):
         self.assertEqual(recent[2].question, "q2")
 
 
+class TestMultiPersonAccountsPersonName(unittest.TestCase):
+    """Multi-person accounts — a shared login like "md" can be several
+    real people; person_name records WHICH one, additive/optional on
+    FeedbackRecord exactly like answer/data_as_of above."""
+
+    def setUp(self):
+        from agent_core.llm.feedback import AiFeedbackStore
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.store = AiFeedbackStore(store_dir=self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_person_name_is_recorded_alongside_username(self):
+        record = self.store.record(
+            username="md", role="md", question="q", tools_used=[], grounded_answer_status="ok",
+            accepted=True, person_name="Demo Person 02",
+        )
+        self.assertEqual(record.username, "md")
+        self.assertEqual(record.person_name, "Demo Person 02")
+
+    def test_person_name_defaults_to_none(self):
+        record = self.store.record(
+            username="md", role="md", question="q", tools_used=[], grounded_answer_status="ok", accepted=True,
+        )
+        self.assertIsNone(record.person_name)
+
+    def test_a_pre_existing_record_with_no_person_name_key_loads_correctly(self):
+        import json
+
+        legacy_record = {
+            "feedback_id": "fb_legacy", "created_at": "2026-01-01T00:00:00+00:00",
+            "username": "md", "role": "md", "question": "q", "tools_used": [],
+            "grounded_answer_status": "ok", "accepted": True,
+        }
+        path = self.store._path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump([legacy_record], f)
+
+        loaded = self.store.list_all()
+        self.assertEqual(len(loaded), 1)
+        self.assertIsNone(loaded[0].person_name)
+
+
 class TestDuplicateFeedbackIdempotency(unittest.TestCase):
     """B. Duplicate feedback / Section 19 idempotency."""
 

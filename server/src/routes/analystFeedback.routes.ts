@@ -39,6 +39,9 @@ router.post("/", async (req, res, next) => {
     const data = await pyClient.post("/analyst-feedback", {
       role: req.user!.role,
       username: req.user!.username,
+      // Multi-person accounts — the PERSON who submitted this (falls back
+      // to the account's own shared name for a 0-person account).
+      person_name: req.user!.name,
       question,
       rating,
       tool_name,

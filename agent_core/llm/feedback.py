@@ -251,6 +251,10 @@ class FeedbackRecord:
     # single date to report for this answer — never guessed.
     answer: str = ""
     data_as_of: str | None = None
+    # Multi-person accounts — the real person who submitted this (a
+    # shared login like "md" can be several people); optional/additive,
+    # same backward-compat guarantee as every other field above.
+    person_name: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -281,6 +285,7 @@ class FeedbackRecord:
             question_category=data.get("question_category"),
             answer=data.get("answer") or "",
             data_as_of=data.get("data_as_of"),
+            person_name=data.get("person_name"),
         )
 
 
@@ -343,6 +348,7 @@ class AiFeedbackStore:
         is_synthetic: bool = False,
         answer: str = "",
         data_as_of: str | None = None,
+        person_name: str | None = None,
     ) -> FeedbackRecord:
         normalized_category = issue_category if issue_category in VALID_ISSUE_CATEGORIES else ("OTHER" if issue_category else None)
         if customer_scope_status is not None and customer_scope_status not in VALID_CUSTOMER_SCOPE_STATUSES:
@@ -386,6 +392,7 @@ class AiFeedbackStore:
                 question_category=classify_question_category(tools_used),
                 answer=(answer or "")[:_MAX_ANSWER_CHARS],
                 data_as_of=data_as_of,
+                person_name=person_name,
             )
 
             if existing_idx is not None:

@@ -88,6 +88,47 @@ describe("POST /api/ai/chat", () => {
     expect(res.body.tool_calls[0].tool_name).toBe("get_outstanding_intelligence");
   });
 
+  // Phase 90 — Screen-Aware JARVIS. `current_screen` is optional and
+  // forwarded through unchanged, same pattern as conversation_id above.
+  it("forwards current_screen through to FastAPI when the frontend sends one", async () => {
+    const app = await makeApp();
+    await request(app)
+      .post("/api/ai/chat")
+      .set("Authorization", `Bearer ${tokenFor("md")}`)
+      .send({ message: "What is this page?", current_screen: "/outstanding" });
+
+    expect(pyClientPost).toHaveBeenCalledWith("/ai/chat", {
+      message: "What is this page?",
+      channel: "text",
+      history: [],
+      conversation_id: undefined,
+      current_screen: "/outstanding",
+      role: "md",
+      username: expect.any(String),
+    });
+  });
+
+  it("omits current_screen (byte-identical to every pre-Phase-90 request) when the frontend sends none", async () => {
+    const app = await makeApp();
+    await request(app)
+      .post("/api/ai/chat")
+      .set("Authorization", `Bearer ${tokenFor("md")}`)
+      .send({ message: "hi" });
+
+    expect(pyClientPost).toHaveBeenCalledWith("/ai/chat", { message: "hi", channel: "text", history: [], role: "md", username: expect.any(String) });
+  });
+
+  it("rejects an oversized current_screen with a validation error, never reaching FastAPI", async () => {
+    const app = await makeApp();
+    const res = await request(app)
+      .post("/api/ai/chat")
+      .set("Authorization", `Bearer ${tokenFor("md")}`)
+      .send({ message: "hi", current_screen: "/" + "a".repeat(300) });
+
+    expect(res.status).toBe(400);
+    expect(pyClientPost).not.toHaveBeenCalled();
+  });
+
   it("does not leak the Authorization header value into the FastAPI call body", async () => {
     const app = await makeApp();
     await request(app)
@@ -97,5 +138,28 @@ describe("POST /api/ai/chat", () => {
 
     const forwardedBody = pyClientPost.mock.calls[0][1];
     expect(JSON.stringify(forwardedBody)).not.toContain("Bearer");
+  });
+});
+
+// Multi-person accounts — /feedback forwards the token's own `name`
+// claim as person_name (never a client-supplied value), alongside the
+// existing role/username.
+describe("POST /api/ai/feedback", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    pyClientPost.mockResolvedValue({ status: "recorded", feedback_id: "fb_1" });
+  });
+
+  it("forwards person_name from the verified JWT's own name claim", async () => {
+    const app = await makeApp();
+    await request(app)
+      .post("/api/ai/feedback")
+      .set("Authorization", `Bearer ${tokenFor("md", "md")}`)
+      .send({ question: "q", tools_used: [], grounded_answer_status: "ok", accepted: true });
+
+    expect(pyClientPost).toHaveBeenCalledWith(
+      "/ai/chat/feedback",
+      expect.objectContaining({ role: "md", username: "md", person_name: "Test md" })
+    );
   });
 });

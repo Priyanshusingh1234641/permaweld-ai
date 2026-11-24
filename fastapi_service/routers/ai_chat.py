@@ -1008,6 +1008,10 @@ def ai_chat_telemetry(role: str = "md") -> dict[str, Any]:
 class AiChatFeedbackRequest(BaseModel):
     username: str
     role: str
+    # Multi-person accounts — the real person who submitted this (a
+    # shared login like "md" can be several people); optional so an
+    # older caller still validates.
+    person_name: str | None = None
     question: str
     tools_used: list[str] = []
     grounded_answer_status: str
@@ -1045,6 +1049,7 @@ def ai_chat_feedback(body: AiChatFeedbackRequest) -> dict[str, Any]:
     record = get_ai_feedback_store().record(
         username=body.username,
         role=body.role,
+        person_name=body.person_name,
         question=body.question,
         tools_used=body.tools_used,
         grounded_answer_status=body.grounded_answer_status,

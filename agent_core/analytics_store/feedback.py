@@ -34,6 +34,7 @@ def record_feedback(
     question: str,
     rating: str,
     username: str,
+    person_name: str | None = None,
     tool_name: str | None = None,
     tool_args: dict[str, Any] | None = None,
     comment: str | None = None,
@@ -41,9 +42,11 @@ def record_feedback(
 ) -> dict[str, Any]:
     """Appends one feedback record. `rating` must be "up" or "down" — any
     other value raises ValueError rather than silently storing junk.
-    Returns the stored record (including its generated `id` and
-    `recorded_at`). `path` is injectable for tests; defaults to the real
-    store."""
+    `person_name` is the real person who submitted this (multi-person
+    accounts — a shared login like "md" can be several people); optional
+    so an older caller still works. Returns the stored record (including
+    its generated `id` and `recorded_at`). `path` is injectable for
+    tests; defaults to the real store."""
     if rating not in _VALID_RATINGS:
         raise ValueError(f"rating must be one of {_VALID_RATINGS}, got {rating!r}")
 
@@ -57,6 +60,7 @@ def record_feedback(
         "question": question,
         "rating": rating,
         "username": username,
+        "person_name": person_name,
         "tool_name": tool_name,
         "tool_args": tool_args or {},
         "comment": comment,
