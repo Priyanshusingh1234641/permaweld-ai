@@ -14,12 +14,14 @@ import {
   verifyRefreshToken,
   verifyResetToken,
 } from "../auth/jwt";
-import { canResend, generateCode, issueCode, resendCode, verifyAttempt } from "../auth/otp";
+import { canResend, clearCode, generateCode, issueCode, resendCode, verifyAttempt } from "../auth/otp";
 import { clearFailedPassword, isLocked, recordFailedPassword } from "../auth/loginSecurity";
 import { isTrustedDevice, issueDeviceTrust } from "../auth/trustedDevices";
+import { consumeRecoveryCode, generateRecoveryCodes, looksLikeRecoveryCode } from "../auth/recoveryCodes";
 import { alertMd, sendLoginCode } from "../services/notify";
 import { recordAudit } from "../services/auditLog";
 import { validate } from "../middleware/validate";
+import { requireAuth, requireRole } from "../middleware/auth";
 import { CSRF_COOKIE, csrfCookieOpts, generateCsrfToken, requireCsrf } from "../middleware/csrf";
 
 const router = Router();
@@ -152,20 +154,30 @@ router.post("/verify-code", validate(verifyCodeSchema), async (req, res) => {
     return res.status(401).json({ error: "Login session expired — please log in again." });
   }
 
-  const result = await verifyAttempt(username, code);
-  if (!result.ok) {
-    const messages: Record<string, string> = {
-      no_pending_code: "No pending login code — please log in again.",
-      expired: "That code has expired — please log in again.",
-      incorrect: "Incorrect code.",
-      too_many_attempts: "Too many incorrect attempts — request a new code.",
-    };
-    const status = result.reason === "no_pending_code" || result.reason === "expired" ? 400 : 401;
-    return res.status(status).json({ error: messages[result.reason] });
-  }
-
   const user = getUser(username);
   if (!user) return res.status(401).json({ error: "Unknown user" });
+
+  // md backup recovery codes — an alternative to the emailed OTP, never
+  // the other way around (a non-md submitting a recovery-code-shaped
+  // value just falls through to the normal "Incorrect code" path below).
+  if (user.role === "md" && looksLikeRecoveryCode(code)) {
+    const consumed = await consumeRecoveryCode(username, code);
+    if (!consumed) return res.status(401).json({ error: "Incorrect code." });
+    clearCode(username); // the pending emailed OTP, if any, is moot now
+  } else {
+    const result = await verifyAttempt(username, code);
+    if (!result.ok) {
+      const messages: Record<string, string> = {
+        no_pending_code: "No pending login code — please log in again.",
+        expired: "That code has expired — please log in again.",
+        incorrect: "Incorrect code.",
+        too_many_attempts: "Too many incorrect attempts — request a new code.",
+      };
+      const status = result.reason === "no_pending_code" || result.reason === "expired" ? 400 : 401;
+      return res.status(status).json({ error: messages[result.reason] });
+    }
+  }
+
   if (user.active === false) {
     return res.status(401).json({ error: "This account has been disabled. Contact an administrator." });
   }
@@ -309,6 +321,17 @@ router.post("/logout", requireCsrf, (_req, res) => {
   res.clearCookie(REFRESH_COOKIE);
   res.clearCookie(CSRF_COOKIE);
   res.json({ status: "ok" });
+});
+
+// md backup recovery codes — self-service only (an md generates their OWN
+// codes, never another md's). Replaces any existing unused codes
+// outright; the plaintext is returned exactly once, here, and never
+// retrievable again — the caller must save them immediately.
+router.post("/recovery-codes/generate", requireAuth, requireRole("md"), async (req, res) => {
+  const username = req.user!.username;
+  const codes = await generateRecoveryCodes(username);
+  await recordAudit(username, "user.recovery_codes_generated", { target_username: username });
+  res.json({ codes });
 });
 
 export default router;

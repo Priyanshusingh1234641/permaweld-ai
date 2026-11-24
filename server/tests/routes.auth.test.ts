@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import bcrypt from "bcrypt";
-import { signRefreshToken, signResetToken, verifyAccessToken, verifyRefreshToken } from "../src/auth/jwt";
+import { signAccessToken, signRefreshToken, signResetToken, verifyAccessToken, verifyRefreshToken } from "../src/auth/jwt";
 
 // Bug-fix verification: a password reset (self-service or admin-
 // triggered) must invalidate the target user's existing sessions — this
@@ -40,6 +40,7 @@ const verifyAttempt = vi.fn();
 const canResend = vi.fn();
 const resendCodeFn = vi.fn();
 const generateCode = vi.fn(() => "654321");
+const clearCode = vi.fn();
 
 vi.mock("../src/auth/otp", () => ({
   issueCode: (...a: unknown[]) => issueCode(...a),
@@ -47,6 +48,16 @@ vi.mock("../src/auth/otp", () => ({
   canResend: (...a: unknown[]) => canResend(...a),
   resendCode: (...a: unknown[]) => resendCodeFn(...a),
   generateCode: (...a: unknown[]) => generateCode(...a),
+  clearCode: (...a: unknown[]) => clearCode(...a),
+}));
+
+const generateRecoveryCodes = vi.fn();
+const consumeRecoveryCode = vi.fn();
+
+vi.mock("../src/auth/recoveryCodes", () => ({
+  generateRecoveryCodes: (...a: unknown[]) => generateRecoveryCodes(...a),
+  consumeRecoveryCode: (...a: unknown[]) => consumeRecoveryCode(...a),
+  looksLikeRecoveryCode: (code: string) => /^[0-9a-f]{10}$/i.test(code.trim()),
 }));
 
 const sendLoginCode = vi.fn();
@@ -717,5 +728,97 @@ describe("auth routes — CSRF on /logout", () => {
       .set("X-CSRF-Token", "forged-token");
 
     expect(res.status).toBe(403);
+  });
+});
+
+// md backup recovery codes.
+describe("auth routes — POST /recovery-codes/generate", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("generates and returns a fresh batch for the calling md, audited", async () => {
+    generateRecoveryCodes.mockResolvedValue(["abc1234567", "def8901234"]);
+    const { default: app } = await import("../src/app");
+    const token = signAccessToken({ username: "md1", role: "md", name: "MD One" });
+
+    const res = await request(app).post("/api/auth/recovery-codes/generate").set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.codes).toEqual(["abc1234567", "def8901234"]);
+    expect(generateRecoveryCodes).toHaveBeenCalledWith("md1");
+    expect(recordAudit).toHaveBeenCalledWith("md1", "user.recovery_codes_generated", { target_username: "md1" });
+  });
+
+  it("returns 403 for a non-md role", async () => {
+    const { default: app } = await import("../src/app");
+    const token = signAccessToken({ username: "desk1", role: "desk1", name: "Desk One" });
+
+    const res = await request(app).post("/api/auth/recovery-codes/generate").set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(403);
+    expect(generateRecoveryCodes).not.toHaveBeenCalled();
+  });
+
+  it("returns 401 with no bearer token at all", async () => {
+    const { default: app } = await import("../src/app");
+    const res = await request(app).post("/api/auth/recovery-codes/generate");
+    expect(res.status).toBe(401);
+  });
+});
+
+describe("auth routes — POST /verify-code with an md recovery code", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("completes login with a valid recovery code, never touching the emailed-OTP verifier", async () => {
+    getUser.mockReturnValue({ role: "md", name: "MD One", desk: "Office" });
+    consumeRecoveryCode.mockResolvedValue(true);
+    const { default: app } = await import("../src/app");
+    const { signPendingTwoFactorToken } = await import("../src/auth/jwt");
+    const loginToken = signPendingTwoFactorToken("md1");
+
+    const res = await request(app).post("/api/auth/verify-code").send({ loginToken, code: "abc1234567" });
+
+    expect(res.status).toBe(200);
+    expect(consumeRecoveryCode).toHaveBeenCalledWith("md1", "abc1234567");
+    expect(verifyAttempt).not.toHaveBeenCalled();
+    expect(clearCode).toHaveBeenCalledWith("md1");
+  });
+
+  it("rejects an invalid recovery code with the same generic message", async () => {
+    getUser.mockReturnValue({ role: "md", name: "MD One", desk: "Office" });
+    consumeRecoveryCode.mockResolvedValue(false);
+    const { default: app } = await import("../src/app");
+    const { signPendingTwoFactorToken } = await import("../src/auth/jwt");
+    const loginToken = signPendingTwoFactorToken("md1");
+
+    const res = await request(app).post("/api/auth/verify-code").send({ loginToken, code: "0000000000" });
+
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({ error: "Incorrect code." });
+  });
+
+  it("a recovery-code-shaped value from a NON-md user falls through to the normal (emailed) code check", async () => {
+    getUser.mockReturnValue({ role: "desk1", name: "Desk One", desk: "Sales" });
+    const { default: app } = await import("../src/app");
+    const { signPendingTwoFactorToken } = await import("../src/auth/jwt");
+    const loginToken = signPendingTwoFactorToken("desk1");
+
+    await request(app).post("/api/auth/verify-code").send({ loginToken, code: "abc1234567" });
+
+    expect(consumeRecoveryCode).not.toHaveBeenCalled();
+    expect(verifyAttempt).toHaveBeenCalledWith("desk1", "abc1234567");
   });
 });

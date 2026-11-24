@@ -9,6 +9,78 @@ import { useAdminUserMutations, useAdminUsers, useDeviceMutations, useDevices } 
 import { useAuthStore } from "@/stores/auth-store";
 import { ROLE_LABELS, type AdminUserRow, type EditUserFormState, type NewUserFormState } from "@/types/admin";
 import { describeError } from "@/lib/utils/error";
+import { generateRecoveryCodes } from "@/lib/api/auth";
+
+// md backup recovery codes — self-service only (an md generates their OWN
+// codes; server/src/routes/auth.routes.ts's /recovery-codes/generate is
+// requireRole("md") but has no concept of "for which user" beyond the
+// caller themself). Shown exactly once per generation, never retrievable
+// again — the same one-time-reveal idea DeleteUserDialog's confirmation
+// step borrows structure from, not styling.
+function RecoveryCodesDialog() {
+  const [open, setOpen] = React.useState(false);
+  const [codes, setCodes] = React.useState<string[] | null>(null);
+  const [pending, setPending] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+
+  async function handleGenerate() {
+    setPending(true);
+    setError(null);
+    try {
+      const res = await generateRecoveryCodes();
+      setCodes(res.codes);
+    } catch (err) {
+      setError(describeError(err).description);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) {
+          setCodes(null);
+          setError(null);
+        }
+      }}
+    >
+      <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+        Recovery codes
+      </Button>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Backup recovery codes</DialogTitle>
+          <DialogDescription>
+            {codes
+              ? "Save these now — they are shown only this once. Any previously generated codes stop working."
+              : "Generates 10 one-time codes you can use to sign in instead of an emailed login code. Generating a new batch replaces any existing unused codes."}
+          </DialogDescription>
+        </DialogHeader>
+        {codes && (
+          <ul className="grid grid-cols-2 gap-1 rounded-[var(--radius-control)] border border-border bg-accent-soft/40 p-3 font-mono text-sm">
+            {codes.map((code) => (
+              <li key={code}>{code}</li>
+            ))}
+          </ul>
+        )}
+        {error && <p className="text-sm text-danger">{error}</p>}
+        <DialogFooter>
+          <DialogClose asChild>
+            <Button variant="outline">Close</Button>
+          </DialogClose>
+          {!codes && (
+            <Button disabled={pending} onClick={handleGenerate}>
+              {pending ? "Generating…" : "Generate codes"}
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 // Trusted devices (LOGIN_EMAIL_CODE_MODE=new_device) — md-only view +
 // revoke, one dialog per user row. Structurally mirrors DeleteUserDialog
@@ -368,6 +440,7 @@ export function UsersTab() {
                   Edit
                 </Button>
                 <DevicesDialog username={username} />
+                {username === currentUsername && u.role === "md" && <RecoveryCodesDialog />}
                 <Button
                   size="sm"
                   variant="outline"

@@ -5,6 +5,7 @@ import { renderWithQueryClient } from "./test-utils";
 import { UsersTab } from "@/components/admin/users-tab";
 import { useAuthStore } from "@/stores/auth-store";
 import * as adminApi from "@/lib/api/admin";
+import * as authApi from "@/lib/api/auth";
 import { ApiError } from "@/lib/api/client";
 import type { AdminUserRow } from "@/types/admin";
 
@@ -37,6 +38,7 @@ describe("UsersTab", () => {
     vi.spyOn(adminApi, "getDevices").mockResolvedValue({ devices: [] });
     vi.spyOn(adminApi, "revokeDevice").mockResolvedValue({ status: "ok" });
     vi.spyOn(adminApi, "revokeAllDevices").mockResolvedValue({ status: "ok" });
+    vi.spyOn(authApi, "generateRecoveryCodes").mockResolvedValue({ codes: ["abc1234567", "def8901234"] });
   });
 
   afterEach(() => {
@@ -344,6 +346,74 @@ describe("UsersTab", () => {
       await screen.findByText("No trusted devices.");
 
       expect(screen.queryByRole("button", { name: /^revoke all$/i })).not.toBeInTheDocument();
+    });
+  });
+
+  // md backup recovery codes — self-service, only on the logged-in md's
+  // own row.
+  describe("Recovery codes dialog", () => {
+    it("is shown only on the currently logged-in md's own row", async () => {
+      renderWithQueryClient(<UsersTab />);
+      await screen.findByText("desk4");
+
+      const ownRow = screen.getByText("md1").closest("div")!.parentElement!;
+      expect(within(ownRow).getByRole("button", { name: /recovery codes/i })).toBeInTheDocument();
+
+      const otherMdRow = screen.getByText("md2").closest("div")!.parentElement!;
+      expect(within(otherMdRow).queryByRole("button", { name: /recovery codes/i })).not.toBeInTheDocument();
+
+      const deskRow = screen.getByText("desk4").closest("div")!.parentElement!;
+      expect(within(deskRow).queryByRole("button", { name: /recovery codes/i })).not.toBeInTheDocument();
+    });
+
+    it("generating shows the codes exactly once, then only a Close button", async () => {
+      const user = userEvent.setup();
+      renderWithQueryClient(<UsersTab />);
+      await screen.findByText("desk4");
+
+      const ownRow = screen.getByText("md1").closest("div")!.parentElement!;
+      await user.click(within(ownRow).getByRole("button", { name: /recovery codes/i }));
+      await user.click(screen.getByRole("button", { name: /^generate codes$/i }));
+
+      await screen.findByText("abc1234567");
+      expect(screen.getByText("def8901234")).toBeInTheDocument();
+      expect(authApi.generateRecoveryCodes).toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: /^generate codes$/i })).not.toBeInTheDocument();
+    });
+
+    it("a failed generation surfaces a real error instead of failing silently", async () => {
+      vi.spyOn(authApi, "generateRecoveryCodes").mockRejectedValue(new ApiError(500, { error: "Something went wrong" }));
+      const user = userEvent.setup();
+      renderWithQueryClient(<UsersTab />);
+      await screen.findByText("desk4");
+
+      const ownRow = screen.getByText("md1").closest("div")!.parentElement!;
+      await user.click(within(ownRow).getByRole("button", { name: /recovery codes/i }));
+      await user.click(screen.getByRole("button", { name: /^generate codes$/i }));
+
+      await screen.findByText("Something went wrong");
+    });
+
+    it("closing and reopening the dialog clears the previously shown codes", async () => {
+      const user = userEvent.setup();
+      renderWithQueryClient(<UsersTab />);
+      await screen.findByText("desk4");
+
+      const ownRow = screen.getByText("md1").closest("div")!.parentElement!;
+      await user.click(within(ownRow).getByRole("button", { name: /recovery codes/i }));
+      await user.click(screen.getByRole("button", { name: /^generate codes$/i }));
+      await screen.findByText("abc1234567");
+
+      // The dialog has two "Close"-accessible-name buttons: an explicit
+      // footer Button and Radix's own top-right X icon button (sr-only
+      // "Close" label) — pick the explicit one, not the icon's.
+      const closeButtons = screen.getAllByRole("button", { name: /^close$/i });
+      const footerClose = closeButtons.find((btn) => !btn.className.includes("absolute"))!;
+      await user.click(footerClose);
+      await user.click(within(ownRow).getByRole("button", { name: /recovery codes/i }));
+
+      expect(screen.queryByText("abc1234567")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /^generate codes$/i })).toBeInTheDocument();
     });
   });
 });

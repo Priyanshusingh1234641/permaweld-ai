@@ -28,3 +28,10 @@ export async function refresh(): Promise<AuthSession | null> {
 export function logout() {
   return apiPost("/api/auth/logout");
 }
+
+// md backup recovery codes — self-service, md-only (server/src/routes/
+// auth.routes.ts's requireRole("md")). Replaces any existing unused
+// codes outright; the plaintext is returned exactly once, here.
+export function generateRecoveryCodes() {
+  return apiPost<{ codes: string[] }>("/api/auth/recovery-codes/generate");
+}
