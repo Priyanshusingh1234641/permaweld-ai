@@ -4,9 +4,9 @@ import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { login, resendCode, resetPassword, verifyCode } from "@/lib/api/auth";
+import { choosePerson, login, resendCode, resetPassword, verifyCode } from "@/lib/api/auth";
 import { ApiError } from "@/lib/api/client";
-import { isMustReset, isPendingTwoFactor } from "@/types/auth";
+import { isChooseIdentity, isMustReset, isPendingTwoFactor, type ChooseIdentityResponse, type ChoosePersonResponse } from "@/types/auth";
 import { useAuthStore, ROLE_HOME } from "@/stores/auth-store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -35,12 +35,30 @@ export default function LoginPage() {
   const setSession = useAuthStore((s) => s.setSession);
   const [resetToken, setResetToken] = React.useState<string | null>(null);
   const [loginToken, setLoginToken] = React.useState<string | null>(null);
+  // Multi-person accounts — "Who are you?" when an account has more than
+  // one person; auto-skipped (never set) for 0 or 1 person.
+  const [identityChoice, setIdentityChoice] = React.useState<ChooseIdentityResponse | null>(null);
+  const [choosingPerson, setChoosingPerson] = React.useState(false);
   const [formError, setFormError] = React.useState<string | null>(null);
   const [resendStatus, setResendStatus] = React.useState<string | null>(null);
 
   const loginForm = useForm<LoginForm>({ resolver: zodResolver(loginSchema) });
   const resetForm = useForm<ResetForm>({ resolver: zodResolver(resetSchema) });
   const codeForm = useForm<CodeForm>({ resolver: zodResolver(codeSchema) });
+
+  // Shared by onLogin (0/1-person accounts resolve straight through) and
+  // onChoosePerson (the explicit "Who are you?" pick) — both land on the
+  // exact same next step: a real session, or a login code to enter.
+  function continueFromSessionOrCode(data: ChoosePersonResponse) {
+    if (isPendingTwoFactor(data)) {
+      setIdentityChoice(null);
+      setLoginToken(data.loginToken);
+      return;
+    }
+    setIdentityChoice(null);
+    setSession(data.accessToken, data.user);
+    router.push(ROLE_HOME[data.user.role] ?? "/dashboard");
+  }
 
   async function onLogin(values: LoginForm) {
     setFormError(null);
@@ -50,12 +68,11 @@ export default function LoginPage() {
         setResetToken(data.resetToken);
         return;
       }
-      if (isPendingTwoFactor(data)) {
-        setLoginToken(data.loginToken);
+      if (isChooseIdentity(data)) {
+        setIdentityChoice(data);
         return;
       }
-      setSession(data.accessToken, data.user);
-      router.push(ROLE_HOME[data.user.role] ?? "/dashboard");
+      continueFromSessionOrCode(data);
     } catch (err) {
       // Deliberately NOT describeError() here: that helper's 401 copy
       // ("session expired, sign in again") is correct for an
@@ -76,6 +93,24 @@ export default function LoginPage() {
       } else {
         setFormError("Invalid username or password");
       }
+    }
+  }
+
+  async function onChoosePerson(personId: string) {
+    if (!identityChoice) return;
+    setFormError(null);
+    setChoosingPerson(true);
+    try {
+      const data = await choosePerson(identityChoice.accountToken, personId);
+      continueFromSessionOrCode(data);
+    } catch (err) {
+      const message = err instanceof ApiError && typeof (err.body as { error?: string })?.error === "string"
+        ? (err.body as { error: string }).error
+        : "Something went wrong — please log in again.";
+      setFormError(message);
+      setIdentityChoice(null);
+    } finally {
+      setChoosingPerson(false);
     }
   }
 
@@ -130,7 +165,7 @@ export default function LoginPage() {
         <h1 className="font-display mb-1 text-center text-xl font-semibold tracking-tight text-foreground">Permaweld AI</h1>
         <p className="mb-6 text-center text-sm text-muted-foreground">Command Center</p>
 
-        {!resetToken && !loginToken && (
+        {!resetToken && !loginToken && !identityChoice && (
           <form onSubmit={loginForm.handleSubmit(onLogin)} className="space-y-4" noValidate>
             <div className="space-y-1.5">
               <Label htmlFor="username">Username</Label>
@@ -170,6 +205,28 @@ export default function LoginPage() {
               {resetForm.formState.isSubmitting ? "Saving…" : "Set password & continue"}
             </Button>
           </form>
+        )}
+
+        {identityChoice && (
+          <div className="space-y-4">
+            <p className="text-sm text-muted-foreground">Who are you?</p>
+            <div className="space-y-2">
+              {identityChoice.people.map((p) => (
+                <Button
+                  key={p.id}
+                  type="button"
+                  variant="outline"
+                  className="w-full justify-start"
+                  disabled={!p.available || choosingPerson}
+                  title={p.available ? undefined : "Not available — contact your administrator"}
+                  onClick={() => onChoosePerson(p.id)}
+                >
+                  {p.name}
+                </Button>
+              ))}
+            </div>
+            {formError && <p role="alert" className="text-sm text-danger">{formError}</p>}
+          </div>
         )}
 
         {loginToken && (

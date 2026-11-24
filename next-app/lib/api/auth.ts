@@ -1,8 +1,14 @@
 import { apiPost, getCsrfHeaders } from "./client";
-import type { AuthSession, LoginResponse, VerifyCodeResponse } from "@/types/auth";
+import type { AuthSession, ChoosePersonResponse, LoginResponse, VerifyCodeResponse } from "@/types/auth";
 
 export function login(username: string, password: string) {
   return apiPost<LoginResponse>("/api/auth/login", { username, password });
+}
+
+// Multi-person accounts — completes a login that returned
+// {chooseIdentity, accountToken, people} from /login ("Who are you?").
+export function choosePerson(accountToken: string, personId: string) {
+  return apiPost<ChoosePersonResponse>("/api/auth/choose-person", { accountToken, personId });
 }
 
 export function resetPassword(resetToken: string, newPassword: string) {

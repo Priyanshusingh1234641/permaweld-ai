@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderWithQueryClient } from "./test-utils";
 import LoginPage from "@/app/login/page";
@@ -120,5 +120,94 @@ describe("LoginPage — email-code verification step", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toMatch(/wait 42s/i);
+  });
+});
+
+// Multi-person accounts — "Who are you?" when /login returns
+// {chooseIdentity, accountToken, people} instead of a session/code.
+describe("LoginPage — multi-person 'Who are you?' step", () => {
+  it("shows a button per person, never the username/password form, when login returns chooseIdentity", async () => {
+    vi.spyOn(authApi, "login").mockResolvedValue({
+      chooseIdentity: true,
+      accountToken: "an-account-token",
+      people: [{ id: "p1", name: "Demo Person 02", available: true }, { id: "p2", name: "Priyanshu", available: true }],
+    });
+    renderWithQueryClient(<LoginPage />);
+    await submit();
+
+    expect(await screen.findByText("Who are you?")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Demo Person 02" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Priyanshu" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Username")).not.toBeInTheDocument();
+  });
+
+  it("disables an unavailable person's button, with a tooltip, never the available one", async () => {
+    vi.spyOn(authApi, "login").mockResolvedValue({
+      chooseIdentity: true,
+      accountToken: "an-account-token",
+      people: [{ id: "p1", name: "Demo Person 02", available: true }, { id: "p2", name: "No Email Yet", available: false }],
+    });
+    renderWithQueryClient(<LoginPage />);
+    await submit();
+    await screen.findByText("Who are you?");
+
+    expect(screen.getByRole("button", { name: "Demo Person 02" })).not.toBeDisabled();
+    const unavailable = screen.getByRole("button", { name: "No Email Yet" });
+    expect(unavailable).toBeDisabled();
+    expect(unavailable).toHaveAttribute("title", "Not available — contact your administrator");
+  });
+
+  it("choosing a person that needs a code shows the code-entry step", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(authApi, "login").mockResolvedValue({
+      chooseIdentity: true,
+      accountToken: "an-account-token",
+      people: [{ id: "p1", name: "Demo Person 02", available: true }],
+    });
+    vi.spyOn(authApi, "choosePerson").mockResolvedValue({ pendingTwoFactor: true, loginToken: "a-login-token" });
+    renderWithQueryClient(<LoginPage />);
+    await submit();
+    await screen.findByText("Who are you?");
+
+    await user.click(screen.getByRole("button", { name: "Demo Person 02" }));
+
+    await waitFor(() => expect(authApi.choosePerson).toHaveBeenCalledWith("an-account-token", "p1"));
+    expect(await screen.findByLabelText("Login code")).toBeInTheDocument();
+  });
+
+  it("choosing a person that needs no code (mode off / trusted device) completes the session directly", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(authApi, "login").mockResolvedValue({
+      chooseIdentity: true,
+      accountToken: "an-account-token",
+      people: [{ id: "p1", name: "Demo Person 02", available: true }],
+    });
+    vi.spyOn(authApi, "choosePerson").mockResolvedValue({ accessToken: "tok-1", user: { username: "md", role: "md", name: "Demo Person 02" } });
+    renderWithQueryClient(<LoginPage />);
+    await submit();
+    await screen.findByText("Who are you?");
+
+    await user.click(screen.getByRole("button", { name: "Demo Person 02" }));
+
+    await waitFor(() => expect(screen.queryByText("Who are you?")).not.toBeInTheDocument());
+  });
+
+  it("a failed choice returns to the username/password form with an error", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(authApi, "login").mockResolvedValue({
+      chooseIdentity: true,
+      accountToken: "an-account-token",
+      people: [{ id: "p1", name: "Demo Person 02", available: true }],
+    });
+    vi.spyOn(authApi, "choosePerson").mockRejectedValue(new ApiError(400, { error: "Invalid selection — please log in again." }));
+    renderWithQueryClient(<LoginPage />);
+    await submit();
+    await screen.findByText("Who are you?");
+
+    await user.click(screen.getByRole("button", { name: "Demo Person 02" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/invalid selection/i);
+    expect(screen.getByLabelText("Username")).toBeInTheDocument();
   });
 });
