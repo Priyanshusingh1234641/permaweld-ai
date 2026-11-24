@@ -42,6 +42,16 @@ export function LoginHistoryTab() {
   const uniqueUsers = new Set(history.map((h) => h.username)).size;
   const failedRecent = history.slice(0, 20).filter((h) => h.status === "failed").length;
 
+  // Per-person breakdown ("usage report") — multi-person accounts mean
+  // `name` is the PERSON who actually logged in (not the shared account),
+  // so this is a real per-person count, not just per-account. Only
+  // successful logins are counted — a failed password attempt happens
+  // before any person is chosen, so its `name` is still the account's own
+  // shared name, not a specific person's.
+  const loginsByPerson = Array.from(
+    history.filter((h) => h.status === "success").reduce((counts, h) => counts.set(h.name, (counts.get(h.name) ?? 0) + 1), new Map<string, number>())
+  ).sort((a, b) => b[1] - a[1]);
+
   return (
     <div>
       {failedRecent >= 3 && (
@@ -64,6 +74,19 @@ export function LoginHistoryTab() {
           Total Records: <b className="tabular-nums text-foreground">{history.length}</b>
         </div>
       </div>
+
+      {loginsByPerson.length > 0 && (
+        <div className="mb-4 rounded-[var(--radius-control)] border border-border bg-surface p-3 text-sm shadow-sm">
+          <p className="mb-2 text-xs font-medium text-muted-foreground">Logins by person</p>
+          <div className="flex flex-wrap gap-2">
+            {loginsByPerson.map(([name, count]) => (
+              <span key={name} className="rounded-full bg-surface-muted px-2.5 py-1 text-xs text-foreground">
+                {name} <b className="tabular-nums">{count}</b>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <select className={`${nativeSelectClass} w-auto`} value={userFilter} onChange={(e) => setUserFilter(e.target.value)}>
