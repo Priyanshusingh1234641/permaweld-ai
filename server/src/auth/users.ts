@@ -31,6 +31,12 @@ export interface UserRecord {
   // requireAuth (Fix 3) so a disabled user is rejected on their very
   // next request, not just at their next login.
   active?: boolean;
+  // Account lockout (server/src/auth/loginSecurity.ts) — 5 wrong passwords
+  // locks the account for 15 minutes. failedPasswordCount resets to 0 on
+  // any correct password; lockedUntil (epoch ms) is only ever checked, not
+  // decremented — once `Date.now() > lockedUntil` the lock is simply over.
+  failedPasswordCount?: number;
+  lockedUntil?: number;
 }
 
 export function loadUsers(): Record<string, UserRecord> {

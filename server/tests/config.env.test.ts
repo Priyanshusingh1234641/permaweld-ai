@@ -85,3 +85,35 @@ describe("resolveCorsOrigins (via env.corsAllowedOrigins)", () => {
     expect(env.corsAllowedOrigins).toBe(false);
   });
 });
+
+describe("resolveLoginEmailCodeMode (via env.loginEmailCodeMode)", () => {
+  beforeEach(() => {
+    delete process.env.LOGIN_EMAIL_CODE_MODE;
+  });
+
+  it('defaults to "off" when unset', async () => {
+    const { env } = await import("../src/config/env");
+    expect(env.loginEmailCodeMode).toBe("off");
+  });
+
+  it('accepts "new_device"', async () => {
+    process.env.LOGIN_EMAIL_CODE_MODE = "new_device";
+    const { env } = await import("../src/config/env");
+    expect(env.loginEmailCodeMode).toBe("new_device");
+  });
+
+  it('accepts "every_login", case-insensitively and trimmed', async () => {
+    process.env.LOGIN_EMAIL_CODE_MODE = " EVERY_LOGIN ";
+    const { env } = await import("../src/config/env");
+    expect(env.loginEmailCodeMode).toBe("every_login");
+  });
+
+  it('falls back to "off" (with a warning, not a crash) for an unrecognized value', async () => {
+    process.env.LOGIN_EMAIL_CODE_MODE = "always";
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { env } = await import("../src/config/env");
+    expect(env.loginEmailCodeMode).toBe("off");
+    expect(warnSpy).toHaveBeenCalled();
+    warnSpy.mockRestore();
+  });
+});

@@ -62,12 +62,26 @@ function resolveCorsOrigins(): string[] | false {
   return extensionOrigin ? [extensionOrigin] : false;
 }
 
+export type LoginEmailCodeMode = "off" | "new_device" | "every_login";
+
+// Email-code login verification. Default/unset/unrecognized is "off" —
+// same fail-safe posture as resolveCorsOrigins() above (an unrecognized
+// value degrades to the safest existing behavior, never a crash and
+// never an accidental escalation to a stricter mode nobody asked for).
+function resolveLoginEmailCodeMode(): LoginEmailCodeMode {
+  const raw = (process.env.LOGIN_EMAIL_CODE_MODE || "off").trim().toLowerCase();
+  if (raw === "off" || raw === "new_device" || raw === "every_login") return raw;
+  console.warn(`[env] Unrecognized LOGIN_EMAIL_CODE_MODE "${raw}" — falling back to "off".`);
+  return "off";
+}
+
 export const env = {
   jwtSecret: required("JWT_SECRET"),
   jwtRefreshSecret: required("JWT_REFRESH_SECRET"),
   fastapiUrl: process.env.FASTAPI_URL || "http://127.0.0.1:8000",
   fastapiSharedSecret: required("FASTAPI_SHARED_SECRET"),
   serverPort: Number(process.env.SERVER_PORT || 4000),
+  loginEmailCodeMode: resolveLoginEmailCodeMode(),
   // Production Readiness Remediation (PRODUCTION_READINESS_AUDIT.md X1,
   // HIGH) — this process previously called app.listen(port) with no host,
   // which binds to every network interface (0.0.0.0), making it reachable
