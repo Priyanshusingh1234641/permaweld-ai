@@ -75,11 +75,11 @@ describe("notify — alertMd", () => {
     vi.restoreAllMocks();
   });
 
-  it("notifies every ACTIVE md user's own email", async () => {
+  it("notifies every ACTIVE md ACCOUNT's PEOPLE who have an email (multi-person accounts)", async () => {
     loadUsers.mockReturnValue({
-      md1: { role: "md", email: "md1@permaweld.com", active: true },
-      md2: { role: "md", email: "md2@permaweld.com" },
-      desk1: { role: "desk1", email: "desk1@permaweld.com" },
+      md1: { role: "md", active: true, people: [{ id: "p1", name: "Demo Person 02", email: "md1@permaweld.com" }] },
+      md2: { role: "md", people: [{ id: "p1", name: "Demo Person 03", email: "md2@permaweld.com" }] },
+      desk1: { role: "desk1", people: [{ id: "p1", name: "Lizo", email: "desk1@permaweld.com" }] },
     });
     pyClientPost.mockResolvedValue({ success: true, message: "sent" });
     const { alertMd } = await import("../src/services/notify");
@@ -90,11 +90,23 @@ describe("notify — alertMd", () => {
     expect(recipients.sort()).toEqual(["md1@permaweld.com", "md2@permaweld.com"]);
   });
 
-  it("skips an md user with no email, and a disabled md user", async () => {
+  it("notifies EVERY person on an md account with an email — a shared login can be several real people", async () => {
     loadUsers.mockReturnValue({
-      md1: { role: "md", email: "md1@permaweld.com" },
-      md2: { role: "md" }, // no email
-      md3: { role: "md", email: "md3@permaweld.com", active: false }, // disabled
+      md1: { role: "md", people: [{ id: "p1", name: "Demo Person 02", email: "demo.person02@example.com" }, { id: "p2", name: "Priyanshu", email: "priya@permaweld.com" }] },
+    });
+    pyClientPost.mockResolvedValue({ success: true, message: "sent" });
+    const { alertMd } = await import("../src/services/notify");
+
+    await alertMd("test");
+
+    const recipients = pyClientPost.mock.calls.map((c) => c[1].to_emails[0]);
+    expect(recipients.sort()).toEqual(["priya@permaweld.com", "demo.person02@example.com"]);
+  });
+
+  it("skips a person with no email, and every person on a disabled md account", async () => {
+    loadUsers.mockReturnValue({
+      md1: { role: "md", people: [{ id: "p1", name: "Demo Person 02", email: "md1@permaweld.com" }, { id: "p2", name: "No Email Yet" }] },
+      md3: { role: "md", active: false, people: [{ id: "p1", name: "Disabled Account Person", email: "md3@permaweld.com" }] },
     });
     pyClientPost.mockResolvedValue({ success: true, message: "sent" });
     const { alertMd } = await import("../src/services/notify");

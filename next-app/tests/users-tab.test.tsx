@@ -18,9 +18,9 @@ import type { AdminUserRow } from "@/types/admin";
 
 function usersFixture(): Record<string, AdminUserRow> {
   return {
-    md1: { role: "md", name: "MD One", desk: "Office", email: "", active: true },
-    md2: { role: "md", name: "MD Two", desk: "Office", email: "", active: true },
-    desk4: { role: "desk4", name: "Desk Four", desk: "Stock", email: "", active: true },
+    md1: { role: "md", name: "MD One", desk: "Office", people: [], active: true },
+    md2: { role: "md", name: "MD Two", desk: "Office", people: [], active: true },
+    desk4: { role: "desk4", name: "Desk Four", desk: "Stock", people: [], active: true },
   };
 }
 
@@ -38,6 +38,9 @@ describe("UsersTab", () => {
     vi.spyOn(adminApi, "getDevices").mockResolvedValue({ devices: [] });
     vi.spyOn(adminApi, "revokeDevice").mockResolvedValue({ status: "ok" });
     vi.spyOn(adminApi, "revokeAllDevices").mockResolvedValue({ status: "ok" });
+    vi.spyOn(adminApi, "addPerson").mockResolvedValue({ person: { id: "new-person", name: "New Person", email: "" } });
+    vi.spyOn(adminApi, "updatePerson").mockResolvedValue({ person: { id: "p1", name: "Demo Person 04", email: "manju@permaweld.com" } });
+    vi.spyOn(adminApi, "removePerson").mockResolvedValue({ status: "ok" });
     vi.spyOn(authApi, "generateRecoveryCodes").mockResolvedValue({ codes: ["abc1234567", "def8901234"] });
   });
 
@@ -195,7 +198,7 @@ describe("UsersTab", () => {
   describe("Enable/Disable (Fix 2)", () => {
     it("shows a Disabled badge for a disabled user, and the button reads Enable", async () => {
       vi.spyOn(adminApi, "getUsers").mockResolvedValue({
-        users: { ...usersFixture(), desk4: { role: "desk4", name: "Desk Four", desk: "Stock", email: "", active: false } },
+        users: { ...usersFixture(), desk4: { role: "desk4", name: "Desk Four", desk: "Stock", people: [], active: false } },
       });
       renderWithQueryClient(<UsersTab />);
       await screen.findByText("desk4");
@@ -219,7 +222,7 @@ describe("UsersTab", () => {
 
     it("clicking Enable on a disabled user calls the real API with active:true", async () => {
       vi.spyOn(adminApi, "getUsers").mockResolvedValue({
-        users: { ...usersFixture(), desk4: { role: "desk4", name: "Desk Four", desk: "Stock", email: "", active: false } },
+        users: { ...usersFixture(), desk4: { role: "desk4", name: "Desk Four", desk: "Stock", people: [], active: false } },
       });
       const user = userEvent.setup();
       renderWithQueryClient(<UsersTab />);
@@ -284,65 +287,125 @@ describe("UsersTab", () => {
     });
   });
 
-  // Trusted devices (LOGIN_EMAIL_CODE_MODE=new_device) — md-only view +
-  // revoke per user row.
-  describe("Devices dialog", () => {
-    it("does not fetch devices until the dialog is opened", async () => {
+  // Multi-person accounts — md-only people CRUD per account row.
+  describe("People dialog", () => {
+    it("does not fetch anything beyond the user list until opened", async () => {
       renderWithQueryClient(<UsersTab />);
       await screen.findByText("desk4");
 
       expect(adminApi.getDevices).not.toHaveBeenCalled();
     });
 
-    it("lists a user's trusted devices once opened", async () => {
-      vi.spyOn(adminApi, "getDevices").mockResolvedValue({
-        devices: [{ id: "dev-1", label: "Chrome on Windows", createdAt: "2026-01-01T00:00:00.000Z", lastUsedAt: "2026-01-02T00:00:00.000Z", expiresAt: "2026-01-31T00:00:00.000Z" }],
+    it("shows 'No people added yet' for an account with none", async () => {
+      const user = userEvent.setup();
+      renderWithQueryClient(<UsersTab />);
+      await screen.findByText("desk4");
+
+      const row = screen.getByText("desk4").closest("div")!.parentElement!;
+      await user.click(within(row).getByRole("button", { name: /^people$/i }));
+
+      await screen.findByText("No people added yet.");
+    });
+
+    it("lists existing people with their email", async () => {
+      vi.spyOn(adminApi, "getUsers").mockResolvedValue({
+        users: { ...usersFixture(), desk4: { ...usersFixture().desk4, people: [{ id: "p1", name: "Demo Person 04", email: "manju@permaweld.com" }] } },
       });
       const user = userEvent.setup();
       renderWithQueryClient(<UsersTab />);
       await screen.findByText("desk4");
 
       const row = screen.getByText("desk4").closest("div")!.parentElement!;
-      await user.click(within(row).getByRole("button", { name: /^devices$/i }));
+      await user.click(within(row).getByRole("button", { name: /^people \(1\)$/i }));
 
-      expect(adminApi.getDevices).toHaveBeenCalledWith("desk4");
-      await screen.findByText("Chrome on Windows");
+      await screen.findByText("Demo Person 04");
+      expect(screen.getByText("manju@permaweld.com")).toBeInTheDocument();
     });
 
-    it("shows 'No trusted devices' for a user with none", async () => {
+    it("adding a person calls the real API with name and email", async () => {
       const user = userEvent.setup();
       renderWithQueryClient(<UsersTab />);
       await screen.findByText("desk4");
 
       const row = screen.getByText("desk4").closest("div")!.parentElement!;
-      await user.click(within(row).getByRole("button", { name: /^devices$/i }));
+      await user.click(within(row).getByRole("button", { name: /^people$/i }));
+      await user.type(screen.getByPlaceholderText("Name"), "Demo Person 04");
+      await user.type(screen.getByPlaceholderText("Email (optional)"), "manju@permaweld.com");
+      await user.click(screen.getByRole("button", { name: /^add person$/i }));
+
+      await waitFor(() => expect(adminApi.addPerson).toHaveBeenCalledWith("desk4", { name: "Demo Person 04", email: "manju@permaweld.com" }));
+    });
+
+    it("removing a person calls the real API with that person's id", async () => {
+      vi.spyOn(adminApi, "getUsers").mockResolvedValue({
+        users: { ...usersFixture(), desk4: { ...usersFixture().desk4, people: [{ id: "p1", name: "Demo Person 04", email: "manju@permaweld.com" }] } },
+      });
+      const user = userEvent.setup();
+      renderWithQueryClient(<UsersTab />);
+      await screen.findByText("desk4");
+
+      const row = screen.getByText("desk4").closest("div")!.parentElement!;
+      await user.click(within(row).getByRole("button", { name: /^people \(1\)$/i }));
+      await screen.findByText("Demo Person 04");
+      await user.click(screen.getByRole("button", { name: /^remove$/i }));
+
+      await waitFor(() => expect(adminApi.removePerson).toHaveBeenCalledWith("desk4", "p1"));
+    });
+  });
+
+  // Trusted devices (LOGIN_EMAIL_CODE_MODE=new_device) — per PERSON,
+  // opened from a person's own row inside the People dialog.
+  describe("Devices dialog (per person)", () => {
+    function usersWithOnePerson() {
+      return { ...usersFixture(), desk4: { ...usersFixture().desk4, people: [{ id: "p1", name: "Demo Person 04", email: "manju@permaweld.com" }] } };
+    }
+
+    async function openPersonDevices(user: ReturnType<typeof userEvent.setup>) {
+      renderWithQueryClient(<UsersTab />);
+      await screen.findByText("desk4");
+      const row = screen.getByText("desk4").closest("div")!.parentElement!;
+      await user.click(within(row).getByRole("button", { name: /^people \(1\)$/i }));
+      await screen.findByText("Demo Person 04");
+      await user.click(screen.getByRole("button", { name: /^devices$/i }));
+    }
+
+    it("lists that person's trusted devices once opened, scoped by personId", async () => {
+      vi.spyOn(adminApi, "getUsers").mockResolvedValue({ users: usersWithOnePerson() });
+      vi.spyOn(adminApi, "getDevices").mockResolvedValue({
+        devices: [{ id: "dev-1", label: "Chrome on Windows", createdAt: "2026-01-01T00:00:00.000Z", lastUsedAt: "2026-01-02T00:00:00.000Z", expiresAt: "2026-01-31T00:00:00.000Z" }],
+      });
+      const user = userEvent.setup();
+      await openPersonDevices(user);
+
+      expect(adminApi.getDevices).toHaveBeenCalledWith("desk4", "p1");
+      await screen.findByText("Chrome on Windows");
+    });
+
+    it("shows 'No trusted devices' for a person with none", async () => {
+      vi.spyOn(adminApi, "getUsers").mockResolvedValue({ users: usersWithOnePerson() });
+      const user = userEvent.setup();
+      await openPersonDevices(user);
 
       await screen.findByText("No trusted devices.");
     });
 
-    it("revoking one device calls the real API with that device's id", async () => {
+    it("revoking one device calls the real API with that person's id and device id", async () => {
+      vi.spyOn(adminApi, "getUsers").mockResolvedValue({ users: usersWithOnePerson() });
       vi.spyOn(adminApi, "getDevices").mockResolvedValue({
         devices: [{ id: "dev-1", label: "Chrome on Windows", createdAt: "2026-01-01T00:00:00.000Z", lastUsedAt: "2026-01-02T00:00:00.000Z", expiresAt: "2026-01-31T00:00:00.000Z" }],
       });
       const user = userEvent.setup();
-      renderWithQueryClient(<UsersTab />);
-      await screen.findByText("desk4");
-
-      const row = screen.getByText("desk4").closest("div")!.parentElement!;
-      await user.click(within(row).getByRole("button", { name: /^devices$/i }));
+      await openPersonDevices(user);
       await screen.findByText("Chrome on Windows");
       await user.click(screen.getByRole("button", { name: /^revoke$/i }));
 
-      await waitFor(() => expect(adminApi.revokeDevice).toHaveBeenCalledWith("desk4", "dev-1"));
+      await waitFor(() => expect(adminApi.revokeDevice).toHaveBeenCalledWith("desk4", "p1", "dev-1"));
     });
 
     it("Revoke all is only offered when at least one device exists", async () => {
+      vi.spyOn(adminApi, "getUsers").mockResolvedValue({ users: usersWithOnePerson() });
       const user = userEvent.setup();
-      renderWithQueryClient(<UsersTab />);
-      await screen.findByText("desk4");
-
-      const row = screen.getByText("desk4").closest("div")!.parentElement!;
-      await user.click(within(row).getByRole("button", { name: /^devices$/i }));
+      await openPersonDevices(user);
       await screen.findByText("No trusted devices.");
 
       expect(screen.queryByRole("button", { name: /^revoke all$/i })).not.toBeInTheDocument();

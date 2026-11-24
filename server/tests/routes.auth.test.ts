@@ -82,6 +82,16 @@ vi.mock("../src/auth/trustedDevices", () => ({
   issueDeviceTrust: (...a: unknown[]) => issueDeviceTrust(...a),
 }));
 
+// Multi-person accounts' allowlist greyout — mocked so chooseIdentity
+// tests are deterministic regardless of the real .env's LIVE_SEND_*
+// values (liveSendGate.test.ts covers the real parsing logic in
+// isolation).
+const canReceiveLoginCode = vi.fn(() => false);
+
+vi.mock("../src/services/liveSendGate", () => ({
+  canReceiveLoginCode: (...a: unknown[]) => canReceiveLoginCode(...a),
+}));
+
 function bcryptHashFor(password: string) {
   // Real bcrypt hash, not a stub — /login calls the real bcrypt.compareSync.
   return bcrypt.hashSync(password, 4); // low cost factor — fast in tests, still real bcrypt
@@ -355,7 +365,7 @@ describe("auth routes — LOGIN_EMAIL_CODE_MODE=every_login", () => {
   it(
     "a correct password returns pendingTwoFactor + a loginToken, never a real session, after sending a code",
     async () => {
-      getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", email: "desk1@permaweld.com" });
+      getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", people: [{ id: "p1", name: "Desk One", email: "desk1@permaweld.com" }] });
       sendLoginCode.mockResolvedValue({ success: true, message: "sent" });
       const { default: app } = await import("../src/app");
 
@@ -375,7 +385,7 @@ describe("auth routes — LOGIN_EMAIL_CODE_MODE=every_login", () => {
   it(
     "never includes the raw code anywhere in the JSON response",
     async () => {
-      getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", email: "desk1@permaweld.com" });
+      getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", people: [{ id: "p1", name: "Desk One", email: "desk1@permaweld.com" }] });
       sendLoginCode.mockResolvedValue({ success: true, message: "sent" });
       const { default: app } = await import("../src/app");
 
@@ -387,7 +397,24 @@ describe("auth routes — LOGIN_EMAIL_CODE_MODE=every_login", () => {
   );
 
   it(
-    "blocks login with no email on file, never calling sendLoginCode, and alerts md",
+    "blocks login with no email on file for the (auto-resolved, single) person, never calling sendLoginCode, and alerts md",
+    async () => {
+      getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", people: [{ id: "p1", name: "Desk One" }] });
+      const { default: app } = await import("../src/app");
+
+      const res = await request(app).post("/api/auth/login").send({ username: "desk1", password: "correctpw" });
+
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({ error: "No email is on file for this person. Contact your administrator." });
+      expect(sendLoginCode).not.toHaveBeenCalled();
+      expect(alertMd).toHaveBeenCalled();
+      expect(recordAudit).toHaveBeenCalledWith("system", "login.blocked_no_email", { username: "desk1", person_id: "p1", person_name: "Desk One" });
+    },
+    15000
+  );
+
+  it(
+    "blocks login with no people configured at all (0-person account), same generic block",
     async () => {
       getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt" });
       const { default: app } = await import("../src/app");
@@ -395,10 +422,8 @@ describe("auth routes — LOGIN_EMAIL_CODE_MODE=every_login", () => {
       const res = await request(app).post("/api/auth/login").send({ username: "desk1", password: "correctpw" });
 
       expect(res.status).toBe(403);
-      expect(res.body).toEqual({ error: "No email is on file for this account. Contact your administrator." });
+      expect(res.body).toEqual({ error: "No email is on file for this person. Contact your administrator." });
       expect(sendLoginCode).not.toHaveBeenCalled();
-      expect(alertMd).toHaveBeenCalled();
-      expect(recordAudit).toHaveBeenCalledWith("system", "login.blocked_no_email", { username: "desk1" });
     },
     15000
   );
@@ -406,7 +431,7 @@ describe("auth routes — LOGIN_EMAIL_CODE_MODE=every_login", () => {
   it(
     "blocks login when the code can't be delivered (allowlist/live-send/SMTP failure), never issuing a pending code",
     async () => {
-      getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", email: "desk1@permaweld.com" });
+      getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", people: [{ id: "p1", name: "Desk One", email: "desk1@permaweld.com" }] });
       sendLoginCode.mockResolvedValue({ success: false, message: "blocked: not in allowlist" });
       const { default: app } = await import("../src/app");
 
@@ -416,10 +441,105 @@ describe("auth routes — LOGIN_EMAIL_CODE_MODE=every_login", () => {
       expect(res.body).toEqual({ error: "Unable to send your login code right now. Contact your administrator." });
       expect(issueCode).not.toHaveBeenCalled();
       expect(alertMd).toHaveBeenCalled();
-      expect(recordAudit).toHaveBeenCalledWith("system", "login.blocked_code_undeliverable", { username: "desk1" });
+      expect(recordAudit).toHaveBeenCalledWith("system", "login.blocked_code_undeliverable", { username: "desk1", person_id: "p1", person_name: "Desk One" });
     },
     15000
   );
+});
+
+// Multi-person accounts — "Who are you?" when an account has more than
+// one person, auto-resolve when it has exactly one.
+describe("auth routes — multi-person accounts (chooseIdentity)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it(
+    "returns chooseIdentity with every person's name (never their email) when more than one exists",
+    async () => {
+      getUser.mockReturnValue({
+        password: bcryptHashFor("correctpw"), role: "md", name: "MD Account", desk: "Office", hashAlg: "bcrypt",
+        people: [{ id: "p1", name: "Demo Person 02", email: "demo.person02@example.com" }, { id: "p2", name: "Priyanshu", email: "priya@permaweld.com" }],
+      });
+      const { default: app } = await import("../src/app");
+
+      const res = await request(app).post("/api/auth/login").send({ username: "md", password: "correctpw" });
+
+      expect(res.status).toBe(200);
+      expect(res.body.chooseIdentity).toBe(true);
+      expect(typeof res.body.accountToken).toBe("string");
+      expect(res.body.people).toEqual([
+        { id: "p1", name: "Demo Person 02", available: false },
+        { id: "p2", name: "Priyanshu", available: false },
+      ]);
+      expect(JSON.stringify(res.body)).not.toContain("permaweld.com");
+    },
+    15000
+  );
+
+  it(
+    "auto-resolves and logs in directly when exactly one person exists — no chooser",
+    async () => {
+      getUser.mockReturnValue({
+        password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One Account", desk: "Sales", hashAlg: "bcrypt",
+        people: [{ id: "p1", name: "Lizo" }],
+      });
+      const { default: app } = await import("../src/app");
+
+      const res = await request(app).post("/api/auth/login").send({ username: "desk1", password: "correctpw" });
+
+      expect(res.status).toBe(200);
+      expect(res.body.chooseIdentity).toBeUndefined();
+      expect(res.body.accessToken).toBeTruthy();
+      expect(res.body.user.name).toBe("Lizo");
+    },
+    15000
+  );
+
+  it(
+    "POST /choose-person completes the login as the selected person",
+    async () => {
+      getUser.mockReturnValue({
+        role: "md", name: "MD Account", desk: "Office",
+        people: [{ id: "p1", name: "Demo Person 02" }, { id: "p2", name: "Priyanshu" }],
+      });
+      const { default: app } = await import("../src/app");
+      const { signIdentityPendingToken } = await import("../src/auth/jwt");
+      const accountToken = signIdentityPendingToken("md");
+
+      const res = await request(app).post("/api/auth/choose-person").send({ accountToken, personId: "p2" });
+
+      expect(res.status).toBe(200);
+      expect(res.body.accessToken).toBeTruthy();
+      expect(res.body.user.name).toBe("Priyanshu");
+      expect(recordLogin).toHaveBeenCalledWith("md", "md", "Priyanshu", "success");
+    },
+    15000
+  );
+
+  it("POST /choose-person rejects a personId that doesn't belong to the account", async () => {
+    getUser.mockReturnValue({ role: "md", name: "MD Account", people: [{ id: "p1", name: "Demo Person 02" }] });
+    const { default: app } = await import("../src/app");
+    const { signIdentityPendingToken } = await import("../src/auth/jwt");
+    const accountToken = signIdentityPendingToken("md");
+
+    const res = await request(app).post("/api/auth/choose-person").send({ accountToken, personId: "not-a-real-person" });
+
+    expect(res.status).toBe(400);
+  });
+
+  it("POST /choose-person rejects an invalid/expired accountToken", async () => {
+    const { default: app } = await import("../src/app");
+
+    const res = await request(app).post("/api/auth/choose-person").send({ accountToken: "garbage", personId: "p1" });
+
+    expect(res.status).toBe(401);
+  });
 });
 
 // LOGIN_EMAIL_CODE_MODE=new_device.
@@ -440,7 +560,7 @@ describe("auth routes — LOGIN_EMAIL_CODE_MODE=new_device", () => {
   it(
     "skips the code entirely and issues a real session when the device is already trusted",
     async () => {
-      getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", email: "desk1@permaweld.com" });
+      getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", people: [{ id: "p1", name: "Desk One", email: "desk1@permaweld.com" }] });
       isTrustedDevice.mockReturnValue(true);
       const { default: app } = await import("../src/app");
 
@@ -457,7 +577,7 @@ describe("auth routes — LOGIN_EMAIL_CODE_MODE=new_device", () => {
   it(
     "requires a code when the device is not trusted",
     async () => {
-      getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", email: "desk1@permaweld.com" });
+      getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", people: [{ id: "p1", name: "Desk One", email: "desk1@permaweld.com" }] });
       isTrustedDevice.mockReturnValue(false);
       sendLoginCode.mockResolvedValue({ success: true, message: "sent" });
       const { default: app } = await import("../src/app");
@@ -499,16 +619,16 @@ describe("auth routes — POST /verify-code", () => {
   it("sets a trusted-device cookie only in new_device mode", async () => {
     const ORIGINAL_ENV = { ...process.env };
     process.env.LOGIN_EMAIL_CODE_MODE = "new_device";
-    getUser.mockReturnValue({ role: "desk1", name: "Desk One", desk: "Sales" });
+    getUser.mockReturnValue({ role: "desk1", name: "Desk One Account", desk: "Sales", people: [{ id: "p1", name: "Desk One" }] });
     verifyAttempt.mockResolvedValue({ ok: true });
     issueDeviceTrust.mockReturnValue("a-real-device-token");
     const { default: app } = await import("../src/app");
     const { signPendingTwoFactorToken } = await import("../src/auth/jwt");
-    const loginToken = signPendingTwoFactorToken("desk1");
+    const loginToken = signPendingTwoFactorToken("desk1", "p1");
 
     const res = await request(app).post("/api/auth/verify-code").send({ loginToken, code: "654321" });
 
-    expect(issueDeviceTrust).toHaveBeenCalled();
+    expect(issueDeviceTrust).toHaveBeenCalledWith("desk1", "p1", expect.any(String));
     const cookies = (res.headers["set-cookie"] as unknown as string[]) ?? [];
     expect(cookies.some((c) => c.startsWith("device_token=a-real-device-token"))).toBe(true);
     process.env = ORIGINAL_ENV;
@@ -574,11 +694,11 @@ describe("auth routes — POST /resend-code", () => {
 
   it("resends a fresh code when allowed", async () => {
     canResend.mockReturnValue({ ok: true });
-    getUser.mockReturnValue({ role: "desk1", name: "Desk One", email: "desk1@permaweld.com" });
+    getUser.mockReturnValue({ role: "desk1", name: "Desk One", people: [{ id: "p1", name: "Desk One", email: "desk1@permaweld.com" }] });
     sendLoginCode.mockResolvedValue({ success: true, message: "sent" });
     const { default: app } = await import("../src/app");
     const { signPendingTwoFactorToken } = await import("../src/auth/jwt");
-    const loginToken = signPendingTwoFactorToken("desk1");
+    const loginToken = signPendingTwoFactorToken("desk1", "p1");
 
     const res = await request(app).post("/api/auth/resend-code").send({ loginToken });
 
@@ -622,13 +742,20 @@ describe("auth routes — POST /resend-code", () => {
 
 // Account lockout — 5 wrong passwords locks for 15 minutes (loginSecurity.ts).
 describe("auth routes — account lockout", () => {
+  const ORIGINAL_ENV = { ...process.env };
+
   beforeEach(() => {
     vi.clearAllMocks();
     vi.resetModules();
+    // Explicit, not ambient — these tests care about lockout, not
+    // LOGIN_EMAIL_CODE_MODE, so pin it to "off" rather than depending on
+    // whatever a previous describe block's own env mutation left behind.
+    process.env.LOGIN_EMAIL_CODE_MODE = "off";
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
+    process.env = { ...ORIGINAL_ENV };
   });
 
   it(
@@ -752,7 +879,9 @@ describe("auth routes — POST /recovery-codes/generate", () => {
     expect(res.status).toBe(200);
     expect(res.body.codes).toEqual(["abc1234567", "def8901234"]);
     expect(generateRecoveryCodes).toHaveBeenCalledWith("md1");
-    expect(recordAudit).toHaveBeenCalledWith("md1", "user.recovery_codes_generated", { target_username: "md1" });
+    // actor is the PERSON's name (the token's own `name` claim), not the
+    // account username — multi-person accounts.
+    expect(recordAudit).toHaveBeenCalledWith("MD One", "user.recovery_codes_generated", { target_username: "md1" });
   });
 
   it("returns 403 for a non-md role", async () => {

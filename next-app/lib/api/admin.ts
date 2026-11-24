@@ -1,5 +1,5 @@
 import { apiDelete, apiGet, apiPost, apiPut } from "./client";
-import type { AdminUserRow, BackupEntry, BackupStats, EditUserFormState, LoginHistoryRow, NewUserFormState, TrustedDeviceRow } from "@/types/admin";
+import type { AdminUserRow, BackupEntry, BackupStats, EditUserFormState, LoginHistoryRow, NewUserFormState, PersonRow, TrustedDeviceRow } from "@/types/admin";
 
 // Reuses the identical Express routes web/src/pages/Admin.tsx calls
 // (server/src/routes/admin.routes.ts, server/src/routes/backup.routes.ts) —
@@ -37,19 +37,35 @@ export function setUserActive(username: string, active: boolean) {
   return apiPost<{ status: string }>(`/api/admin/users/${encodeURIComponent(username)}/active`, { active });
 }
 
-// Trusted devices (LOGIN_EMAIL_CODE_MODE=new_device) — md-visible,
-// revocable. server/src/routes/admin.routes.ts's own guard rails (user
-// must exist, device must exist) are the real enforcement.
-export function getDevices(username: string) {
-  return apiGet<{ devices: TrustedDeviceRow[] }>(`/api/admin/users/${encodeURIComponent(username)}/devices`);
+// Multi-person accounts — each account's own list of real people, each
+// with an optional email (the ONLY address a login code is ever sent to
+// for THAT person). md-only; server/src/routes/admin.routes.ts audits
+// every write.
+export function addPerson(username: string, data: { name: string; email?: string }) {
+  return apiPost<{ person: PersonRow }>(`/api/admin/users/${encodeURIComponent(username)}/people`, data);
 }
 
-export function revokeDevice(username: string, deviceId: string) {
-  return apiDelete<{ status: string }>(`/api/admin/users/${encodeURIComponent(username)}/devices/${encodeURIComponent(deviceId)}`);
+export function updatePerson(username: string, personId: string, patch: { name?: string; email?: string }) {
+  return apiPut<{ person: PersonRow }>(`/api/admin/users/${encodeURIComponent(username)}/people/${encodeURIComponent(personId)}`, patch);
 }
 
-export function revokeAllDevices(username: string) {
-  return apiPost<{ status: string }>(`/api/admin/users/${encodeURIComponent(username)}/devices/revoke-all`);
+export function removePerson(username: string, personId: string) {
+  return apiDelete<{ status: string }>(`/api/admin/users/${encodeURIComponent(username)}/people/${encodeURIComponent(personId)}`);
+}
+
+// Trusted devices (LOGIN_EMAIL_CODE_MODE=new_device) — per PERSON,
+// md-visible, revocable. server/src/routes/admin.routes.ts's own guard
+// rails (person must exist, device must exist) are the real enforcement.
+export function getDevices(username: string, personId: string) {
+  return apiGet<{ devices: TrustedDeviceRow[] }>(`/api/admin/users/${encodeURIComponent(username)}/people/${encodeURIComponent(personId)}/devices`);
+}
+
+export function revokeDevice(username: string, personId: string, deviceId: string) {
+  return apiDelete<{ status: string }>(`/api/admin/users/${encodeURIComponent(username)}/people/${encodeURIComponent(personId)}/devices/${encodeURIComponent(deviceId)}`);
+}
+
+export function revokeAllDevices(username: string, personId: string) {
+  return apiPost<{ status: string }>(`/api/admin/users/${encodeURIComponent(username)}/people/${encodeURIComponent(personId)}/devices/revoke-all`);
 }
 
 export function getLoginHistory() {

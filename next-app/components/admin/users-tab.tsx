@@ -5,9 +5,9 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogClose } from "@/components/ui/dialog";
 import { SectionSkeleton, ErrorState } from "@/components/shared/state-views";
-import { useAdminUserMutations, useAdminUsers, useDeviceMutations, useDevices } from "@/hooks/use-admin";
+import { useAdminUserMutations, useAdminUsers, useDeviceMutations, useDevices, usePeopleMutations } from "@/hooks/use-admin";
 import { useAuthStore } from "@/stores/auth-store";
-import { ROLE_LABELS, type AdminUserRow, type EditUserFormState, type NewUserFormState } from "@/types/admin";
+import { ROLE_LABELS, type AdminUserRow, type EditUserFormState, type NewUserFormState, type PersonRow } from "@/types/admin";
 import { describeError } from "@/lib/utils/error";
 import { generateRecoveryCodes } from "@/lib/api/auth";
 
@@ -82,14 +82,15 @@ function RecoveryCodesDialog() {
   );
 }
 
-// Trusted devices (LOGIN_EMAIL_CODE_MODE=new_device) — md-only view +
-// revoke, one dialog per user row. Structurally mirrors DeleteUserDialog
-// below (open state + a focused list of one user's own data), not its
-// destructive-confirmation styling.
-function DevicesDialog({ username }: { username: string }) {
+// Trusted devices (LOGIN_EMAIL_CODE_MODE=new_device) — per PERSON, md-only
+// view + revoke. Opened from a person's own row inside PeopleDialog below,
+// not once per account — a shared login's people each get their own trust.
+// Structurally mirrors DeleteUserDialog below (open state + a focused list
+// of one person's own data), not its destructive-confirmation styling.
+function DevicesDialog({ username, personId, personName }: { username: string; personId: string; personName: string }) {
   const [open, setOpen] = React.useState(false);
-  const { data, isLoading, isError } = useDevices(open ? username : null);
-  const { revoke, revokeAll } = useDeviceMutations(username);
+  const { data, isLoading, isError } = useDevices(open ? username : null, open ? personId : null);
+  const { revoke, revokeAll } = useDeviceMutations(username, personId);
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -98,10 +99,10 @@ function DevicesDialog({ username }: { username: string }) {
       </Button>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Trusted devices — {username}</DialogTitle>
+          <DialogTitle>Trusted devices — {personName}</DialogTitle>
           <DialogDescription>
-            Devices that skip the login code under LOGIN_EMAIL_CODE_MODE=new_device. Revoking one requires that
-            device to pass the code again on its next login.
+            Devices that skip the login code under LOGIN_EMAIL_CODE_MODE=new_device for THIS person only. Revoking
+            one requires that device to pass the code again on its next login.
           </DialogDescription>
         </DialogHeader>
         {isLoading && <p className="text-sm text-muted-foreground">Loading…</p>}
@@ -139,8 +140,80 @@ function DevicesDialog({ username }: { username: string }) {
   );
 }
 
+// Multi-person accounts — each account's own list of real people, each
+// with an optional email (the ONLY address a login code is ever sent to
+// for THAT person). md-only add/remove, each audited server-side
+// (admin.routes.ts). One dialog per account row, replacing the single
+// account-level email field a prior pass added.
+function PeopleDialog({ username, people }: { username: string; people: PersonRow[] }) {
+  const [open, setOpen] = React.useState(false);
+  const [newName, setNewName] = React.useState("");
+  const [newEmail, setNewEmail] = React.useState("");
+  const [error, setError] = React.useState<string | null>(null);
+  const { add, remove } = usePeopleMutations(username);
+
+  async function handleAdd(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    try {
+      await add.mutateAsync({ name: newName, email: newEmail || undefined });
+      setNewName("");
+      setNewEmail("");
+    } catch (err) {
+      setError(describeError(err).description);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+        People {people.length > 0 ? `(${people.length})` : ""}
+      </Button>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>People — {username}</DialogTitle>
+          <DialogDescription>
+            Everyone who logs in as &quot;{username}&quot;. A login code is sent only to the specific person chosen
+            at sign-in, never a shared address.
+          </DialogDescription>
+        </DialogHeader>
+        {people.length === 0 && <p className="text-sm text-muted-foreground">No people added yet.</p>}
+        <div className="space-y-2">
+          {people.map((p) => (
+            <div key={p.id} className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border p-2 text-sm">
+              <div>
+                <div className="font-medium text-foreground">{p.name}</div>
+                <div className="text-xs text-muted-foreground">{p.email || "No email set yet"}</div>
+              </div>
+              <div className="flex gap-2">
+                <DevicesDialog username={username} personId={p.id} personName={p.name} />
+                <Button size="sm" variant="destructive" disabled={remove.isPending} onClick={() => remove.mutate(p.id)}>
+                  Remove
+                </Button>
+              </div>
+            </div>
+          ))}
+        </div>
+        <form onSubmit={handleAdd} className="flex flex-wrap items-end gap-2 border-t border-border pt-3">
+          <Input placeholder="Name" value={newName} onChange={(e) => setNewName(e.target.value)} className="w-32" />
+          <Input type="email" placeholder="Email (optional)" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} className="w-48" />
+          <Button type="submit" size="sm" disabled={add.isPending || !newName.trim()}>
+            {add.isPending ? "Adding…" : "Add person"}
+          </Button>
+        </form>
+        {error && <p className="text-sm text-danger">{error}</p>}
+        <DialogFooter>
+          <DialogClose asChild>
+            <Button variant="outline">Close</Button>
+          </DialogClose>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function emptyNewUser(): NewUserFormState {
-  return { username: "", password: "", name: "", role: "desk1", desk: "", email: "" };
+  return { username: "", password: "", name: "", role: "desk1", desk: "" };
 }
 
 // The real backend rule — server/src/routes/admin.routes.ts's own
@@ -160,7 +233,7 @@ function passwordRuleError(password: string): string | null {
 // Port of web/src/pages/Admin.tsx's EditUserRow — inline edit form for one
 // user row.
 function EditUserRow({ username, user, onDone }: { username: string; user: AdminUserRow; onDone: () => void }) {
-  const [form, setForm] = React.useState<EditUserFormState>({ newUsername: username, name: user.name, role: user.role, desk: user.desk, email: user.email });
+  const [form, setForm] = React.useState<EditUserFormState>({ newUsername: username, name: user.name, role: user.role, desk: user.desk });
   const { edit } = useAdminUserMutations();
   const [error, setError] = React.useState("");
 
@@ -187,12 +260,6 @@ function EditUserRow({ username, user, onDone }: { username: string; user: Admin
           ))}
         </select>
         <Input placeholder="Desk" value={form.desk} onChange={(e) => setForm({ ...form, desk: e.target.value })} />
-        <Input
-          type="email"
-          placeholder="Email (for login codes)"
-          value={form.email}
-          onChange={(e) => setForm({ ...form, email: e.target.value })}
-        />
       </div>
       <div className="mt-2 flex gap-2">
         <Button size="sm" onClick={handleSave} disabled={edit.isPending}>
@@ -382,7 +449,6 @@ export function UsersTab() {
                 )}{" "}
                 <span className="text-muted-foreground">
                   — {u.name} ({ROLE_LABELS[u.role] ?? u.role}, {u.desk})
-                  {u.email ? `, ${u.email}` : ""}
                 </span>
               </div>
               <div className="flex flex-wrap items-start gap-2">
@@ -439,7 +505,7 @@ export function UsersTab() {
                 <Button size="sm" variant="outline" onClick={() => setEditTarget(username)}>
                   Edit
                 </Button>
-                <DevicesDialog username={username} />
+                <PeopleDialog username={username} people={u.people} />
                 {username === currentUsername && u.role === "md" && <RecoveryCodesDialog />}
                 <Button
                   size="sm"
@@ -467,12 +533,6 @@ export function UsersTab() {
         <Input type="password" placeholder="Password (min 8 chars)" value={newUser.password} onChange={(e) => setNewUser({ ...newUser, password: e.target.value })} />
         <Input placeholder="Full Name" value={newUser.name} onChange={(e) => setNewUser({ ...newUser, name: e.target.value })} />
         <Input placeholder="Desk" value={newUser.desk} onChange={(e) => setNewUser({ ...newUser, desk: e.target.value })} />
-        <Input
-          type="email"
-          placeholder="Email (for login codes)"
-          value={newUser.email}
-          onChange={(e) => setNewUser({ ...newUser, email: e.target.value })}
-        />
         <select className={nativeSelectClass} value={newUser.role} onChange={(e) => setNewUser({ ...newUser, role: e.target.value })}>
           {Object.entries(ROLE_LABELS).map(([r, label]) => (
             <option key={r} value={r}>

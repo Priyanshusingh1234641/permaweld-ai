@@ -1,12 +1,21 @@
+// Multi-person accounts — a shared login (e.g. "md") covers several real
+// people, each with their own email (the ONLY address a login code is
+// ever sent to for THAT person). Replaces the single account-level email
+// a prior pass added.
+export interface PersonRow {
+  id: string;
+  name: string;
+  email: string;
+}
+
 // Mirrors web/src/pages/Admin.tsx's local shapes exactly.
 export interface AdminUserRow {
   role: string;
   name: string;
   desk: string;
-  // Email-code login verification — server/src/routes/admin.routes.ts's
-  // GET /users always sends this (empty string for a user with no email
-  // set yet), never undefined.
-  email: string;
+  // server/src/routes/admin.routes.ts's GET /users always sends this
+  // (empty array when no people are set up yet), never undefined.
+  people: PersonRow[];
   // RBAC audit fix (2026-11-19, Fix 2) — server/src/routes/admin.routes.ts's
   // GET /users always sends this (true for every pre-existing user record
   // with no `active` field at all), never undefined.
@@ -27,7 +36,6 @@ export interface NewUserFormState {
   name: string;
   role: string;
   desk: string;
-  email: string;
 }
 
 export interface EditUserFormState {
@@ -35,12 +43,11 @@ export interface EditUserFormState {
   name: string;
   role: string;
   desk: string;
-  email: string;
 }
 
-// Trusted devices (LOGIN_EMAIL_CODE_MODE=new_device) —
-// server/src/auth/trustedDevices.ts's listDevices() never includes the
-// device's token hash.
+// Trusted devices (LOGIN_EMAIL_CODE_MODE=new_device) — per PERSON, not
+// per account. server/src/auth/trustedDevices.ts's listDevices() never
+// includes the device's token hash.
 export interface TrustedDeviceRow {
   id: string;
   label: string;

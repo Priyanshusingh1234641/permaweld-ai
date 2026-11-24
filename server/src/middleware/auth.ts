@@ -5,7 +5,11 @@ import { getUser } from "../auth/users";
 declare global {
   namespace Express {
     interface Request {
-      user?: { username: string; role: string; name: string };
+      // `name` is the PERSON's display name once one is known (multi-
+      // person accounts — auth/jwt.ts's AccessClaims), falling back to
+      // the account's own shared name otherwise; `personId` identifies
+      // which PersonRecord, for per-person trusted-device checks.
+      user?: { username: string; role: string; name: string; personId?: string };
     }
   }
 }

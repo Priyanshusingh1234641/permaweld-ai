@@ -35,16 +35,19 @@ export function sendLoginCode(email: string, code: string): Promise<SendEmailRes
   return sendPlainEmail(email, "Your Permaweld AI login code", loginCodeEmailBody(code));
 }
 
-// Best-effort — notifies every active md user's own email (skipping any
-// without one) that a login was blocked. Never throws: a notification
-// failure must never mask or block the real response already decided by
-// the caller.
+// Best-effort — notifies every active md ACCOUNT's own PEOPLE who have an
+// email on file (multi-person accounts — an md account can be 2-3 real
+// people) that a login was blocked. Never throws: a notification failure
+// must never mask or block the real response already decided by the
+// caller.
 export async function alertMd(message: string): Promise<void> {
   try {
     const users = loadUsers();
     const mdEmails = Object.values(users)
-      .filter((u) => u.role === "md" && u.active !== false && u.email)
-      .map((u) => u.email as string);
+      .filter((u) => u.role === "md" && u.active !== false)
+      .flatMap((u) => u.people ?? [])
+      .map((p) => p.email)
+      .filter((email): email is string => Boolean(email));
     await Promise.all(mdEmails.map((email) => sendPlainEmail(email, "Permaweld AI — login blocked", message)));
   } catch {
     // Never let an alerting failure affect the login response.

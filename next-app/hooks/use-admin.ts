@@ -1,6 +1,7 @@
 "use client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  addPerson,
   addUser,
   clearLoginHistory,
   deleteUser,
@@ -10,11 +11,13 @@ import {
   getDevices,
   getLoginHistory,
   getUsers,
+  removePerson,
   resetUserPassword,
   revokeAllDevices,
   revokeDevice,
   runBackupNow,
   setUserActive,
+  updatePerson,
 } from "@/lib/api/admin";
 import type { EditUserFormState, NewUserFormState } from "@/types/admin";
 
@@ -33,15 +36,26 @@ export function useAdminUserMutations() {
   return { add, edit, remove, resetPassword, setActive };
 }
 
-export function useDevices(username: string | null) {
-  return useQuery({ queryKey: ["admin-devices", username], queryFn: () => getDevices(username!), enabled: Boolean(username) });
+// Multi-person accounts — md-only people CRUD.
+export function usePeopleMutations(username: string) {
+  const qc = useQueryClient();
+  const invalidate = () => qc.invalidateQueries({ queryKey: ["admin-users"] });
+  const add = useMutation({ mutationFn: (data: { name: string; email?: string }) => addPerson(username, data), onSuccess: invalidate });
+  const update = useMutation({ mutationFn: ({ personId, patch }: { personId: string; patch: { name?: string; email?: string } }) => updatePerson(username, personId, patch), onSuccess: invalidate });
+  const remove = useMutation({ mutationFn: (personId: string) => removePerson(username, personId), onSuccess: invalidate });
+  return { add, update, remove };
 }
 
-export function useDeviceMutations(username: string | null) {
+// Trusted devices — per PERSON, not per account.
+export function useDevices(username: string | null, personId: string | null) {
+  return useQuery({ queryKey: ["admin-devices", username, personId], queryFn: () => getDevices(username!, personId!), enabled: Boolean(username && personId) });
+}
+
+export function useDeviceMutations(username: string | null, personId: string | null) {
   const qc = useQueryClient();
-  const invalidate = () => qc.invalidateQueries({ queryKey: ["admin-devices", username] });
-  const revoke = useMutation({ mutationFn: (deviceId: string) => revokeDevice(username!, deviceId), onSuccess: invalidate });
-  const revokeAll = useMutation({ mutationFn: () => revokeAllDevices(username!), onSuccess: invalidate });
+  const invalidate = () => qc.invalidateQueries({ queryKey: ["admin-devices", username, personId] });
+  const revoke = useMutation({ mutationFn: (deviceId: string) => revokeDevice(username!, personId!, deviceId), onSuccess: invalidate });
+  const revokeAll = useMutation({ mutationFn: () => revokeAllDevices(username!, personId!), onSuccess: invalidate });
   return { revoke, revokeAll };
 }
 

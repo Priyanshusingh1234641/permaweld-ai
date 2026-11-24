@@ -76,15 +76,20 @@ describe("resetUserPassword", () => {
     expect(() => resetUserPassword("not_a_real_user", "newHash")).toThrow("Unknown user: not_a_real_user");
   });
 
-  it("revokes every trusted device (new_device mode) — a changed password must not leave one still skipping the second factor", async () => {
+  it("revokes every PERSON's trusted devices (new_device mode) — a changed password must not leave one still skipping the second factor", async () => {
     const fixture = usersFixture();
-    (fixture.desk4 as any).trustedDevices = [{ id: "dev-1", tokenHash: "h", label: "Chrome", createdAt: "x", lastUsedAt: "x", expiresAt: "x" }];
+    (fixture.desk4 as any).people = [
+      { id: "p1", name: "Demo Person 04", trustedDevices: [{ id: "dev-1", tokenHash: "h", label: "Chrome", createdAt: "x", lastUsedAt: "x", expiresAt: "x" }] },
+      { id: "p2", name: "Priyanshu", trustedDevices: [{ id: "dev-2", tokenHash: "h2", label: "Firefox", createdAt: "x", lastUsedAt: "x", expiresAt: "x" }] },
+    ];
     vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(fixture));
     const { resetUserPassword } = await import("../src/auth/users");
 
     const updated = resetUserPassword("desk4", "newHash");
 
-    expect(updated.trustedDevices).toEqual([]);
+    expect(updated.people?.map((p) => p.trustedDevices)).toEqual([[], []]);
+    // The people themselves (name/id) are untouched — only their devices clear.
+    expect(updated.people?.map((p) => p.name)).toEqual(["Demo Person 04", "Priyanshu"]);
   });
 });
 
@@ -152,25 +157,25 @@ describe("setUserActive", () => {
     expect(() => setUserActive("not_a_real_user", false)).toThrow("Unknown user: not_a_real_user");
   });
 
-  it("revokes every trusted device on disable", async () => {
+  it("revokes every person's trusted devices on disable", async () => {
     const fixture = usersFixture();
-    (fixture.desk4 as any).trustedDevices = [{ id: "dev-1", tokenHash: "h", label: "Chrome", createdAt: "x", lastUsedAt: "x", expiresAt: "x" }];
+    (fixture.desk4 as any).people = [{ id: "p1", name: "Demo Person 04", trustedDevices: [{ id: "dev-1", tokenHash: "h", label: "Chrome", createdAt: "x", lastUsedAt: "x", expiresAt: "x" }] }];
     vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(fixture));
     const { setUserActive } = await import("../src/auth/users");
 
     const updated = setUserActive("desk4", false);
 
-    expect(updated.trustedDevices).toEqual([]);
+    expect(updated.people?.[0].trustedDevices).toEqual([]);
   });
 
-  it("does NOT touch trustedDevices on re-enable", async () => {
+  it("does NOT touch people's trustedDevices on re-enable", async () => {
     const fixture = usersFixture();
-    (fixture.desk4 as any).trustedDevices = [{ id: "dev-1", tokenHash: "h", label: "Chrome", createdAt: "x", lastUsedAt: "x", expiresAt: "x" }];
+    (fixture.desk4 as any).people = [{ id: "p1", name: "Demo Person 04", trustedDevices: [{ id: "dev-1", tokenHash: "h", label: "Chrome", createdAt: "x", lastUsedAt: "x", expiresAt: "x" }] }];
     vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(fixture));
     const { setUserActive } = await import("../src/auth/users");
 
     const updated = setUserActive("desk4", true);
 
-    expect(updated.trustedDevices).toHaveLength(1);
+    expect(updated.people?.[0].trustedDevices).toHaveLength(1);
   });
 });

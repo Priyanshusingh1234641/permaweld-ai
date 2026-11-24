@@ -3,17 +3,26 @@ import path from "path";
 
 const USERS_FILE = path.resolve(__dirname, "../../../users.json");
 
+// Multi-person accounts — a shared login (e.g. "md") covers several real
+// people, each with their own email. Replaces the single account-level
+// `email` field a prior pass added (no real account ever had a value in
+// it) — the login code now goes only to whichever person is logging in,
+// never a shared address. Managed via server/src/auth/people.ts, md-only,
+// audited. Trusted devices live per-person (LOGIN_EMAIL_CODE_MODE=
+// new_device skips the second factor per person, not per account).
+export interface PersonRecord {
+  id: string;
+  name: string;
+  email?: string;
+  trustedDevices?: { id: string; tokenHash: string; label: string; createdAt: string; lastUsedAt: string; expiresAt: string }[];
+}
+
 export interface UserRecord {
   password: string;
   role: string;
   name: string;
   desk: string;
-  // Email-code login verification (LOGIN_EMAIL_CODE_MODE) — set only via
-  // the md-only /admin/users PUT (admin.routes.ts, audited as
-  // "user.email_changed"). The ONLY address a login code is ever sent to
-  // for this user; desk1's code goes to desk1's own email, never a shared
-  // or admin-chosen address.
-  email?: string;
+  people?: PersonRecord[];
   hashAlg?: "legacy_sha256" | "bcrypt";
   needsReset?: boolean;
   // Bumped on every password reset (self-service or admin-triggered) so
@@ -37,13 +46,6 @@ export interface UserRecord {
   // decremented — once `Date.now() > lockedUntil` the lock is simply over.
   failedPasswordCount?: number;
   lockedUntil?: number;
-  // Trusted devices (server/src/auth/trustedDevices.ts) — LOGIN_EMAIL_CODE_
-  // MODE=new_device skips the second factor for a device whose id+hash
-  // appears here, unexpired. resetUserPassword()/setUserActive(false)
-  // clear this array (see below) — a compromised password or a disabled
-  // account must not leave an already-trusted device still able to skip
-  // the second factor.
-  trustedDevices?: { id: string; tokenHash: string; label: string; createdAt: string; lastUsedAt: string; expiresAt: string }[];
 }
 
 export function loadUsers(): Record<string, UserRecord> {
@@ -100,8 +102,9 @@ export function resetUserPassword(username: string, passwordHash: string): UserR
     // A changed password must not leave an already-trusted device still
     // able to skip the second factor (trustedDevices.ts's
     // isTrustedDevice()) — same "revoke everything on reset" posture
-    // tokenVersion already applies to sessions above.
-    trustedDevices: [],
+    // tokenVersion already applies to sessions above. Devices are now
+    // per-person, so every person on the account gets cleared.
+    people: (existing.people ?? []).map((p) => ({ ...p, trustedDevices: [] })),
   };
   users[username] = updated;
   saveUsers(users);
@@ -122,10 +125,10 @@ export function setUserActive(username: string, active: boolean): UserRecord {
   const updated: UserRecord = {
     ...existing,
     active,
-    // Disabling revokes every trusted device too (spec requirement) —
-    // only on disable, never on re-enable, mirroring this function's own
-    // existing "never touches tokenVersion" asymmetry above.
-    ...(active === false ? { trustedDevices: [] } : {}),
+    // Disabling revokes every person's trusted devices too (spec
+    // requirement) — only on disable, never on re-enable, mirroring this
+    // function's own existing "never touches tokenVersion" asymmetry above.
+    ...(active === false ? { people: (existing.people ?? []).map((p) => ({ ...p, trustedDevices: [] })) } : {}),
   };
   users[username] = updated;
   saveUsers(users);

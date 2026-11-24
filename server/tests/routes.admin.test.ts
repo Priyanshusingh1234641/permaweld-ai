@@ -112,7 +112,7 @@ describe("admin routes — reset-password rule, audit log, delete safety", () =>
         .send({ newPassword: "myrealpassword" });
 
       expect(pyClientPost).toHaveBeenCalledWith("/audit-log/record?role=md", {
-        actor: "md1",
+        actor: "Test md1",
         action: "user.password_reset",
         details: { target_username: "desk4" },
       });
@@ -207,7 +207,7 @@ describe("admin routes — reset-password rule, audit log, delete safety", () =>
       await request(app).delete("/api/admin/users/desk4").set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
 
       expect(pyClientPost).toHaveBeenCalledWith("/audit-log/record?role=md", {
-        actor: "md1",
+        actor: "Test md1",
         action: "user.deleted",
         details: { target_username: "desk4", target_role: "desk4" },
       });
@@ -224,139 +224,233 @@ describe("admin routes — reset-password rule, audit log, delete safety", () =>
     });
   });
 
-  // Email-code login verification prep — md-only, audited email field.
-  describe("PUT /users/:username (email field)", () => {
-    it("rejects a malformed email with a clean 400, never reaching updateUser", async () => {
-      const app = await makeApp();
-      const res = await request(app)
-        .put("/api/admin/users/desk4")
-        .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
-        .send({ email: "not-an-email" });
+  // Multi-person accounts — md-only people CRUD, audited.
+  describe("People CRUD", () => {
+    function usersWithPeopleFixture() {
+      return { ...usersFixture(), desk4: { ...usersFixture().desk4, people: [{ id: "p1", name: "Demo Person 04", email: "manju@permaweld.com" }] } };
+    }
 
-      expect(res.status).toBe(400);
-      expect(updateUser).not.toHaveBeenCalled();
-    });
+    describe("POST /users/:username/people", () => {
+      it("adds a person and writes a person.added audit entry", async () => {
+        loadUsers.mockReturnValue(usersFixture());
+        const app = await makeApp();
+        const res = await request(app)
+          .post("/api/admin/users/desk4/people")
+          .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
+          .send({ name: "Demo Person 04", email: "manju@permaweld.com" });
 
-    it("accepts an empty string (clearing the email) without validation error", async () => {
-      loadUsers.mockReturnValue(usersFixture());
-      const app = await makeApp();
-      const res = await request(app)
-        .put("/api/admin/users/desk4")
-        .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
-        .send({ email: "" });
+        expect(res.status).toBe(200);
+        expect(res.body.person).toMatchObject({ name: "Demo Person 04", email: "manju@permaweld.com" });
+        expect(typeof res.body.person.id).toBe("string");
+        expect(updateUser).toHaveBeenCalledWith("desk4", { people: [{ id: expect.any(String), name: "Demo Person 04", email: "manju@permaweld.com" }] });
+        expect(pyClientPost).toHaveBeenCalledWith(
+          "/audit-log/record?role=md",
+          expect.objectContaining({ actor: "Test md1", action: "person.added", details: expect.objectContaining({ target_username: "desk4", person_name: "Demo Person 04" }) })
+        );
+      });
 
-      expect(res.status).toBe(200);
-      expect(updateUser).toHaveBeenCalledWith("desk4", { email: "" });
-    });
+      it("rejects a malformed email with a clean 400, never reaching updateUser", async () => {
+        loadUsers.mockReturnValue(usersFixture());
+        const app = await makeApp();
+        const res = await request(app)
+          .post("/api/admin/users/desk4/people")
+          .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
+          .send({ name: "Demo Person 04", email: "not-an-email" });
 
-    it("writes a user.email_changed audit entry when the email actually changes, with old and new values", async () => {
-      loadUsers.mockReturnValue(usersFixture());
-      const app = await makeApp();
-      await request(app)
-        .put("/api/admin/users/desk4")
-        .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
-        .send({ email: "desk4@permaweld.com" });
+        expect(res.status).toBe(400);
+        expect(updateUser).not.toHaveBeenCalled();
+      });
 
-      expect(pyClientPost).toHaveBeenCalledWith("/audit-log/record?role=md", {
-        actor: "md1",
-        action: "user.email_changed",
-        details: { target_username: "desk4", old_email: "", new_email: "desk4@permaweld.com" },
+      it("allows adding a person with no email yet", async () => {
+        loadUsers.mockReturnValue(usersFixture());
+        const app = await makeApp();
+        const res = await request(app)
+          .post("/api/admin/users/desk4/people")
+          .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
+          .send({ name: "Demo Person 04" });
+
+        expect(res.status).toBe(200);
+        expect(res.body.person.email).toBe("");
+      });
+
+      it("404s for a user that does not exist", async () => {
+        loadUsers.mockReturnValue(usersFixture());
+        const app = await makeApp();
+        const res = await request(app)
+          .post("/api/admin/users/not_a_real_user/people")
+          .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
+          .send({ name: "Someone" });
+
+        expect(res.status).toBe(404);
+        expect(updateUser).not.toHaveBeenCalled();
+      });
+
+      it("returns 403 for a non-md role", async () => {
+        const app = await makeApp();
+        const res = await request(app)
+          .post("/api/admin/users/desk4/people")
+          .set("Authorization", `Bearer ${tokenFor("desk1", "desk1")}`)
+          .send({ name: "Someone" });
+
+        expect(res.status).toBe(403);
+        expect(updateUser).not.toHaveBeenCalled();
       });
     });
 
-    it("does NOT write an audit entry for an edit that never touches email", async () => {
-      loadUsers.mockReturnValue(usersFixture());
-      const app = await makeApp();
-      await request(app)
-        .put("/api/admin/users/desk4")
-        .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
-        .send({ name: "Renamed Desk Four" });
+    describe("PUT /users/:username/people/:personId", () => {
+      it("updates a person's email and writes a person.updated audit entry with before/after", async () => {
+        loadUsers.mockReturnValue(usersWithPeopleFixture());
+        getUser.mockReturnValue(usersWithPeopleFixture().desk4);
+        const app = await makeApp();
+        const res = await request(app)
+          .put("/api/admin/users/desk4/people/p1")
+          .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
+          .send({ email: "demo.person04.alt@example.com" });
 
-      expect(pyClientPost).not.toHaveBeenCalledWith("/audit-log/record?role=md", expect.objectContaining({ action: "user.email_changed" }));
+        expect(res.status).toBe(200);
+        expect(res.body.person.email).toBe("demo.person04.alt@example.com");
+        expect(pyClientPost).toHaveBeenCalledWith("/audit-log/record?role=md", {
+          actor: "Test md1",
+          action: "person.updated",
+          details: { target_username: "desk4", person_id: "p1", old_name: "Demo Person 04", new_name: "Demo Person 04", old_email: "manju@permaweld.com", new_email: "demo.person04.alt@example.com" },
+        });
+      });
+
+      it("does NOT write an audit entry for a submitted value equal to the existing one", async () => {
+        loadUsers.mockReturnValue(usersWithPeopleFixture());
+        getUser.mockReturnValue(usersWithPeopleFixture().desk4);
+        const app = await makeApp();
+        await request(app)
+          .put("/api/admin/users/desk4/people/p1")
+          .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
+          .send({ name: "Demo Person 04" });
+
+        expect(pyClientPost).not.toHaveBeenCalledWith("/audit-log/record?role=md", expect.objectContaining({ action: "person.updated" }));
+      });
+
+      it("404s for a personId that doesn't exist on that account", async () => {
+        loadUsers.mockReturnValue(usersWithPeopleFixture());
+        getUser.mockReturnValue(usersWithPeopleFixture().desk4);
+        const app = await makeApp();
+        const res = await request(app)
+          .put("/api/admin/users/desk4/people/not-a-real-person")
+          .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
+          .send({ name: "Someone" });
+
+        expect(res.status).toBe(404);
+      });
+
+      it("returns 403 for a non-md role", async () => {
+        const app = await makeApp();
+        const res = await request(app)
+          .put("/api/admin/users/desk4/people/p1")
+          .set("Authorization", `Bearer ${tokenFor("desk1", "desk1")}`)
+          .send({ name: "Someone" });
+
+        expect(res.status).toBe(403);
+      });
     });
 
-    it("does NOT write an audit entry when the submitted email equals the existing one", async () => {
-      loadUsers.mockReturnValue({ ...usersFixture(), desk4: { ...usersFixture().desk4, email: "desk4@permaweld.com" } });
-      const app = await makeApp();
-      await request(app)
-        .put("/api/admin/users/desk4")
-        .set("Authorization", `Bearer ${tokenFor("md1", "md")}`)
-        .send({ email: "desk4@permaweld.com" });
+    describe("DELETE /users/:username/people/:personId", () => {
+      it("removes a person and writes a person.removed audit entry", async () => {
+        loadUsers.mockReturnValue(usersWithPeopleFixture());
+        getUser.mockReturnValue(usersWithPeopleFixture().desk4);
+        const app = await makeApp();
+        const res = await request(app)
+          .delete("/api/admin/users/desk4/people/p1")
+          .set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
 
-      expect(pyClientPost).not.toHaveBeenCalledWith("/audit-log/record?role=md", expect.objectContaining({ action: "user.email_changed" }));
-    });
+        expect(res.status).toBe(200);
+        expect(updateUser).toHaveBeenCalledWith("desk4", { people: [] });
+        expect(pyClientPost).toHaveBeenCalledWith("/audit-log/record?role=md", {
+          actor: "Test md1",
+          action: "person.removed",
+          details: { target_username: "desk4", person_id: "p1", person_name: "Demo Person 04" },
+        });
+      });
 
-    it("returns 403 for a non-md role, never reaching updateUser", async () => {
-      const app = await makeApp();
-      const res = await request(app)
-        .put("/api/admin/users/desk4")
-        .set("Authorization", `Bearer ${tokenFor("desk1", "desk1")}`)
-        .send({ email: "desk4@permaweld.com" });
+      it("404s for a personId that doesn't exist", async () => {
+        loadUsers.mockReturnValue(usersWithPeopleFixture());
+        getUser.mockReturnValue(usersWithPeopleFixture().desk4);
+        const app = await makeApp();
+        const res = await request(app)
+          .delete("/api/admin/users/desk4/people/not-a-real-person")
+          .set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
 
-      expect(res.status).toBe(403);
-      expect(updateUser).not.toHaveBeenCalled();
+        expect(res.status).toBe(404);
+        expect(updateUser).not.toHaveBeenCalled();
+      });
+
+      it("returns 403 for a non-md role", async () => {
+        const app = await makeApp();
+        const res = await request(app)
+          .delete("/api/admin/users/desk4/people/p1")
+          .set("Authorization", `Bearer ${tokenFor("desk1", "desk1")}`);
+
+        expect(res.status).toBe(403);
+      });
     });
   });
 
-  // Trusted devices (LOGIN_EMAIL_CODE_MODE=new_device) — md-visible,
-  // revocable, never exposing a device's token hash.
-  describe("Trusted devices endpoints", () => {
+  // Trusted devices (LOGIN_EMAIL_CODE_MODE=new_device) — per PERSON,
+  // md-visible, revocable, never exposing a device's token hash.
+  describe("Trusted devices endpoints (per person)", () => {
     function deviceFixture() {
       return { id: "dev-1", tokenHash: "secrethash", label: "Chrome on Windows", createdAt: "2026-01-01T00:00:00.000Z", lastUsedAt: "2026-01-02T00:00:00.000Z", expiresAt: "2026-01-31T00:00:00.000Z" };
     }
+    function personFixture(devices: ReturnType<typeof deviceFixture>[] = []) {
+      return { id: "p1", name: "Demo Person 04", email: "manju@permaweld.com", trustedDevices: devices };
+    }
 
-    describe("GET /users/:username/devices", () => {
+    describe("GET /users/:username/people/:personId/devices", () => {
       it("lists devices without ever exposing the tokenHash", async () => {
-        loadUsers.mockReturnValue(usersFixture());
-        getUser.mockReturnValue({ ...usersFixture().desk4, trustedDevices: [deviceFixture()] });
+        getUser.mockReturnValue({ ...usersFixture().desk4, people: [personFixture([deviceFixture()])] });
         const app = await makeApp();
 
-        const res = await request(app).get("/api/admin/users/desk4/devices").set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
+        const res = await request(app).get("/api/admin/users/desk4/people/p1/devices").set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
 
         expect(res.status).toBe(200);
         expect(res.body.devices).toEqual([{ id: "dev-1", label: "Chrome on Windows", createdAt: "2026-01-01T00:00:00.000Z", lastUsedAt: "2026-01-02T00:00:00.000Z", expiresAt: "2026-01-31T00:00:00.000Z" }]);
         expect(JSON.stringify(res.body)).not.toContain("secrethash");
       });
 
-      it("404s for a user that does not exist", async () => {
-        loadUsers.mockReturnValue(usersFixture());
+      it("404s for a person that does not exist", async () => {
+        getUser.mockReturnValue(usersFixture().desk4);
         const app = await makeApp();
 
-        const res = await request(app).get("/api/admin/users/not_a_real_user/devices").set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
+        const res = await request(app).get("/api/admin/users/desk4/people/not-a-real-person/devices").set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
 
         expect(res.status).toBe(404);
       });
 
       it("returns 403 for a non-md role", async () => {
         const app = await makeApp();
-        const res = await request(app).get("/api/admin/users/desk4/devices").set("Authorization", `Bearer ${tokenFor("desk1", "desk1")}`);
+        const res = await request(app).get("/api/admin/users/desk4/people/p1/devices").set("Authorization", `Bearer ${tokenFor("desk1", "desk1")}`);
         expect(res.status).toBe(403);
       });
     });
 
-    describe("DELETE /users/:username/devices/:deviceId", () => {
+    describe("DELETE /users/:username/people/:personId/devices/:deviceId", () => {
       it("revokes one device and writes an audit entry", async () => {
-        loadUsers.mockReturnValue(usersFixture());
-        getUser.mockReturnValue({ ...usersFixture().desk4, trustedDevices: [deviceFixture()] });
+        getUser.mockReturnValue({ ...usersFixture().desk4, people: [personFixture([deviceFixture()])] });
         const app = await makeApp();
 
-        const res = await request(app).delete("/api/admin/users/desk4/devices/dev-1").set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
+        const res = await request(app).delete("/api/admin/users/desk4/people/p1/devices/dev-1").set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
 
         expect(res.status).toBe(200);
-        expect(updateUser).toHaveBeenCalledWith("desk4", { trustedDevices: [] });
+        expect(updateUser).toHaveBeenCalledWith("desk4", { people: [personFixture([])] });
         expect(pyClientPost).toHaveBeenCalledWith("/audit-log/record?role=md", {
-          actor: "md1",
-          action: "user.device_revoked",
-          details: { target_username: "desk4", device_id: "dev-1" },
+          actor: "Test md1",
+          action: "person.device_revoked",
+          details: { target_username: "desk4", person_id: "p1", device_id: "dev-1" },
         });
       });
 
-      it("404s for a device id that doesn't exist on that user", async () => {
-        loadUsers.mockReturnValue(usersFixture());
-        getUser.mockReturnValue({ ...usersFixture().desk4, trustedDevices: [] });
+      it("404s for a device id that doesn't exist on that person", async () => {
+        getUser.mockReturnValue({ ...usersFixture().desk4, people: [personFixture([])] });
         const app = await makeApp();
 
-        const res = await request(app).delete("/api/admin/users/desk4/devices/not-a-real-device").set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
+        const res = await request(app).delete("/api/admin/users/desk4/people/p1/devices/not-a-real-device").set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
 
         expect(res.status).toBe(404);
         expect(updateUser).not.toHaveBeenCalled();
@@ -364,32 +458,32 @@ describe("admin routes — reset-password rule, audit log, delete safety", () =>
 
       it("returns 403 for a non-md role", async () => {
         const app = await makeApp();
-        const res = await request(app).delete("/api/admin/users/desk4/devices/dev-1").set("Authorization", `Bearer ${tokenFor("desk1", "desk1")}`);
+        const res = await request(app).delete("/api/admin/users/desk4/people/p1/devices/dev-1").set("Authorization", `Bearer ${tokenFor("desk1", "desk1")}`);
         expect(res.status).toBe(403);
       });
     });
 
-    describe("POST /users/:username/devices/revoke-all", () => {
-      it("clears every trusted device and writes an audit entry", async () => {
-        loadUsers.mockReturnValue(usersFixture());
+    describe("POST /users/:username/people/:personId/devices/revoke-all", () => {
+      it("clears every trusted device for that person and writes an audit entry", async () => {
+        getUser.mockReturnValue({ ...usersFixture().desk4, people: [personFixture([deviceFixture()])] });
         const app = await makeApp();
 
-        const res = await request(app).post("/api/admin/users/desk4/devices/revoke-all").set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
+        const res = await request(app).post("/api/admin/users/desk4/people/p1/devices/revoke-all").set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
 
         expect(res.status).toBe(200);
-        expect(updateUser).toHaveBeenCalledWith("desk4", { trustedDevices: [] });
+        expect(updateUser).toHaveBeenCalledWith("desk4", { people: [personFixture([])] });
         expect(pyClientPost).toHaveBeenCalledWith("/audit-log/record?role=md", {
-          actor: "md1",
-          action: "user.devices_revoked_all",
-          details: { target_username: "desk4" },
+          actor: "Test md1",
+          action: "person.devices_revoked_all",
+          details: { target_username: "desk4", person_id: "p1" },
         });
       });
 
-      it("404s for a user that does not exist", async () => {
-        loadUsers.mockReturnValue(usersFixture());
+      it("404s for a person that does not exist", async () => {
+        getUser.mockReturnValue(usersFixture().desk4);
         const app = await makeApp();
 
-        const res = await request(app).post("/api/admin/users/not_a_real_user/devices/revoke-all").set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
+        const res = await request(app).post("/api/admin/users/desk4/people/not-a-real-person/devices/revoke-all").set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
 
         expect(res.status).toBe(404);
         expect(updateUser).not.toHaveBeenCalled();
@@ -397,20 +491,30 @@ describe("admin routes — reset-password rule, audit log, delete safety", () =>
 
       it("returns 403 for a non-md role", async () => {
         const app = await makeApp();
-        const res = await request(app).post("/api/admin/users/desk4/devices/revoke-all").set("Authorization", `Bearer ${tokenFor("desk1", "desk1")}`);
+        const res = await request(app).post("/api/admin/users/desk4/people/p1/devices/revoke-all").set("Authorization", `Bearer ${tokenFor("desk1", "desk1")}`);
         expect(res.status).toBe(403);
       });
     });
   });
 
-  describe("GET /users (email projection)", () => {
-    it("always sends email as a string, empty when unset", async () => {
+  describe("GET /users (people projection)", () => {
+    it("always sends people as an array, empty when unset", async () => {
       loadUsers.mockReturnValue(usersFixture());
       const app = await makeApp();
       const res = await request(app).get("/api/admin/users").set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
 
       expect(res.status).toBe(200);
-      expect(res.body.users.desk4.email).toBe("");
+      expect(res.body.users.desk4.people).toEqual([]);
+    });
+
+    it("projects each person's id/name/email, never anything else (e.g. trustedDevices)", async () => {
+      loadUsers.mockReturnValue({
+        desk4: { ...usersFixture().desk4, people: [{ id: "p1", name: "Demo Person 04", email: "manju@permaweld.com", trustedDevices: [{ id: "dev-1", tokenHash: "secret" }] }] },
+      });
+      const app = await makeApp();
+      const res = await request(app).get("/api/admin/users").set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
+
+      expect(res.body.users.desk4.people).toEqual([{ id: "p1", name: "Demo Person 04", email: "manju@permaweld.com" }]);
     });
   });
 
@@ -429,7 +533,7 @@ describe("admin routes — reset-password rule, audit log, delete safety", () =>
       expect(res.status).toBe(200);
       expect(setUserActive).toHaveBeenCalledWith("desk4", false);
       expect(pyClientPost).toHaveBeenCalledWith("/audit-log/record?role=md", {
-        actor: "md1",
+        actor: "Test md1",
         action: "user.disabled",
         details: { target_username: "desk4", target_role: "desk4" },
       });

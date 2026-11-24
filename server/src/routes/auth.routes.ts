@@ -2,7 +2,8 @@ import bcrypt from "bcrypt";
 import crypto from "crypto";
 import { Router } from "express";
 import { z } from "zod";
-import { getUser, resetUserPassword } from "../auth/users";
+import { getUser, resetUserPassword, PersonRecord, UserRecord } from "../auth/users";
+import { resolveAutoPerson } from "../auth/people";
 import { recordLogin } from "../auth/loginHistory";
 import { env } from "../config/env";
 import {
@@ -10,7 +11,9 @@ import {
   signRefreshToken,
   signResetToken,
   signPendingTwoFactorToken,
+  signIdentityPendingToken,
   verifyPendingTwoFactorToken,
+  verifyIdentityPendingToken,
   verifyRefreshToken,
   verifyResetToken,
 } from "../auth/jwt";
@@ -19,6 +22,7 @@ import { clearFailedPassword, isLocked, recordFailedPassword } from "../auth/log
 import { isTrustedDevice, issueDeviceTrust } from "../auth/trustedDevices";
 import { consumeRecoveryCode, generateRecoveryCodes, looksLikeRecoveryCode } from "../auth/recoveryCodes";
 import { alertMd, sendLoginCode } from "../services/notify";
+import { canReceiveLoginCode } from "../services/liveSendGate";
 import { recordAudit } from "../services/auditLog";
 import { validate } from "../middleware/validate";
 import { requireAuth, requireRole } from "../middleware/auth";
@@ -49,12 +53,23 @@ function legacySha256(password: string): string {
   return crypto.createHash("sha256").update(password).digest("hex");
 }
 
-function issueSession(res: import("express").Response, username: string, role: string, name: string, tokenVersion: number) {
+// Multi-person accounts — the PERSON's own name once one is known,
+// falling back to the account's shared name otherwise (0-person
+// accounts, or a personId that no longer resolves because md removed
+// that person after the token was minted). Used everywhere a session's
+// display name is (re-)resolved, so a renamed/removed person is reflected
+// immediately rather than carrying a stale name.
+function resolveDisplayName(user: UserRecord, personId: string | undefined): string {
+  if (!personId) return user.name;
+  return user.people?.find((p) => p.id === personId)?.name ?? user.name;
+}
+
+function issueSession(res: import("express").Response, username: string, role: string, name: string, tokenVersion: number, personId?: string) {
   // RBAC audit fix (2026-11-19, Fix 3) — the access token now carries the
   // same tokenVersion the refresh token already did, so requireAuth can
   // check it on every request, not just at /refresh.
-  const accessToken = signAccessToken({ username, role, name, tokenVersion });
-  res.cookie(REFRESH_COOKIE, signRefreshToken(username, tokenVersion), cookieOpts);
+  const accessToken = signAccessToken({ username, role, name, tokenVersion, personId });
+  res.cookie(REFRESH_COOKIE, signRefreshToken(username, tokenVersion, Date.now(), personId), cookieOpts);
   // CSRF (middleware/csrf.ts) — a fresh double-submit token every time a
   // session is issued; /refresh rotates it again on every call, same as
   // the refresh token itself.
@@ -68,11 +83,55 @@ const loginSchema = z.object({ username: z.string().min(1), password: z.string()
 // code — spec requirement. Used for both "no email on file" and "the
 // code couldn't actually be delivered" (allowlist/live-send-disabled/SMTP
 // failure, surfaced by notify.sendLoginCode's own {success,message}).
-async function blockForUndeliverableCode(username: string, reason: string, auditAction: string): Promise<void> {
-  await recordAudit("system", auditAction, { username });
+async function blockForUndeliverableCode(
+  username: string,
+  person: PersonRecord | null,
+  reason: string,
+  auditAction: string
+): Promise<void> {
+  await recordAudit("system", auditAction, { username, person_id: person?.id, person_name: person?.name });
   await alertMd(
-    `Login blocked for "${username}": ${reason}. LOGIN_EMAIL_CODE_MODE requires a login code for this account, but it could not be delivered.`
+    `Login blocked for "${username}"${person ? ` (${person.name})` : ""}: ${reason}. LOGIN_EMAIL_CODE_MODE requires a login code, but it could not be delivered.`
   );
+}
+
+// Shared by /login's single-person-or-none auto path and /choose-person's
+// explicit-selection path — everything AFTER a person (or the lack of
+// one, for a 0-person account) is settled: decide whether a code is
+// needed (mode + per-person trusted-device check), send it or block, or
+// issue a real session outright.
+async function proceedWithPerson(
+  req: import("express").Request,
+  res: import("express").Response,
+  user: UserRecord,
+  username: string,
+  person: PersonRecord | null
+) {
+  const needsCode =
+    env.loginEmailCodeMode === "every_login" ||
+    (env.loginEmailCodeMode === "new_device" && !isTrustedDevice(username, person?.id ?? null, req.cookies?.[DEVICE_COOKIE]));
+
+  const displayName = person?.name ?? user.name;
+
+  if (!needsCode) {
+    recordLogin(username, user.role, displayName, "success");
+    return res.json(issueSession(res, username, user.role, displayName, user.tokenVersion ?? 0, person?.id));
+  }
+
+  if (!person?.email) {
+    await blockForUndeliverableCode(username, person, "no email on file for this person", "login.blocked_no_email");
+    return res.status(403).json({ error: "No email is on file for this person. Contact your administrator." });
+  }
+
+  const code = generateCode();
+  const sendResult = await sendLoginCode(person.email, code);
+  if (!sendResult.success) {
+    await blockForUndeliverableCode(username, person, sendResult.message, "login.blocked_code_undeliverable");
+    return res.status(403).json({ error: "Unable to send your login code right now. Contact your administrator." });
+  }
+
+  await issueCode(username, code);
+  return res.json({ pendingTwoFactor: true, loginToken: signPendingTwoFactorToken(username, person.id) });
 }
 
 router.post("/login", validate(loginSchema), async (req, res) => {
@@ -115,32 +174,43 @@ router.post("/login", validate(loginSchema), async (req, res) => {
     return res.json({ mustReset: true, resetToken });
   }
 
-  // Email-code login verification (LOGIN_EMAIL_CODE_MODE). "off" and an
-  // already-trusted device (new_device mode only) both skip straight to
-  // the real session, exactly like before this feature existed.
-  const needsCode =
-    env.loginEmailCodeMode === "every_login" ||
-    (env.loginEmailCodeMode === "new_device" && !isTrustedDevice(username, req.cookies?.[DEVICE_COOKIE]));
-
-  if (!needsCode) {
-    recordLogin(username, user.role, user.name, "success");
-    return res.json(issueSession(res, username, user.role, user.name, user.tokenVersion ?? 0));
+  // Multi-person accounts — a shared login like "md" covers several real
+  // people. More than one and we don't yet know who's actually typing:
+  // ask ("Who are you?") before deciding anything about a login code.
+  // Exactly one (or zero) resolves automatically, same single round trip
+  // this endpoint always did.
+  const people = user.people ?? [];
+  if (people.length > 1) {
+    return res.json({
+      chooseIdentity: true,
+      accountToken: signIdentityPendingToken(username),
+      // Never the emails — people sharing a login shouldn't see each
+      // other's addresses. `available` drives the frontend's greyed-out
+      // state (server still enforces the same block if picked anyway).
+      people: people.map((p) => ({ id: p.id, name: p.name, available: canReceiveLoginCode(p.email) })),
+    });
   }
 
-  if (!user.email) {
-    await blockForUndeliverableCode(username, "no email on file", "login.blocked_no_email");
-    return res.status(403).json({ error: "No email is on file for this account. Contact your administrator." });
+  return proceedWithPerson(req, res, user, username, resolveAutoPerson(username));
+});
+
+const choosePersonSchema = z.object({ accountToken: z.string().min(1), personId: z.string().min(1) });
+
+router.post("/choose-person", validate(choosePersonSchema), async (req, res) => {
+  const { accountToken, personId } = req.body as z.infer<typeof choosePersonSchema>;
+  let username: string;
+  try {
+    ({ username } = verifyIdentityPendingToken(accountToken));
+  } catch {
+    return res.status(401).json({ error: "Login session expired — please log in again." });
   }
 
-  const code = generateCode();
-  const sendResult = await sendLoginCode(user.email, code);
-  if (!sendResult.success) {
-    await blockForUndeliverableCode(username, sendResult.message, "login.blocked_code_undeliverable");
-    return res.status(403).json({ error: "Unable to send your login code right now. Contact your administrator." });
-  }
+  const user = getUser(username);
+  if (!user) return res.status(401).json({ error: "Unknown user" });
+  const person = user.people?.find((p) => p.id === personId);
+  if (!person) return res.status(400).json({ error: "Invalid selection — please log in again." });
 
-  await issueCode(username, code);
-  return res.json({ pendingTwoFactor: true, loginToken: signPendingTwoFactorToken(username) });
+  return proceedWithPerson(req, res, user, username, person);
 });
 
 const verifyCodeSchema = z.object({ loginToken: z.string().min(1), code: z.string().min(1) });
@@ -148,8 +218,9 @@ const verifyCodeSchema = z.object({ loginToken: z.string().min(1), code: z.strin
 router.post("/verify-code", validate(verifyCodeSchema), async (req, res) => {
   const { loginToken, code } = req.body as z.infer<typeof verifyCodeSchema>;
   let username: string;
+  let personId: string | undefined;
   try {
-    ({ username } = verifyPendingTwoFactorToken(loginToken));
+    ({ username, personId } = verifyPendingTwoFactorToken(loginToken));
   } catch {
     return res.status(401).json({ error: "Login session expired — please log in again." });
   }
@@ -160,6 +231,8 @@ router.post("/verify-code", validate(verifyCodeSchema), async (req, res) => {
   // md backup recovery codes — an alternative to the emailed OTP, never
   // the other way around (a non-md submitting a recovery-code-shaped
   // value just falls through to the normal "Incorrect code" path below).
+  // The person was already chosen before this step (loginToken carries
+  // it regardless of which verifier completes the flow).
   if (user.role === "md" && looksLikeRecoveryCode(code)) {
     const consumed = await consumeRecoveryCode(username, code);
     if (!consumed) return res.status(401).json({ error: "Incorrect code." });
@@ -182,13 +255,15 @@ router.post("/verify-code", validate(verifyCodeSchema), async (req, res) => {
     return res.status(401).json({ error: "This account has been disabled. Contact an administrator." });
   }
 
-  if (env.loginEmailCodeMode === "new_device") {
-    const deviceToken = issueDeviceTrust(username, req.headers["user-agent"]?.toString().slice(0, 200) ?? "Unknown device");
+  const displayName = resolveDisplayName(user, personId);
+
+  if (env.loginEmailCodeMode === "new_device" && personId) {
+    const deviceToken = issueDeviceTrust(username, personId, req.headers["user-agent"]?.toString().slice(0, 200) ?? "Unknown device");
     res.cookie(DEVICE_COOKIE, deviceToken, deviceCookieOpts);
   }
 
-  recordLogin(username, user.role, user.name, "success");
-  return res.json(issueSession(res, username, user.role, user.name, user.tokenVersion ?? 0));
+  recordLogin(username, user.role, displayName, "success");
+  return res.json(issueSession(res, username, user.role, displayName, user.tokenVersion ?? 0, personId));
 });
 
 const resendCodeSchema = z.object({ loginToken: z.string().min(1) });
@@ -196,8 +271,9 @@ const resendCodeSchema = z.object({ loginToken: z.string().min(1) });
 router.post("/resend-code", validate(resendCodeSchema), async (req, res) => {
   const { loginToken } = req.body as z.infer<typeof resendCodeSchema>;
   let username: string;
+  let personId: string | undefined;
   try {
-    ({ username } = verifyPendingTwoFactorToken(loginToken));
+    ({ username, personId } = verifyPendingTwoFactorToken(loginToken));
   } catch {
     return res.status(401).json({ error: "Login session expired — please log in again." });
   }
@@ -213,14 +289,15 @@ router.post("/resend-code", validate(resendCodeSchema), async (req, res) => {
   }
 
   const user = getUser(username);
-  if (!user || !user.email) {
-    return res.status(403).json({ error: "No email is on file for this account. Contact your administrator." });
+  const person = personId ? user?.people?.find((p) => p.id === personId) : undefined;
+  if (!user || !person?.email) {
+    return res.status(403).json({ error: "No email is on file for this person. Contact your administrator." });
   }
 
   const code = generateCode();
-  const sendResult = await sendLoginCode(user.email, code);
+  const sendResult = await sendLoginCode(person.email, code);
   if (!sendResult.success) {
-    await blockForUndeliverableCode(username, sendResult.message, "login.blocked_code_undeliverable");
+    await blockForUndeliverableCode(username, person, sendResult.message, "login.blocked_code_undeliverable");
     return res.status(403).json({ error: "Unable to send your login code right now. Contact your administrator." });
   }
 
@@ -252,7 +329,9 @@ router.post("/reset-password", validate(resetSchema), async (req, res) => {
   const bcryptHash = await bcrypt.hash(newPassword, 12);
   const updated = resetUserPassword(username, bcryptHash);
 
-  recordLogin(username, user.role, user.name, "success");
+  // No person context at this point — a legacy forced-reset happens
+  // before any "Who are you?" step. Falls back to the account's own name.
+  recordLogin(username, updated.role, updated.name, "success");
   return res.json(issueSession(res, username, updated.role, updated.name, updated.tokenVersion ?? 0));
 });
 
@@ -270,7 +349,7 @@ router.post("/refresh", (req, res) => {
     return res.status(403).json({ error: "Invalid or missing CSRF token" });
   }
   try {
-    const { username, tokenVersion, lastActivityAt } = verifyRefreshToken(token);
+    const { username, tokenVersion, lastActivityAt, personId } = verifyRefreshToken(token);
     const user = getUser(username);
     if (!user) return res.status(401).json({ error: "Unknown user" });
     // Idle logout (defense-in-depth — see IDLE_TIMEOUT_MS's own comment
@@ -305,13 +384,18 @@ router.post("/refresh", (req, res) => {
     if (user.active === false) {
       return res.status(401).json({ error: "This account has been disabled. Contact an administrator." });
     }
-    const accessToken = signAccessToken({ username, role: user.role, name: user.name, tokenVersion: user.tokenVersion ?? 0 });
+    // Multi-person accounts — re-resolve the CURRENT person name fresh on
+    // every refresh (not whatever was baked into the access token 15
+    // minutes ago), so an md rename takes effect on this person's very
+    // next refresh rather than waiting for a full re-login.
+    const displayName = resolveDisplayName(user, personId);
+    const accessToken = signAccessToken({ username, role: user.role, name: displayName, tokenVersion: user.tokenVersion ?? 0, personId });
     // Rotate the refresh token (fresh lastActivityAt) and the CSRF token
     // together on every successful refresh — same "touch on use" idea
     // trustedDevices.ts's lastUsedAt already applies to devices.
-    res.cookie(REFRESH_COOKIE, signRefreshToken(username, tokenVersion, Date.now()), cookieOpts);
+    res.cookie(REFRESH_COOKIE, signRefreshToken(username, tokenVersion, Date.now(), personId), cookieOpts);
     res.cookie(CSRF_COOKIE, generateCsrfToken(), csrfCookieOpts);
-    return res.json({ accessToken, user: { username, role: user.role, name: user.name } });
+    return res.json({ accessToken, user: { username, role: user.role, name: displayName } });
   } catch {
     return res.status(401).json({ error: "Refresh token invalid or expired" });
   }
@@ -330,7 +414,7 @@ router.post("/logout", requireCsrf, (_req, res) => {
 router.post("/recovery-codes/generate", requireAuth, requireRole("md"), async (req, res) => {
   const username = req.user!.username;
   const codes = await generateRecoveryCodes(username);
-  await recordAudit(username, "user.recovery_codes_generated", { target_username: username });
+  await recordAudit(req.user!.name, "user.recovery_codes_generated", { target_username: username });
   res.json({ codes });
 });
 
