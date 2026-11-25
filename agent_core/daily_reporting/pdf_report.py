@@ -1,69 +1,107 @@
-"""Daily Business Reporting — PDF generation, Phase 57 Section 6.
+"""Daily Business Reporting — PDF generation.
 
-Subclasses the existing `utils.pdf_generator.PermaweldPDFGenerator` and
-reuses its real header/section/metrics/table/footer primitives — never a
-second, parallel PDF styling system. Only one new method is added:
-`generate_daily_business_report()`. Page numbers (Section 6's explicit
-requirement) are added via a reportlab canvas callback, since none of the
-pre-existing report methods in that class use one — additive, no existing
-method touched.
+Redesigned 2026-11-25 (owner request): the previous layout mixed two
+different data sources into invented "Opening/Closing/Implied Payments"
+figures, showed a fabricated zero for today's dispatch (a dead legacy
+Excel source — see agent_core.daily_reporting.report_engine_v2's own
+docstring for the investigation), used developer-facing text
+("NOT_AVAILABLE"), hard-truncated customer/product names to 35
+characters, and forced a PageBreak() between every section regardless of
+how much content that section actually had.
 
-Every figure placed in this PDF comes directly from the dict
-`agent_core.daily_reporting.report_engine.compute_daily_report()` already
-produced — this module formats, it never computes or invents.
+Reads EXCLUSIVELY from report["v2"] (agent_core.daily_reporting.
+report_engine_v2.compute_report_v2()'s output) — never the legacy
+top-level report["outstanding"]/report["stock"] keys, which still exist
+on the same persisted record only because the on-screen Daily Report
+page (next-app) and its own tests still read them; this file no longer
+does.
+
+Subclasses utils.pdf_generator.PermaweldPDFGenerator and reuses its
+header/section-header/footer primitives, but defines its own table/tile
+builders: the shared _data_table() truncates every cell to 35 characters
+(exactly the "truncated names" complaint), and _metrics_table() only
+lays out in rows of 4 (the new design needs 6 headline tiles — 3x2 with
+no empty cells, not 4+2 with two blank cells).
+
+No PageBreak() is ever inserted between sections here — content flows
+naturally, and every table that can legitimately be long (ageing,
+overdue, critical/watch stock) uses repeatRows=1 so a real multi-page
+table repeats its header cleanly instead of being awkwardly split.
 """
 from __future__ import annotations
 
 import io
+from datetime import date as date_cls
 from typing import Any
 
-import pandas as pd
 from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER, TA_LEFT
 from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
-from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from utils.pdf_generator import (
     AMBER,
     DARK_BLUE,
+    DARK_GRAY,
     DARK_GREEN,
+    LIGHT_GREEN,
     MED_GRAY,
     MED_GREEN,
     RED,
+    WHITE,
     PermaweldPDFGenerator,
 )
 
-UNAVAILABLE = "NOT_AVAILABLE"
+NOT_AVAILABLE = "NOT_AVAILABLE"
+
+
+def _pretty_date(value: str | None) -> str | None:
+    """'2026-10-09' or a full ISO timestamp -> '9 Oct 2026' — never the
+    raw ISO form in reader-facing text."""
+    if not value:
+        return None
+    try:
+        d = date_cls.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
+    return f"{d.day} {d.strftime('%b %Y')}"
 
 
 def _inr(value: Any) -> str:
-    """Real bug fix, 2026-11-20 — used to be plain Western 3-digit
-    comma grouping ("Rs 2,280,671") despite the "Rs" prefix implying
-    Indian currency; now reuses the SAME shared Indian-grouping helper
-    every other Indian-currency consumer in this app already uses
-    (agent_core/collection_intelligence/payment_chaser.py,
-    followup_draft.py), producing the real lakh/crore grouping ("Rs
-    22,80,671"). A literal ₹ symbol is deliberately NOT used here —
-    reportlab's default Helvetica font has no glyph for U+20B9 and
-    silently renders it as a black-square placeholder (confirmed by
-    direct test), which would be its own broken-PDF bug."""
-    if value == UNAVAILABLE or value is None:
-        return "NOT AVAILABLE"
+    if value == NOT_AVAILABLE or value is None:
+        return "Not available"
     try:
         from agent_core.llm.system_prompt import apply_indian_number_grouping
 
         return apply_indian_number_grouping(f"Rs {float(value):,.0f}")
     except (TypeError, ValueError):
-        return "NOT AVAILABLE"
+        return "Not available"
 
 
-def _num(value: Any) -> str:
-    if value == UNAVAILABLE or value is None:
-        return "NOT AVAILABLE"
+def _amount_or_na(value: Any, as_of: str | None) -> str:
+    """Sentence-case, human-dated unavailability — never '0' and never
+    the developer word NOT_AVAILABLE (owner's explicit Section B.2)."""
+    if value == NOT_AVAILABLE or value is None:
+        pretty = _pretty_date(as_of)
+        return f"Not available (Tally data up to {pretty})" if pretty else "Not available"
+    return _inr(value)
+
+
+def _count_or_na(value: Any) -> str:
+    if value == NOT_AVAILABLE or value is None:
+        return "Not available"
+    return str(value)
+
+
+def _days_or_na(value: Any) -> str:
+    if value is None or value == NOT_AVAILABLE:
+        return "Not available"
     try:
-        return f"{float(value):,.1f}"
+        return f"{float(value):.1f}"
     except (TypeError, ValueError):
-        return "NOT AVAILABLE"
+        return "Not available"
 
 
 def _add_page_number(canvas, doc) -> None:
@@ -74,139 +112,277 @@ def _add_page_number(canvas, doc) -> None:
     canvas.restoreState()
 
 
+_TH_STYLE = ParagraphStyle("v2th", fontSize=7.5, textColor=WHITE, alignment=TA_CENTER, fontName="Helvetica-Bold", leading=9)
+_TD_STYLE = ParagraphStyle("v2td", fontSize=7.5, textColor=DARK_GRAY, alignment=TA_CENTER, leading=9)
+_TD_LEFT_STYLE = ParagraphStyle("v2tdl", fontSize=7.5, textColor=DARK_GRAY, alignment=TA_LEFT, leading=9)
+
+
 class DailyBusinessReportPDF(PermaweldPDFGenerator):
+    # ── Shared building blocks ──────────────────────────────────
+
+    def _headline_tiles(self, tiles: list[tuple[str, str, Any]]) -> Table:
+        """A 3-wide grid (2 rows for the 6 headline tiles) — never 4+2
+        with two blank cells, unlike the shared _metrics_table()."""
+        cols = 3
+        rows: list[list[Any]] = []
+        row: list[Any] = []
+        for label, value, clr in tiles:
+            val_para = Paragraph(f"<b>{value}</b>", ParagraphStyle("tv", fontSize=12, textColor=clr, alignment=TA_CENTER, fontName="Helvetica-Bold", leading=14))
+            lbl_para = Paragraph(label, ParagraphStyle("tl", fontSize=8, textColor=MED_GRAY, alignment=TA_CENTER))
+            cell = Table([[val_para], [lbl_para]], colWidths=[58 * mm])
+            cell.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F5F5F5")),
+                ("BOX", (0, 0), (-1, -1), 0.5, colors.lightgrey),
+                ("TOPPADDING", (0, 0), (-1, -1), 7),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+            ]))
+            row.append(cell)
+            if len(row) == cols:
+                rows.append(row)
+                row = []
+        if row:
+            rows.append(row)
+        t = Table(rows, colWidths=[60 * mm] * cols)
+        t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("ALIGN", (0, 0), (-1, -1), "CENTER"), ("PADDING", (0, 0), (-1, -1), 3)]))
+        return t
+
+    def _wrap_table(self, headers: list[str], rows: list[list[str]], col_widths: list[float], left_align_cols: set[int] | None = None, repeat_header: bool = True) -> Table:
+        """Word-wraps every cell to its column width instead of hard-
+        truncating text (the shared _data_table()'s own 35-character
+        cut, which is exactly the "truncated names" complaint). Suitable
+        for a genuinely long table — repeat_header=True re-prints the
+        header row on every page it spans."""
+        left_align_cols = left_align_cols or set()
+        data: list[list[Any]] = [[Paragraph(f"<b>{h}</b>", _TH_STYLE) for h in headers]]
+        for row in rows:
+            data.append([Paragraph(str(v) if v not in (None, "") else "&mdash;", _TD_LEFT_STYLE if i in left_align_cols else _TD_STYLE) for i, v in enumerate(row)])
+        t = Table(data, colWidths=col_widths, repeatRows=1 if repeat_header else 0)
+        t.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), DARK_GREEN),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [WHITE, LIGHT_GREEN]),
+            ("BOX", (0, 0), (-1, -1), 0.5, colors.lightgrey),
+            ("INNERGRID", (0, 0), (-1, -1), 0.3, colors.lightgrey),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ]))
+        return t
+
+    def _no_data_line(self, text: str) -> Paragraph:
+        return Paragraph(text, self.normal_style)
+
+    # ── Main entry point ────────────────────────────────────────
+
     def generate_daily_business_report(self, report: dict[str, Any], generated_at_ist: str) -> bytes:
+        v2 = report["v2"]
         buffer = io.BytesIO()
         doc = SimpleDocTemplate(
             buffer, pagesize=A4,
             leftMargin=15 * mm, rightMargin=15 * mm, topMargin=15 * mm, bottomMargin=18 * mm,
         )
         elements: list[Any] = []
-        out = report["outstanding"]
-        stk = report["stock"]
 
-        # ── A. Executive Summary ────────────────────────────────
         elements += self._header(
             "DAILY BUSINESS REPORT",
-            f"Report date: {report['report_date']} (Asia/Kolkata) &middot; Generated: {generated_at_ist}",
+            f"Report date: {v2['report_date']} (Asia/Kolkata) &middot; Generated: {generated_at_ist}",
         )
-        freshness_note = "All required sources fresh" if report.get("all_sources_fresh") else "One or more sources STALE/unavailable — see Exceptions"
-        elements.append(Paragraph(f"<b>Data freshness:</b> {freshness_note}", self.normal_style if report.get("all_sources_fresh") else self.alert_style))
-        elements.append(Spacer(1, 6))
 
-        # Owner request, 2026-11-20 — "show data-as-of next to each
-        # figure." report["data_freshness"] is keyed by the exact
-        # display names _freshness_snapshot() uses (report_engine.py's
-        # own addition) — one real as-of date per data source, shown as
-        # a caption under each metrics table rather than cluttering
-        # every individual tile, since all figures in a table share the
-        # same underlying source and as-of date.
-        freshness = report.get("data_freshness") or {}
-
-        def _as_of_caption(*display_names: str) -> str | None:
-            dates = {freshness.get(n, {}).get("data_as_of") for n in display_names}
-            dates.discard(None)
-            return f"Data as of {', '.join(sorted(dates))}." if dates else None
-
-        elements += self._section_header("EXECUTIVE SUMMARY", "\U0001F4CA")
-        elements.append(self._metrics_table([
-            ("Opening Outstanding", _inr(out["opening_total"]), DARK_BLUE),
-            ("Closing Outstanding", _inr(out["closing_total"]), DARK_GREEN if isinstance(out["closing_total"], (int, float)) else RED),
-            ("Today's Invoices", _inr(out["today_invoices_total"]), MED_GREEN),
-            ("Implied Payments/Adj.", _inr(out["implied_payments_and_adjustments"]), AMBER),
-        ]))
-        outstanding_caption = _as_of_caption("Outstanding (Tally sync)", "Sales (Tally sync)")
-        if outstanding_caption:
-            elements.append(Paragraph(f"<i>{outstanding_caption}</i>", self.normal_style))
-        elements.append(Spacer(1, 4))
-        elements.append(self._metrics_table([
-            ("Closing Stock (units)", _num(stk["closing_total_units"]), DARK_GREEN if isinstance(stk["closing_total_units"], (int, float)) else RED),
-            ("Today's Dispatch (units)", _num(stk["dispatch_today_total_qty"]), MED_GREEN),
-            ("Low Stock Items", str(len(stk["low_stock"])), AMBER if stk["low_stock"] else DARK_GREEN),
-            ("Negative Stock Items", str(len(stk["negative_stock"])), RED if stk["negative_stock"] else DARK_GREEN),
-        ]))
-        stock_caption = _as_of_caption("Stock (stock-manager report)")
-        if stock_caption:
-            elements.append(Paragraph(f"<i>{stock_caption}</i>", self.normal_style))
+        # ── Headline ─────────────────────────────────────────────
+        h = v2["headline"]
+        tiles = [
+            ("Sales this month (vs same days last month)", f"{_amount_or_na(h['sales_month_to_date']['total'], h['sales_month_to_date']['data_as_of'])}" + (f"<br/>vs {_inr(h['sales_same_days_last_month']['total'])}" if h["sales_same_days_last_month"]["total"] != NOT_AVAILABLE else ""), DARK_GREEN),
+            ("Sales FY to date (vs last FY same period)", f"{_amount_or_na(h['sales_fy_to_date']['total'], h['sales_fy_to_date']['data_as_of'])}" + (f"<br/>vs {_inr(h['sales_last_fy_same_period']['total'])}" if h["sales_last_fy_same_period"]["total"] != NOT_AVAILABLE else ""), DARK_GREEN),
+            ("Outstanding total", _amount_or_na(h["outstanding_total"], h["outstanding_data_as_of"]), DARK_BLUE if h["outstanding_total"] != NOT_AVAILABLE else RED),
+            ("Overdue &gt; 90 days", _amount_or_na(h["overdue_90_plus"], h["outstanding_data_as_of"]), AMBER if (isinstance(h["overdue_90_plus"], (int, float)) and h["overdue_90_plus"] > 0) else DARK_GREEN),
+            ("Stock value", _amount_or_na(h["stock_value"], h["stock_value_as_of"]), DARK_BLUE),
+            ("Critical stock items", _count_or_na(h["critical_stock_items"]), RED if (isinstance(h["critical_stock_items"], int) and h["critical_stock_items"] > 0) else DARK_GREEN),
+        ]
+        elements += self._section_header("Headline", "\U0001F4CA")
+        elements.append(self._headline_tiles(tiles))
         elements.append(Spacer(1, 8))
 
-        if not report.get("opening_setup_verified"):
-            elements.append(Paragraph(
-                "OPENING BALANCES NOT YET VERIFIED — this report shows real current closing figures and today's "
-                "real transaction-level movements only. Net-movement and implied figures are NOT AVAILABLE until "
-                "a verified opening balance is entered (Daily Business Report &rarr; Opening Balance Setup).",
-                self.alert_style,
+        # ── Today's 3 actions ────────────────────────────────────
+        elements += self._section_header("Today's 3 actions", "✅")
+        actions = v2["todays_actions"]
+        if actions:
+            for a in actions:
+                elements.append(Paragraph(f"&bull; <b>{a['action']}</b> &mdash; {a['why']}", self.normal_style))
+        else:
+            elements.append(self._no_data_line("No specific action items stand out today."))
+        elements.append(Spacer(1, 8))
+
+        # ── Sales ────────────────────────────────────────────────
+        s = v2["sales"]
+        elements += self._section_header("Sales", "\U0001F4E6")
+        elements.append(self._headline_tiles([
+            ("Yesterday", _amount_or_na(s["yesterday"]["total"], s["yesterday"]["data_as_of"]), DARK_GREEN),
+            ("Month to date", _amount_or_na(s["month_to_date"]["total"], s["month_to_date"]["data_as_of"]), DARK_GREEN),
+            ("Financial year to date", _amount_or_na(s["fy_to_date"]["total"], s["fy_to_date"]["data_as_of"]), DARK_GREEN),
+        ]))
+        elements.append(Spacer(1, 6))
+        if s["top_customers"]:
+            elements.append(Paragraph("Top 5 customers this month", self.subheading_style))
+            elements.append(self._wrap_table(
+                ["Customer", "Sales amount"],
+                [[c["name"], _inr(c["amount"])] for c in s["top_customers"]],
+                col_widths=[120 * mm, 60 * mm], left_align_cols={0},
             ))
-            elements.append(Spacer(1, 6))
-
-        elements.append(PageBreak())
-
-        # ── B. Outstanding ───────────────────────────────────────
-        elements += self._header("OUTSTANDING", f"Report date: {report['report_date']}")
-        elements += self._section_header("CUSTOMER-WISE OUTSTANDING (BILL-WISE DETAIL)", "\U0001F4B0")
-        elements.append(Paragraph(
-            "Bill-wise detail from Tally's Bills Receivable report — a partial, per-bill view. "
-            "Does not reconcile with Closing Outstanding above, which is Tally's own Balance "
-            "Sheet Sundry Debtors total (the authoritative figure).",
-            self.normal_style,
-        ))
-        elements.append(Spacer(1, 4))
-        if out["customers"]:
-            df = pd.DataFrame(out["customers"])
-            df = df.rename(columns={"client_name": "Client", "closing_balance": "Closing Balance", "aging_category": "Aging", "due_date": "Due Date"})
-            df["Closing Balance"] = df["Closing Balance"].apply(lambda v: _inr(v))
-            elements.append(self._data_table(df, col_widths=[70 * mm, 40 * mm, 45 * mm, 30 * mm], max_rows=25))
-        else:
-            elements.append(Paragraph("No customer-wise outstanding data available.", self.normal_style))
-        elements.append(Spacer(1, 6))
-
-        if out["aging"]:
-            elements.append(Paragraph("Ageing Summary (real, from source aging columns)", self.subheading_style))
-            aging_df = pd.DataFrame([{"Bucket": k, "Amount": _inr(v)} for k, v in out["aging"].items()])
-            elements.append(self._data_table(aging_df, col_widths=[90 * mm, 90 * mm]))
-        else:
-            elements.append(Paragraph("Ageing information NOT AVAILABLE — no reliable due-date/ageing columns found in the source.", self.alert_style))
-
-        elements.append(PageBreak())
-
-        # ── C. Inventory and Dispatch ────────────────────────────
-        elements += self._header("INVENTORY & DISPATCH", f"Report date: {report['report_date']}")
-        elements += self._section_header("STOCK ALERTS", "⚠")
-        if stk["negative_stock"]:
-            elements.append(Paragraph(f"{len(stk['negative_stock'])} product(s) at NEGATIVE stock:", self.alert_style))
-            neg_df = pd.DataFrame(stk["negative_stock"]).rename(columns={"product_name": "Product", "current_stock": "Stock"})
-            elements.append(self._data_table(neg_df, col_widths=[120 * mm, 60 * mm]))
             elements.append(Spacer(1, 4))
-        if stk["low_stock"]:
-            elements.append(Paragraph(f"{len(stk['low_stock'])} product(s) at or below the configured low-stock threshold:", self.normal_style))
-            low_df = pd.DataFrame(stk["low_stock"]).rename(columns={"product_name": "Product", "current_stock": "Stock", "threshold": "Threshold"})
-            elements.append(self._data_table(low_df, col_widths=[100 * mm, 40 * mm, 40 * mm], max_rows=30))
-        if not stk["negative_stock"] and not stk["low_stock"]:
-            elements.append(Paragraph("No low or negative stock alerts.", self.normal_style))
+        if s["top_products"]:
+            elements.append(Paragraph("Top 5 products this month", self.subheading_style))
+            elements.append(self._wrap_table(
+                ["Product", "Sales amount"],
+                [[p["name"], _inr(p["amount"])] for p in s["top_products"]],
+                col_widths=[120 * mm, 60 * mm], left_align_cols={0},
+            ))
+        if not s["top_customers"] and not s["top_products"]:
+            elements.append(self._no_data_line(f"No sales recorded this month yet ({_amount_or_na(NOT_AVAILABLE, s['data_as_of']) if s['month_to_date']['total'] == NOT_AVAILABLE else 'Rs 0'})."))
+        elements.append(Spacer(1, 8))
+
+        # ── Collections ──────────────────────────────────────────
+        c = v2["collections"]
+        elements += self._section_header("Collections", "\U0001F4B0")
+        elements.append(self._headline_tiles([
+            ("Receipts, last 7 days", _amount_or_na(c["receipts_last_7_days"]["total"], c["receipts_last_7_days"]["data_as_of"]), DARK_GREEN),
+            ("Overdue &gt; 90 days", _amount_or_na(c["overdue_total_90_plus"], c["data_as_of"]), AMBER),
+        ]))
+        elements.append(Spacer(1, 6))
+        if c["aging"]:
+            elements.append(Paragraph("Ageing summary", self.subheading_style))
+            elements.append(self._wrap_table(
+                ["Age of bill", "Amount outstanding"],
+                [[bucket, _inr(amount)] for bucket, amount in c["aging"].items()],
+                col_widths=[90 * mm, 90 * mm],
+            ))
+            elements.append(Spacer(1, 4))
+        else:
+            elements.append(self._no_data_line(f"Ageing summary is {_amount_or_na(NOT_AVAILABLE, c['data_as_of'])}."))
+        if c["top_overdue_customers"]:
+            elements.append(Paragraph("Top 10 overdue customers", self.subheading_style))
+            elements.append(self._wrap_table(
+                ["Customer", "Overdue amount", "Overdue by"],
+                [[o["client_name"], _inr(o["overdue_amount"]), o["days_overdue_label"]] for o in c["top_overdue_customers"]],
+                col_widths=[90 * mm, 50 * mm, 40 * mm], left_align_cols={0},
+            ))
+        else:
+            elements.append(self._no_data_line("No customers currently overdue by more than 90 days."))
+        elements.append(Spacer(1, 8))
+
+        # ── Stock ────────────────────────────────────────────────
+        st = v2["stock"]
+        elements += self._section_header("Stock", "\U0001F4E6")
+        elements.append(self._headline_tiles([
+            ("Stock value", _amount_or_na(st["stock_value"], st["stock_value_as_of"]), DARK_BLUE),
+            ("Critical (&le; 3 days cover)", _count_or_na(st["critical_count"]), RED),
+            ("Watch (&le; 7 days cover)", _count_or_na(st["watch_count"]), AMBER),
+        ]))
         elements.append(Spacer(1, 6))
 
-        elements += self._section_header("TODAY'S DISPATCH", "\U0001F69A")
-        if stk["dispatch_today"]:
-            disp_df = pd.DataFrame(stk["dispatch_today"])
-            disp_df = disp_df.rename(columns={
-                "date": "Date", "customer": "Customer", "product": "Product",
-                "quantity": "Qty", "unit": "Unit", "reference": "Reference", "location": "Location",
-            })
-            elements.append(self._data_table(disp_df, max_rows=40))
-        else:
-            elements.append(Paragraph("No dispatch records for this date (or dispatch data NOT AVAILABLE — see Exceptions).", self.normal_style))
+        def _stock_rows(items: list[dict[str, Any]]) -> list[list[str]]:
+            return [[i["product_name"], f"{i['current_stock']:.0f}", _days_or_na(i["days_of_cover"]), _days_or_na(i["reorder_qty"])] for i in items]
 
-        elements.append(PageBreak())
-
-        # ── D. Exceptions ─────────────────────────────────────────
-        elements += self._header("EXCEPTIONS & DATA QUALITY", f"Report date: {report['report_date']}")
-        elements += self._section_header("EXCEPTIONS", "❗")
-        if report["exceptions"]:
-            for exc in report["exceptions"]:
-                elements.append(Paragraph(f"&bull; {exc}", self.alert_style))
-                elements.append(Spacer(1, 2))
+        if st["critical_items"] or st["out_of_stock_items"]:
+            combined = st["out_of_stock_items"] + st["critical_items"]
+            elements.append(Paragraph(f"Critical and out-of-stock items ({len(combined)})", self.subheading_style))
+            elements.append(self._wrap_table(
+                ["Item", "Current stock", "Days of cover", "Suggested reorder qty"],
+                _stock_rows(combined),
+                col_widths=[90 * mm, 30 * mm, 30 * mm, 30 * mm], left_align_cols={0},
+            ))
+            elements.append(Spacer(1, 4))
         else:
-            elements.append(Paragraph("No exceptions — all figures above are real, current, and reconciled against the authoritative sources as of this report's generation time.", self.normal_style))
+            elements.append(self._no_data_line("No items are currently critical or out of stock."))
+        if st["watch_items"]:
+            elements.append(Paragraph(f"Watch items ({len(st['watch_items'])})", self.subheading_style))
+            elements.append(self._wrap_table(
+                ["Item", "Current stock", "Days of cover", "Suggested reorder qty"],
+                _stock_rows(st["watch_items"]),
+                col_widths=[90 * mm, 30 * mm, 30 * mm, 30 * mm], left_align_cols={0},
+            ))
+            elements.append(Spacer(1, 4))
+        if st["negative_stock"]:
+            elements.append(Paragraph(f"Negative stock — needs correction in Tally ({len(st['negative_stock'])})", self.alert_style))
+            elements.append(self._wrap_table(
+                ["Item", "Current stock"],
+                [[i["product_name"], f"{i['current_stock']:.0f}"] for i in st["negative_stock"]],
+                col_widths=[120 * mm, 60 * mm], left_align_cols={0},
+            ))
+        if st.get("exception"):
+            elements.append(Paragraph(st["exception"], self.alert_style))
+        elements.append(Spacer(1, 8))
+
+        # ── Dispatch ─────────────────────────────────────────────
+        d = v2["dispatch"]
+        elements += self._section_header("Dispatch", "\U0001F69A")
+        if d["rows"]:
+            pretty = _pretty_date(d["as_of_date"]) or d["as_of_date"]
+            elements.append(Paragraph(f"Most recent dispatch day: {pretty}", self.subheading_style))
+            elements.append(self._wrap_table(
+                ["Customer", "Place", "Items", "Qty", "Transporter", "LR no."],
+                [[r["customer"], r["place"], r["items"], r["qty"], r["transporter"], r["lr_no"]] for r in d["rows"]],
+                col_widths=[35 * mm, 25 * mm, 45 * mm, 20 * mm, 25 * mm, 30 * mm], left_align_cols={0, 1, 2},
+            ))
+        else:
+            elements.append(self._no_data_line(d.get("exception", "No dispatch data available.")))
+        elements.append(Spacer(1, 8))
+
+        # ── Tenders ──────────────────────────────────────────────
+        t = v2["tenders"]
+        elements += self._section_header("Tenders", "\U0001F4DD")
+        if t["deadlines_next_7_days"]:
+            elements.append(Paragraph("Deadlines in the next 7 days", self.subheading_style))
+            elements.append(self._wrap_table(
+                ["Buyer", "Deadline", "Date", "Days left"],
+                [[dl.get("buyer", ""), dl.get("deadline_label", ""), dl.get("deadline_date", ""), str(dl.get("days_remaining", ""))] for dl in t["deadlines_next_7_days"]],
+                col_widths=[70 * mm, 50 * mm, 30 * mm, 30 * mm], left_align_cols={0, 1},
+            ))
+        else:
+            elements.append(self._no_data_line("No tender deadlines in the next 7 days."))
+        elements.append(Spacer(1, 4))
+        if t["new_gem_leads"]:
+            elements.append(Paragraph(f"New GeM leads ({len(t['new_gem_leads'])})", self.subheading_style))
+            elements.append(self._wrap_table(
+                ["Client", "Items", "Validity"],
+                [[l.get("client_name", ""), l.get("items_summary", ""), l.get("validity", "")] for l in t["new_gem_leads"]],
+                col_widths=[60 * mm, 90 * mm, 30 * mm], left_align_cols={0, 1},
+            ))
+        else:
+            elements.append(self._no_data_line("No new GeM leads."))
+        elements.append(Spacer(1, 8))
+
+        # ── Approvals and quotations ─────────────────────────────
+        aq = v2["approvals_and_quotations"]
+        elements += self._section_header("Pending approvals and quotations", "\U0001F4CB")
+        elements.append(self._headline_tiles([
+            ("Pending approvals", _count_or_na(aq["pending_approvals_count"]), AMBER if (isinstance(aq["pending_approvals_count"], int) and aq["pending_approvals_count"] > 0) else DARK_GREEN),
+            ("Pending quotations", _count_or_na(aq["pending_quotations_count"]), AMBER if (isinstance(aq["pending_quotations_count"], int) and aq["pending_quotations_count"] > 0) else DARK_GREEN),
+        ]))
+        elements.append(Spacer(1, 6))
+        if aq["pending_approvals_top5"]:
+            elements.append(Paragraph("Top pending approvals", self.subheading_style))
+            elements.append(self._wrap_table(
+                ["Recommended action", "Reason", "Risk"],
+                [[a["recommended_action"], a["reason"], a["risk_level"]] for a in aq["pending_approvals_top5"]],
+                col_widths=[70 * mm, 80 * mm, 30 * mm], left_align_cols={0, 1},
+            ))
+            elements.append(Spacer(1, 4))
+        if aq["pending_quotations_top5"]:
+            elements.append(Paragraph("Top pending quotations", self.subheading_style))
+            elements.append(self._wrap_table(
+                ["Client", "Quotation amount"],
+                [[q["client"], _inr(q["amount"])] for q in aq["pending_quotations_top5"]],
+                col_widths=[120 * mm, 60 * mm], left_align_cols={0},
+            ))
+        if not aq["pending_approvals_top5"] and not aq["pending_quotations_top5"]:
+            elements.append(self._no_data_line("Nothing pending approval or quotation follow-up."))
+        elements.append(Spacer(1, 8))
+
+        # ── Data notes ───────────────────────────────────────────
+        elements += self._section_header("Data notes", "ℹ")
+        for note in v2["data_notes"]:
+            elements.append(Paragraph(f"&bull; {note}", self.normal_style))
+        if not v2["data_notes"]:
+            elements.append(self._no_data_line("No data-freshness notes for this report."))
 
         elements += self._footer()
 

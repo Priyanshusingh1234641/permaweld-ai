@@ -190,6 +190,17 @@ def compute_and_persist_report(report_date: date_cls, role: str) -> dict[str, An
     config = get_daily_report_config_store().get()
 
     report = compute_daily_report(report_date, opening, None, freshness, config.low_stock_threshold)
+
+    # Owner request, 2026-11-25 — the redesigned PDF/email content
+    # (agent_core.daily_reporting.report_engine_v2), computed alongside
+    # (not instead of) the existing shape above: the on-screen Daily
+    # Report page still reads the legacy top-level keys and is out of
+    # scope for this change. generate_pdf_for_report()/_send_email()
+    # read report["v2"] exclusively.
+    from agent_core.daily_reporting.report_engine_v2 import compute_report_v2
+
+    report["v2"] = compute_report_v2(report_date)
+
     get_daily_report_store().upsert(report_date_str, report)
     return report
 
@@ -334,51 +345,92 @@ def _now_ist_display() -> str:
     return datetime.now(ist).strftime("%d %B %Y, %I:%M %p IST")
 
 
-def _inr_for_email(value: Any) -> str:
-    """Owner request, 2026-11-20 — the email body used to show a raw,
-    unformatted float (e.g. "20280671.03") with no currency prefix or
-    grouping at all; reuses the same shared Indian-grouping helper
-    every other Indian-currency consumer in this app already uses."""
-    try:
-        from agent_core.llm.system_prompt import apply_indian_number_grouping
+def _email_body_text(v2: dict[str, Any], report_date_str: str) -> str:
+    """Plain-text fallback part of the email (every real mail client
+    renders body_html below; this is only for a client that can't)."""
+    from agent_core.daily_reporting.pdf_report import _amount_or_na, _count_or_na
 
-        return apply_indian_number_grouping(f"Rs {float(value):,.2f}")
-    except (TypeError, ValueError):
-        return "NOT AVAILABLE"
+    h = v2["headline"]
+    lines = [
+        f"Daily Business Report for {report_date_str}", "",
+        f"Sales this month: {_amount_or_na(h['sales_month_to_date']['total'], h['sales_month_to_date']['data_as_of'])}",
+        f"Sales FY to date: {_amount_or_na(h['sales_fy_to_date']['total'], h['sales_fy_to_date']['data_as_of'])}",
+        f"Outstanding total: {_amount_or_na(h['outstanding_total'], h['outstanding_data_as_of'])}",
+        f"Overdue > 90 days: {_amount_or_na(h['overdue_90_plus'], h['outstanding_data_as_of'])}",
+        f"Stock value: {_amount_or_na(h['stock_value'], h['stock_value_as_of'])}",
+        f"Critical stock items: {_count_or_na(h['critical_stock_items'])}", "",
+        "Today's 3 actions:",
+    ]
+    if v2["todays_actions"]:
+        lines.extend(f"- {a['action']} — {a['why']}" for a in v2["todays_actions"])
+    else:
+        lines.append("- No specific action items stand out today.")
+    lines.extend(["", "Full report attached."])
+    return "\n".join(lines)
 
 
-def _as_of_suffix(report: dict[str, Any], display_name: str) -> str:
-    """Owner request, 2026-11-20 — "show data-as-of next to each
-    figure." Reads report["data_freshness"] (report_engine.py's own
-    per-source freshness, keyed by display name — see
-    _freshness_snapshot()'s real Tally-sync/stock-manager-report
-    sources). Empty string when no as-of date is known, never a
-    fabricated one."""
-    info = (report.get("data_freshness") or {}).get(display_name) or {}
-    as_of = info.get("data_as_of")
-    return f" (data as of {as_of})" if as_of else ""
+def _email_body_html(v2: dict[str, Any], report_date_str: str) -> str:
+    """Owner request, 2026-11-25 — clean HTML, not a code block (the
+    previous body had no body_html at all, so report_sender.py's own
+    auto-wrap fallback rendered the plain text inside a <pre> block).
+    Only the 6 headline numbers + today's 3 actions + a pointer to the
+    attached PDF — the full detail stays in the PDF, never duplicated
+    here."""
+    from agent_core.daily_reporting.pdf_report import _amount_or_na, _count_or_na
+
+    h = v2["headline"]
+    tiles = [
+        ("Sales this month", _amount_or_na(h["sales_month_to_date"]["total"], h["sales_month_to_date"]["data_as_of"])),
+        ("Sales FY to date", _amount_or_na(h["sales_fy_to_date"]["total"], h["sales_fy_to_date"]["data_as_of"])),
+        ("Outstanding total", _amount_or_na(h["outstanding_total"], h["outstanding_data_as_of"])),
+        ("Overdue &gt; 90 days", _amount_or_na(h["overdue_90_plus"], h["outstanding_data_as_of"])),
+        ("Stock value", _amount_or_na(h["stock_value"], h["stock_value_as_of"])),
+        ("Critical stock items", _count_or_na(h["critical_stock_items"])),
+    ]
+    def _tile_td(label: str, value: str) -> str:
+        return (
+            '<td style="padding:10px;width:33%;">'
+            '<div style="background:#F5F5F5;border:1px solid #e0e0e0;border-radius:6px;padding:10px;text-align:center;">'
+            f'<div style="font-size:15px;font-weight:bold;color:#1B5E20;">{value}</div>'
+            f'<div style="font-size:11px;color:#757575;margin-top:4px;">{label}</div>'
+            "</div></td>"
+        )
+
+    tile_rows = "".join(
+        "<tr>" + "".join(_tile_td(label, value) for label, value in tiles[i : i + 3]) + "</tr>"
+        for i in range(0, len(tiles), 3)
+    )
+
+    if v2["todays_actions"]:
+        actions_html = "".join(
+            f'<li style="margin-bottom:6px;"><b>{a["action"]}</b> &mdash; {a["why"]}</li>' for a in v2["todays_actions"]
+        )
+    else:
+        actions_html = '<li style="margin-bottom:6px;">No specific action items stand out today.</li>'
+
+    return f"""<html><body style="font-family:Arial,sans-serif;max-width:650px;margin:auto;">
+<div style="background:#1B5E20;padding:16px 20px;border-radius:8px 8px 0 0;">
+  <h2 style="color:white;margin:0;font-size:18px;">Permaweld Pvt Ltd</h2>
+  <p style="color:#A5D6A7;margin:4px 0 0;font-size:12px;">Daily Business Report &mdash; {report_date_str}</p>
+</div>
+<div style="padding:20px;border:1px solid #e0e0e0;border-top:none;border-radius:0 0 8px 8px;">
+  <table style="width:100%;border-collapse:collapse;">{tile_rows}</table>
+  <h3 style="font-size:14px;color:#1A237E;margin:18px 0 8px;">Today's 3 actions</h3>
+  <ul style="font-size:13px;color:#424242;padding-left:20px;margin:0;">{actions_html}</ul>
+  <p style="font-size:13px;color:#424242;margin-top:18px;">Full report attached.</p>
+  <hr style="border:none;border-top:1px solid #e0e0e0;margin:16px 0;">
+  <p style="font-size:11px;color:#888;">This is an automated report from Permaweld AI Dashboard.</p>
+</div></body></html>"""
 
 
 def _send_email(report: dict[str, Any], pdf_bytes: bytes, recipients: list[str], report_date_str: str) -> dict[str, Any]:
     from report_sender import send_email_with_pdf
 
-    out = report["outstanding"]
-    stk = report["stock"]
-    outstanding_as_of = _as_of_suffix(report, "Outstanding (Tally sync)")
-    sales_as_of = _as_of_suffix(report, "Sales (Tally sync)")
-    stock_as_of = _as_of_suffix(report, "Stock (stock-manager report)")
-
+    v2 = report["v2"]
     subject = f"Permaweld Daily Business Report — {report_date_str}"
-    body = (
-        f"Daily Business Report for {report_date_str}\n\n"
-        f"Closing Outstanding: {_inr_for_email(out['closing_total'])}{outstanding_as_of}\n"
-        f"Today's Invoices: {_inr_for_email(out['today_invoices_total'])}{sales_as_of}\n"
-        f"Closing Stock (units): {stk['closing_total_units']}{stock_as_of}\n"
-        f"Today's Dispatch (units): {stk['dispatch_today_total_qty']}{stock_as_of}\n"
-        f"Exceptions: {len(report['exceptions'])}\n\n"
-        "See the attached PDF for full details."
-    )
-    return send_email_with_pdf(recipients, subject, body, pdf_bytes, f"daily_report_{report_date_str}.pdf", "")
+    body_text = _email_body_text(v2, report_date_str)
+    body_html = _email_body_html(v2, report_date_str)
+    return send_email_with_pdf(recipients, subject, body_text, pdf_bytes, f"daily_report_{report_date_str}.pdf", body_html)
 
 
 def _send_whatsapp(report: dict[str, Any], to_number: str) -> dict[str, Any]:

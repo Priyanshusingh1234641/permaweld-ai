@@ -13,6 +13,7 @@ import io
 import sys
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import pytest
@@ -455,134 +456,188 @@ class TestFreshnessAndDiscrepancies:
 # ---------------------------------------------------------------------------
 
 
-class TestPdfGeneration:
-    def _build_report(self, monkeypatch):
-        _mock_canonical_outstanding(monkeypatch, 100000.0)
-        _mock_outstanding(monkeypatch, [{"client_name": "Acme Ltd", "total_outstanding": 100000.0, "aging_category": "0-30"}])
-        _mock_sales(monkeypatch, [], {})
-        _mock_stock(monkeypatch, [{"product_name": "Omega 95", "current_stock": 5.0}], [])
-        return compute_daily_report(date(2026, 9, 30), None, None, None)
+def _full_v2_fixture(**overrides: Any) -> dict[str, Any]:
+    """A complete report["v2"] shape — every key pdf_report.py's
+    redesigned generate_daily_business_report() reads. Defaults are the
+    honest "nothing to show" shape (empty lists, NOT_AVAILABLE where a
+    real source has no data); callers override just the parts they're
+    testing, same convention as _v2_fixture() above."""
+    base: dict[str, Any] = {
+        "report_date": "2026-09-30",
+        "headline": {
+            "sales_month_to_date": {"total": "NOT_AVAILABLE", "data_as_of": None},
+            "sales_same_days_last_month": {"total": "NOT_AVAILABLE", "data_as_of": None},
+            "sales_fy_to_date": {"total": "NOT_AVAILABLE", "data_as_of": None},
+            "sales_last_fy_same_period": {"total": "NOT_AVAILABLE", "data_as_of": None},
+            "outstanding_total": 100000.0,
+            "outstanding_data_as_of": "2026-09-30",
+            "overdue_90_plus": 0.0,
+            "stock_value": "NOT_AVAILABLE",
+            "stock_value_as_of": None,
+            "critical_stock_items": 0,
+        },
+        "todays_actions": [],
+        "sales": {
+            "yesterday": {"total": "NOT_AVAILABLE", "data_as_of": None},
+            "month_to_date": {"total": "NOT_AVAILABLE", "data_as_of": None},
+            "same_days_last_month": {"total": "NOT_AVAILABLE", "data_as_of": None},
+            "fy_to_date": {"total": "NOT_AVAILABLE", "data_as_of": None},
+            "last_fy_same_period": {"total": "NOT_AVAILABLE", "data_as_of": None},
+            "top_customers": [], "top_products": [], "data_as_of": None,
+        },
+        "collections": {
+            "receipts_last_7_days": {"total": "NOT_AVAILABLE", "data_as_of": None},
+            "aging": {}, "overdue_total_90_plus": "NOT_AVAILABLE", "top_overdue_customers": [], "data_as_of": None,
+        },
+        "stock": {
+            "stock_value": "NOT_AVAILABLE", "stock_value_as_of": None,
+            "critical_count": 0, "watch_count": 0, "out_of_stock_count": 0,
+            "critical_items": [], "watch_items": [], "out_of_stock_items": [], "negative_stock": [],
+        },
+        "dispatch": {"as_of_date": None, "rows": [], "exception": "No dispatch data has been received from the stock manager yet."},
+        "tenders": {"deadlines_next_7_days": [], "new_gem_leads": []},
+        "approvals_and_quotations": {
+            "pending_approvals_count": 0, "pending_approvals_top5": [],
+            "pending_quotations_count": 0, "pending_quotations_top5": [],
+        },
+        "data_notes": [],
+    }
+    for key, value in overrides.items():
+        if isinstance(value, dict) and isinstance(base.get(key), dict):
+            base[key] = {**base[key], **value}
+        else:
+            base[key] = value
+    return base
 
-    def test_pdf_is_real_valid_multi_page_output(self, monkeypatch):
+
+class TestPdfGeneration:
+    def test_pdf_is_real_valid_multi_page_output(self):
         from agent_core.daily_reporting.pdf_report import DailyBusinessReportPDF
 
-        report = self._build_report(monkeypatch)
+        report = {"v2": _full_v2_fixture()}
         pdf_bytes = DailyBusinessReportPDF().generate_daily_business_report(report, "30 September 2026, 09:00 AM IST")
         assert pdf_bytes[:5] == b"%PDF-"
 
         from pypdf import PdfReader
 
         reader = PdfReader(io.BytesIO(pdf_bytes))
-        assert len(reader.pages) >= 4  # exec summary + outstanding + inventory/dispatch + exceptions
+        assert len(reader.pages) >= 1
 
-    def test_pdf_contains_the_real_closing_outstanding_figure(self, monkeypatch):
+    def test_pdf_contains_the_real_outstanding_figure_with_indian_grouping(self):
         from agent_core.daily_reporting.pdf_report import DailyBusinessReportPDF
         from pypdf import PdfReader
 
-        report = self._build_report(monkeypatch)
+        report = {"v2": _full_v2_fixture(headline={"outstanding_total": 20280671.03})}
         pdf_bytes = DailyBusinessReportPDF().generate_daily_business_report(report, "30 September 2026, 09:00 AM IST")
         reader = PdfReader(io.BytesIO(pdf_bytes))
         full_text = "".join(p.extract_text() for p in reader.pages)
-        assert "1,00,000" in full_text or "100,000" in full_text
+        assert "2,02,80,671" in full_text
 
-    def test_pdf_generation_never_writes_to_any_authoritative_source_file(self, monkeypatch, tmp_path):
+    def test_pdf_generation_never_writes_to_any_authoritative_source_file(self):
         from agent_core.daily_reporting.pdf_report import DailyBusinessReportPDF
 
-        report = self._build_report(monkeypatch)
+        report = {"v2": _full_v2_fixture()}
         # No file path is passed anywhere — output is bytes only.
         pdf_bytes = DailyBusinessReportPDF().generate_daily_business_report(report, "now")
         assert isinstance(pdf_bytes, (bytes, bytearray))
 
-
-class TestPdfShowsDataAsOfNextToEachFigure:
-    """Owner request, 2026-11-20: "show data-as-of next to each
-    figure." report["data_freshness"] (report_engine.py's own
-    addition) drives a caption under each metrics table."""
-
-    def _build_report_with_freshness(self, monkeypatch):
-        _mock_canonical_outstanding(monkeypatch, 100000.0)
-        _mock_outstanding(monkeypatch, [{"client_name": "Acme Ltd", "total_outstanding": 100000.0, "aging_category": "0-30"}])
-        _mock_sales(monkeypatch, [], {})
-        _mock_stock(monkeypatch, [{"product_name": "Omega 95", "current_stock": 5.0}], [])
-        freshness = [
-            {"source_id": "outstanding", "display_name": "Outstanding (Tally sync)", "status": "STALE", "data_as_of": "2026-10-09"},
-            {"source_id": "sales", "display_name": "Sales (Tally sync)", "status": "STALE", "data_as_of": "2026-10-09"},
-            {"source_id": "stock_manager_report", "display_name": "Stock (stock-manager report)", "status": "FRESH", "data_as_of": "2026-11-20"},
-        ]
-        return compute_daily_report(date(2026, 11, 20), None, None, freshness)
-
-    def test_rendered_pdf_shows_the_real_as_of_dates(self, monkeypatch):
+    def test_no_section_is_truncated_with_a_hard_character_cut(self):
+        """Owner request, 2026-11-25 — the old shared _data_table()
+        truncated every cell to 35 characters; the redesigned PDF must
+        show a long customer name in full (wrapped, never cut)."""
         from agent_core.daily_reporting.pdf_report import DailyBusinessReportPDF
         from pypdf import PdfReader
 
-        report = self._build_report_with_freshness(monkeypatch)
-        pdf_bytes = DailyBusinessReportPDF().generate_daily_business_report(report, "20 November 2026, 05:00 PM IST")
-        full_text = "".join(p.extract_text() for p in PdfReader(io.BytesIO(pdf_bytes)).pages)
-        assert "Data as of 2026-10-09" in full_text  # outstanding + sales share one Tally sync date
-        assert "Data as of 2026-11-20" in full_text  # stock's own, different, real date
-
-    def test_no_caption_at_all_when_no_freshness_data_is_known(self, monkeypatch):
-        from agent_core.daily_reporting.pdf_report import DailyBusinessReportPDF
-        from pypdf import PdfReader
-
-        _mock_canonical_outstanding(monkeypatch, 100000.0)
-        _mock_outstanding(monkeypatch, [{"client_name": "Acme Ltd", "total_outstanding": 100000.0, "aging_category": "0-30"}])
-        _mock_sales(monkeypatch, [], {})
-        _mock_stock(monkeypatch, [{"product_name": "Omega 95", "current_stock": 5.0}], [])
-        report = compute_daily_report(date(2026, 9, 30), None, None, None)  # freshness_summary=None
+        long_name = "A Very Long Customer Name That Exceeds Thirty Five Characters Easily Pvt Ltd"
+        report = {"v2": _full_v2_fixture(collections={"top_overdue_customers": [
+            {"client_name": long_name, "overdue_amount": 50000.0, "days_overdue_label": "90-180 days"}
+        ], "overdue_total_90_plus": 50000.0})}
         pdf_bytes = DailyBusinessReportPDF().generate_daily_business_report(report, "now")
         full_text = "".join(p.extract_text() for p in PdfReader(io.BytesIO(pdf_bytes)).pages)
-        assert "Data as of" not in full_text  # never a fabricated date
+        assert long_name in full_text.replace("\n", " ")
 
 
-class TestEmailBodyShowsDataAsOfAndIndianCurrency:
-    """Owner request, 2026-11-20: same "data-as-of next to each figure"
-    requirement, for the actual EMAIL BODY text (not just the PDF) —
-    plus the real bug caught while fixing this: the body used to show a
-    raw, unformatted float with no currency prefix or grouping at all."""
+class TestPdfShowsDataAsOfNextToEachFigure:
+    """Owner request, 2026-11-20 (carried into the 2026-11-25 redesign):
+    a figure that isn't available must say so in plain English with the
+    real data date — never a developer word, never a silent zero."""
 
-    def test_email_body_includes_inr_formatting_and_as_of_dates(self, monkeypatch):
+    def test_rendered_pdf_shows_the_real_not_available_phrasing_with_date(self):
+        from agent_core.daily_reporting.pdf_report import DailyBusinessReportPDF
+        from pypdf import PdfReader
+
+        report = {"v2": _full_v2_fixture(headline={
+            "sales_month_to_date": {"total": "NOT_AVAILABLE", "data_as_of": "2026-10-09"},
+        })}
+        pdf_bytes = DailyBusinessReportPDF().generate_daily_business_report(report, "20 November 2026, 05:00 PM IST")
+        full_text = "".join(p.extract_text() for p in PdfReader(io.BytesIO(pdf_bytes)).pages)
+        # The tile's own narrow column can visually word-wrap this phrase
+        # across lines in the extracted text — check the real words are
+        # present (not exact contiguous wrapping), never the raw ISO date.
+        flat = full_text.replace("\n", " ")
+        assert "Not available" in flat
+        assert "9 Oct 2026" in flat
+        assert "NOT_AVAILABLE" not in full_text
+        assert "2026-10-09" not in full_text  # the ISO form never reaches the reader
+
+    def test_shows_the_real_figure_and_date_when_available_not_a_fabricated_placeholder(self):
+        from agent_core.daily_reporting.pdf_report import DailyBusinessReportPDF
+        from pypdf import PdfReader
+
+        report = {"v2": _full_v2_fixture(headline={"stock_value": 9378258.66, "stock_value_as_of": "2026-11-09T18:55:49+00:00"})}
+        pdf_bytes = DailyBusinessReportPDF().generate_daily_business_report(report, "now")
+        full_text = "".join(p.extract_text() for p in PdfReader(io.BytesIO(pdf_bytes)).pages)
+        assert "93,78,259" in full_text or "93,78,258" in full_text
+
+
+class TestEmailBodyHTMLHeadlineAndActions:
+    """Owner request, 2026-11-25: the email body is clean HTML (not a
+    code block) showing the 6 headline numbers + today's 3 actions,
+    plus "Full report attached" — not a dump of every figure in the PDF."""
+
+    def test_html_body_includes_the_six_headline_tiles_and_actions(self, monkeypatch):
         import services.daily_report_service as svc
 
         captured = {}
 
         def fake_send_email_with_pdf(to_emails, subject, body, pdf_bytes, filename, body_html):
-            captured["body"] = body
+            captured["body_html"] = body_html
             return {"success": True, "message": "sent"}
 
         monkeypatch.setattr("report_sender.send_email_with_pdf", fake_send_email_with_pdf)
 
-        report = {
-            "outstanding": {"closing_total": 20280671.03, "today_invoices_total": 0},
-            "stock": {"closing_total_units": 3583, "dispatch_today_total_qty": 0},
-            "exceptions": [],
-            "data_freshness": {
-                "Outstanding (Tally sync)": {"status": "STALE", "data_as_of": "2026-10-09"},
-                "Sales (Tally sync)": {"status": "STALE", "data_as_of": "2026-10-09"},
-                "Stock (stock-manager report)": {"status": "FRESH", "data_as_of": "2026-11-20"},
+        report = {"v2": _full_v2_fixture(
+            headline={
+                "sales_month_to_date": {"total": "NOT_AVAILABLE", "data_as_of": "2026-10-09"},
+                "outstanding_total": 20280671.03, "outstanding_data_as_of": "2026-10-09",
             },
-        }
+            todays_actions=[{"action": "Chase payment from Acme", "why": "Rs 50,000 overdue, 90-180 days."}],
+        )}
         svc._send_email(report, b"%PDF-1.4", ["md@example.com"], "2026-11-20")
 
-        body = captured["body"]
-        assert "Closing Outstanding: Rs 2,02,80,671.03 (data as of 2026-10-09)" in body
-        assert "Closing Stock (units): 3583 (data as of 2026-11-20)" in body
+        html = captured["body_html"]
+        assert "<pre" not in html  # never a code block
+        assert "Rs 2,02,80,671" in html  # outstanding total, Indian grouping
+        assert "Not available (Tally data up to 9 Oct 2026)" in html  # sales month-to-date — honestly unavailable
+        assert "Chase payment from Acme" in html
+        assert "Full report attached." in html
 
-    def test_no_as_of_suffix_when_freshness_is_unknown(self, monkeypatch):
+    def test_plain_text_fallback_never_available_data_is_sentence_case_not_a_developer_word(self, monkeypatch):
         import services.daily_report_service as svc
 
         captured = {}
-        monkeypatch.setattr("report_sender.send_email_with_pdf", lambda *a, **k: captured.setdefault("body", a[2]) or {"success": True})
+        monkeypatch.setattr("report_sender.send_email_with_pdf", lambda *a, **k: captured.setdefault("body_text", a[2]) or {"success": True})
 
-        report = {
-            "outstanding": {"closing_total": 100000.0, "today_invoices_total": 0},
-            "stock": {"closing_total_units": 10, "dispatch_today_total_qty": 0},
-            "exceptions": [],
-            "data_freshness": {},
-        }
-        svc._send_email(report, b"%PDF-1.4", ["md@example.com"], "2026-09-30")
+        report = {"v2": _full_v2_fixture(
+            headline={"sales_month_to_date": {"total": "NOT_AVAILABLE", "data_as_of": "2026-10-09"}},
+            todays_actions=[],
+        )}
+        svc._send_email(report, b"%PDF-1.4", ["md@example.com"], "2026-11-20")
 
-        assert "data as of" not in captured["body"]
+        body = captured["body_text"]
+        assert "NOT_AVAILABLE" not in body
+        assert "Not available" in body
+        assert "No specific action items stand out today." in body
 
 
 # ---------------------------------------------------------------------------

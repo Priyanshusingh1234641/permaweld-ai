@@ -28,8 +28,10 @@ class TestEachLocalHelperUsesIndianGrouping(unittest.TestCase):
         from agent_core.daily_reporting.pdf_report import _inr
 
         self.assertEqual(_inr(20280671.03), "Rs 2,02,80,671")
-        self.assertEqual(_inr(None), "NOT AVAILABLE")
-        self.assertEqual(_inr("NOT_AVAILABLE"), "NOT AVAILABLE")
+        # Sentence case, not the developer word NOT_AVAILABLE/NOT AVAILABLE
+        # (owner request, 2026-11-25, Section B.2).
+        self.assertEqual(_inr(None), "Not available")
+        self.assertEqual(_inr("NOT_AVAILABLE"), "Not available")
 
     def test_business_report_digest_fmt_inr(self):
         from agent_core.daily_reporting.business_report_digest import _fmt_inr
@@ -74,20 +76,44 @@ class TestDailyReportPdfRendersIndianGroupingForReal(unittest.TestCase):
         from agent_core.daily_reporting.pdf_report import DailyBusinessReportPDF
         from pypdf import PdfReader
 
-        report = {
+        report = {"v2": {
             "report_date": "2026-11-20",
-            "outstanding": {
-                "opening_total": 20280671.03, "closing_total": 20280671.03,
-                "today_invoices_total": 0, "implied_payments_and_adjustments": 0,
-                "customers": [], "aging": {"0-30": 10292268.23},
+            "headline": {
+                "sales_month_to_date": {"total": "NOT_AVAILABLE", "data_as_of": None},
+                "sales_same_days_last_month": {"total": "NOT_AVAILABLE", "data_as_of": None},
+                "sales_fy_to_date": {"total": "NOT_AVAILABLE", "data_as_of": None},
+                "sales_last_fy_same_period": {"total": "NOT_AVAILABLE", "data_as_of": None},
+                "outstanding_total": 20280671.03, "outstanding_data_as_of": "2026-11-20",
+                "overdue_90_plus": 0.0, "stock_value": "NOT_AVAILABLE", "stock_value_as_of": None,
+                "critical_stock_items": 0,
+            },
+            "todays_actions": [],
+            "sales": {
+                "yesterday": {"total": "NOT_AVAILABLE", "data_as_of": None},
+                "month_to_date": {"total": "NOT_AVAILABLE", "data_as_of": None},
+                "same_days_last_month": {"total": "NOT_AVAILABLE", "data_as_of": None},
+                "fy_to_date": {"total": "NOT_AVAILABLE", "data_as_of": None},
+                "last_fy_same_period": {"total": "NOT_AVAILABLE", "data_as_of": None},
+                "top_customers": [], "top_products": [], "data_as_of": None,
+            },
+            "collections": {
+                "receipts_last_7_days": {"total": "NOT_AVAILABLE", "data_as_of": None},
+                "aging": {"0-30 days": 10292268.23}, "overdue_total_90_plus": "NOT_AVAILABLE",
+                "top_overdue_customers": [], "data_as_of": None,
             },
             "stock": {
-                "closing_total_units": 3583, "dispatch_today_total_qty": 0,
-                "low_stock": [], "negative_stock": [], "dispatch_today": [],
+                "stock_value": "NOT_AVAILABLE", "stock_value_as_of": None,
+                "critical_count": 0, "watch_count": 0, "out_of_stock_count": 0,
+                "critical_items": [], "watch_items": [], "out_of_stock_items": [], "negative_stock": [],
             },
-            "exceptions": [], "has_exceptions": False, "all_sources_fresh": True,
-            "opening_setup_verified": True,
-        }
+            "dispatch": {"as_of_date": None, "rows": [], "exception": "No dispatch data has been received from the stock manager yet."},
+            "tenders": {"deadlines_next_7_days": [], "new_gem_leads": []},
+            "approvals_and_quotations": {
+                "pending_approvals_count": 0, "pending_approvals_top5": [],
+                "pending_quotations_count": 0, "pending_quotations_top5": [],
+            },
+            "data_notes": [],
+        }}
         pdf_bytes = DailyBusinessReportPDF().generate_daily_business_report(report, "20 November 2026, 05:00 PM IST")
         text = "\n".join(page.extract_text() for page in PdfReader(io.BytesIO(pdf_bytes)).pages)
         self.assertIn("Rs 2,02,80,671", text)
