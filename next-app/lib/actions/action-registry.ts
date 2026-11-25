@@ -21,6 +21,21 @@ const ACTION_PARAM_KEYS: Record<UiAction["type"], readonly string[]> = {
   GENERATE_QUOTATION_PDF: ["quote_no", "download_url"],
   GENERATE_CUSTOMER_HISTORY_PDF: ["canonical_customer_id", "display_name", "download_url"],
   GENERATE_SALES_REPORT_PDF: ["month", "year", "download_url"],
+  // Phase 83A
+  GENERATE_STOCK_REPORT_PDF: ["download_url"],
+  // Phase 75 — flat navigation, no parameters.
+  OPEN_OUTSTANDING: [],
+  OPEN_SALES: [],
+  OPEN_STOCK: [],
+  OPEN_AUTOMATION_CENTER: [],
+  // Phase 77
+  OPEN_PURCHASE_HISTORY: ["canonical_customer_id", "display_name"],
+  // Phase 83A — backfilled flat navigation for 5 previously answer-only tools.
+  OPEN_RECOMMENDATIONS: [],
+  OPEN_COMMAND_CENTER: [],
+  OPEN_TALLY: [],
+  OPEN_FORECASTING: [],
+  OPEN_AI_MEMORY: [],
 };
 
 export function isValidUiAction(value: unknown): value is UiAction {
@@ -49,7 +64,47 @@ export function buildNavigationHref(action: UiAction): string | null {
     case "GENERATE_QUOTATION_PDF":
     case "GENERATE_CUSTOMER_HISTORY_PDF":
     case "GENERATE_SALES_REPORT_PDF":
+    case "GENERATE_STOCK_REPORT_PDF":
       return null; // these render a PDF download card, not a navigation link
+    // Phase 75 — flat navigation to an existing page; real routes
+    // verified against next-app/app/(dashboard)/ before adding these
+    // (automation/, outstanding/, sales-intelligence/, stock-intelligence/
+    // all exist). sales-intelligence/stock-intelligence (not the plain
+    // sales/stock pages) are the correct destinations — they match what
+    // get_sales_intelligence/get_inventory_intelligence actually return
+    // ("Sales Intelligence Agent" findings, stock health/reorder
+    // recommendations), confirmed by reading each page's own header.
+    case "OPEN_OUTSTANDING":
+      return "/outstanding";
+    case "OPEN_SALES":
+      return "/sales-intelligence";
+    case "OPEN_STOCK":
+      return "/stock-intelligence";
+    case "OPEN_AUTOMATION_CENTER":
+      return "/automation";
+    // Phase 77 — "party" (not "customer") deliberately: this page's own
+    // query param is named to match what the data actually is (whoever
+    // Permaweld transacted with on a Purchase voucher), never conflated
+    // with the unrelated "customer" concept /customer-lookup's own
+    // ?customer= param already uses.
+    case "OPEN_PURCHASE_HISTORY":
+      return `/purchase-history?party=${encodeURIComponent(action.parameters.display_name)}`;
+    // Phase 83A — flat navigation backfilled onto 5 previously
+    // answer-only tools (Phase 83 audit Part D). Each destination
+    // verified against the real page/hook that actually renders that
+    // tool's own data before adding these — see each tool executor's own
+    // comment in agent_core/llm/tools.py / fastapi_service/routers/
+    // ai_chat.py for the exact match.
+    case "OPEN_RECOMMENDATIONS":
+      return "/recommendations";
+    case "OPEN_COMMAND_CENTER":
+      return "/command-center";
+    case "OPEN_TALLY":
+      return "/tally";
+    case "OPEN_FORECASTING":
+      return "/forecasting";
+    case "OPEN_AI_MEMORY":
+      return "/ai-memory";
   }
 }
 
@@ -69,5 +124,27 @@ export function describeUiAction(action: UiAction): string {
       return `Generate PDF: ${action.parameters.display_name} history`;
     case "GENERATE_SALES_REPORT_PDF":
       return `Generate PDF: Sales report${action.parameters.month ? ` (${action.parameters.month})` : ""}`;
+    case "GENERATE_STOCK_REPORT_PDF":
+      return "Generate PDF: Stock report";
+    case "OPEN_OUTSTANDING":
+      return "Open Outstanding";
+    case "OPEN_SALES":
+      return "Open Sales Intelligence";
+    case "OPEN_STOCK":
+      return "Open Stock Intelligence";
+    case "OPEN_AUTOMATION_CENTER":
+      return "Open Automation Center";
+    case "OPEN_PURCHASE_HISTORY":
+      return `Open purchase history: ${action.parameters.display_name}`;
+    case "OPEN_RECOMMENDATIONS":
+      return "Open Recommendations";
+    case "OPEN_COMMAND_CENTER":
+      return "Open Command Center";
+    case "OPEN_TALLY":
+      return "Open Live Tally";
+    case "OPEN_FORECASTING":
+      return "Open Forecasting";
+    case "OPEN_AI_MEMORY":
+      return "Open AI Memory & Privacy";
   }
 }

@@ -558,7 +558,11 @@ class TestNoLoggingOfSecrets(unittest.TestCase):
 class TestAdversarialToolLoop(unittest.TestCase):
     def test_claude_repeatedly_requesting_tools_terminates_safely(self):
         # 50 sequential tool_use turns, way beyond any reasonable budget.
-        responses = [_tool_use("get_business_intelligence", tool_id=f"t{i}") for i in range(50)]
+        # Each uses a DISTINCT argument (Phase 91 — run_chat() now dedupes
+        # an EXACT repeat of an already-successful call for free, so this
+        # must exercise genuinely distinct calls to still test real budget
+        # exhaustion, not the new dedup path).
+        responses = [_tool_use("get_business_intelligence", tool_id=f"t{i}", args={"i": i}) for i in range(50)]
         client = ScriptedFakeClient(responses)
         result = llm_client.run_chat(
             message="hi", system_prompt="sys", role="md", tool_schemas=[],
@@ -570,7 +574,8 @@ class TestAdversarialToolLoop(unittest.TestCase):
         self.assertLess(len(client.calls), 50)  # never actually made all 50 API round-trips
 
     def test_many_tool_requests_in_a_single_turn_does_not_exceed_budget(self):
-        many_blocks = [FakeBlock("tool_use", id=f"t{i}", name="get_business_intelligence", input={}) for i in range(20)]
+        # Distinct args per block — same Phase 91 reasoning as above.
+        many_blocks = [FakeBlock("tool_use", id=f"t{i}", name="get_business_intelligence", input={"i": i}) for i in range(20)]
         client = ScriptedFakeClient([FakeResponse("tool_use", many_blocks)])
         result = llm_client.run_chat(
             message="hi", system_prompt="sys", role="md", tool_schemas=[],

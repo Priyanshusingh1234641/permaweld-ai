@@ -35,6 +35,8 @@ function pdfFilename(action: Extract<UiAction, { type: `GENERATE_${string}` }>):
       return `${action.parameters.display_name.replace(/\s+/g, "_")}_History.pdf`;
     case "GENERATE_SALES_REPORT_PDF":
       return `Sales_Report_${action.parameters.month || "current"}_${action.parameters.year || ""}.pdf`;
+    case "GENERATE_STOCK_REPORT_PDF":
+      return "Stock_Report.pdf";
   }
 }
 
@@ -74,7 +76,7 @@ function NavigationActionLink({ action, href }: { action: UiAction; href: string
         href={href}
         onClick={() => addHistoryEntry({ id: crypto.randomUUID(), timestamp: new Date().toISOString(), transcript: describeUiAction(action), resultSummary: "Completed", executionKind: "navigated" })}
       >
-        {describeUiAction(action)} <ArrowRight className="ml-1.5 size-3.5" />
+        {describeUiAction(action)} <ArrowRight className="ml-1.5 size-3.5 text-accent" />
       </Link>
     </Button>
   );

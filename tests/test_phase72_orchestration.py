@@ -94,7 +94,11 @@ class TestStepLimitExceeded(unittest.TestCase):
     for, not merely that SOME non-crash response comes back."""
 
     def test_exceeding_the_budget_stops_safely_with_an_honest_continue_message(self):
-        responses = [tool_use_response("get_outstanding_intelligence", tool_id=f"id{i}") for i in range(10)]
+        # Distinct args per call (Phase 91 — run_chat() now dedupes an
+        # EXACT repeat of an already-successful call for free; this test
+        # needs genuinely distinct calls to still exercise real budget
+        # exhaustion).
+        responses = [tool_use_response("get_outstanding_intelligence", tool_id=f"id{i}", args={"i": i}) for i in range(10)]
         client = ScriptedFakeClient(responses)
         result = llm_client.run_chat(
             message="do many things", system_prompt="sys", role="md", tool_schemas=[],

@@ -137,3 +137,112 @@ describe("voice permissions — checkVoicePermission", () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// JARVIS Phase B — Universal Voice Navigation. RBAC coverage for the 34
+// newly added navigation intents — one representative per distinct role
+// array this phase introduces to command-intents.ts (DATA_ENTRY_ROLES,
+// TENDER_ROLES, INVOICES_ROLES, RAG_SEARCH_ROLES), plus unauthorized-access
+// checks proving a denied role never gets `allowed: true` and a named
+// denial message (the real signal use-voice-commands.ts uses to refuse
+// navigation — see its own `permission-denied` branch).
+// ---------------------------------------------------------------------------
+describe("Phase B — RBAC for the 34 newly added navigation intents", () => {
+  it("Data Entry: every desk role allowed (DATA_ENTRY_ROLES = all 5 roles)", () => {
+    const intent = findIntent("data_entry");
+    for (const role of ALL_ROLES) {
+      expect(checkVoicePermission(intent, role).allowed).toBe(true);
+    }
+  });
+
+  it("Tender: md and desk2 allowed (TENDER_ROLES), desk1/desk3/desk4 denied", () => {
+    const intent = findIntent("tender");
+    expect(checkVoicePermission(intent, "md").allowed).toBe(true);
+    expect(checkVoicePermission(intent, "desk2").allowed).toBe(true);
+    for (const role of ["desk1", "desk3", "desk4"] as Role[]) {
+      const result = checkVoicePermission(intent, role);
+      expect(result.allowed).toBe(false);
+      expect(result.deniedMessage).toBe("You don't have permission to access Tender.");
+    }
+  });
+
+  it("Invoices: md and desk1 allowed (INVOICES_ROLES), desk2/desk3/desk4 denied", () => {
+    const intent = findIntent("invoices");
+    expect(checkVoicePermission(intent, "md").allowed).toBe(true);
+    expect(checkVoicePermission(intent, "desk1").allowed).toBe(true);
+    for (const role of ["desk2", "desk3", "desk4"] as Role[]) {
+      expect(checkVoicePermission(intent, role).allowed).toBe(false);
+    }
+  });
+
+  it("RAG Search / Doc Reader / Gmail: md, desk1, desk2, desk3 allowed (RAG_SEARCH_ROLES), desk4 denied — unauthorized access never slips through for Stock & Inventory's own desk", () => {
+    for (const id of ["rag_search", "doc_reader", "gmail"]) {
+      const intent = findIntent(id);
+      for (const role of ["md", "desk1", "desk2", "desk3"] as Role[]) {
+        expect(checkVoicePermission(intent, role).allowed).toBe(true);
+      }
+      const denied = checkVoicePermission(intent, "desk4");
+      expect(denied.allowed).toBe(false);
+      expect(denied.deniedMessage).toMatch(/don't have permission/);
+    }
+  });
+
+  it("Stock Overview / Stock Movement: md and desk4 allowed (STOCK_ROLES), matching the pre-existing Stock Intelligence gate exactly", () => {
+    for (const id of ["stock_overview", "stock_movement"]) {
+      const intent = findIntent(id);
+      expect(checkVoicePermission(intent, "md").allowed).toBe(true);
+      expect(checkVoicePermission(intent, "desk4").allowed).toBe(true);
+      for (const role of ["desk1", "desk2", "desk3"] as Role[]) {
+        expect(checkVoicePermission(intent, role).allowed).toBe(false);
+      }
+    }
+  });
+
+  it("md-only new intents (Agent Insights, Learning Intelligence, Learning Data Review, Daily Business Report, Automation Center, Approval Center, Action Center): every desk role denied", () => {
+    for (const id of [
+      "agent_insights", "learning_intelligence", "learning_review", "daily_report",
+      "automation_center", "approval_center", "action_center",
+    ]) {
+      const intent = findIntent(id);
+      expect(checkVoicePermission(intent, "md").allowed).toBe(true);
+      for (const role of ["desk1", "desk2", "desk3", "desk4"] as Role[]) {
+        const result = checkVoicePermission(intent, role);
+        expect(result.allowed).toBe(false);
+      }
+    }
+  });
+
+  it("Customer Follow-up: md, desk1, desk2 allowed, desk3/desk4 denied — matches the page's own RequireRole", () => {
+    const intent = findIntent("quotation_followup");
+    expect(checkVoicePermission(intent, "md").allowed).toBe(true);
+    expect(checkVoicePermission(intent, "desk1").allowed).toBe(true);
+    expect(checkVoicePermission(intent, "desk2").allowed).toBe(true);
+    expect(checkVoicePermission(intent, "desk3").allowed).toBe(false);
+    expect(checkVoicePermission(intent, "desk4").allowed).toBe(false);
+  });
+
+  it("AI Memory & Privacy: allowed for every real role (roles: [], same ALL_DESK_ROLES semantics as nav-config.ts's own gate on this exact page)", () => {
+    const intent = findIntent("ai_memory");
+    for (const role of ALL_ROLES) {
+      expect(checkVoicePermission(intent, role).allowed).toBe(true);
+    }
+    expect(checkVoicePermission(intent, undefined).allowed).toBe(false);
+  });
+
+  it("every one of the 34 new intents denies every role when unauthenticated, with the standard sign-in message", () => {
+    const newIds = [
+      "data_entry", "sales_intelligence", "invoices", "tender", "visits", "pnl", "cash_flow", "gst", "salary",
+      "working_capital", "customer_lookup", "customer_identity_review", "pattern_intelligence", "stock_overview",
+      "stock_movement", "import_planning", "purchase_history", "historical_intelligence", "quarter_validation",
+      "predictions", "presentation_maker", "doc_reader", "rag_search", "agent_insights", "recommendations",
+      "ai_memory", "learning_intelligence", "learning_review", "daily_report", "quotation_followup",
+      "automation_center", "approval_center", "action_center", "gmail",
+    ];
+    expect(newIds).toHaveLength(34);
+    for (const id of newIds) {
+      const result = checkVoicePermission(findIntent(id), undefined);
+      expect(result.allowed).toBe(false);
+      expect(result.deniedMessage).toMatch(/signed in/i);
+    }
+  });
+});

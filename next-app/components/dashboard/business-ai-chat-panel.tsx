@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import { usePathname } from "next/navigation";
 import { useMutation } from "@tanstack/react-query";
 import { ThumbsUp, ThumbsDown, HelpCircle } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -8,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { askBusinessAi, submitAiFeedback, type AiFeedbackCategory } from "@/lib/api/ai-chat";
 import { isValidUiAction } from "@/lib/actions/action-registry";
+import { normalizeScreenContext } from "@/lib/screen-context";
 import { UiActionCard } from "@/components/chat/ui-action-card";
 import { AssistantAvatar, TypingDotsBubble } from "@/components/chat/assistant-avatar";
 import { Reveal } from "@/components/motion/stagger";
@@ -236,10 +238,15 @@ export function BusinessAiChatPanel({ initialQuestion }: { initialQuestion?: str
   // this conversation" request. Purely a grouping key — has no effect on
   // `history` above or on how this same turn is actually answered.
   const [conversationId] = useState(() => `text_${crypto.randomUUID()}`);
+  // Phase 90 — the current route, normalized against the known-page
+  // whitelist (lib/screen-context.ts). Recomputed on every render so a
+  // submit() always sends the screen the user is ACTUALLY looking at right
+  // now, not whatever it was when the panel first mounted.
+  const currentScreen = normalizeScreenContext(usePathname());
 
   const mutation = useMutation({
     mutationFn: ({ message, history }: { message: string; history: ReturnType<typeof buildHistory> }) =>
-      askBusinessAi(message, "text", history, conversationId),
+      askBusinessAi(message, "text", history, conversationId, currentScreen),
     onSuccess: (result, { message }) => {
       setTurns((prev) => [...prev, { question: message, result }]);
     },
@@ -301,6 +308,14 @@ export function BusinessAiChatPanel({ initialQuestion }: { initialQuestion?: str
     });
   };
 
+  // Phase 83B Section 19 — a minimal, optional indicator of the
+  // conversation's own structured entity context (agent_core/llm/
+  // conversation_context.py), read straight off the most recent turn's
+  // already-returned active_context — no new fetch, no new store. null
+  // whenever nothing is active yet, exactly as it always has been for
+  // every turn before this phase existed.
+  const activeContext = turns.length > 0 ? turns[turns.length - 1].result?.active_context : null;
+
   return (
     <Card>
       <CardHeader>
@@ -313,6 +328,12 @@ export function BusinessAiChatPanel({ initialQuestion }: { initialQuestion?: str
           Flow, Business Intelligence, Recommendations, Tally) — never invented. Remembers this conversation&apos;s
           recent turns, so you can ask follow-up questions naturally.
         </CardDescription>
+        {activeContext?.active_customer && (
+          <p className="text-xs text-muted-foreground">
+            Context: {activeContext.active_customer.customer_name}
+            {activeContext.active_document && ` · ${activeContext.active_document.document_type} ${activeContext.active_document.document_reference}`}
+          </p>
+        )}
       </CardHeader>
       <CardContent className="space-y-3">
         {(turns.length > 0 || mutation.isPending) && (

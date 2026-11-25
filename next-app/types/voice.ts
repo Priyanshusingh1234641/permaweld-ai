@@ -8,8 +8,14 @@ import type { AiChatResult } from "@/types/ai-chat";
 // non-standard/vendor-prefixed (see VOICE_COMMAND_ARCHITECTURE.md's
 // browser-compatibility findings) — declared here rather than reached for
 // with `any`.
+// ChatGPT-voice-like responsiveness phase — `isFinal` added to the outer
+// (per-SpeechRecognitionResult) entry, matching the real DOM API's own
+// shape. Optional, not required: every test double written before this
+// phase omits it, and use-voice-recognition.ts treats a missing value as
+// "final" (its own pre-existing, single-shot behavior) — this is a
+// strictly additive type change, no existing caller needs updating.
 export interface SpeechRecognitionResultEvent {
-  results: ArrayLike<ArrayLike<{ transcript: string }>>;
+  results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal?: boolean }>;
 }
 
 export interface SpeechRecognitionErrorEvent {

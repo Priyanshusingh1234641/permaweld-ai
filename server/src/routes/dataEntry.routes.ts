@@ -63,6 +63,18 @@ router.post("/sales-import/commit", requireSalesImportRole, salesImportUpload.si
   }
 });
 
+// Phase 73B — "md","desk3" determined from next-app/lib/domain/data-entry-
+// tabs.ts's tabsForRole() (the "Outstanding Update" tab is shown only to
+// desk3 and md) and cross-confirmed against ACCOUNTS_ROLES
+// (next-app/lib/domain/roles.ts), the same role pair every other
+// accounts/outstanding route and page already uses (accounts.routes.ts,
+// outstandingIntelligence.routes.ts, collectionIntelligence.routes.ts,
+// /outstanding, /cash-flow, /gst, /pnl, /salary). Scoped to exactly these
+// two routes — not file-wide — since sales/billing/tender/stock each have
+// their own different per-tab role set (desk1/desk2/desk4) that this
+// phase does not touch.
+const requireAccountsRole = requireRole("md", "desk3");
+
 const entriesQuery = z.object({ show: z.string().min(1).optional() });
 
 router.get("/entries", validate(entriesQuery, "query"), async (req, res, next) => {
@@ -149,6 +161,16 @@ const dupQuotationQuery = z.object({ client_name: z.string().optional(), entry_d
 router.get("/check-duplicate/quotation", validate(dupQuotationQuery, "query"), async (req, res, next) => {
   try {
     res.json(await pyClient.get("/data-entry/check-duplicate/quotation", req.query as Record<string, unknown>));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Phase 73B
+const dupOutstandingQuery = z.object({ client_name: z.string().optional(), payment_date: z.string().optional(), amount_received: z.string().optional() });
+router.get("/check-duplicate/outstanding", requireAccountsRole, validate(dupOutstandingQuery, "query"), async (req, res, next) => {
+  try {
+    res.json(await pyClient.get("/data-entry/check-duplicate/outstanding", req.query as Record<string, unknown>));
   } catch (err) {
     next(err);
   }
@@ -327,7 +349,7 @@ const outstandingUpdateEntry = z.object({
   remarks: z.string().optional(),
 });
 
-router.post("/outstanding-update", validate(outstandingUpdateEntry), async (req, res, next) => {
+router.post("/outstanding-update", requireAccountsRole, validate(outstandingUpdateEntry), async (req, res, next) => {
   try {
     const data = await pyClient.post("/data-entry/outstanding-update", req.body);
     invalidate("data-entry:entries:");

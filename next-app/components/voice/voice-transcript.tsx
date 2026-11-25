@@ -2,6 +2,8 @@ import { AlertTriangle, Ban, CheckCircle2, HelpCircle, Loader2, Mic, MicOff, Shi
 import type { VoiceCommandResult, VoiceRecognitionState } from "@/types/voice";
 import type { Role } from "@/types/auth";
 import { getAvailableVoiceIntents } from "@/lib/voice/command-intents";
+import { isValidUiAction } from "@/lib/actions/action-registry";
+import { UiActionCard } from "@/components/chat/ui-action-card";
 
 // Phase 16 — role-aware failure-state suggestions. Previously this showed
 // a static, hardcoded 5-item list identical for every role (removed in
@@ -60,7 +62,7 @@ export function VoiceTranscript({
     .map((intent) => titleCase(intent.triggers[0]));
 
   return (
-    <div className="space-y-2 rounded-[var(--radius-control)] border border-border bg-surface-muted/40 p-4">
+    <div className="space-y-2 rounded-[var(--radius-control)] border border-accent/20 bg-surface-muted/40 p-4">
       <div className={`flex items-center gap-2 text-sm font-medium ${copy.tone}`}>
         <Icon className={state === "processing" ? "size-4 animate-spin" : state === "speaking" ? "size-4 animate-pulse" : "size-4"} />
         <span>{copy.label || lastResult?.responseText}</span>
@@ -70,6 +72,27 @@ export function VoiceTranscript({
         <p className="text-xs text-muted-foreground">
           You said: <span className="italic text-foreground">&ldquo;{transcript}&rdquo;</span>
         </p>
+      )}
+
+      {/* Phase 75 — the SAME ui_actions business-ai-chat-panel.tsx already
+          renders, from the SAME askBusinessAi() response (use-voice-
+          commands.ts already stores the full AiChatResult as
+          lastResult.aiChatResult — see that hook's own "finish(...,
+          { ..., aiChatResult: result })" call; only the rendering was
+          ever missing here, not the data). Re-validated independently
+          via isValidUiAction() before ever reaching UiActionCard — the
+          exact same two-step gate the text panel uses, never a shortcut
+          for voice. UiActionCard itself is reused completely unchanged:
+          no second navigation/download mechanism, no second history
+          recording. Existing spoken-response behavior (responseText /
+          text-to-speech) is untouched — this only adds a visual action
+          alongside it. */}
+      {lastResult?.aiChatResult?.ui_actions && lastResult.aiChatResult.ui_actions.filter(isValidUiAction).length > 0 && (
+        <div className="flex flex-wrap gap-2 pt-1">
+          {lastResult.aiChatResult.ui_actions.filter(isValidUiAction).map((action, i) => (
+            <UiActionCard key={i} action={action} />
+          ))}
+        </div>
       )}
 
       {state === "unknown" && suggestions.length > 0 && (

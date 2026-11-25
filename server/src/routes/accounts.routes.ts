@@ -70,18 +70,13 @@ router.post("/od-settings", validate(odSettingsSchema), async (req, res, next) =
   }
 });
 
-const askBody = z.object({
-  query: z.string().min(1),
-  history: z.array(z.record(z.string(), z.unknown())).default([]),
-});
-
-router.post("/ask", validate(askBody), async (req, res, next) => {
-  try {
-    const data = await pyClient.post("/accounts/ask", req.body);
-    res.json(data);
-  } catch (err) {
-    next(err);
-  }
-});
+// Phase 82 — the legacy POST /ask (CA Chat) route was removed here. It
+// proxied to fastapi_service/routers/accounts.py's own now-removed /ask
+// endpoint (smart_accounts.py::ask_ca_agent()) — its one unique
+// capability (P&L/GST/Salary/Working-Capital/OD Q&A) was migrated to the
+// main /api/ai/chat path in Phase 79 (get_financial_summary), and its
+// last two real callers (Next.js's /ca-chat, retired Phase 81; the
+// legacy Streamlit and Vite/React apps) were retired this phase. Every
+// other route in this file is untouched.
 
 export default router;

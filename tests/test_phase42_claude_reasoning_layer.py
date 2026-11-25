@@ -237,8 +237,12 @@ class TestUnknownToolRequested(unittest.TestCase):
 # ===========================================================================
 class TestMaxToolCallLimit(unittest.TestCase):
     def test_loop_stops_safely_when_claude_exceeds_the_budget(self):
-        # 8 sequential single-tool-call turns requested, budget is 3.
-        responses = [_tool_use_response("get_business_intelligence", tool_id=f"t{i}") for i in range(8)]
+        # 8 sequential single-tool-call turns requested, budget is 3. Each
+        # call uses a DISTINCT argument (Phase 91 — agent_core/llm/client.py's
+        # run_chat() now dedupes an EXACT repeat of an already-successful
+        # call for free, so this fixture must exercise genuinely distinct
+        # calls to still test real budget exhaustion, not the dedup path).
+        responses = [_tool_use_response("get_business_intelligence", tool_id=f"t{i}", args={"i": i}) for i in range(8)]
         client = ScriptedFakeClient(responses)
         result = llm_client.run_chat(
             message="hi", system_prompt="sys", role="md", tool_schemas=[],
@@ -250,7 +254,7 @@ class TestMaxToolCallLimit(unittest.TestCase):
         self.assertLessEqual(len(client.calls), 4)  # bounded API calls too, never unbounded
 
     def test_exactly_at_budget_still_produces_a_real_final_answer(self):
-        responses = [_tool_use_response("get_business_intelligence", tool_id=f"t{i}") for i in range(3)] + [_text_response("Here is the real answer.")]
+        responses = [_tool_use_response("get_business_intelligence", tool_id=f"t{i}", args={"i": i}) for i in range(3)] + [_text_response("Here is the real answer.")]
         client = ScriptedFakeClient(responses)
         result = llm_client.run_chat(
             message="hi", system_prompt="sys", role="md", tool_schemas=[],
@@ -260,6 +264,30 @@ class TestMaxToolCallLimit(unittest.TestCase):
         self.assertEqual(result.status, "ok")
         self.assertEqual(result.answer, "Here is the real answer.")
         self.assertEqual(len(result.tool_calls), 3)
+
+    def test_an_exact_repeat_within_budget_does_not_count_against_it_phase91(self):
+        # The SAME call (identical tool_name and args) 5 times, budget is
+        # only 2 — every call after the first is a free, cached repeat
+        # (Phase 91), so this must still reach a real final answer rather
+        # than being wrongly "limited".
+        responses = [_tool_use_response("get_business_intelligence", tool_id=f"t{i}") for i in range(5)] + [_text_response("Here is the real answer.")]
+        client = ScriptedFakeClient(responses)
+        calls = []
+
+        def _executor(args, role, username):
+            calls.append(args)
+            return {"status": "OBSERVED"}
+
+        result = llm_client.run_chat(
+            message="hi", system_prompt="sys", role="md", tool_schemas=[],
+            tool_executors={"get_business_intelligence": _executor},
+            is_tool_allowed=lambda n, r: True, config=_config(max_tool_calls=2), anthropic_client=client,
+        )
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.answer, "Here is the real answer.")
+        self.assertEqual(len(calls), 1)  # the real executor only ran once
+        self.assertEqual(len(result.tool_calls), 5)
+        self.assertEqual([t.status for t in result.tool_calls], ["executed", "cached", "cached", "cached", "cached"])
 
 
 # ===========================================================================

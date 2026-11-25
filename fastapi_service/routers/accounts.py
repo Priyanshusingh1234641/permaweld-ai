@@ -1,7 +1,6 @@
 import json
 
 from fastapi import APIRouter
-from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from core import config  # noqa: F401 — sets sys.path to C:\Users\rajpu\Desktop\permaweld_ai
@@ -101,14 +100,10 @@ def update_od_settings(body: OdSettingsRequest):
     invalidate("accounts:")
     return {"status": "ok"}
 
-
-class AskRequest(BaseModel):
-    query: str
-    history: list[dict] = []
-
-
-@router.post("/ask")
-async def ask(body: AskRequest):
-    from smart_accounts import ask_ca_agent
-    answer = await run_in_threadpool(ask_ca_agent, body.query, body.history)
-    return {"answer": answer}
+# Phase 82 — the legacy POST /ask (CA Chat) endpoint was removed here.
+# It called smart_accounts.py::ask_ca_agent(), now also removed — its one
+# unique capability (P&L/GST/Salary/Working-Capital/OD Q&A) was migrated
+# to the main /api/ai/chat path in Phase 79 (get_financial_summary), and
+# its last two real callers (Next.js's /ca-chat, retired Phase 81; the
+# legacy Streamlit and Vite/React apps) were retired this phase. Every
+# other route in this file is untouched.

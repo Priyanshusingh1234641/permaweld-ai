@@ -155,7 +155,8 @@ class TestRunChatUiActionExtraction(unittest.TestCase):
         self.assertEqual(types, ["OPEN_CUSTOMER", "OPEN_QUOTATION"])
 
     def test_ui_actions_is_always_present_even_on_the_limited_status_path(self):
-        responses = [tool_use_response("t", tool_id=f"id{i}") for i in range(10)]
+        # Distinct args per call (Phase 91 dedup — see client.py's run_chat()).
+        responses = [tool_use_response("t", tool_id=f"id{i}", args={"i": i}) for i in range(10)]
         client = ScriptedFakeClient(responses)
         result = llm_client.run_chat(
             message="x", system_prompt="sys", role="md", tool_schemas=[],

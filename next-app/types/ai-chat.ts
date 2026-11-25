@@ -6,7 +6,11 @@
 
 export interface AiToolCall {
   tool_name: string;
-  status: "executed" | "unauthorized" | "unknown_tool" | "error";
+  // Phase 91 — "cached" is a free repeat of an identical call already
+  // answered earlier in the same turn (agent_core/llm/client.py's
+  // run_chat() own per-call dedup); no UI currently branches on this
+  // value, it is carried through only for honesty/telemetry.
+  status: "executed" | "unauthorized" | "unknown_tool" | "error" | "cached";
   duration_ms: number;
 }
 
@@ -25,7 +29,39 @@ export type UiAction =
   | { type: "OPEN_INVOICE"; parameters: { invoice_no: string }; risk_level: "READ_ONLY" }
   | { type: "GENERATE_QUOTATION_PDF"; parameters: { quote_no: string; download_url: string }; risk_level: "READ_ONLY" }
   | { type: "GENERATE_CUSTOMER_HISTORY_PDF"; parameters: { canonical_customer_id: string; display_name: string; download_url: string }; risk_level: "READ_ONLY" }
-  | { type: "GENERATE_SALES_REPORT_PDF"; parameters: { month: string; year: number; download_url: string }; risk_level: "READ_ONLY" };
+  | { type: "GENERATE_SALES_REPORT_PDF"; parameters: { month: string; year: number; download_url: string }; risk_level: "READ_ONLY" }
+  // Phase 83A — offer the EXISTING stock-report PDF endpoint; no
+  // customer/month-year scoping exists for this report, so download_url
+  // is the only real parameter.
+  | { type: "GENERATE_STOCK_REPORT_PDF"; parameters: { download_url: string }; risk_level: "READ_ONLY" }
+  // Phase 75 — flat navigation to an existing page, no pre-filter
+  // parameters (none of these 4 target pages reads a search param).
+  | { type: "OPEN_OUTSTANDING"; parameters: Record<string, never>; risk_level: "READ_ONLY" }
+  | { type: "OPEN_SALES"; parameters: Record<string, never>; risk_level: "READ_ONLY" }
+  | { type: "OPEN_STOCK"; parameters: Record<string, never>; risk_level: "READ_ONLY" }
+  | { type: "OPEN_AUTOMATION_CENTER"; parameters: Record<string, never>; risk_level: "READ_ONLY" }
+  // Phase 77 — navigate to /purchase-history pre-filtered to one real
+  // party, same parameter shape as OPEN_CUSTOMER.
+  | { type: "OPEN_PURCHASE_HISTORY"; parameters: { canonical_customer_id: string; display_name: string }; risk_level: "READ_ONLY" }
+  // Phase 83A — backfilling ui_actions onto 5 previously answer-only
+  // tools (Phase 83 audit Part D). Same flat-navigation shape as the
+  // Phase 75 four above.
+  | { type: "OPEN_RECOMMENDATIONS"; parameters: Record<string, never>; risk_level: "READ_ONLY" }
+  | { type: "OPEN_COMMAND_CENTER"; parameters: Record<string, never>; risk_level: "READ_ONLY" }
+  | { type: "OPEN_TALLY"; parameters: Record<string, never>; risk_level: "READ_ONLY" }
+  | { type: "OPEN_FORECASTING"; parameters: Record<string, never>; risk_level: "READ_ONLY" }
+  | { type: "OPEN_AI_MEMORY"; parameters: Record<string, never>; risk_level: "READ_ONLY" };
+
+// Phase 83B — mirrors agent_core/llm/conversation_context.py's
+// ConversationContext.snapshot() exactly: IDs/references only, never a
+// full business record. null when nothing is active yet, or the caller
+// sent no conversation_id at all (byte-identical to every pre-Phase-83B
+// response in that case).
+export interface ActiveContextSnapshot {
+  active_customer: { customer_name: string; canonical_customer_id: string; confidence: string; source: string } | null;
+  active_document: { document_type: string; document_reference: string; customer_name: string | null; canonical_customer_id: string | null; confidence: string; source: string } | null;
+  active_view: string | null;
+}
 
 export interface AiChatResult {
   answer: string;
@@ -37,16 +73,17 @@ export interface AiChatResult {
   duration_ms: number | null;
   request_id: string | null;
   ui_actions: UiAction[];
+  active_context: ActiveContextSnapshot | null;
   // Generative JARVIS Voice — present (possibly null) on every response
   // shape, mirroring agent_core/llm/service.py's own "always include the
-  // key" convention for ui_actions above. Only ever non-null for a
-  // channel:"voice" request whose answer Claude actually structured into
-  // the DISPLAY/SPEECH format (agent_core/llm/system_prompt.py's
-  // VOICE_CHANNEL_NOTE) — `answer` is ALWAYS the clean display_text half
-  // regardless of channel; this is the Devanagari/Indian-numeral SPEECH
-  // half to read aloud instead, when present. null means "speak `answer`
-  // instead" — the same fallback for a text-channel response, an error/
-  // unavailable/limited response, or a voice response where Claude
-  // didn't follow the structured format.
+  // key" convention for ui_actions/active_context above. Only ever
+  // non-null for a channel:"voice" request whose answer Claude actually
+  // structured into the DISPLAY/SPEECH format (agent_core/llm/
+  // system_prompt.py's VOICE_CHANNEL_NOTE) — `answer` is ALWAYS the clean
+  // display_text half regardless of channel; this is the Devanagari/
+  // Indian-numeral SPEECH half to read aloud instead, when present. null
+  // means "speak `answer` instead" — the same fallback for a text-channel
+  // response, an error/unavailable/limited response, or a voice response
+  // where Claude didn't follow the structured format.
   speech_text: string | null;
 }

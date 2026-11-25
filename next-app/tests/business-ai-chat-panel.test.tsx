@@ -5,6 +5,13 @@ import { BusinessAiChatPanel } from "@/components/dashboard/business-ai-chat-pan
 import * as aiChatApi from "@/lib/api/ai-chat";
 import type { AiChatResult } from "@/types/ai-chat";
 
+// Phase 90 — the panel now also reads usePathname() (lib/screen-context.ts)
+// to send normalized screen context alongside every askBusinessAi() call.
+// "/dashboard" is a real nav-config.ts route, so it normalizes unchanged.
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/dashboard",
+}));
+
 // Phase 42 — the chat panel only ever renders what the (mocked) real
 // backend returned — question, final answer, status, and which real tools
 // were used. Never internal prompts, API keys, or raw tool payloads.
@@ -20,6 +27,8 @@ function makeResult(overrides: Partial<AiChatResult> = {}): AiChatResult {
     duration_ms: 900,
     request_id: "req-1",
     ui_actions: [],
+    active_context: null,
+    speech_text: null,
     ...overrides,
   };
 }
@@ -119,6 +128,35 @@ describe("BusinessAiChatPanel", () => {
     expect(screen.queryByText(/system prompt/i)).not.toBeInTheDocument();
   });
 
+  // Phase 83B Section 19 — the optional "Context: X" indicator, read
+  // straight off the most recent turn's own active_context.
+  it("shows a Context indicator once a turn resolves an active customer", async () => {
+    const { default: userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(
+      makeResult({ active_context: { active_customer: { customer_name: "ABC Engineers", canonical_customer_id: "cust_1", confidence: "VERIFIED", source: "get_customer_360" }, active_document: null, active_view: "customer_lookup" } })
+    );
+
+    renderWithQueryClient(<BusinessAiChatPanel />);
+    await user.type(screen.getByPlaceholderText(/Steer Engineering/), "ABC Engineers outstanding?");
+    await user.click(screen.getByRole("button", { name: /ask/i }));
+
+    expect(await screen.findByText(/Context: ABC Engineers/)).toBeInTheDocument();
+  });
+
+  it("shows no Context indicator when nothing is active", async () => {
+    const { default: userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(makeResult());
+
+    renderWithQueryClient(<BusinessAiChatPanel />);
+    await user.type(screen.getByPlaceholderText(/Steer Engineering/), "How is business?");
+    await user.click(screen.getByRole("button", { name: /ask/i }));
+    await screen.findByText("Outstanding for Acme Ltd is Rs 5,00,000 as of the latest data.");
+
+    expect(screen.queryByText(/^Context:/)).not.toBeInTheDocument();
+  });
+
   it("does not submit an empty question", async () => {
     vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(makeResult());
     renderWithQueryClient(<BusinessAiChatPanel />);
@@ -216,7 +254,7 @@ describe("BusinessAiChatPanel", () => {
       // Phase 66 — a 4th argument (an opaque per-panel-mount
       // conversation_id for the new opt-in memory store) is now always
       // sent too.
-      expect(aiChatApi.askBusinessAi).toHaveBeenCalledWith("What is Acme's outstanding?", "text", [], expect.stringMatching(/^text_/));
+      expect(aiChatApi.askBusinessAi).toHaveBeenCalledWith("What is Acme's outstanding?", "text", [], expect.stringMatching(/^text_/), "/dashboard");
     });
 
     it("a follow-up question sends the prior answered turn as history", async () => {
@@ -240,7 +278,7 @@ describe("BusinessAiChatPanel", () => {
       expect(aiChatApi.askBusinessAi).toHaveBeenLastCalledWith("And what about last month?", "text", [
         { role: "user", content: "What is Acme's outstanding?" },
         { role: "assistant", content: "Acme's outstanding is Rs 5,00,000." },
-      ], expect.stringMatching(/^text_/));
+      ], expect.stringMatching(/^text_/), "/dashboard");
     });
 
     it("an errored turn is never included in history (no real answer to carry forward)", async () => {
@@ -259,7 +297,7 @@ describe("BusinessAiChatPanel", () => {
       await user.click(screen.getByRole("button", { name: /ask/i }));
       await screen.findByText(makeResult().answer);
 
-      expect(aiChatApi.askBusinessAi).toHaveBeenLastCalledWith("second question", "text", [], expect.stringMatching(/^text_/));
+      expect(aiChatApi.askBusinessAi).toHaveBeenLastCalledWith("second question", "text", [], expect.stringMatching(/^text_/), "/dashboard");
     });
   });
 });

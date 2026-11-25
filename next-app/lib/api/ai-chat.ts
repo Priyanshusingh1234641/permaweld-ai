@@ -24,17 +24,28 @@ import type { AiChatResult } from "@/types/ai-chat";
 // omitted, the backend groups turns by (channel, username, calendar day)
 // instead of a precise session boundary.
 //
+// Phase 90 — `currentScreen`: an optional, already-normalized screen label
+// (see lib/screen-context.ts's normalizeScreenContext()) describing which
+// real Permaweld page the user is currently viewing. Purely an
+// informational hint appended to Claude's system prompt
+// (agent_core/llm/system_prompt.py) — it never selects a different tool
+// set, never affects RBAC, and is never used server-side to infer a
+// verified customer/document identity. Omitted entirely when the current
+// route isn't a recognized page (byte-identical to every pre-Phase-90
+// caller in that case).
 // Generative JARVIS Voice — `voiceLanguage` ("english" | "hindi" |
 // "hinglish"), optional, only ever meaningful when channel is "voice"
 // (agent_core/llm/system_prompt.py ignores it otherwise). Already resolved
 // to one concrete value by the caller (hooks/use-voice-commands.ts) before
 // this function is called — "auto" is never sent, it's resolved to a real
-// language client-side first.
+// language client-side first, same reasoning current_screen's own
+// normalization already follows.
 export function askBusinessAi(
   message: string,
   channel: "text" | "voice" = "text",
   history: { role: "user" | "assistant"; content: string }[] = [],
   conversationId?: string,
+  currentScreen?: string,
   voiceLanguage?: string
 ) {
   return apiPost<AiChatResult>("/api/ai/chat", {
@@ -42,6 +53,7 @@ export function askBusinessAi(
     channel,
     history,
     conversation_id: conversationId,
+    current_screen: currentScreen,
     voice_language: voiceLanguage,
   });
 }

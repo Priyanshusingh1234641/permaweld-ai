@@ -721,18 +721,118 @@ def view_entries(show: str = "sales,billing,tender,stock"):
     return result
 
 
-@router.post("/outstanding-update")
-def outstanding_update(body: OutstandingUpdateEntry):
-    if not body.client_name or body.amount_received <= 0:
-        raise HTTPException(status_code=400, detail="client_name and amount_received > 0 are required")
+class OutstandingEntryValidationError(ValueError):
+    """Raised by _write_outstanding_entry for the same invalid-input cases
+    outstanding_update() has always rejected — kept as a plain exception
+    (not HTTPException) so this function has no FastAPI dependency and can
+    be called directly from a non-HTTP context (Phase 73B's AI tool)."""
+
+
+def _write_outstanding_entry(
+    payment_date,
+    client_name: str,
+    invoice_no: str,
+    amount_received: float,
+    payment_mode: str,
+    transaction_no: str,
+    remarks: str,
+    file_path: str | None = None,
+) -> dict:
+    """The exact write outstanding_update() has always performed, extracted
+    verbatim (Phase 73B) so both the manual route and the AI
+    record_payment_received tool call ONE implementation — never two. Same
+    validation, same row shape, same cache invalidation.
+
+    `file_path` is resolved from the module-level OUTSTANDING_ENTRIES_FILE
+    at CALL time (not as a mutable default bound at def-time) specifically
+    so tests can `monkeypatch.setattr(data_entry, "OUTSTANDING_ENTRIES_FILE", tmp_path)`
+    and have EVERY caller that omits file_path — including the
+    record_payment_received tool, which never passes one — redirect to the
+    isolated temp file. A def-time default here would silently keep
+    writing to the real workbook regardless of that patch."""
+    if file_path is None:
+        file_path = OUTSTANDING_ENTRIES_FILE
+    if not client_name or amount_received <= 0:
+        raise OutstandingEntryValidationError("client_name and amount_received > 0 are required")
 
     row = {
-        "Date": str(body.payment_date), "Client": body.client_name, "Invoice No": body.invoice_no,
-        "Amount Received": body.amount_received, "Payment Mode": body.payment_mode,
-        "Transaction No": body.transaction_no, "Remarks": body.remarks,
+        "Date": str(payment_date), "Client": client_name, "Invoice No": invoice_no,
+        "Amount Received": amount_received, "Payment Mode": payment_mode,
+        "Transaction No": transaction_no, "Remarks": remarks,
         "Saved At": datetime.now().strftime("%Y-%m-%d %H:%M"),
     }
-    append_row_creating_file(OUTSTANDING_ENTRIES_FILE, OUTSTANDING_ENTRIES_SHEET, OUTSTANDING_ENTRIES_COLUMNS, row)
-    invalidate("accounts:")
-    invalidate("overview:")
+    append_row_creating_file(file_path, OUTSTANDING_ENTRIES_SHEET, OUTSTANDING_ENTRIES_COLUMNS, row)
+    if file_path == OUTSTANDING_ENTRIES_FILE:
+        invalidate("accounts:")
+        invalidate("overview:")
+    return row
+
+
+def _check_duplicate_outstanding(
+    client_name: str,
+    payment_date: str,
+    amount_received: float,
+    file_path: str | None = None,
+) -> dict:
+    """Mirrors check_duplicate_quotation's exact shape/style (same-day /
+    same-amount matching, advisory only — never blocks, never deletes,
+    never modifies the workbook), applied to outstanding_entries.xlsx
+    instead of quote_log.json. Phase 73B.
+
+    `file_path` is resolved from the module-level OUTSTANDING_ENTRIES_FILE
+    at CALL time, same reasoning as _write_outstanding_entry above — so a
+    test's `monkeypatch.setattr(data_entry, "OUTSTANDING_ENTRIES_FILE", tmp_path)`
+    reaches this function too, including when called from the
+    record_payment_received tool, which never passes file_path."""
+    if file_path is None:
+        file_path = OUTSTANDING_ENTRIES_FILE
+    try:
+        if not os.path.exists(file_path):
+            return {"found": False, "messages": []}
+        import openpyxl
+
+        wb = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
+        if OUTSTANDING_ENTRIES_SHEET not in wb.sheetnames:
+            return {"found": False, "messages": []}
+        ws = wb[OUTSTANDING_ENTRIES_SHEET]
+        rows = [r for r in ws.iter_rows(min_row=2, values_only=True) if r and r[1]]
+
+        messages = []
+        if client_name and payment_date:
+            same_day = [
+                r for r in rows
+                if str(r[1] or "").strip().lower() == client_name.strip().lower() and str(r[0] or "") == str(payment_date)
+            ]
+            if same_day:
+                messages.append(f"Client '{client_name}' already has {len(same_day)} payment(s) recorded on {payment_date}!")
+        if client_name and amount_received > 0:
+            same_amount = [
+                r for r in rows
+                if str(r[1] or "").strip().lower() == client_name.strip().lower() and abs(float(r[3] or 0) - amount_received) < 1.0
+            ]
+            if same_amount:
+                messages.append(f"Client '{client_name}' already has a payment recorded for a matching amount (Rs {amount_received:,.2f})!")
+        return {"found": len(messages) > 0, "messages": messages}
+    except Exception:
+        return {"found": False, "messages": []}
+
+
+@router.get("/check-duplicate/outstanding")
+def check_duplicate_outstanding(client_name: str = "", payment_date: str = "", amount_received: float = 0.0):
+    """Same shape/style as check_duplicate_sales/billing/tender/quotation
+    above. Advisory only: never blocks, never deletes, never modifies
+    outstanding_entries.xlsx. Phase 73B — added so record_payment_received
+    (and, in future, the manual form) can both surface this warning."""
+    return _check_duplicate_outstanding(client_name, payment_date, amount_received)
+
+
+@router.post("/outstanding-update")
+def outstanding_update(body: OutstandingUpdateEntry):
+    try:
+        _write_outstanding_entry(
+            body.payment_date, body.client_name, body.invoice_no, body.amount_received,
+            body.payment_mode, body.transaction_no, body.remarks,
+        )
+    except OutstandingEntryValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     return {"status": "ok"}

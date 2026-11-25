@@ -28,6 +28,8 @@ function answeredResult(overrides: Partial<AiChatResult> = {}): VoiceCommandResu
       duration_ms: 700,
       request_id: "req-voice-fb-1",
       ui_actions: [],
+      active_context: null,
+      speech_text: null,
       ...overrides,
     },
   };
