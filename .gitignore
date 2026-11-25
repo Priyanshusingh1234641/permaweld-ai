@@ -50,3 +50,7 @@ backups/
 # source" principle as the data/ and *.xlsx exclusions above.
 PyWhatKit_DB.txt
 stock_debug.csv
+
+# One-off investigation/debug dumps and probe scripts — never source,
+# never committed (owner request, 2026-11-25).
+scratch/
