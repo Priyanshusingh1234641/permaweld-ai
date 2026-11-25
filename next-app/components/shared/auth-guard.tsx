@@ -27,11 +27,30 @@ export function AuthGuard({ children }: { children: React.ReactNode }) {
 
   React.useEffect(() => {
     let cancelled = false;
-    refresh().then((session) => {
-      if (cancelled) return;
-      if (session) setSession(session.accessToken, session.user);
-      setBootstrapped(true);
-    });
+    // Phase 86 — refresh() can REJECT (a network error, an aborted
+    // request, or any other fetch failure short of a plain non-OK HTTP
+    // response, which refresh() itself already turns into a resolved
+    // `null`) as well as resolve. setBootstrapped(true) below is the
+    // ONLY way this component ever leaves its loading-spinner render —
+    // without this .catch(), a rejected promise left it spinning forever
+    // with no recovery path short of a hard reload (reproduced with a
+    // real unhandled-rejection in tests/auth-guard.test.tsx before this
+    // fix). A rejection is treated exactly like refresh() resolving
+    // null: no session is assumed, bootstrapping still completes, and
+    // the existing unauthenticated-redirect effect below sends the user
+    // to /login — never silently treated as authenticated.
+    refresh()
+      .then((session) => {
+        if (cancelled) return;
+        if (session) setSession(session.accessToken, session.user);
+      })
+      .catch(() => {
+        // Swallowed deliberately: a failed refresh is handled identically
+        // to "no session", not surfaced as a crash — see comment above.
+      })
+      .finally(() => {
+        if (!cancelled) setBootstrapped(true);
+      });
     return () => {
       cancelled = true;
     };
