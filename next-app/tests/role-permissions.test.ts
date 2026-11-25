@@ -89,4 +89,8 @@ describe("role-permissions — frontend allow-lists match backend requireRole()"
   it("Stock Intelligence: requireRole(\"md\",\"desk4\") on stockIntelligence.routes.ts — identical to Stock pages, STOCK_ROLES reused", () => {
     expect(STOCK_ROLES.sort()).toEqual(["desk4", "md"]);
   });
+
+  it("Dispatch Ledger (confirm/opening-snapshot/quarantine/raw log): requireRole(\"md\",\"desk4\") on stock.routes.ts — same STOCK_ROLES as the pre-existing POST /dispatch, not SALES_ROLES (a desk1 Sales user can create dispatch candidates via import but cannot confirm them)", () => {
+    expect(STOCK_ROLES.sort()).toEqual(["desk4", "md"]);
+  });
 });
