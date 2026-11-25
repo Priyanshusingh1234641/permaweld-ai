@@ -78,12 +78,28 @@ QUOTATION_ROLES = ("md", "desk1", "desk2")
 PRICE_LIST_PATH = Path(__file__).resolve().parents[2] / "reference" / "rfq_price_list.json"
 
 
-def extract_rfq_text(text: str) -> dict[str, Any]:
+def extract_rfq_text(text: str, identity_store: Any = None) -> dict[str, Any]:
     """Returns {"status": "OK", "customer_name": str|None,
     "delivery_place": str|None, "items": [{"description", "qty",
     "unit"}]} or {"status": "ERROR", "reason": str}. Never invents a
     price or a Tally item name here — those are resolved separately,
-    deterministically, by the other functions in this module."""
+    deterministically, by the other functions in this module.
+
+    Owner request, 2026-11-25 — PII masking. The raw RFQ text (a real
+    customer's own document — routinely carries their company name,
+    contact name, email, phone, GSTIN) is masked via agent_core.llm.
+    masking BEFORE it is ever embedded in the outgoing Claude prompt,
+    and the extracted customer_name/delivery_place/item descriptions are
+    unmasked afterward using the same local token map — the map itself
+    is never sent anywhere. `identity_store` is injectable (tests pass
+    an isolated temp store); defaults to the real singleton, same
+    convention as every other customer-identity caller in this codebase.
+
+    Fail-safe: if masking.assert_fully_masked() finds an unmasked
+    sensitive-shaped pattern in the about-to-be-sent text, this returns
+    an ERROR and the Claude call is never made — never silently sends
+    raw data. Same for an unexpected exception anywhere in the masking
+    step itself."""
     if not text or not text.strip():
         return {"status": "ERROR", "reason": "RFQ text is empty"}
 
@@ -92,6 +108,21 @@ def extract_rfq_text(text: str) -> dict[str, Any]:
     except ImportError:
         return {"status": "ERROR", "reason": "anthropic package not installed"}
 
+    from agent_core.llm.masking import assert_fully_masked, is_masking_enabled, mask_text, unmask_text, MaskingGuardError
+
+    token_map: dict[str, str] = {}
+    outgoing_text = text
+    if is_masking_enabled():
+        try:
+            masking_result = mask_text(text, store=identity_store)
+            assert_fully_masked(masking_result.masked_text, masking_result.token_map)
+        except MaskingGuardError as exc:
+            return {"status": "ERROR", "reason": f"blocked before sending — masking could not guarantee no sensitive data: {exc}"}
+        except Exception as exc:  # noqa: BLE001 — a masking bug must block the send, never fall through to raw text
+            return {"status": "ERROR", "reason": f"blocked before sending — masking failed: {type(exc).__name__}: {exc}"}
+        outgoing_text = masking_result.masked_text
+        token_map = masking_result.token_map
+
     prompt = (
         "Extract the following from this RFQ (Request For Quotation) text. "
         "Return ONLY valid JSON, no markdown fences, no commentary.\n"
@@ -99,8 +130,10 @@ def extract_rfq_text(text: str) -> dict[str, Any]:
         '"items": [{"description": "<item exactly as described>", "qty": <number>, "unit": "<unit or null>"}]}\n'
         "Rules: never invent a quantity that is not stated — if genuinely absent for one item, use 1 and "
         "keep going for the rest. Never invent a price, a brand, or a Tally item code — extract only what "
-        "the text actually says.\n\n"
-        f"RFQ TEXT:\n{text}"
+        "the text actually says. The text may contain placeholder tokens like CUST_4F2A1B or EMAIL_001 — "
+        "treat each token as an opaque name/value exactly as given, copy it through unchanged into your "
+        "answer, never guess what it stands for.\n\n"
+        f"RFQ TEXT:\n{outgoing_text}"
     )
     try:
         import os
@@ -132,12 +165,12 @@ def extract_rfq_text(text: str) -> dict[str, Any]:
             qty = float(item.get("qty") or 1)
         except (TypeError, ValueError):
             qty = 1.0
-        items.append({"description": description, "qty": qty, "unit": (item.get("unit") or None)})
+        items.append({"description": unmask_text(description, token_map), "qty": qty, "unit": (item.get("unit") or None)})
 
     return {
         "status": "OK",
-        "customer_name": (str(parsed.get("customer_name") or "").strip() or None),
-        "delivery_place": (str(parsed.get("delivery_place") or "").strip() or None),
+        "customer_name": unmask_text((str(parsed.get("customer_name") or "").strip() or None), token_map),
+        "delivery_place": unmask_text((str(parsed.get("delivery_place") or "").strip() or None), token_map),
         "items": items,
     }
 

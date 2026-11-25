@@ -8,6 +8,7 @@ mocked — no real network call, no real on-disk store touched.
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from agent_core.customer_identity.store import CustomerIdentityStore
 from agent_core.quotation import rfq_agent
 
 
@@ -24,9 +26,21 @@ def _fake_anthropic_response(json_text: str):
     return SimpleNamespace(content=[SimpleNamespace(text=json_text)])
 
 
+def _empty_identity_store() -> CustomerIdentityStore:
+    """Owner request, 2026-11-25 — extract_rfq_text() now also reads the
+    customer identity store (for masking, see test_rfq_masking.py).
+    Every test in THIS file passes an isolated, empty temp store rather
+    than silently falling through to the real singleton (data/customer_
+    identity/customer_identity_store.json) — the same "never the real
+    store in a test" convention test_phase28_canonical_identity.py's own
+    header already establishes."""
+    tmp = tempfile.TemporaryDirectory()
+    return CustomerIdentityStore(store_dir=tmp.name)
+
+
 class ExtractRfqTextTests(unittest.TestCase):
     def test_empty_text_is_an_error_never_a_crash(self):
-        result = rfq_agent.extract_rfq_text("")
+        result = rfq_agent.extract_rfq_text("", identity_store=_empty_identity_store())
         self.assertEqual(result["status"], "ERROR")
 
     def test_parses_a_real_shaped_claude_response(self):
@@ -37,7 +51,10 @@ class ExtractRfqTextTests(unittest.TestCase):
         mock_client = MagicMock()
         mock_client.messages.create.return_value = _fake_anthropic_response(json_text)
         with patch("anthropic.Anthropic", return_value=mock_client):
-            result = rfq_agent.extract_rfq_text("Please quote 10 KG of OMEGA 77 5KG grease, deliver to Mumbai. - ABC Corp")
+            result = rfq_agent.extract_rfq_text(
+                "Please quote 10 KG of OMEGA 77 5KG grease, deliver to Mumbai. - ABC Corp",
+                identity_store=_empty_identity_store(),
+            )
         self.assertEqual(result["status"], "OK")
         self.assertEqual(result["customer_name"], "ABC Corp")
         self.assertEqual(result["delivery_place"], "Mumbai")
@@ -49,7 +66,7 @@ class ExtractRfqTextTests(unittest.TestCase):
         mock_client = MagicMock()
         mock_client.messages.create.return_value = _fake_anthropic_response(json_text)
         with patch("anthropic.Anthropic", return_value=mock_client):
-            result = rfq_agent.extract_rfq_text("need a widget")
+            result = rfq_agent.extract_rfq_text("need a widget", identity_store=_empty_identity_store())
         self.assertEqual(result["items"][0]["qty"], 1.0)
 
     def test_blank_item_description_is_dropped_not_kept_as_empty(self):
@@ -57,19 +74,19 @@ class ExtractRfqTextTests(unittest.TestCase):
         mock_client = MagicMock()
         mock_client.messages.create.return_value = _fake_anthropic_response(json_text)
         with patch("anthropic.Anthropic", return_value=mock_client):
-            result = rfq_agent.extract_rfq_text("...")
+            result = rfq_agent.extract_rfq_text("...", identity_store=_empty_identity_store())
         self.assertEqual(result["items"], [])
 
     def test_unparseable_model_output_is_an_error_not_a_crash(self):
         mock_client = MagicMock()
         mock_client.messages.create.return_value = _fake_anthropic_response("not json at all")
         with patch("anthropic.Anthropic", return_value=mock_client):
-            result = rfq_agent.extract_rfq_text("some RFQ")
+            result = rfq_agent.extract_rfq_text("some RFQ", identity_store=_empty_identity_store())
         self.assertEqual(result["status"], "ERROR")
 
     def test_api_failure_is_an_error_not_a_crash(self):
         with patch("anthropic.Anthropic", side_effect=RuntimeError("no API key")):
-            result = rfq_agent.extract_rfq_text("some RFQ")
+            result = rfq_agent.extract_rfq_text("some RFQ", identity_store=_empty_identity_store())
         self.assertEqual(result["status"], "ERROR")
         self.assertIn("no API key", result["reason"])
 
