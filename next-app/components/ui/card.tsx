@@ -1,11 +1,34 @@
 import * as React from "react";
 import { cn } from "@/lib/utils/cn";
 
-export function Card({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
+// Dashboard 3D/motion redesign — hover-lift (reference: .card/.card:hover,
+// exact translateY(-6px) + shadow swap). Default "lift" is a deliberate,
+// explicit instruction (not an oversight): every real route already sits
+// inside .ai-workspace, so this is the app's new default card hover
+// everywhere a real page renders a bare Card. The underlying CSS rules
+// (app/globals.css's .card-hover-lift/.card-hover-shadow) only ever fire
+// inside .ai-workspace, so this prop is inert anywhere outside it.
+// "shadow": shadow-only, no translateY — for large table/form/chart cards
+// where a 6px lift would visually jump table rows or chart content.
+// "none": no hover feedback at all.
+export type CardHoverVariant = "lift" | "shadow" | "none";
+
+const HOVER_CLASS: Record<CardHoverVariant, string> = {
+  lift: "card-hover-lift",
+  shadow: "card-hover-shadow",
+  none: "",
+};
+
+export function Card({
+  className,
+  hoverLift = "lift",
+  ...props
+}: React.HTMLAttributes<HTMLDivElement> & { hoverLift?: CardHoverVariant }) {
   return (
     <div
       className={cn(
         "rounded-[var(--radius-card)] border border-border bg-surface shadow-card",
+        HOVER_CLASS[hoverLift],
         className
       )}
       {...props}

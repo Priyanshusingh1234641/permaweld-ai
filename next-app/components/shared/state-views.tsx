@@ -7,22 +7,34 @@ import { cn } from "@/lib/utils/cn";
 // states; errors never show a raw stack trace, and an unavailable data
 // point says so explicitly rather than being silently omitted or faked.
 
-export function SectionSkeleton({ rows = 3, className }: { rows?: number; className?: string }) {
+export function SectionSkeleton({
+  rows = 3,
+  className,
+  variant = "pulse",
+}: {
+  rows?: number;
+  className?: string;
+  variant?: "pulse" | "shimmer";
+}) {
   return (
     <div className={cn("space-y-2", className)}>
       {Array.from({ length: rows }).map((_, i) => (
-        <Skeleton key={i} className="h-10 w-full" />
+        <Skeleton key={i} variant={variant} className="h-10 w-full" />
       ))}
     </div>
   );
 }
 
-export function CardSkeleton({ className }: { className?: string }) {
+// Dashboard 3D/motion redesign — variant="shimmer" opt-in (GET /api/overview
+// is slow; the dashboard's own skeleton state needed to "look good while
+// loading" per the task's own instruction). Default stays "pulse" —
+// every pre-existing CardSkeleton call site across the app is unaffected.
+export function CardSkeleton({ className, variant = "pulse" }: { className?: string; variant?: "pulse" | "shimmer" }) {
   return (
     <div className={cn("space-y-3 rounded-[var(--radius-card)] border border-border bg-surface p-5", className)}>
-      <Skeleton className="h-3 w-24" />
-      <Skeleton className="h-7 w-32" />
-      <Skeleton className="h-3 w-20" />
+      <Skeleton variant={variant} className="h-3 w-24" />
+      <Skeleton variant={variant} className="h-7 w-32" />
+      <Skeleton variant={variant} className="h-3 w-20" />
     </div>
   );
 }

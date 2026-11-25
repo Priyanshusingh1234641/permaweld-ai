@@ -1,9 +1,33 @@
 "use client";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { OverviewData } from "@/types/dashboard";
-import { formatCompactInr } from "@/lib/utils/format";
+import { formatCompactInr, formatInr } from "@/lib/utils/format";
 import { EmptyState } from "@/components/shared/state-views";
 import { BarChart3 } from "lucide-react";
+
+// Dashboard 3D/motion redesign — reference: reference/tally-ai-dashboard.html's
+// .bars i (transform:scaleY, transform-origin:bottom, 0.9s cubic-bezier,
+// 60ms-per-bar stagger). recharts' OWN built-in bar animation interpolates
+// the SVG `height`/`y` attributes directly, not transform/opacity — so a
+// custom `shape` renderer is used here instead, applying the exact same
+// app/globals.css `.animate-bar-grow` class every other reference-matched
+// bar on this dashboard uses, keeping this chart's entrance transform-only
+// like the rest of the redesign.
+function AnimatedBar(props: { x?: number; y?: number; width?: number; height?: number; index?: number }) {
+  const { x = 0, y = 0, width = 0, height = 0, index = 0 } = props;
+  return (
+    <rect
+      x={x}
+      y={y}
+      width={width}
+      height={height}
+      rx={6}
+      fill="var(--accent)"
+      className="animate-bar-grow"
+      style={{ transformOrigin: `${x + width / 2}px ${y + height}px`, animationDelay: `${index * 60 + 300}ms` }}
+    />
+  );
+}
 
 export function RevenueTrendChart({ data }: { data: { year: string; overview: OverviewData | null }[] }) {
   const points = data.filter((d): d is { year: string; overview: OverviewData } => d.overview !== null);
@@ -32,8 +56,11 @@ export function RevenueTrendChart({ data }: { data: { year: string; overview: Ov
           tickLine={false}
           width={64}
         />
+        {/* Exact en-IN ₹ value on hover (formatInr, full precision) — the
+            axis itself stays lakh/crore-compact (formatCompactInr), only
+            the tooltip is exact, per the explicit instruction. */}
         <Tooltip
-          formatter={(value) => [formatCompactInr(Number(value)), "Revenue"]}
+          formatter={(value) => [formatInr(Number(value)), "Revenue"]}
           contentStyle={{
             background: "var(--primary)",
             border: "none",
@@ -43,7 +70,7 @@ export function RevenueTrendChart({ data }: { data: { year: string; overview: Ov
           }}
           cursor={{ fill: "var(--surface-muted)" }}
         />
-        <Bar dataKey="revenue" fill="var(--accent)" radius={[6, 6, 0, 0]} maxBarSize={56} />
+        <Bar dataKey="revenue" maxBarSize={56} shape={AnimatedBar} isAnimationActive={false} />
       </BarChart>
     </ResponsiveContainer>
   );
