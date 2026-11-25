@@ -141,6 +141,79 @@ def ingest_historical(body: IngestHistoricalRequest):
 
 
 # ════════════════════════════════════════════════════════════
+# Background sync — owner request, 2026-11-25. A full scheduled
+# ingestion pass (run_scheduled_ingestion(), above) now routinely takes
+# 4-8+ minutes; the Node scheduler used to call /ingest-historical
+# synchronously with a 180s client timeout, which never stopped the
+# real Python-side work (axios's timeout only abandons the client-side
+# wait) — so a timed-out tick left real ingestion running in a FastAPI
+# worker thread while the NEXT tick could start ANOTHER overlapping run
+# against the same Tally connection and the same historical store.
+# Confirmed live in logs/express_task.log's own repeating "today's
+# 5:30am slot already passed" + "timeout of 180000ms exceeded" pattern.
+#
+# These three routes are the new, additive background-job surface the
+# Node scheduler now uses instead: POST .../background starts the job
+# and returns immediately (started | already_running), GET
+# /sync-status reports each job type's current/last-known state. The
+# pre-existing synchronous /ingest-historical above is UNCHANGED — any
+# existing caller (e.g. a manual admin resync with an explicit
+# from_date) keeps working exactly as before.
+# ════════════════════════════════════════════════════════════
+
+
+@router.post("/ingest-historical/background")
+def ingest_historical_background():
+    from agent_core.tally_history.sync_run_status import JOB_TALLY_INGESTION, try_start_run
+    from agent_core.tally_history.voucher_detail_ingestion import run_scheduled_ingestion
+
+    started = try_start_run(JOB_TALLY_INGESTION, lambda: run_scheduled_ingestion(force_full=False))
+    return _background_start_response(JOB_TALLY_INGESTION, started)
+
+
+@router.post("/stock-master-sync/background")
+def stock_master_sync_background():
+    from agent_core.tally_history.master_sync import run_stock_and_outstanding_sync
+    from agent_core.tally_history.sync_run_status import JOB_STOCK_MASTER_SYNC, try_start_run
+
+    # override_existing=True — this sync's whole point is refreshing an
+    # otherwise-stale snapshot with the live company's current data, the
+    # same choice the manual run made during the 2026-11-25 investigation.
+    started = try_start_run(JOB_STOCK_MASTER_SYNC, lambda: run_stock_and_outstanding_sync(override_existing=True))
+    return _background_start_response(JOB_STOCK_MASTER_SYNC, started)
+
+
+def _background_start_response(job_type: str, started: bool) -> dict:
+    from agent_core.tally_history.sync_run_status import STATUS_RUNNING, get_sync_run_status_store
+
+    if started:
+        return {"status": "started"}
+
+    # Real bug found live, 2026-11-25: the job that's ACTUALLY running
+    # may be a DIFFERENT job_type than the one this request tried to
+    # start (that's the whole point of the shared lock — e.g. a stock-
+    # master-sync request refused while a Tally ingestion holds it).
+    # Reporting `job_type`'s own (empty) status would show
+    # started_at=null and give no clue which real job is in progress.
+    all_statuses = get_sync_run_status_store().get_all()
+    running_entry = next((v for v in all_statuses.values() if v.get("status") == STATUS_RUNNING), None)
+    if running_entry is not None:
+        running_job_type = next(k for k, v in all_statuses.items() if v is running_entry)
+        return {"status": "already_running", "running_job_type": running_job_type, "started_at": running_entry.get("started_at")}
+    # The lock was held by something that finished between try_start_run()
+    # failing and this lookup (an extremely tight real race) — honest
+    # "already_running, details unknown" rather than a fabricated guess.
+    return {"status": "already_running", "running_job_type": None, "started_at": None}
+
+
+@router.get("/sync-status")
+def sync_status():
+    from agent_core.tally_history.sync_run_status import get_sync_run_status_store
+
+    return get_sync_run_status_store().get_all()
+
+
+# ════════════════════════════════════════════════════════════
 # TALLY AI AGENT / TALLY INTELLIGENCE
 # Role enforcement happens at the Express layer (server/src/routes/
 # tallyConnect.routes.ts), PLUS agent_core.tally_intelligence.agent
