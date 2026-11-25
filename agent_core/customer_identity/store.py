@@ -20,10 +20,54 @@ recording what changed and why.
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
 from agent_core.customer_identity.models import CanonicalCustomerRecord, ReviewCandidate
+
+# Real incident, confirmed live 2026-11-20 — a Tally "outstanding" sync
+# failed with OSError errno 22 ("Invalid argument") on
+# tmp_path.replace(self._path) below. Root cause (Windows-only): this
+# store has no lock of its own (unlike agent_core.tally_history.store's
+# FileLock-protected append_records()), and resolve_or_create_canonical_
+# customer() calls save_canonical()/save_review() — each its own full
+# _persist() — once per NEW/changed customer within a single ingestion
+# batch, so a batch with several new customers rewrites this ~6MB file
+# several times in quick succession. Windows' MoveFileExW (what
+# Path.replace()/os.replace() call) returns ERROR_INVALID_PARAMETER —
+# which Python surfaces as errno 22, not the more obviously-named
+# sharing-violation error — when a just-written file is briefly opened
+# by another process (Windows Defender real-time scanning, Search
+# Indexer, or similar) at the exact instant of replace; confirmed no
+# antivirus/indexer exclusion exists for data/customer_identity/ on this
+# machine. The lock is released within milliseconds in every case
+# observed. A short, bounded retry is the standard, minimal mitigation
+# for this exact class of transient Windows file-replace error — same
+# "small deterministic retry, never infinite" posture as agent_core/
+# operations/retry_policy.py's own MAX_RETRIES.
+_REPLACE_RETRY_ATTEMPTS = 4
+_REPLACE_RETRY_DELAY_SECONDS = 0.25
+
+
+def _replace_with_retry(src: Path, dst: Path) -> None:
+    """Path.replace(), retrying a bounded number of times on OSError
+    before giving up. Never swallows a genuine, non-transient failure —
+    the real OSError from the LAST attempt is re-raised once the retry
+    budget is exhausted, so a caller (and the sync cursor recording this
+    attempt) still sees an honest failure rather than a silently skipped
+    write."""
+    last_error: OSError | None = None
+    for attempt in range(1, _REPLACE_RETRY_ATTEMPTS + 1):
+        try:
+            src.replace(dst)
+            return
+        except OSError as exc:
+            last_error = exc
+            if attempt < _REPLACE_RETRY_ATTEMPTS:
+                time.sleep(_REPLACE_RETRY_DELAY_SECONDS * attempt)
+    assert last_error is not None
+    raise last_error
 
 # Phase 45 — found live during the real-data Claude pilot: this was
 # `Path("data") / "customer_identity"`, a bare relative path resolved
@@ -86,7 +130,7 @@ class CustomerIdentityStore:
         tmp_path = self._path.with_suffix(".tmp")
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2, default=str)
-        tmp_path.replace(self._path)
+        _replace_with_retry(tmp_path, self._path)
 
     # -- canonical customers ------------------------------------------------
     def get_canonical(self, canonical_customer_id: str) -> CanonicalCustomerRecord | None:

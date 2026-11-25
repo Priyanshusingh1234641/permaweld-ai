@@ -197,6 +197,48 @@ class TestCustomer360(unittest.TestCase):
         self.assertEqual(c360["identity"]["match_method"], "NEW")
 
 
+class TestPersistRetriesTransientWindowsReplaceFailure(unittest.TestCase):
+    """Real incident, confirmed live 2026-11-20 — a Tally outstanding
+    sync failed with OSError errno 22 on the tmp->json replace. Fix:
+    store.py's _replace_with_retry() retries a bounded number of times
+    on OSError before giving up."""
+
+    def setUp(self):
+        self.store, self._tmp = _store()
+        self.addCleanup(self._tmp.cleanup)
+
+    def test_succeeds_after_a_transient_failure_without_losing_data(self):
+        from pathlib import Path
+        from unittest.mock import patch
+
+        real_replace = Path.replace
+        calls = {"count": 0}
+
+        def flaky_replace(self, target):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise OSError(22, "Invalid argument")
+            return real_replace(self, target)
+
+        with patch.object(Path, "replace", flaky_replace), patch("agent_core.customer_identity.store.time.sleep"):
+            resolve_or_create_canonical_customer("Beta Traders", "sales", self.store)
+
+        self.assertEqual(calls["count"], 2)
+        reloaded = CustomerIdentityStore(store_dir=self.store._store_dir)
+        self.assertEqual(len(reloaded.list_all_canonical()), 1)
+
+    def test_reraises_the_real_error_once_the_retry_budget_is_exhausted(self):
+        from pathlib import Path
+        from unittest.mock import patch
+
+        def always_fails(self, target):
+            raise OSError(22, "Invalid argument")
+
+        with patch.object(Path, "replace", always_fails), patch("agent_core.customer_identity.store.time.sleep"):
+            with self.assertRaises(OSError):
+                resolve_or_create_canonical_customer("Beta Traders", "sales", self.store)
+
+
 class TestSecurityAndAuthReuse(unittest.TestCase):
     def test_review_resolution_reuses_existing_approver_roles_constant(self):
         from agent_core.approval.approval_rules import APPROVER_ROLES
