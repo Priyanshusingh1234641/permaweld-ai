@@ -44,6 +44,10 @@ export const DEFAULT_SCHEDULES: Record<string, string> = {
   "core.autoStockReport": "0 8 * * 1", // MASTER TASK v4 default: "weekly stock Mon 8:00"
   snapshot: "0 7 * * *",
   tallyIngestion: "30 5 * * *",
+  // Owner request, 2026-11-25 — early morning, before the 7pm Daily
+  // Business Report, so that report's stock-value/critical-stock-count
+  // figures reflect a same-day refresh of stock_item_current.
+  stockMasterSync: "0 6 * * *",
   alertObservation: "0 * * * *",
   quotationFollowup: "0 * * * *",
   collectionFollowup: "15 * * * *",

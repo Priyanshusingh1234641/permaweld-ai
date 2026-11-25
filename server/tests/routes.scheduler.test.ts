@@ -25,6 +25,7 @@ vi.mock("../src/services/scheduler", () => ({
 // see that route's own comment in scheduler.routes.ts).
 const getSnapshotSchedulerStatus = vi.fn();
 const getTallyIngestionSchedulerStatus = vi.fn();
+const getStockMasterSyncSchedulerStatus = vi.fn();
 const getAlertObservationSchedulerStatus = vi.fn();
 const getDataIngestionSchedulerStatus = vi.fn();
 const getDailyReportSchedulerStatus = vi.fn();
@@ -40,6 +41,7 @@ const getBusinessReportDigestSchedulerStatus = vi.fn();
 // /run/:job above.
 const runSnapshotJobNow = vi.fn();
 const runTallyIngestionJobNow = vi.fn();
+const runStockMasterSyncJobNow = vi.fn();
 const runObservationJobNow = vi.fn();
 const runDataIngestionJobNow = vi.fn();
 const runDailyReportTickNow = vi.fn();
@@ -57,6 +59,10 @@ vi.mock("../src/services/snapshotScheduler", () => ({
 vi.mock("../src/services/tallyIngestionScheduler", () => ({
   getTallyIngestionSchedulerStatus: (...a: unknown[]) => getTallyIngestionSchedulerStatus(...a),
   runTallyIngestionJobNow: (...a: unknown[]) => runTallyIngestionJobNow(...a),
+}));
+vi.mock("../src/services/stockMasterSyncScheduler", () => ({
+  getStockMasterSyncSchedulerStatus: (...a: unknown[]) => getStockMasterSyncSchedulerStatus(...a),
+  runStockMasterSyncJobNow: (...a: unknown[]) => runStockMasterSyncJobNow(...a),
 }));
 vi.mock("../src/services/alertObservationScheduler", () => ({
   getAlertObservationSchedulerStatus: (...a: unknown[]) => getAlertObservationSchedulerStatus(...a),
@@ -206,6 +212,7 @@ describe("GET /api/scheduler/status/all — all 12 schedulers, md-only", () => {
     });
     getSnapshotSchedulerStatus.mockReturnValue({ schedule: "0 7 * * *", status: { lastRun: null, lastResult: null } });
     getTallyIngestionSchedulerStatus.mockReturnValue({ schedule: "*/30 * * * *", status: { lastRun: null, lastResult: null } });
+    getStockMasterSyncSchedulerStatus.mockReturnValue({ schedule: "0 6 * * *", status: { lastRun: null, lastResult: null } });
     getAlertObservationSchedulerStatus.mockReturnValue({ schedule: "0 * * * *", status: { lastRun: "2026-10-01T10:00:00.000Z", lastResult: "success", lastSummary: { new: [], reactivated: [], resolved: [], total_active: 0, total_observed: 0, critical_notification_sent: false } } });
     getDataIngestionSchedulerStatus.mockReturnValue({ schedule: "*/15 * * * *", status: { lastRun: null, lastResult: null } });
     getDailyReportSchedulerStatus.mockReturnValue({ schedule: "0 7 * * *", status: { lastRun: null, lastResult: null } });
@@ -227,6 +234,7 @@ describe("GET /api/scheduler/status/all — all 12 schedulers, md-only", () => {
       "core.autoStockReport",
       "snapshot",
       "tallyIngestion",
+      "stockMasterSync",
       "alertObservation",
       "dataIngestion",
       "dailyReport",
@@ -237,7 +245,7 @@ describe("GET /api/scheduler/status/all — all 12 schedulers, md-only", () => {
       "stockManagerEmailFetch",
       "tenderDeadlineReminder",
     ]);
-    expect(res.body.jobs).toHaveLength(14); // 3 flattened core jobs + 11 single-job schedulers
+    expect(res.body.jobs).toHaveLength(15); // 3 flattened core jobs + 12 single-job schedulers
 
     const core1 = res.body.jobs.find((j: { key: string }) => j.key === "core.dailyAlertCheck");
     expect(core1.schedule).toBe("0 9 * * *");
@@ -281,6 +289,7 @@ describe("POST /api/scheduler/run-job/:key — manual run for all 12 schedulers,
     ["core.autoStockReport", () => runJobNow],
     ["snapshot", () => runSnapshotJobNow],
     ["tallyIngestion", () => runTallyIngestionJobNow],
+    ["stockMasterSync", () => runStockMasterSyncJobNow],
     ["alertObservation", () => runObservationJobNow],
     ["dataIngestion", () => runDataIngestionJobNow],
     ["dailyReport", () => runDailyReportTickNow],

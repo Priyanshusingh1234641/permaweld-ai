@@ -4,6 +4,7 @@ import { startScheduler } from "./services/scheduler";
 import { startSnapshotScheduler } from "./services/snapshotScheduler";
 import { startAlertObservationScheduler } from "./services/alertObservationScheduler";
 import { startTallyIngestionScheduler } from "./services/tallyIngestionScheduler";
+import { startStockMasterSyncScheduler } from "./services/stockMasterSyncScheduler";
 import { startDataIngestionScheduler } from "./services/dataIngestionScheduler";
 import { startDailyReportScheduler } from "./services/dailyReportScheduler";
 import { startQuotationFollowupScheduler } from "./services/quotationFollowupScheduler";
@@ -35,6 +36,7 @@ const server = app.listen(env.serverPort, env.serverBindHost, () => {
     startSnapshotScheduler();
     startAlertObservationScheduler();
     startTallyIngestionScheduler();
+    startStockMasterSyncScheduler();
     startDataIngestionScheduler();
     startDailyReportScheduler();
     startQuotationFollowupScheduler();

@@ -50,6 +50,10 @@ KNOWN_JOB_KEYS: tuple[str, ...] = (
     "core.autoStockReport",
     "snapshot",
     "tallyIngestion",
+    # Owner request, 2026-11-25 — agent_core.tally_history.master_sync.
+    # run_stock_and_outstanding_sync(), newly scheduled daily (see
+    # server/src/services/stockMasterSyncScheduler.ts).
+    "stockMasterSync",
     "alertObservation",
     "dataIngestion",
     "dailyReport",
