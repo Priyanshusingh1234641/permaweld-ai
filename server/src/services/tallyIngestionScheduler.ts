@@ -1,7 +1,15 @@
 import cron from "node-cron";
 import { pyClient } from "./pyClient";
 import { isJobEnabled } from "./automationConfigClient";
-import { OverlapGuard, pushRunHistory, shouldRunCatchUpNow, waitForFastApiHealthy, withConnectionRefusedBackoff } from "./automationJobGuards";
+import {
+  OverlapGuard,
+  PollableJobStatus,
+  pollUntilJobFinishes,
+  pushRunHistory,
+  shouldRunCatchUpNow,
+  waitForFastApiHealthy,
+  withConnectionRefusedBackoff,
+} from "./automationJobGuards";
 import { getScheduleFor } from "../config/scheduleConfig";
 
 const JOB_KEY = "tallyIngestion";
@@ -129,6 +137,18 @@ interface IngestionResponse {
   detail?: unknown;
 }
 
+// Owner request, 2026-11-25 — matches agent_core.tally_history.
+// sync_run_status.JobRunStatus's own to_dict() shape exactly (the
+// Python side is the one source of truth for this record; this is just
+// its TS mirror for the one field this scheduler reads).
+interface SyncRunStatusResponse extends PollableJobStatus {
+  started_at?: string | null;
+  completed_at?: string | null;
+  duration_seconds?: number | null;
+  result?: IngestionResponse | null;
+  error?: string | null;
+}
+
 // MASTER TASK v3, Part 2 — this job now does meaningfully more real work
 // per run (summary + previously-unwired detail ingestion together) than
 // the shared 60s pyClient default was sized for, even with the
@@ -218,12 +238,43 @@ async function runTallyIngestionJob(): Promise<void> {
       return;
     }
     delete status.lastReason;
-    const data = await pyClient.post<IngestionResponse>(
-      "/tally-connect/ingest-historical",
-      { role: "md", triggered_by: "scheduler" },
-      INGESTION_TIMEOUT_MS
-    );
 
+    // Owner request, 2026-11-25 — start the real ingestion (behind
+    // agent_core.tally_history.sync_run_status's cross-process lock)
+    // and poll its status instead of one blocking call under a fixed
+    // timeout. See pollUntilJobFinishes's own comment (automationJob
+    // Guards.ts) for why a background-job pattern was chosen over just
+    // raising the timeout.
+    const startResp = await pyClient.post<{ status: "started" | "already_running"; running_job_type?: string | null; started_at?: string | null }>(
+      "/tally-connect/ingest-historical/background",
+      {}
+    );
+    if (startResp?.status === "already_running") {
+      status.lastResult = "skipped";
+      status.lastReason = `${startResp.running_job_type ?? "a sync"} is already running (started ${startResp.started_at ?? "unknown time"})`;
+      pushRunHistory(status.history, { startedAt: now, result: "skipped", error: status.lastReason });
+      return;
+    }
+
+    const { timedOut, finalStatus } = await pollUntilJobFinishes<SyncRunStatusResponse>(
+      () => pyClient.get<Record<string, SyncRunStatusResponse>>("/tally-connect/sync-status").then((all) => all?.["tally_ingestion"])
+    );
+    if (timedOut) {
+      status.lastResult = "error";
+      status.lastFailure = now;
+      status.lastError = "Tally ingestion did not finish within the polling budget — it may still be running; check /tally-connect/sync-status.";
+      pushRunHistory(status.history, { startedAt: now, result: "error", error: status.lastError });
+      return;
+    }
+    if (finalStatus?.status === "error") {
+      status.lastResult = "error";
+      status.lastFailure = now;
+      status.lastError = finalStatus.error ?? "Tally ingestion failed";
+      pushRunHistory(status.history, { startedAt: now, result: "error", error: status.lastError });
+      return;
+    }
+
+    const data = finalStatus?.result ?? undefined;
     status.recordsFetched = data?.records_fetched ?? 0;
     status.recordsAdded = data?.records_added ?? 0;
     status.duplicatesSkipped = data?.duplicates_skipped ?? 0;

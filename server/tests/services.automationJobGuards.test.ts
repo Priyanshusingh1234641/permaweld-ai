@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   OverlapGuard,
   hasSimpleCronTimePassedToday,
+  pollUntilJobFinishes,
   pushRunHistory,
   shouldRunCatchUpNow,
   waitForFastApiHealthy,
@@ -247,5 +248,64 @@ describe("waitForFastApiHealthy", () => {
     // ~3000ms budget / 1000ms interval — bounded, not unbounded polling
     expect(pyClientGet.mock.calls.length).toBeLessThanOrEqual(4);
     vi.useRealTimers();
+  });
+});
+
+// Owner request, 2026-11-25 — the background-job polling helper that
+// replaced tallyIngestionScheduler.ts's single blocking HTTP call under
+// a fixed 180s timeout (see this function's own comment for the real
+// incident it fixes).
+describe("pollUntilJobFinishes", () => {
+  it("returns immediately when the first check already shows it's not running", async () => {
+    const check = vi.fn().mockResolvedValue({ status: "success", result: { ok: true } });
+
+    const { timedOut, finalStatus } = await pollUntilJobFinishes(check);
+
+    expect(timedOut).toBe(false);
+    expect(finalStatus).toEqual({ status: "success", result: { ok: true } });
+    expect(check).toHaveBeenCalledTimes(1);
+  });
+
+  it("polls at the given interval until the job leaves 'running'", async () => {
+    vi.useFakeTimers();
+    const check = vi
+      .fn()
+      .mockResolvedValueOnce({ status: "running" })
+      .mockResolvedValueOnce({ status: "running" })
+      .mockResolvedValueOnce({ status: "success", result: { ok: true } });
+
+    const promise = pollUntilJobFinishes(check, { intervalMs: 1000, maxWaitMs: 60_000 });
+    await vi.advanceTimersByTimeAsync(2500);
+    const { timedOut, finalStatus } = await promise;
+
+    expect(timedOut).toBe(false);
+    expect(finalStatus?.status).toBe("success");
+    expect(check).toHaveBeenCalledTimes(3);
+    vi.useRealTimers();
+  });
+
+  it("gives up and reports timedOut once the wait budget elapses, never polling forever", async () => {
+    vi.useFakeTimers();
+    const check = vi.fn().mockResolvedValue({ status: "running" });
+
+    const promise = pollUntilJobFinishes(check, { intervalMs: 1000, maxWaitMs: 3000 });
+    await vi.advanceTimersByTimeAsync(5000);
+    const { timedOut, finalStatus } = await promise;
+
+    expect(timedOut).toBe(true);
+    expect(finalStatus?.status).toBe("running");
+    // ~3000ms budget / 1000ms interval — bounded, not unbounded polling
+    expect(check.mock.calls.length).toBeLessThanOrEqual(4);
+    vi.useRealTimers();
+  });
+
+  it("reports an 'error' status as finished (not running) without waiting out the budget", async () => {
+    const check = vi.fn().mockResolvedValue({ status: "error" });
+
+    const { timedOut, finalStatus } = await pollUntilJobFinishes(check);
+
+    expect(timedOut).toBe(false);
+    expect(finalStatus?.status).toBe("error");
+    expect(check).toHaveBeenCalledTimes(1);
   });
 });

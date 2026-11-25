@@ -5,12 +5,44 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // startTallyIngestionScheduler(), which would register a real cron timer),
 // matching services.scheduler.test.ts / services.snapshotScheduler.test.ts's
 // own existing convention.
+//
+// Owner request, 2026-11-25 — rewritten for the background-job pattern:
+// the real ingestion call takes 4-8+ minutes, so this scheduler now
+// POSTs /tally-connect/ingest-historical/background (returns almost
+// instantly: started | already_running) and polls GET /tally-connect/
+// sync-status until the job type "tally_ingestion" leaves "running".
+// Every test below mocks BOTH pyClient.post and pyClient.get; the
+// result shape returned by sync-status mirrors agent_core.tally_
+// history.sync_run_status.JobRunStatus.to_dict() exactly.
 
 const pyClientPost = vi.fn();
+const pyClientGet = vi.fn();
 
 vi.mock("../src/services/pyClient", () => ({
-  pyClient: { post: pyClientPost, get: vi.fn() },
+  pyClient: { post: pyClientPost, get: pyClientGet },
 }));
+
+/** Configures the mocks so one ingestion run starts successfully and
+ * the very next status poll reports it already finished with `result`
+ * (sync_run_status's own status, not the nested ingestion result) —
+ * the common case every test below that doesn't care about poll timing
+ * uses. Rebuild/stock-alert calls resolve to a benign default unless a
+ * test overrides pyClientPost itself afterward. */
+function mockIngestionCompletesWith(result: Record<string, unknown>) {
+  pyClientPost.mockImplementation((path: string) => {
+    if (path === "/tally-connect/ingest-historical/background") return Promise.resolve({ status: "started" });
+    if (path === "/data-accuracy/rebuild?role=md") return Promise.resolve({ status: "OK", errors: [] });
+    if (path === "/smart-stock/check-alerts?role=md") return Promise.resolve({ status: "OK", queued: [] });
+    throw new Error(`unexpected post to ${path}`);
+  });
+  pyClientGet.mockImplementation((path: string) => {
+    if (path === "/health") return Promise.resolve({ status: "ok" }); // waitForFastApiHealthy's own call, on the startup catch-up path
+    if (path === "/tally-connect/sync-status") {
+      return Promise.resolve({ tally_ingestion: { status: "success", result } });
+    }
+    throw new Error(`unexpected get to ${path}`);
+  });
+}
 
 describe("tallyIngestionScheduler", () => {
   beforeEach(() => {
@@ -25,28 +57,15 @@ describe("tallyIngestionScheduler", () => {
   });
 
   it("records a successful run with real returned statistics", async () => {
-    pyClientPost.mockResolvedValue({
-      status: "OK",
-      records_fetched: 5,
-      records_added: 3,
-      duplicates_skipped: 2,
-      errors: [],
-    });
+    mockIngestionCompletesWith({ status: "OK", records_fetched: 5, records_added: 3, duplicates_skipped: 2, errors: [] });
     const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import(
       "../src/services/tallyIngestionScheduler"
     );
 
     await runTallyIngestionJobNow();
 
-    // MASTER TASK v3, Part 2 — now passes an explicit, longer timeout
-    // (the job does meaningfully more real work per run than the shared
-    // 60s pyClient default was sized for — see tallyIngestionScheduler.ts's
-    // own INGESTION_TIMEOUT_MS comment).
-    expect(pyClientPost).toHaveBeenCalledWith(
-      "/tally-connect/ingest-historical",
-      { role: "md", triggered_by: "scheduler" },
-      180_000
-    );
+    expect(pyClientPost).toHaveBeenCalledWith("/tally-connect/ingest-historical/background", {});
+    expect(pyClientGet).toHaveBeenCalledWith("/tally-connect/sync-status");
     const { status } = getTallyIngestionSchedulerStatus();
     expect(status.lastResult).toBe("success");
     expect(status.recordsAdded).toBe(3);
@@ -55,11 +74,8 @@ describe("tallyIngestionScheduler", () => {
   });
 
   it("records TALLY_UNAVAILABLE as 'unavailable', never as a fabricated success", async () => {
-    pyClientPost.mockResolvedValue({
-      status: "TALLY_UNAVAILABLE",
-      records_fetched: 0,
-      records_added: 0,
-      duplicates_skipped: 0,
+    mockIngestionCompletesWith({
+      status: "TALLY_UNAVAILABLE", records_fetched: 0, records_added: 0, duplicates_skipped: 0,
       errors: ["Tally HTTP server is not reachable — no data was fetched, nothing was fabricated."],
     });
     const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import(
@@ -75,19 +91,11 @@ describe("tallyIngestionScheduler", () => {
 
   // MASTER TASK v3 — company-targeting fix.
   it("records COMPANY_MISMATCH as 'company_mismatch' with the configured/actual company, and never rebuilds", async () => {
-    pyClientPost.mockImplementation((path: string) => {
-      if (path === "/tally-connect/ingest-historical") {
-        return Promise.resolve({
-          status: "COMPANY_MISMATCH",
-          records_fetched: 0,
-          records_added: 0,
-          duplicates_skipped: 0,
-          errors: ["Tally: wrong company open (configured 'Permaweld Private Limited 2025-2026', Tally answered 'Permaweld Private Limited (from 1-Apr-24)')"],
-          configured_company: "Permaweld Private Limited 2025-2026",
-          actual_company: "Permaweld Private Limited (from 1-Apr-24)",
-        });
-      }
-      throw new Error(`unexpected post to ${path}`);
+    mockIngestionCompletesWith({
+      status: "COMPANY_MISMATCH", records_fetched: 0, records_added: 0, duplicates_skipped: 0,
+      errors: ["Tally: wrong company open (configured 'Permaweld Private Limited 2025-2026', Tally answered 'Permaweld Private Limited (from 1-Apr-24)')"],
+      configured_company: "Permaweld Private Limited 2025-2026",
+      actual_company: "Permaweld Private Limited (from 1-Apr-24)",
     });
     const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import(
       "../src/services/tallyIngestionScheduler"
@@ -116,6 +124,27 @@ describe("tallyIngestionScheduler", () => {
     const { status } = getTallyIngestionSchedulerStatus();
     expect(status.lastResult).toBe("error");
     expect(status.lastError).toBe("FastAPI unreachable");
+    expect(status.lastFailure).not.toBeNull();
+  });
+
+  it("records the background job's own reported error, never a fabricated success", async () => {
+    pyClientPost.mockImplementation((path: string) => {
+      if (path === "/tally-connect/ingest-historical/background") return Promise.resolve({ status: "started" });
+      throw new Error(`unexpected post to ${path}`);
+    });
+    pyClientGet.mockImplementation((path: string) => {
+      if (path === "/tally-connect/sync-status") {
+        return Promise.resolve({ tally_ingestion: { status: "error", error: "RuntimeError: Tally connection reset mid-fetch" } });
+      }
+      throw new Error(`unexpected get to ${path}`);
+    });
+    const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
+
+    await runTallyIngestionJobNow();
+
+    const { status } = getTallyIngestionSchedulerStatus();
+    expect(status.lastResult).toBe("error");
+    expect(status.lastError).toBe("RuntimeError: Tally connection reset mid-fetch");
     expect(status.lastFailure).not.toBeNull();
   });
 
@@ -148,36 +177,52 @@ describe("tallyIngestionScheduler", () => {
     expect(status.lastReason).toBe("disabled");
   });
 
-  it("a second overlapping run is skipped while the first is still in flight", async () => {
-    let resolveFirst!: (v: unknown) => void;
+  it("is skipped (never a second real start) while the Python-side lock reports already_running", async () => {
+    pyClientPost.mockImplementation((path: string) => {
+      if (path === "/tally-connect/ingest-historical/background") {
+        return Promise.resolve({ status: "already_running", started_at: "2026-11-25T02:00:00+00:00" });
+      }
+      throw new Error(`unexpected post to ${path}`);
+    });
+    const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
+
+    await runTallyIngestionJobNow();
+
+    expect(pyClientGet).not.toHaveBeenCalled(); // never polls a job it didn't start
+    const { status } = getTallyIngestionSchedulerStatus();
+    expect(status.lastResult).toBe("skipped");
+    expect(status.lastReason).toContain("already running");
+  });
+
+  it("a second overlapping Node-side invocation is skipped while the first is still polling", async () => {
+    let resolveStatusPoll!: (v: unknown) => void;
     pyClientPost.mockImplementation((path: string) => {
       if (path === "/agent-core/operations/automation-config") return Promise.resolve({ jobs: {} });
-      // MASTER TASK v3, Part 2 — the ingest-historical call is held open
-      // via resolveFirst (as before); the analytics-store rebuild call
-      // that now follows a successful ingestion resolves immediately,
-      // since this test is only exercising overlap protection on the
-      // INGESTION call, not the rebuild step.
+      if (path === "/tally-connect/ingest-historical/background") return Promise.resolve({ status: "started" });
       if (path.startsWith("/data-accuracy/rebuild")) return Promise.resolve({ status: "OK", errors: [] });
-      // MASTER TASK v3, Part 4 — the stock alert check that now also
-      // follows a successful ingestion resolves immediately too, same
-      // reasoning as the rebuild call above.
       if (path.startsWith("/smart-stock/check-alerts")) return Promise.resolve({ status: "OK", queued: [] });
-      return new Promise((resolve) => (resolveFirst = resolve));
+      throw new Error(`unexpected post to ${path}`);
+    });
+    pyClientGet.mockImplementation((path: string) => {
+      if (path === "/tally-connect/sync-status") return new Promise((resolve) => (resolveStatusPoll = resolve));
+      throw new Error(`unexpected get to ${path}`);
     });
     const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
 
     const firstRun = runTallyIngestionJobNow();
-    while (!resolveFirst) await new Promise((r) => setTimeout(r, 0));
+    while (!resolveStatusPoll) await new Promise((r) => setTimeout(r, 0));
     const secondRun = runTallyIngestionJobNow();
-    resolveFirst({ status: "OK", records_fetched: 0, records_added: 0, duplicates_skipped: 0, errors: [] });
+    resolveStatusPoll({ tally_ingestion: { status: "success", result: { status: "OK", records_fetched: 0, records_added: 0, duplicates_skipped: 0, errors: [] } } });
     await Promise.all([firstRun, secondRun]);
 
-    const ingestCalls = pyClientPost.mock.calls.filter((c) => c[0] === "/tally-connect/ingest-historical");
-    expect(ingestCalls).toHaveLength(1);
+    const startCalls = pyClientPost.mock.calls.filter((c) => c[0] === "/tally-connect/ingest-historical/background");
+    expect(startCalls).toHaveLength(1);
+    const { status } = getTallyIngestionSchedulerStatus();
+    expect(status.lastResult).toBe("success"); // the one run that actually happened succeeded
   });
 
   it("run history accumulates, newest first", async () => {
-    pyClientPost.mockResolvedValue({ status: "OK", records_fetched: 1, records_added: 1, duplicates_skipped: 0, errors: [] });
+    mockIngestionCompletesWith({ status: "OK", records_fetched: 1, records_added: 1, duplicates_skipped: 0, errors: [] });
     const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
 
     await runTallyIngestionJobNow();
@@ -192,13 +237,7 @@ describe("tallyIngestionScheduler", () => {
   // this job after a successful (or partial) Tally sync.
   describe("analytics store rebuild", () => {
     it("triggers a rebuild after a successful ingestion, with role=md on the URL", async () => {
-      pyClientPost.mockImplementation((path: string) => {
-        if (path === "/tally-connect/ingest-historical") {
-          return Promise.resolve({ status: "OK", records_fetched: 1, records_added: 1, duplicates_skipped: 0, errors: [] });
-        }
-        if (path === "/data-accuracy/rebuild?role=md") return Promise.resolve({ status: "OK", errors: [] });
-        throw new Error(`unexpected post to ${path}`);
-      });
+      mockIngestionCompletesWith({ status: "OK", records_fetched: 1, records_added: 1, duplicates_skipped: 0, errors: [] });
       const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
 
       await runTallyIngestionJobNow();
@@ -206,19 +245,24 @@ describe("tallyIngestionScheduler", () => {
       const { status } = getTallyIngestionSchedulerStatus();
       expect(status.analyticsStoreRebuild.lastResult).toBe("success");
       expect(status.analyticsStoreRebuild.lastSuccess).not.toBeNull();
+      expect(pyClientPost).toHaveBeenCalledWith("/data-accuracy/rebuild?role=md", {}, 180_000);
     });
 
     it("retries once before recording a rebuild failure", async () => {
       let rebuildCalls = 0;
       pyClientPost.mockImplementation((path: string) => {
-        if (path === "/tally-connect/ingest-historical") {
-          return Promise.resolve({ status: "OK", records_fetched: 1, records_added: 1, duplicates_skipped: 0, errors: [] });
-        }
+        if (path === "/tally-connect/ingest-historical/background") return Promise.resolve({ status: "started" });
         if (path === "/data-accuracy/rebuild?role=md") {
           rebuildCalls += 1;
           return Promise.reject(new Error("duckdb locked"));
         }
         throw new Error(`unexpected post to ${path}`);
+      });
+      pyClientGet.mockImplementation((path: string) => {
+        if (path === "/tally-connect/sync-status") {
+          return Promise.resolve({ tally_ingestion: { status: "success", result: { status: "OK", records_fetched: 1, records_added: 1, duplicates_skipped: 0, errors: [] } } });
+        }
+        throw new Error(`unexpected get to ${path}`);
       });
       const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
 
@@ -237,15 +281,19 @@ describe("tallyIngestionScheduler", () => {
     it("a retry that succeeds on the second attempt is recorded as success, not error", async () => {
       let rebuildCalls = 0;
       pyClientPost.mockImplementation((path: string) => {
-        if (path === "/tally-connect/ingest-historical") {
-          return Promise.resolve({ status: "OK", records_fetched: 1, records_added: 1, duplicates_skipped: 0, errors: [] });
-        }
+        if (path === "/tally-connect/ingest-historical/background") return Promise.resolve({ status: "started" });
         if (path === "/data-accuracy/rebuild?role=md") {
           rebuildCalls += 1;
           if (rebuildCalls === 1) return Promise.reject(new Error("transient"));
           return Promise.resolve({ status: "OK", errors: [] });
         }
         throw new Error(`unexpected post to ${path}`);
+      });
+      pyClientGet.mockImplementation((path: string) => {
+        if (path === "/tally-connect/sync-status") {
+          return Promise.resolve({ tally_ingestion: { status: "success", result: { status: "OK", records_fetched: 1, records_added: 1, duplicates_skipped: 0, errors: [] } } });
+        }
+        throw new Error(`unexpected get to ${path}`);
       });
       const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
 
@@ -257,12 +305,7 @@ describe("tallyIngestionScheduler", () => {
     });
 
     it("does not attempt a rebuild when Tally itself is unavailable", async () => {
-      pyClientPost.mockImplementation((path: string) => {
-        if (path === "/tally-connect/ingest-historical") {
-          return Promise.resolve({ status: "TALLY_UNAVAILABLE", records_fetched: 0, records_added: 0, duplicates_skipped: 0, errors: ["unavailable"] });
-        }
-        throw new Error(`unexpected post to ${path}`);
-      });
+      mockIngestionCompletesWith({ status: "TALLY_UNAVAILABLE", records_fetched: 0, records_added: 0, duplicates_skipped: 0, errors: ["unavailable"] });
       const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
 
       await runTallyIngestionJobNow();
@@ -278,12 +321,16 @@ describe("tallyIngestionScheduler", () => {
   describe("stock alert check", () => {
     it("runs after a successful ingestion and records the queued count", async () => {
       pyClientPost.mockImplementation((path: string) => {
-        if (path === "/tally-connect/ingest-historical") {
-          return Promise.resolve({ status: "OK", records_fetched: 1, records_added: 1, duplicates_skipped: 0, errors: [] });
-        }
+        if (path === "/tally-connect/ingest-historical/background") return Promise.resolve({ status: "started" });
         if (path === "/data-accuracy/rebuild?role=md") return Promise.resolve({ status: "OK", errors: [] });
         if (path === "/smart-stock/check-alerts?role=md") return Promise.resolve({ status: "OK", queued: [{ dedupe_key: "x" }, { dedupe_key: "y" }] });
         throw new Error(`unexpected post to ${path}`);
+      });
+      pyClientGet.mockImplementation((path: string) => {
+        if (path === "/tally-connect/sync-status") {
+          return Promise.resolve({ tally_ingestion: { status: "success", result: { status: "OK", records_fetched: 1, records_added: 1, duplicates_skipped: 0, errors: [] } } });
+        }
+        throw new Error(`unexpected get to ${path}`);
       });
       const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
 
@@ -296,12 +343,16 @@ describe("tallyIngestionScheduler", () => {
 
     it("a stock alert check failure is isolated — never reported as an ingestion failure", async () => {
       pyClientPost.mockImplementation((path: string) => {
-        if (path === "/tally-connect/ingest-historical") {
-          return Promise.resolve({ status: "OK", records_fetched: 1, records_added: 1, duplicates_skipped: 0, errors: [] });
-        }
+        if (path === "/tally-connect/ingest-historical/background") return Promise.resolve({ status: "started" });
         if (path === "/data-accuracy/rebuild?role=md") return Promise.resolve({ status: "OK", errors: [] });
         if (path === "/smart-stock/check-alerts?role=md") return Promise.reject(new Error("fastapi down"));
         throw new Error(`unexpected post to ${path}`);
+      });
+      pyClientGet.mockImplementation((path: string) => {
+        if (path === "/tally-connect/sync-status") {
+          return Promise.resolve({ tally_ingestion: { status: "success", result: { status: "OK", records_fetched: 1, records_added: 1, duplicates_skipped: 0, errors: [] } } });
+        }
+        throw new Error(`unexpected get to ${path}`);
       });
       const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
 
@@ -315,12 +366,7 @@ describe("tallyIngestionScheduler", () => {
     });
 
     it("never runs when Tally itself is unavailable", async () => {
-      pyClientPost.mockImplementation((path: string) => {
-        if (path === "/tally-connect/ingest-historical") {
-          return Promise.resolve({ status: "TALLY_UNAVAILABLE", records_fetched: 0, records_added: 0, duplicates_skipped: 0, errors: ["unavailable"] });
-        }
-        throw new Error(`unexpected post to ${path}`);
-      });
+      mockIngestionCompletesWith({ status: "TALLY_UNAVAILABLE", records_fetched: 0, records_added: 0, duplicates_skipped: 0, errors: ["unavailable"] });
       const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
 
       await runTallyIngestionJobNow();
@@ -340,13 +386,13 @@ describe("tallyIngestionScheduler", () => {
       vi.setSystemTime(new Date(2026, 10, 11, 14, 10)); // Wed Nov 11 2026, 2:10 PM
       const scheduleMock = vi.fn();
       vi.doMock("node-cron", () => ({ default: { schedule: scheduleMock, validate: () => true } }));
-      pyClientPost.mockResolvedValue({ status: "OK", records_fetched: 0, records_added: 0, duplicates_skipped: 0, errors: [] });
+      mockIngestionCompletesWith({ status: "OK", records_fetched: 0, records_added: 0, duplicates_skipped: 0, errors: [] });
       const { startTallyIngestionScheduler, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
 
       startTallyIngestionScheduler();
       await vi.advanceTimersByTimeAsync(50);
 
-      expect(pyClientPost).toHaveBeenCalledWith("/tally-connect/ingest-historical", expect.anything(), expect.anything());
+      expect(pyClientPost).toHaveBeenCalledWith("/tally-connect/ingest-historical/background", {});
       expect(getTallyIngestionSchedulerStatus().status.lastResult).toBe("success");
     });
 

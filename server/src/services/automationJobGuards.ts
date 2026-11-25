@@ -113,10 +113,10 @@ export function hasSimpleCronTimePassedToday(cronExpr: string, now: Date): boole
 // content itself would be wrong, not just late (e.g. a "good morning"
 // briefing computed mid-afternoon; see morningBriefingScheduler.ts's own
 // call site). Omit `cutoffTime` for jobs where a late run is never wrong,
-// only late (snapshot, tallyIngestion, tenderDeadlineReminder,
-// stockManagerEmailFetch — all idempotent-by-day server-side, confirmed
-// by reading each one's own real ingestion/dedup logic before wiring
-// this in).
+// only late (snapshot, tallyIngestion, stockMasterSync,
+// tenderDeadlineReminder, stockManagerEmailFetch — all idempotent-by-day
+// server-side, confirmed by reading each one's own real ingestion/dedup
+// logic before wiring this in).
 //
 // Deliberately NOT applied to every scheduler — see each excluded
 // scheduler's own comment for why:
@@ -213,5 +213,51 @@ export async function waitForFastApiHealthy(maxWaitMs = 5 * 60 * 1000, pollInter
       if (Date.now() + pollIntervalMs > deadline) return false;
       await new Promise((r) => setTimeout(r, pollIntervalMs));
     }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// pollUntilJobFinishes — owner request, 2026-11-25. Real-world finding:
+// the Tally ingestion job (run_scheduled_ingestion(), Python-side) now
+// routinely takes 4-8+ minutes, but tallyIngestionScheduler.ts used to
+// call it with ONE blocking HTTP request under a fixed 180s timeout.
+// That timeout never stopped the real Python-side work — axios's
+// `timeout` option only abandons the client-side wait, no cancellation
+// signal reaches FastAPI — so a timed-out tick left genuine ingestion
+// work still running in a FastAPI worker thread while the NEXT tick (or
+// a startup catch-up) could start ANOTHER overlapping run against the
+// same Tally connection and the same historical store. Confirmed live
+// in logs/express_task.log's own repeating "today's 5:30am slot already
+// passed" + "timeout of 180000ms exceeded" pattern.
+//
+// Fix: the job is now started via a "start, return immediately" POST
+// (agent_core.tally_history.sync_run_status.try_start_run, behind a
+// REAL cross-process OS-level lock — never two overlapping Python-side
+// runs, regardless of which Node tick or human action triggered them),
+// and this helper polls a separate status GET until the job leaves
+// "running." A longer FIXED timeout was considered and rejected: the
+// real duration will keep growing as the historical store grows, so any
+// fixed number just moves the same failure mode further out — polling
+// with a generous ceiling (not a tight one) is the shape that scales.
+// Shared by tallyIngestionScheduler.ts and stockMasterSyncScheduler.ts
+// (both poll the exact same /tally-connect/sync-status endpoint, keyed
+// by their own job_type) rather than each re-implementing this loop.
+// ---------------------------------------------------------------------------
+export interface PollableJobStatus {
+  status: "idle" | "running" | "success" | "error";
+}
+
+export async function pollUntilJobFinishes<T extends PollableJobStatus>(
+  checkStatus: () => Promise<T | undefined>,
+  options: { intervalMs?: number; maxWaitMs?: number } = {}
+): Promise<{ timedOut: boolean; finalStatus: T | undefined }> {
+  const intervalMs = options.intervalMs ?? 15_000;
+  const maxWaitMs = options.maxWaitMs ?? 20 * 60 * 1000;
+  const deadline = Date.now() + maxWaitMs;
+  for (;;) {
+    const current = await checkStatus();
+    if (current?.status !== "running") return { timedOut: false, finalStatus: current };
+    if (Date.now() + intervalMs > deadline) return { timedOut: true, finalStatus: current };
+    await new Promise((r) => setTimeout(r, intervalMs));
   }
 }
