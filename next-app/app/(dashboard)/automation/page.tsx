@@ -2,7 +2,7 @@
 import { Activity, GaugeCircle, Gauge, ListChecks } from "lucide-react";
 import { usePageHeader } from "@/hooks/use-page-header";
 import { useAutomationStatus } from "@/hooks/use-automation-status";
-import { useAllSchedulerStatus, useAutomationConfig } from "@/hooks/use-settings";
+import { useAllSchedulerStatus, useAutomationConfig, useSchedules } from "@/hooks/use-settings";
 import { RequireRole } from "@/components/shared/auth-guard";
 import { CardSkeleton, ErrorState } from "@/components/shared/state-views";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -29,6 +29,10 @@ function AutomationCenterContent() {
   // falls back to its own fail-open default (enabled) when this hasn't
   // loaded yet, matching automation_config.py's own fail-open philosophy.
   const automationConfig = useAutomationConfig();
+  // MASTER TASK v4, Phase 8 — centralized schedule-time config, same
+  // "independent query, never blocks the rest of the page" treatment as
+  // schedulerJobs/automationConfig above.
+  const schedules = useSchedules();
 
   if (isLoading) {
     return (
@@ -121,7 +125,7 @@ function AutomationCenterContent() {
             ) : schedulerJobs.isError || !schedulerJobs.data ? (
               <ErrorState description="Could not load scheduled job status." onRetry={() => schedulerJobs.refetch()} />
             ) : (
-              <ScheduledJobsList jobs={schedulerJobs.data.jobs} config={automationConfig.data?.jobs} />
+              <ScheduledJobsList jobs={schedulerJobs.data.jobs} config={automationConfig.data?.jobs} schedules={schedules.data?.schedules} />
             )}
           </CardContent>
         </Card>
