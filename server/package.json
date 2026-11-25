@@ -8,6 +8,7 @@
     "build": "tsc -p .",
     "start": "set \"NODE_ENV=production\" && node dist/index.js",
     "migrate-users": "ts-node scripts/migrateUsers.ts",
+    "admin-setup": "ts-node scripts/adminSetup.ts",
     "test": "vitest run"
   },
   "dependencies": {
