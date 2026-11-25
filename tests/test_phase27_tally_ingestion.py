@@ -155,6 +155,21 @@ class TestTallyHistoricalStoreAppendOnly(unittest.TestCase):
         with self.assertRaises(ValueError):
             store.append_records("sales", [{"a": 1}], ["k1", "k2"])
 
+    def test_last_run_at_for_returns_the_most_recent_run_for_that_entity_type(self):
+        store = self._store()
+        r1 = [{"name": "Widget"}]
+        store.append_records("stock_item_current", r1, [compute_stable_key("stock_item_current", r1[0])])
+        first_run_at = store.get_meta()["last_run_at"]
+
+        r2 = [{"date": "2026-04-01", "voucher_no": "S-1", "party": "Acme", "vch_type": "Sales", "amount": 1000.0}]
+        store.append_records("sales", r2, [compute_stable_key("sales", r2[0])])
+
+        self.assertEqual(store.last_run_at_for("stock_item_current"), first_run_at)
+
+    def test_last_run_at_for_returns_none_for_an_entity_type_never_run(self):
+        store = self._store()
+        self.assertIsNone(store.last_run_at_for("stock_item_current"))
+
 
 class TestRunIngestion(unittest.TestCase):
     def setUp(self):

@@ -298,6 +298,21 @@ class TallyHistoricalStore:
             "run_count": len(run_log),
         }
 
+    def last_run_at_for(self, entity_type: str) -> str | None:
+        """The most recent run_log timestamp for one entity_type — needed
+        for snapshot/master-data types (e.g. stock_item_current) that have
+        no per-record date of their own, so a caller otherwise has no way
+        to say how current that snapshot is. None if this entity_type has
+        never been run (or MAX_RUN_LOG_KEPT has already rotated its only
+        run out — same honest-absence behavior as get_meta()'s own
+        last_run_at, never a fabricated date)."""
+        self._load()
+        run_log = self._meta.get("run_log", [])
+        for entry in reversed(run_log):
+            if entry.get("entity_type") == entity_type:
+                return entry.get("run_at")
+        return None
+
     def reset(self) -> None:
         """Test/utility helper — resets the in-memory view only. Never used
         against the real store path in any test (every test constructs its
