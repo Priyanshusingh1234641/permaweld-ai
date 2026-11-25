@@ -16,6 +16,7 @@ context), never Claude's own judgment.
 """
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 import uuid
@@ -24,6 +25,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "fastapi_service"))
+
+# Token-security fix, 2026-11-25 — see test_phase83b_entity_context.py's
+# own comment at this same spot for why this is needed.
+os.environ.setdefault("MASKING_TOKEN_SECRET", "test-only-secret-never-use-in-production")
 
 from core import config  # noqa: F401 — loads .env (ANTHROPIC_API_KEY) as a side effect, the same
 # way fastapi_service/routers/ai_chat.py's own top-level import does; without this,
@@ -219,12 +224,12 @@ class TestAskBusinessQuestionCurrentScreenThreading(unittest.TestCase):
         # Both notes are present, but the active-customer identity itself
         # is untouched by the screen hint — it still names the SAME real,
         # previously-resolved customer. Owner request, 2026-11-25 — PII
-        # masking (Path A) now replaces the real name with its stable
-        # CUST_xxx token before the system prompt is built; cid_abc
-        # (never masked) still proves it is the same customer.
+        # masking (Path A) now replaces both the real name AND the real
+        # canonical_customer_id with the SAME stable CUST_xxx token
+        # before the system prompt is built (token-security fix 1b).
         self.assertNotIn("ABC Engineers", sent_prompt)
+        self.assertNotIn("cid_abc", sent_prompt)
         self.assertIn(_customer_token("cid_abc"), sent_prompt)
-        self.assertIn("cid_abc", sent_prompt)
 
     def test_confirmation_gated_tool_rbac_is_entirely_unaffected_by_current_screen(self):
         # record_payment_received's own propose/confirm gate

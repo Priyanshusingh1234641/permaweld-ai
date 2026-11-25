@@ -16,6 +16,7 @@ keeps its own small copy of these fakes rather than importing them
 across files)."""
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import unittest
@@ -26,6 +27,14 @@ from unittest.mock import patch
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+
+# Token-security fix, 2026-11-25 — every CUST_xxx token now requires
+# MASKING_TOKEN_SECRET (fails closed when unset, see masking.py's
+# _require_token_secret()). A fixed, isolated test-only value — never a
+# real secret — so every test below that computes a customer token can
+# run without needing a real .env. setdefault() so a real value already
+# in the environment (should one ever be) is never overridden.
+os.environ.setdefault("MASKING_TOKEN_SECRET", "test-only-secret-never-use-in-production")
 
 from agent_core.customer_identity.models import CanonicalCustomerRecord
 from agent_core.customer_identity.store import CustomerIdentityStore
@@ -209,6 +218,35 @@ class TestRunChatToolMasking(unittest.TestCase):
         )
 
         self.assertEqual(received_args["customer_name"], "Reliance Industries Ltd")
+
+    def test_canonical_customer_id_tool_argument_unmasks_to_the_real_id_not_the_display_name(self):
+        """Token-security fix 1b — canonical_customer_id is now ALSO
+        masked (to the same token customer_name gets), so a tool
+        argument carrying this exact key back must unmask to the REAL
+        canonical_customer_id, never the display name unmask_text()
+        would otherwise substitute for an ordinary text field — a
+        real identity lookup by id would silently fail (or worse, match
+        the wrong customer) if it received a display name instead."""
+        session = masking.MaskingSession()
+        token = session.token_for_known_customer("cust_reliance_test", "Reliance Industries Ltd")
+        tool_call = _tool_use_response("get_customer_360", "t1", {"canonical_customer_id": token})
+        final = _text_response("Done.")
+        client = ScriptedFakeClient([tool_call, final])
+
+        received_args = {}
+
+        def executor(args, role, username):
+            received_args.update(args)
+            return {"status": "ok"}
+
+        llm_client.run_chat(
+            message="hi", system_prompt="sys", role="md",
+            tool_schemas=[{"name": "get_customer_360"}], tool_executors={"get_customer_360": executor},
+            is_tool_allowed=lambda n, r: True, config=_config(), anthropic_client=client,
+            masking_session=session,
+        )
+
+        self.assertEqual(received_args["canonical_customer_id"], "cust_reliance_test")
 
     def test_final_answer_token_is_unmasked_for_the_caller(self):
         session = masking.MaskingSession()
@@ -413,6 +451,91 @@ class TestMaskedPayloadDebugLog(unittest.TestCase):
         entries = log.list_recent()
         self.assertEqual(len(entries), masking.MAX_STORED_DEBUG_PAYLOADS)
         self.assertEqual(entries[0]["system_prompt"], "system 24")
+
+
+# ===========================================================================
+# F. Token-security fix (2026-11-25) — HMAC-keyed tokens, masked
+#    canonical_customer_id, fail-closed on a missing secret
+# ===========================================================================
+class TestTokenSecurityFix(unittest.TestCase):
+    def test_canonical_customer_id_and_its_plain_hash_never_reach_the_outgoing_payload(self):
+        """Item 1 — the real canonical_customer_id (itself derived from
+        the customer's name — see masking.py's _require_token_secret()
+        docstring) must never appear in what is sent to Claude, and the
+        token that replaces it must NOT be a plain, unkeyed sha256 of
+        that id (proving HMAC, not a guessable plain hash, is what is
+        actually in use)."""
+        import hashlib
+
+        import agent_core.llm.conversation_context as cc
+
+        store = _store_with(_reliance_record())
+        canonical_id = "cust_reliance_test"
+        client = ScriptedFakeClient([_text_response("Noted.")])
+
+        original_store = cc._store
+        cc._store = cc.ConversationContextStore()
+        try:
+            cc.get_conversation_context_store().apply_update(
+                "priya", "conv_token_sec",
+                {"active_customer": {"customer_name": "Reliance Industries Ltd", "canonical_customer_id": canonical_id}},
+            )
+            with patch("agent_core.llm.service.get_llm_config", return_value=_config()), \
+                 patch("agent_core.llm.client._get_anthropic_client", return_value=client), \
+                 patch("agent_core.customer_identity.store.get_customer_identity_store", return_value=store), \
+                 patch("agent_core.llm.service.load_known_person_names", return_value=set()):
+                result = ask_business_question("Show its sales history.", "md", "priya", conversation_id="conv_token_sec")
+        finally:
+            cc._store = original_store
+
+        self.assertEqual(result["status"], "ok")
+        outgoing_text = str(client.calls[0])
+        self.assertNotIn(canonical_id, outgoing_text)
+        plain_digest = hashlib.sha256(canonical_id.encode("utf-8")).hexdigest()[:6].upper()
+        self.assertNotIn(f"CUST_{plain_digest}", outgoing_text)
+        self.assertIn(masking._customer_token(canonical_id), outgoing_text)
+
+    def test_missing_masking_token_secret_blocks_the_call_with_a_clear_error(self):
+        """Fail-closed — with MASKING_ENABLED on (the default) and
+        MASKING_TOKEN_SECRET unset, the whole turn is blocked rather
+        than silently sending an insecurely-tokenized (or raw) payload."""
+        store = _store_with(_reliance_record())
+        client = ScriptedFakeClient([])
+
+        with patch("agent_core.llm.service.get_llm_config", return_value=_config()), \
+             patch("agent_core.llm.client._get_anthropic_client", return_value=client), \
+             patch("agent_core.customer_identity.store.get_customer_identity_store", return_value=store), \
+             patch("agent_core.llm.service.load_known_person_names", return_value=set()), \
+             patch.dict("os.environ", {}, clear=False):
+            del_secret = __import__("os").environ.pop("MASKING_TOKEN_SECRET", None)
+            try:
+                result = ask_business_question("quote for Reliance Industries Ltd", "md", "priya")
+            finally:
+                if del_secret is not None:
+                    __import__("os").environ["MASKING_TOKEN_SECRET"] = del_secret
+
+        self.assertEqual(result["status"], "unavailable")
+        self.assertIn("MaskingSecretNotConfiguredError", result["reason"])
+        self.assertEqual(client.calls, [])
+
+    def test_full_customer_name_masks_as_one_token_no_duplicated_tail_on_unmask(self):
+        """Finding 1 fix — a customer's own FULL name (generic trailing
+        words like "Industries Ltd" included) masks as ONE complete
+        token, so unmasking restores it exactly rather than duplicating
+        the trailing words (the old bug: "Reliance Industries Ltd"
+        masked only "Reliance", leaving "Industries Ltd" literal next to
+        the token, which then unmasked to "Reliance Industries Ltd
+        Industries Ltd")."""
+        store = _store_with(_reliance_record())
+        session = masking.MaskingSession()
+        text = "Reliance Industries Ltd"
+
+        masked_text = session.mask_text(text, store=store, known_person_names=set())
+        self.assertNotIn("Industries", masked_text)
+        self.assertNotIn("Ltd", masked_text)
+
+        unmasked = session.unmask_text(masked_text)
+        self.assertEqual(unmasked, text)
 
 
 if __name__ == "__main__":

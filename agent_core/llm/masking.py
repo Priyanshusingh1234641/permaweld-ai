@@ -104,6 +104,36 @@ class MaskingGuardError(Exception):
     catch-and-send-anyway."""
 
 
+class MaskingSecretNotConfiguredError(MaskingGuardError):
+    """Owner request, 2026-11-25 (token-security fix) — raised by
+    _require_token_secret() when MASKING_TOKEN_SECRET is not set.
+    Deliberately a MaskingGuardError subclass: it is caught by the exact
+    same whole-turn/whole-call fail-safes that already catch a masking
+    leak (service.py's _apply_input_masking, rfq_agent.py's
+    extract_rfq_text, mask_tool_result_or_withhold's per-result
+    withhold) — a missing secret fails CLOSED (blocks the call) rather
+    than silently falling back to an insecure unsalted hash. The
+    message carries no real value, only the missing-config fact, so it
+    is safe to surface as-is in a blocked-call reason."""
+
+
+def _require_token_secret() -> bytes:
+    """canonical_customer_id (agent_core/customer_identity/service.py's
+    _new_canonical_id()) is itself an unsalted sha256(name) — anyone who
+    can guess a candidate name can recompute the same id and, with the
+    OLD plain-sha256 _customer_token() below, the same CUST_xxx token,
+    confirming their guess. HMAC-SHA256 keyed by this server-only secret
+    makes that infeasible without the secret, even though
+    canonical_customer_id's own derivation is unchanged (migrating the
+    956 existing stored records is a separate, not-yet-scoped project)."""
+    secret = os.getenv("MASKING_TOKEN_SECRET")
+    if not secret or not secret.strip():
+        raise MaskingSecretNotConfiguredError(
+            "MASKING_TOKEN_SECRET is not set — refusing to compute a masking token without it."
+        )
+    return secret.strip().encode("utf-8")
+
+
 # ---------------------------------------------------------------------------
 # Regex PII detectors — ordered most-specific first (GSTIN embeds a
 # PAN-shaped substring, so GSTIN must be matched and replaced BEFORE the
@@ -122,6 +152,14 @@ PHONE_RE = re.compile(r"\b(?:\+91[-\s]?|0)?[6-9]\d{9}\b")
 _ACCOUNT_KEYWORD_RE = re.compile(r"\b(?:a/c|acct|account|bank)\b", re.IGNORECASE)
 _LONG_DIGIT_RUN_RE = re.compile(r"\b\d{9,18}\b")
 _ACCOUNT_CONTEXT_WINDOW = 25  # chars after a keyword a digit run can appear within
+# Owner request, 2026-11-25 (token-security fix 1b) — the exact shape
+# agent_core/customer_identity/service.py's _new_canonical_id() produces
+# ("cust_" + 16 hex chars). A defense-in-depth backstop for
+# assert_fully_masked(): even if some call site's canonical_customer_id
+# ever reaches mask_value() under a key name _ID_FIELD_KEY_HINTS does not
+# yet recognize, a raw id in this exact shape still gets caught here and
+# blocks the send, rather than silently leaking a name-derived id.
+_CANONICAL_ID_RE = re.compile(r"\bcust_[0-9a-f]{16}\b", re.IGNORECASE)
 
 _REGEX_CATEGORIES: list[tuple[str, re.Pattern]] = [
     ("GSTIN", GSTIN_RE),
@@ -167,25 +205,50 @@ class CustomerCandidate:
     canonical_customer_id: str
     display_name: str
     tokens: set[str]
+    full_names: list[str]  # normalized_customer_name + every alias, full word sequence
 
 
 def _load_customer_candidates(store: Any) -> list[CustomerCandidate]:
     candidates: list[CustomerCandidate] = []
     for record in store.list_all_canonical():
         tokens = _significant_tokens(record.normalized_customer_name)
+        full_names = [record.normalized_customer_name]
         for alias in record.aliases:
             tokens |= _significant_tokens(alias)
+            full_names.append(alias)
         if tokens:
-            candidates.append(CustomerCandidate(record.canonical_customer_id, record.display_name, tokens))
+            candidates.append(CustomerCandidate(record.canonical_customer_id, record.display_name, tokens, full_names))
     return candidates
+
+
+def _full_name_pattern(name: str) -> re.Pattern | None:
+    """Owner request, 2026-11-25 (Finding 1 fix) — a contiguous-word-
+    sequence pattern for a customer's own full name/alias, generic words
+    (industries/limited/...) included. Used so a name appearing in full
+    (e.g. "Demo Customer 21") is masked as ONE complete token
+    rather than leaving its trailing generic words as literal text right
+    next to the token — which previously caused unmask_text() to
+    duplicate them (the token's stored value is already the FULL name,
+    so re-inserting it next to literal leftover words produced e.g.
+    "Demo Customer 21 INDUSTRIES LIMITED"). Returns None for a
+    name with no words at all (never matches anything, same as an empty
+    tokens set already being excluded from candidates)."""
+    words = re.findall(r"[a-z0-9]+", name.lower())
+    if not words:
+        return None
+    return re.compile(r"\b" + r"\s+".join(re.escape(w) for w in words) + r"\b", re.IGNORECASE)
 
 
 def find_customer_name_spans(text: str, store: Any) -> list[tuple[int, int, str, str]]:
     """Returns (start, end, canonical_customer_id, display_name) for every
     whole-word match of any real customer's "significant" name token in
     `text` — deliberately looser than the identity system's own merge-
-    safety tiers (see module docstring). Spans never overlap: the
-    longest, earliest match wins at each position. Never touches the
+    safety tiers (see module docstring) — PLUS, when the customer's own
+    complete name/alias appears contiguously, a second, longer span
+    covering the whole run (Finding 1 fix, see _full_name_pattern()).
+    Spans never overlap: the longest, earliest match at each position
+    wins, so the full-name span (when present) is preferred over the
+    single-significant-word one at the same start. Never touches the
     identity store — read-only, masking-only."""
     candidates = _load_customer_candidates(store)
     if not candidates:
@@ -195,6 +258,12 @@ def find_customer_name_spans(text: str, store: Any) -> list[tuple[int, int, str,
     for candidate in candidates:
         for token in candidate.tokens:
             for match in re.finditer(rf"\b{re.escape(token)}\b", text, re.IGNORECASE):
+                raw_spans.append((match.start(), match.end(), candidate.canonical_customer_id, candidate.display_name))
+        for full_name in candidate.full_names:
+            pattern = _full_name_pattern(full_name)
+            if pattern is None:
+                continue
+            for match in pattern.finditer(text):
                 raw_spans.append((match.start(), match.end(), candidate.canonical_customer_id, candidate.display_name))
 
     if not raw_spans:
@@ -216,10 +285,20 @@ def find_customer_name_spans(text: str, store: Any) -> list[tuple[int, int, str,
 def _customer_token(canonical_customer_id: str) -> str:
     """Stable across calls — derived from the real canonical_customer_id,
     never a fresh counter, so the SAME real customer/supplier always maps
-    to the SAME token in every call, and in every turn of a conversation."""
-    import hashlib
+    to the SAME token in every call, and in every turn of a conversation.
 
-    digest = hashlib.sha256(canonical_customer_id.encode("utf-8")).hexdigest()[:6].upper()
+    Owner request, 2026-11-25 (token-security fix) — HMAC-SHA256 keyed by
+    MASKING_TOKEN_SECRET (_require_token_secret(), fails closed when
+    unset) rather than a plain hash: canonical_customer_id is itself an
+    unsalted sha256(name), so a plain hash here would let anyone who can
+    guess a candidate name recompute the same token offline and confirm
+    their guess. Raises MaskingSecretNotConfiguredError (a
+    MaskingGuardError) when the secret is missing — every caller already
+    treats that as "block this call", never "send anyway"."""
+    import hashlib
+    import hmac
+
+    digest = hmac.new(_require_token_secret(), canonical_customer_id.encode("utf-8"), hashlib.sha256).hexdigest()[:6].upper()
     return f"CUST_{digest}"
 
 
@@ -279,6 +358,22 @@ def is_person_field_key(key: Any) -> bool:
     return _normalize_key(key) in _PERSON_FIELD_KEY_HINTS
 
 
+# Owner request, 2026-11-25 (token-security fix 1b) — dict KEYS whose
+# value is a canonical_customer_id-shaped id (itself derived from the
+# real name, see _require_token_secret()'s own docstring), confirmed by
+# reading every real call site that reads/writes one (agent_core/llm/
+# tools.py's tool schemas and results, conversation_context.py's own
+# snapshot, customer_identity/service.py's review-candidate shape) —
+# "canonical_customer_id" is the one name every real result/tool-arg
+# actually uses; "candidate_canonical_id" is the one other name
+# service.py's review-candidate shape uses for the same kind of id.
+_ID_FIELD_KEY_HINTS = {"canonical customer id", "candidate canonical id"}
+
+
+def is_canonical_id_field_key(key: Any) -> bool:
+    return _normalize_key(key) in _ID_FIELD_KEY_HINTS
+
+
 # Title/salutation heuristic — 1-3 capitalized words immediately after a
 # known title/keyword. Deliberately scoped (see module docstring's HONEST
 # LIMITATION) — this is not general name detection.
@@ -334,6 +429,12 @@ class MaskingSession:
         self.token_map: dict[str, str] = {}  # token -> real value
         self._value_to_token: dict[tuple[str, str], str] = {}  # (category, lowercased real value) -> token
         self._counters: dict[str, int] = {}
+        # Owner request, 2026-11-25 (token-security fix 1b) — token ->
+        # REAL canonical_customer_id, separate from token_map (token ->
+        # display name). A tool argument carrying this exact id field
+        # back must resolve to the real id, never the display name (see
+        # mask_canonical_customer_id()/unmask_value()'s key_hint branch).
+        self._token_to_canonical_id: dict[str, str] = {}
 
     def _next_sequential_token(self, category: str) -> str:
         self._counters[category] = self._counters.get(category, 0) + 1
@@ -360,7 +461,25 @@ class MaskingSession:
         mask_text()'s own fuzzy word-matching would eventually land on
         for this real customer, without relying on fuzzy matching at all
         (the id is already known, so there is nothing to detect)."""
-        return self._token_for("CUST", display_name, stable_token=_customer_token(canonical_customer_id))
+        token = self._token_for("CUST", display_name, stable_token=_customer_token(canonical_customer_id))
+        self._token_to_canonical_id[token] = canonical_customer_id
+        return token
+
+    def mask_canonical_customer_id(self, canonical_customer_id: str) -> str:
+        """Owner request, 2026-11-25 (token-security fix 1b) —
+        canonical_customer_id is itself derived from the real customer
+        name (agent_core/customer_identity/service.py's
+        _new_canonical_id()) and was previously sent to Claude in the
+        clear everywhere it appeared (a separate exposure from the token
+        a customer's NAME gets). Masked here to the SAME CUST_xxx token
+        _customer_token()/token_for_known_customer() would produce for
+        this id, and recorded in _token_to_canonical_id so a tool
+        argument carrying this exact token back resolves to the REAL id
+        locally (see unmask_value()'s key_hint branch) — never the
+        display name, which would break the real tool call."""
+        token = _customer_token(canonical_customer_id)
+        self._token_to_canonical_id[token] = canonical_customer_id
+        return token
 
     def mask_text(self, text: str, store: Any = None, known_person_names: set[str] | None = None) -> str:
         if store is None:
@@ -416,8 +535,12 @@ class MaskingSession:
         `key_hint` (the dict key this value came from, if any) lets a
         structurally-known person field (e.g. "Contact Person") be
         masked WHOLESALE even when its value has no title prefix and
-        isn't already a known name."""
+        isn't already a known name — and (token-security fix 1b) a
+        canonical_customer_id-shaped field be masked to its own stable
+        token via the id itself, never left in the clear."""
         if isinstance(value, str):
+            if value and key_hint is not None and is_canonical_id_field_key(key_hint):
+                return self.mask_canonical_customer_id(value)
             if value and key_hint is not None and is_person_field_key(key_hint):
                 return self._token_for("PERSON", value)
             return self.mask_text(value, store=store, known_person_names=known_person_names)
@@ -458,13 +581,21 @@ class MaskingSession:
 
         return _TOKEN_SHAPE_RE.sub(_replace, text)
 
-    def unmask_value(self, value: Any) -> Any:
+    def unmask_value(self, value: Any, key_hint: Any = None) -> Any:
+        """Reverses mask_value(). `key_hint` (token-security fix 1b)
+        routes a canonical_customer_id-shaped field through
+        _token_to_canonical_id instead of the general token_map — that
+        field must resolve to the REAL id (what the real tool executor
+        needs), never the display name unmask_text() would otherwise
+        substitute for the same token found in ordinary prose."""
         if isinstance(value, str):
+            if key_hint is not None and is_canonical_id_field_key(key_hint) and value in self._token_to_canonical_id:
+                return self._token_to_canonical_id[value]
             return self.unmask_text(value)
         if isinstance(value, list):
             return [self.unmask_value(v) for v in value]
         if isinstance(value, dict):
-            return {k: self.unmask_value(v) for k, v in value.items()}
+            return {k: self.unmask_value(v, key_hint=k) for k, v in value.items()}
         return value
 
 
@@ -533,6 +664,8 @@ def assert_fully_masked(masked_text: str, token_map: dict[str, str]) -> None:
     for category, pattern in _REGEX_CATEGORIES:
         if pattern.search(masked_text):
             raise MaskingGuardError(f"Unmasked {category}-shaped pattern survived masking.")
+    if _CANONICAL_ID_RE.search(masked_text):
+        raise MaskingGuardError("Unmasked canonical-customer-id-shaped value survived masking.")
     # A bank-account-shaped run near a keyword that somehow survived.
     keyword_positions = [m.end() for m in _ACCOUNT_KEYWORD_RE.finditer(masked_text)]
     for match in _LONG_DIGIT_RUN_RE.finditer(masked_text):

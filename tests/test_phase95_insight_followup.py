@@ -17,6 +17,7 @@ operational data file.
 """
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import uuid
@@ -25,6 +26,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "fastapi_service"))
+
+# Token-security fix, 2026-11-25 — see test_phase83b_entity_context.py's
+# own comment at this same spot for why this is needed.
+os.environ.setdefault("MASKING_TOKEN_SECRET", "test-only-secret-never-use-in-production")
 
 import unittest
 
@@ -231,13 +236,14 @@ class TestFollowUpResolutionViaExistingMechanism(unittest.TestCase):
         with patch("agent_core.llm.service.run_chat", return_value=self._fake_chat_result()) as mock_run:
             ask_business_question("Is this still outstanding?", "md", self.username, conversation_id=self.conv_id)
         sent_prompt = mock_run.call_args.kwargs["system_prompt"]
-        # Owner request, 2026-11-25 — PII masking (Path A) replaces the
-        # real name with its stable CUST_xxx token before the system
-        # prompt is built; cid_abc (never masked) still proves this is
-        # the same verified customer being carried forward.
+        # Owner request, 2026-11-25 — PII masking (Path A) replaces both
+        # the real name and the real canonical_customer_id with the SAME
+        # stable CUST_xxx token before the system prompt is built
+        # (token-security fix 1b) — still the same verified customer
+        # being carried forward, just no longer a literal real value.
         self.assertNotIn("ABC Engineers", sent_prompt)
+        self.assertNotIn("cid_abc", sent_prompt)
         self.assertIn(_customer_token("cid_abc"), sent_prompt)
-        self.assertIn("cid_abc", sent_prompt)
 
 
 # ===========================================================================

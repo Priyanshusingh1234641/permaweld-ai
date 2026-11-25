@@ -21,7 +21,7 @@ from typing import Any, Callable
 
 from agent_core.llm.actions import is_valid_ui_action
 from agent_core.llm.config import LlmConfig, get_llm_config
-from agent_core.llm.masking import MaskingSession, StreamingUnmasker, mask_tool_result_or_withhold
+from agent_core.llm.masking import MaskingSession, StreamingUnmasker, get_masked_payload_debug_log, mask_tool_result_or_withhold
 
 # Exceptions worth one bounded retry — transient/server-side. Anything else
 # (bad request, auth failure, an unexpected error) fails immediately to the
@@ -182,6 +182,7 @@ def run_chat(
     username: str = "",
     on_text_delta: Callable[[str], None] | None = None,
     masking_session: MaskingSession | None = None,
+    channel: str = "text",
 ) -> ChatResult:
     """The controlled tool-calling loop (Requirement 9). Never runs more
     than config.max_tool_calls tool executions total across the whole
@@ -247,7 +248,18 @@ def run_chat(
     generates it — see `_stream_and_collect()`'s own docstring for what
     "every call" (not just the final one) means in practice. `None`
     (the default) is byte-identical to this function's pre-streaming
-    behavior: every existing caller is unaffected."""
+    behavior: every existing caller is unaffected.
+
+    Owner request, 2026-11-25 (masking Finding 2 fix) — `channel`
+    ("text"/"voice") is forwarded to the admin debug log
+    (agent_core/llm/masking.py's MaskedPayloadDebugLog), recorded once
+    per iteration of the loop below — i.e. once per REAL API call,
+    including every tool-result-bearing follow-up turn, not just the
+    first. Previously only recorded once, before this function was even
+    called (agent_core/llm/service.py), which missed every turn that
+    called a tool — the admin view could not actually show "the masked
+    payload exactly as sent" for those. Only recorded when
+    masking_session is not None (nothing masked, nothing to show)."""
     config = config or get_llm_config()
     if not config.api_key:
         raise ClaudeUnavailableError("ANTHROPIC_API_KEY is not configured")
@@ -290,6 +302,12 @@ def run_chat(
     effective_on_text_delta = streaming_unmasker.feed if streaming_unmasker is not None else on_text_delta
 
     while True:
+        if masking_session is not None:
+            try:
+                get_masked_payload_debug_log().record(system_prompt, messages, channel)
+            except Exception:  # noqa: BLE001 — debug logging must never break a real chat turn
+                pass
+
         if effective_on_text_delta is not None:
             response = _call_with_retry(
                 lambda: _stream_and_collect(client, config, system_prompt, tool_schemas, messages, effective_on_text_delta),

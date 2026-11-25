@@ -32,7 +32,6 @@ from agent_core.llm.masking import (
     assert_fully_masked,
     assert_no_known_sensitive_name,
     collect_known_sensitive_names,
-    get_masked_payload_debug_log,
     get_masking_session_store,
     is_masking_enabled,
     load_known_person_names,
@@ -297,7 +296,6 @@ def ask_business_question(
     )
     if masking_session is not None:
         system_prompt += MASKING_SYSTEM_PROMPT_NOTE
-    _record_debug_payload(system_prompt, masked_history + [{"role": "user", "content": masked_message}], channel)
 
     try:
         chat_result: ChatResult = run_chat(
@@ -311,6 +309,7 @@ def ask_business_question(
             history=masked_history,
             username=username,
             masking_session=masking_session,
+            channel=channel,
         )
     except ClaudeUnavailableError as exc:
         result = _unavailable_result(str(exc))
@@ -402,17 +401,25 @@ def _mask_context_snapshot(
     store: Any,
     known_person_names: set[str],
 ) -> dict[str, Any] | None:
-    """Masks the two real-name fields _build_system_prompt_context_note
-    (system_prompt.py) would otherwise embed in plain text:
-    active_customer.customer_name (masked via the ALREADY-resolved
-    canonical_customer_id — a precise, single-token replacement, never
-    fuzzy matching, since there is nothing to detect) and active_
-    document.customer_name/document_reference (masked via the same
-    fuzzy text matching mask_text() uses everywhere else — this field
-    carries no canonical_customer_id of its own). canonical_customer_id
-    itself is NEVER masked: it is an opaque internal id with no human-
-    readable content, and Claude is expected to copy it verbatim into a
-    later tool call — see this module's own docstring."""
+    """Masks the real-name/real-id fields _build_system_prompt_context_
+    note (system_prompt.py) would otherwise embed in plain text:
+    active_customer/active_document's customer_name (masked via the
+    ALREADY-resolved canonical_customer_id when present — a precise,
+    single-token replacement, never fuzzy matching, since there is
+    nothing to detect; fuzzy mask_text() otherwise) and
+    active_document.document_reference (fuzzy mask_text()).
+
+    Owner request, 2026-11-25 (token-security fix 1b) —
+    canonical_customer_id is ALSO masked now (previously sent to Claude
+    in the clear): it is itself derived from the real customer name
+    (agent_core/customer_identity/service.py's _new_canonical_id(), an
+    unsalted sha256(name)), so leaving it in the clear let a guessed
+    name be confirmed against it. Masked to the SAME token
+    customer_name gets for that same real customer — client.py's
+    run_chat() unmasks a canonical_customer_id-keyed tool argument back
+    to the real id locally (MaskingSession.unmask_value()'s key_hint
+    branch), so Claude copying this token through into a later tool
+    call still resolves correctly."""
     if not context_snapshot:
         return context_snapshot
     masked = dict(context_snapshot)
@@ -420,16 +427,23 @@ def _mask_context_snapshot(
     active_customer = masked.get("active_customer")
     if isinstance(active_customer, dict) and active_customer.get("customer_name") and active_customer.get("canonical_customer_id"):
         masked_customer = dict(active_customer)
-        masked_customer["customer_name"] = session.token_for_known_customer(
-            active_customer["canonical_customer_id"], active_customer["customer_name"]
-        )
+        token = session.token_for_known_customer(active_customer["canonical_customer_id"], active_customer["customer_name"])
+        masked_customer["customer_name"] = token
+        masked_customer["canonical_customer_id"] = token
         masked["active_customer"] = masked_customer
 
     active_document = masked.get("active_document")
     if isinstance(active_document, dict):
         masked_document = dict(active_document)
-        if masked_document.get("customer_name"):
-            masked_document["customer_name"] = session.mask_text(masked_document["customer_name"], store=store, known_person_names=known_person_names)
+        if masked_document.get("customer_name") and masked_document.get("canonical_customer_id"):
+            token = session.token_for_known_customer(masked_document["canonical_customer_id"], masked_document["customer_name"])
+            masked_document["customer_name"] = token
+            masked_document["canonical_customer_id"] = token
+        else:
+            if masked_document.get("customer_name"):
+                masked_document["customer_name"] = session.mask_text(masked_document["customer_name"], store=store, known_person_names=known_person_names)
+            if masked_document.get("canonical_customer_id"):
+                masked_document["canonical_customer_id"] = session.mask_canonical_customer_id(masked_document["canonical_customer_id"])
         if masked_document.get("document_reference"):
             masked_document["document_reference"] = session.mask_text(masked_document["document_reference"], store=store, known_person_names=known_person_names)
         masked["active_document"] = masked_document
@@ -493,19 +507,6 @@ def _apply_input_masking(
         result = _unavailable_result(f"blocked before sending — masking failed: {type(exc).__name__}")
         telemetry.record(status=result["status"], duration_ms=None, channel=channel)
         return result
-
-
-def _record_debug_payload(system_prompt: str, messages: list[dict[str, Any]], channel: str) -> None:
-    """Owner request, 2026-11-25 — the admin debug view's own data
-    source (agent_core/llm/masking.py's MaskedPayloadDebugLog, last 20,
-    in-memory only). Called right after masking, with the EXACT
-    system_prompt/messages about to be handed to run_chat() — never the
-    raw originals. Best-effort: a logging failure here must never affect
-    the real chat turn."""
-    try:
-        get_masked_payload_debug_log().record(system_prompt, messages, channel)
-    except Exception:  # noqa: BLE001 — debug logging must never break a real chat turn
-        pass
 
 
 def _finalize_chat_result(
@@ -746,7 +747,6 @@ def ask_business_question_stream(
     )
     if masking_session is not None:
         system_prompt += MASKING_SYSTEM_PROMPT_NOTE
-    _record_debug_payload(system_prompt, masked_history + [{"role": "user", "content": masked_message}], channel)
 
     event_queue: "queue.Queue[tuple[str, Any] | dict[str, Any]]" = queue.Queue()
     splitter = _StreamSplitter(voice_language=voice_language, event_queue=event_queue)
@@ -765,6 +765,7 @@ def ask_business_question_stream(
                 username=username,
                 on_text_delta=splitter.on_delta,
                 masking_session=masking_session,
+                channel=channel,
             )
             event_queue.put(("__result__", chat_result))
         except ClaudeUnavailableError as exc:

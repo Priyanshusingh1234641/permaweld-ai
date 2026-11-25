@@ -14,6 +14,7 @@ the real data/customer_identity/customer_identity_store.json.
 """
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import unittest
@@ -24,6 +25,10 @@ from unittest.mock import MagicMock, patch
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+
+# Token-security fix, 2026-11-25 — see test_chat_masking.py's own comment
+# at this same spot for why this is needed and why setdefault() is safe.
+os.environ.setdefault("MASKING_TOKEN_SECRET", "test-only-secret-never-use-in-production")
 
 from agent_core.customer_identity.models import CanonicalCustomerRecord
 from agent_core.customer_identity.store import CustomerIdentityStore
@@ -138,6 +143,44 @@ class TestMaskingModule(unittest.TestCase):
             self.assertFalse(masking.is_masking_enabled())
         with patch.dict("os.environ", {"MASKING_ENABLED": "true"}):
             self.assertTrue(masking.is_masking_enabled())
+
+    def test_customer_token_is_hmac_keyed_not_a_plain_hash(self):
+        """Token-security fix, 2026-11-25 — _customer_token() must use
+        HMAC-SHA256 keyed by MASKING_TOKEN_SECRET, never a plain
+        unsalted hash (which anyone could recompute offline for a
+        guessed canonical_customer_id — itself a plain sha256(name))."""
+        import hashlib
+
+        canonical_id = "cust_reliance_test"
+        real_token = masking._customer_token(canonical_id)
+        plain_digest = hashlib.sha256(canonical_id.encode("utf-8")).hexdigest()[:6].upper()
+        self.assertNotEqual(real_token, f"CUST_{plain_digest}")
+
+    def test_customer_token_computation_fails_closed_without_the_secret(self):
+        with patch.dict("os.environ", {}, clear=False):
+            import os
+
+            saved = os.environ.pop("MASKING_TOKEN_SECRET", None)
+            try:
+                with self.assertRaises(masking.MaskingSecretNotConfiguredError):
+                    masking._customer_token("cust_reliance_test")
+            finally:
+                if saved is not None:
+                    os.environ["MASKING_TOKEN_SECRET"] = saved
+
+    def test_full_customer_name_masks_as_one_token_no_duplicated_tail_on_unmask(self):
+        """Finding 1 fix — a customer's own FULL name (generic trailing
+        words like "Industries Ltd" included) masks as ONE complete
+        token, so unmasking restores it exactly rather than duplicating
+        the trailing words."""
+        store = _store_with(_reliance_record())
+        session = masking.MaskingSession()
+        text = "Reliance Industries Ltd"
+
+        masked_text = session.mask_text(text, store=store, known_person_names=set())
+        self.assertNotIn("Industries", masked_text)
+        self.assertNotIn("Ltd", masked_text)
+        self.assertEqual(session.unmask_text(masked_text), text)
 
     def test_known_person_name_is_masked_and_round_trips(self):
         """Item 3 — person-name masking must work on Path B (RFQ text)

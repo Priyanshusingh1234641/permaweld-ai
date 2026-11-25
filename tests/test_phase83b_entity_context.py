@@ -18,6 +18,7 @@ real, in this phase's live-verification report.
 """
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import unittest
@@ -27,6 +28,14 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "fastapi_service"))
+
+# Token-security fix, 2026-11-25 — ask_business_question() now always
+# computes a CUST_xxx token for an active-customer context snapshot,
+# which requires MASKING_TOKEN_SECRET (fails closed when unset, see
+# agent_core/llm/masking.py's _require_token_secret()). A fixed,
+# isolated test-only value — never a real secret. setdefault() so a
+# real value already in the environment is never overridden.
+os.environ.setdefault("MASKING_TOKEN_SECRET", "test-only-secret-never-use-in-production")
 
 from agent_core.customer_identity.matcher import EXACT
 from agent_core.customer_identity.models import CanonicalCustomerRecord
@@ -538,16 +547,17 @@ class TestAskBusinessQuestionContextOrchestration(unittest.TestCase):
             ask_business_question("Show its sales history.", "md", self.username, conversation_id=self.conv_id)
         sent_prompt = mock_run.call_args.kwargs["system_prompt"]
         # Owner request, 2026-11-25 — PII masking (Path A): the active-
-        # customer note's own real name is now masked before it ever
-        # reaches the system prompt, replaced by the same stable
-        # CUST_xxx token every other masked reference to this customer
-        # uses. canonical_customer_id is never masked (opaque, no human-
-        # readable PII) — it is still the authoritative identity Claude
-        # is told to reuse, so the context-injection guarantee this test
-        # exists for is unchanged.
+        # customer note's own real name AND real canonical_customer_id
+        # (itself derived from the name, see masking.py's token-security
+        # fix) are both masked before the system prompt is built,
+        # replaced by the SAME stable CUST_xxx token — Claude is still
+        # told to reuse this exact (now-masked) identifier verbatim, and
+        # client.py unmasks it back to the real id on a tool argument, so
+        # the context-injection guarantee this test exists for is
+        # unchanged in effect, just no longer a literal real value.
         self.assertNotIn("ABC Engineers", sent_prompt)
+        self.assertNotIn("cid_abc", sent_prompt)
         self.assertIn(_customer_token("cid_abc"), sent_prompt)
-        self.assertIn("cid_abc", sent_prompt)
 
     def test_no_context_note_is_added_when_nothing_is_active(self):
         from agent_core.llm.service import ask_business_question
