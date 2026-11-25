@@ -78,7 +78,7 @@ QUOTATION_ROLES = ("md", "desk1", "desk2")
 PRICE_LIST_PATH = Path(__file__).resolve().parents[2] / "reference" / "rfq_price_list.json"
 
 
-def extract_rfq_text(text: str, identity_store: Any = None) -> dict[str, Any]:
+def extract_rfq_text(text: str, identity_store: Any = None, known_person_names: set[str] | None = None) -> dict[str, Any]:
     """Returns {"status": "OK", "customer_name": str|None,
     "delivery_place": str|None, "items": [{"description", "qty",
     "unit"}]} or {"status": "ERROR", "reason": str}. Never invents a
@@ -91,15 +91,19 @@ def extract_rfq_text(text: str, identity_store: Any = None) -> dict[str, Any]:
     masking BEFORE it is ever embedded in the outgoing Claude prompt,
     and the extracted customer_name/delivery_place/item descriptions are
     unmasked afterward using the same local token map — the map itself
-    is never sent anywhere. `identity_store` is injectable (tests pass
-    an isolated temp store); defaults to the real singleton, same
-    convention as every other customer-identity caller in this codebase.
+    is never sent anywhere. Person names (contacts named in the RFQ
+    text, or via a title like "Attn: Rajesh Kumar") are masked too, same
+    as the chat assistant. `identity_store`/`known_person_names` are
+    both injectable (tests pass an isolated temp store / a fixture name
+    set — never the real customer_identity_store.json / users.json in a
+    test); both default to the real source.
 
-    Fail-safe: if masking.assert_fully_masked() finds an unmasked
-    sensitive-shaped pattern in the about-to-be-sent text, this returns
-    an ERROR and the Claude call is never made — never silently sends
-    raw data. Same for an unexpected exception anywhere in the masking
-    step itself."""
+    Fail-safe: if masking.assert_fully_masked()/assert_no_known_
+    sensitive_name() finds an unmasked sensitive-shaped pattern or a
+    known real name in the about-to-be-sent text, this returns an ERROR
+    and the Claude call is never made — never silently sends raw data.
+    Same for an unexpected exception anywhere in the masking step
+    itself."""
     if not text or not text.strip():
         return {"status": "ERROR", "reason": "RFQ text is empty"}
 
@@ -108,14 +112,24 @@ def extract_rfq_text(text: str, identity_store: Any = None) -> dict[str, Any]:
     except ImportError:
         return {"status": "ERROR", "reason": "anthropic package not installed"}
 
-    from agent_core.llm.masking import assert_fully_masked, is_masking_enabled, mask_text, unmask_text, MaskingGuardError
+    from agent_core.llm.masking import (
+        assert_fully_masked,
+        assert_no_known_sensitive_name,
+        collect_known_sensitive_names,
+        is_masking_enabled,
+        mask_text,
+        unmask_text,
+        MaskingGuardError,
+    )
 
     token_map: dict[str, str] = {}
     outgoing_text = text
     if is_masking_enabled():
         try:
-            masking_result = mask_text(text, store=identity_store)
+            masking_result = mask_text(text, store=identity_store, known_person_names=known_person_names)
             assert_fully_masked(masking_result.masked_text, masking_result.token_map)
+            known_names = collect_known_sensitive_names(identity_store, known_person_names)
+            assert_no_known_sensitive_name(masking_result.masked_text, known_names)
         except MaskingGuardError as exc:
             return {"status": "ERROR", "reason": f"blocked before sending — masking could not guarantee no sensitive data: {exc}"}
         except Exception as exc:  # noqa: BLE001 — a masking bug must block the send, never fall through to raw text

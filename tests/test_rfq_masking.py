@@ -51,13 +51,20 @@ def _fake_anthropic_response(json_text: str):
     return SimpleNamespace(content=[SimpleNamespace(text=json_text)])
 
 
+_EMPTY_KNOWN_PERSON_NAMES: set[str] = set()
+"""Isolation convention, same reason as _store_with() above — person-
+name masking (2026-11-25) defaults to the REAL users.json when this
+isn't passed. Every test in this file that doesn't specifically mean
+to exercise that default passes this instead."""
+
+
 class TestMaskingModule(unittest.TestCase):
     def test_email_phone_gstin_pan_ifsc_are_each_masked_and_round_trip(self):
         text = (
             "Contact us at sales@acmecorp.in or 9876543210. "
             "GSTIN: 27AAAPL1234C1Z5. PAN: AAAPL1234C. IFSC: HDFC0001234."
         )
-        result = masking.mask_text(text, store=_store_with())
+        result = masking.mask_text(text, store=_store_with(), known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
         self.assertNotIn("sales@acmecorp.in", result.masked_text)
         self.assertNotIn("9876543210", result.masked_text)
         self.assertNotIn("27AAAPL1234C1Z5", result.masked_text)
@@ -70,7 +77,7 @@ class TestMaskingModule(unittest.TestCase):
         GSTIN token, never partially masked leaving a PAN pattern behind
         for assert_fully_masked to (correctly) still catch."""
         text = "Our GSTIN is 27AAAPL1234C1Z5 for this order."
-        result = masking.mask_text(text, store=_store_with())
+        result = masking.mask_text(text, store=_store_with(), known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
         masking.assert_fully_masked(result.masked_text, result.token_map)  # must not raise
         self.assertNotIn("AAAPL1234C", result.masked_text)
 
@@ -79,7 +86,7 @@ class TestMaskingModule(unittest.TestCase):
         caught via the significant-word heuristic (never requires an
         exact full-name match)."""
         store = _store_with(_reliance_record())
-        result = masking.mask_text("quote for reliance wala, usual terms", store=store)
+        result = masking.mask_text("quote for reliance wala, usual terms", store=store, known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
         self.assertNotIn("reliance", result.masked_text.lower())
         self.assertEqual(len(result.token_map), 1)
         real_value = next(iter(result.token_map.values()))
@@ -87,8 +94,8 @@ class TestMaskingModule(unittest.TestCase):
 
     def test_customer_token_is_stable_across_separate_calls(self):
         store = _store_with(_reliance_record())
-        first = masking.mask_text("order for Reliance Industries Ltd", store=store)
-        second = masking.mask_text("another order for reliance please", store=store)
+        first = masking.mask_text("order for Reliance Industries Ltd", store=store, known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
+        second = masking.mask_text("another order for reliance please", store=store, known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
         token1 = next(t for t, v in first.token_map.items() if v == "Reliance Industries Ltd")
         token2 = next(t for t, v in second.token_map.items() if v == "Reliance Industries Ltd")
         self.assertEqual(token1, token2)
@@ -97,14 +104,14 @@ class TestMaskingModule(unittest.TestCase):
         """'limited'/'industries' alone are far too generic to safely
         mask against — only a customer's OWN distinctive word should."""
         store = _store_with(_reliance_record())
-        result = masking.mask_text("Please deliver to the limited company industries area", store=store)
+        result = masking.mask_text("Please deliver to the limited company industries area", store=store, known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
         self.assertEqual(result.token_map, {})
 
     def test_bank_account_number_masked_only_near_an_account_keyword(self):
         store = _store_with()
-        near = masking.mask_text("Please pay to a/c 123456789012", store=store)
+        near = masking.mask_text("Please pay to a/c 123456789012", store=store, known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
         self.assertNotIn("123456789012", near.masked_text)
-        far = masking.mask_text("PO quantity 123456789012 units total", store=store)
+        far = masking.mask_text("PO quantity 123456789012 units total", store=store, known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
         self.assertIn("123456789012", far.masked_text)  # not near any account keyword — left alone
 
     def test_assert_fully_masked_raises_on_a_real_leak(self):
@@ -113,7 +120,7 @@ class TestMaskingModule(unittest.TestCase):
 
     def test_assert_fully_masked_passes_on_properly_masked_text(self):
         store = _store_with()
-        result = masking.mask_text("contact sales@acmecorp.in please", store=store)
+        result = masking.mask_text("contact sales@acmecorp.in please", store=store, known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
         masking.assert_fully_masked(result.masked_text, result.token_map)  # must not raise
 
     def test_unmask_passes_through_none_unchanged(self):
@@ -132,6 +139,41 @@ class TestMaskingModule(unittest.TestCase):
         with patch.dict("os.environ", {"MASKING_ENABLED": "true"}):
             self.assertTrue(masking.is_masking_enabled())
 
+    def test_known_person_name_is_masked_and_round_trips(self):
+        """Item 3 — person-name masking must work on Path B (RFQ text)
+        too, not just Path A (chat), using the SAME MaskingSession
+        pipeline — a known name (e.g. from users.json) gets a PERSON_xxx
+        token."""
+        store = _store_with()
+        text = "Please hand this RFQ to Rajesh Kumar for approval."
+        result = masking.mask_text(text, store=store, known_person_names={"Rajesh Kumar"})
+        self.assertNotIn("Rajesh Kumar", result.masked_text)
+        token = next(t for t in result.token_map if t.startswith("PERSON_"))
+        self.assertEqual(result.token_map[token], "Rajesh Kumar")
+        restored = masking.unmask_text(result.masked_text, result.token_map)
+        self.assertEqual(restored, text)
+
+    def test_title_heuristic_masks_a_name_not_in_the_known_set(self):
+        """A name the DB has never seen must still be masked when it
+        follows a title/salutation like Attn: — no NER, just the
+        heuristic."""
+        text = "Attn: Suresh Patel — please expedite this quote."
+        result = masking.mask_text(text, store=_store_with(), known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
+        self.assertNotIn("Suresh Patel", result.masked_text)
+        token = next(t for t in result.token_map if t.startswith("PERSON_"))
+        self.assertEqual(result.token_map[token], "Suresh Patel")
+
+    def test_generic_single_word_after_title_is_not_over_masked_into_a_sentence(self):
+        """Sanity check — the title heuristic only consumes the 1-3
+        capitalized words right after the salutation, never the rest of
+        the sentence."""
+        result = masking.mask_text(
+            "Contact: Meena Rao will call back tomorrow about the order.",
+            store=_store_with(),
+            known_person_names=_EMPTY_KNOWN_PERSON_NAMES,
+        )
+        self.assertIn("will call back tomorrow about the order", result.masked_text)
+
 
 class TestExtractRfqTextMasking(unittest.TestCase):
     """The real guarantee the owner asked for: no real customer name,
@@ -142,7 +184,7 @@ class TestExtractRfqTextMasking(unittest.TestCase):
         mock_client = MagicMock()
         mock_client.messages.create.return_value = _fake_anthropic_response(claude_json)
         with patch("anthropic.Anthropic", return_value=mock_client):
-            result = rfq_agent.extract_rfq_text(rfq_text, identity_store=store)
+            result = rfq_agent.extract_rfq_text(rfq_text, identity_store=store, known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
         call_kwargs = mock_client.messages.create.call_args.kwargs
         outgoing_messages_text = str(call_kwargs.get("messages"))
         return result, outgoing_messages_text
@@ -164,7 +206,7 @@ class TestExtractRfqTextMasking(unittest.TestCase):
 
         # First call to discover the real token this fixture produces,
         # so the mocked Claude response can echo the real token shape.
-        premask = masking.mask_text(rfq_text, store=store)
+        premask = masking.mask_text(rfq_text, store=store, known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
         customer_token = next(t for t, v in premask.token_map.items() if v == "Reliance Industries Ltd")
         claude_json = claude_json.replace("CUST_TOKEN", customer_token)
 
@@ -188,7 +230,7 @@ class TestExtractRfqTextMasking(unittest.TestCase):
         Claude inside that same field."""
         store = _store_with(_reliance_record())
         rfq_text = "10 drums for reliance wala, attention contact at sales@acmecorp.in"
-        premask = masking.mask_text(rfq_text, store=store)
+        premask = masking.mask_text(rfq_text, store=store, known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
         email_token = next(t for t in premask.token_map if t.startswith("EMAIL_"))
         customer_token = next(t for t, v in premask.token_map.items() if v == "Reliance Industries Ltd")
 
@@ -209,7 +251,7 @@ class TestExtractRfqTextMasking(unittest.TestCase):
         mock_client = MagicMock()
         with patch("anthropic.Anthropic", return_value=mock_client), \
              patch("agent_core.llm.masking.mask_text", side_effect=RuntimeError("boom")):
-            result = rfq_agent.extract_rfq_text("some real RFQ text", identity_store=store)
+            result = rfq_agent.extract_rfq_text("some real RFQ text", identity_store=store, known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
 
         self.assertEqual(result["status"], "ERROR")
         self.assertIn("masking failed", result["reason"])
@@ -223,7 +265,7 @@ class TestExtractRfqTextMasking(unittest.TestCase):
         mock_client = MagicMock()
         with patch("anthropic.Anthropic", return_value=mock_client), \
              patch("agent_core.llm.masking.assert_fully_masked", side_effect=masking.MaskingGuardError("leak")):
-            result = rfq_agent.extract_rfq_text("some real RFQ text", identity_store=store)
+            result = rfq_agent.extract_rfq_text("some real RFQ text", identity_store=store, known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
 
         self.assertEqual(result["status"], "ERROR")
         self.assertIn("blocked before sending", result["reason"])
@@ -239,7 +281,7 @@ class TestExtractRfqTextMasking(unittest.TestCase):
         mock_client.messages.create.return_value = _fake_anthropic_response(claude_json)
         with patch("anthropic.Anthropic", return_value=mock_client), \
              patch.dict("os.environ", {"MASKING_ENABLED": "false"}):
-            rfq_agent.extract_rfq_text(rfq_text, identity_store=store)
+            rfq_agent.extract_rfq_text(rfq_text, identity_store=store, known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
 
         outgoing_text = str(mock_client.messages.create.call_args.kwargs.get("messages"))
         self.assertIn("Reliance Industries Ltd", outgoing_text)  # raw, by explicit opt-out

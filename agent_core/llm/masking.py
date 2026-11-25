@@ -5,63 +5,89 @@ Applied right before any text leaves this app for an external LLM API
 returns, so no real customer/supplier/person name, email, phone, GSTIN,
 PAN, IFSC, or bank account number is ever actually transmitted.
 
-First caller: agent_core/quotation/rfq_agent.py::extract_rfq_text() (the
-RFQ-text-extraction call). Deliberately written as a standalone, reusable
-module — not wired into the chat assistant (agent_core/llm/client.py's
-run_chat()) yet, which is a separate, larger integration (streaming,
-system-prompt context injection, ~29 tool-result shapes) left for its own
-pass.
+Two callers:
+  - agent_core/quotation/rfq_agent.py::extract_rfq_text() (Path B, the
+    RFQ-text-extraction call) — one-shot, via mask_text()/unmask_text().
+  - agent_core/llm/client.py::run_chat() + agent_core/llm/service.py::
+    ask_business_question() (Path A, the chat/voice assistant — "PermaBot")
+    — multi-turn, via mask_payload()/unmask_payload() and a per-
+    conversation MaskingSession (so the SAME real customer/person keeps
+    the SAME token across every turn of one conversation).
+Path C (vision/OCR document extraction) is explicitly out of scope — a
+text-masking module cannot redact a scanned image's letterhead/signature;
+see the 2026-11-25 audit for why.
 
-Three independent masking mechanisms, applied in order (most-specific
+Four independent masking mechanisms, applied in order (most-specific
 first, so an earlier replacement removes that substring from
 consideration by a later, broader pattern):
 
-1. Customer-name masking (find_customer_name_spans): matches against the
-   REAL canonical customer identity store
-   (agent_core.customer_identity.store) — reuses the EXISTING
-   canonical_customer_id as the token's own identity, so the same real
-   customer always gets the same token. Deliberately NOT the same
-   conservative tiers agent_core.customer_identity.matcher.match_customer()
-   uses for identity MERGES (which must never auto-merge on a fuzzy
-   guess) — a masking false positive just costs a token in the outgoing
-   text, so this matches more aggressively (any "significant" word from a
-   customer's real normalized name, e.g. "reliance" from "Reliance
-   Industries Ltd" matches a casual reference like "reliance wala") and
-   NEVER writes anything back to the identity store itself.
+1. Customer/supplier-name masking (find_customer_name_spans): matches
+   against the REAL canonical identity store (agent_core.customer_
+   identity.store) — this one store covers BOTH sides of a Tally ledger
+   (agent_core/tally_history/ingestion.py's _attach_canonical_identity()
+   resolves identity for "purchase" vouchers — supplier-side — through
+   the exact same store and the exact same canonical_customer_id concept
+   as "sales" — confirmed by reading that file; "customer_identity" is a
+   historical name, not a customer-only boundary). Reuses the EXISTING
+   canonical_customer_id as the token's own identity. Deliberately NOT
+   the same conservative tiers agent_core.customer_identity.matcher.
+   match_customer() uses for identity MERGES (which must never auto-merge
+   on a fuzzy guess) — a masking false positive just costs a token in the
+   outgoing text, so this matches more aggressively (any "significant"
+   word from a real name, e.g. "reliance" from "Reliance Industries Ltd"
+   matches a casual reference like "reliance wala") and NEVER writes
+   anything back to the identity store itself.
 
-2. Regex-based PII masking (mask_regex_pii): emails, phone numbers,
-   GSTIN, PAN, IFSC codes. Each category gets its own per-call token
-   counter (EMAIL_001, PHONE_001, ...) — these have no stable identity to
+2. Person-name masking (mask_person_names) — three sources, all producing
+   PERSON_xxx tokens: (a) every real person's name from users.json's
+   `people` records (the multi-person-accounts feature — md/desk1-4's own
+   real people) and from any dict KEY recognized as a contact-person field
+   (visit_tracker.py's own "Contact Person" column, matched by key name
+   since that cell's VALUE is a bare name with no title prefix); (b) a
+   title/salutation heuristic (Mr/Mrs/Ms/Shri/Smt/Dr/Attn/Attention/Kind
+   attention/Contact/Contact person, followed by 1-3 capitalized words).
+
+3. Regex-based PII masking: emails, phone numbers, GSTIN, PAN, IFSC
+   codes. Each category gets its own per-conversation (or per-call, for
+   Path B) token counter — these have no stable real-world identity to
    reuse across calls, unlike a customer's canonical_customer_id.
 
-3. Best-effort bank account number masking: a long digit run is ONLY
+4. Best-effort bank account number masking: a long digit run is ONLY
    masked when it appears near an account-related keyword ("a/c",
    "account", "acct", "bank") — a bare long digit run alone is
    indistinguishable from a quantity/PO number/phone variant, so this
    is deliberately conservative rather than mass-masking ordinary
    business numbers.
 
-HONEST LIMITATION (stated here, not hidden): this module does NOT detect
-a standalone human name with no other signal (e.g. "contact Mr. Verma")
-— there is no NER model or similar dependency anywhere in this codebase
-(confirmed by the 2026-11-25 audit) to do that reliably, and a
-regex/keyword heuristic for arbitrary human names would produce far more
-false positives than it's worth. Customer/company names ARE covered via
-mechanism 1 above. A future pass could add a small, explicit
-known-contacts list if that becomes a real, named requirement.
+HONEST LIMITATION (stated here, not hidden): mechanism 2(b)'s title
+heuristic only catches a name that follows one of the listed
+salutations/keywords. A standalone human name with NO such signal and
+NOT already a known person (e.g. a brand-new contact mentioned by first
+name only, mid-sentence, with nothing marking it as a name) will not be
+caught — there is no NER model or similar dependency anywhere in this
+codebase (confirmed by the 2026-11-25 audit) to detect that reliably,
+and a broader regex/keyword heuristic would produce far more false
+positives than it's worth.
 
-Fail-safe (assert_fully_masked): re-scans the ABOUT-TO-BE-SENT masked
-text for any of the same regex-shaped PII patterns that is NOT already
-inside a token — if one is found, raises MaskingGuardError rather than
-letting the call proceed. The caller must treat this as "block the API
-call, do not send," never retry silently.
+Fail-safe (assert_fully_masked / scan_payload_for_leaks): re-scans the
+ABOUT-TO-BE-SENT text/payload for any of the same regex-shaped PII
+patterns, or any EXACT known customer/supplier/person name, not already
+inside a token — if one is found, raises MaskingGuardError. Error
+messages here NEVER include the actual matched value — only the
+category/field path — per the explicit "never log real values" rule;
+the caller must treat this as "block the API call, do not send," never
+retry silently.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
+import threading
 from dataclasses import dataclass, field
-from typing import Any
+from datetime import datetime, timezone
+from pathlib import Path as _Path
+from typing import Any, Callable
 
 # Owner request: a config flag, default ON. Read directly from the
 # environment rather than requiring a .env entry — this app's own
@@ -114,17 +140,26 @@ _REGEX_CATEGORIES: list[tuple[str, re.Pattern]] = [
 # matching on these alone would mask nearly every company's name against
 # nearly every OTHER company's reference (e.g. "limited" appears in
 # hundreds of real customer names) and defeats the whole point of a
-# stable, customer-specific token.
+# stable, customer-specific token. Owner's own explicit list, plus the
+# pre-existing set this module already carried.
 _GENERIC_NAME_WORDS = {
     "ltd", "limited", "pvt", "private", "inc", "incorporated", "corp",
     "corporation", "co", "company", "llp", "llc", "industries",
     "enterprises", "group", "india", "the", "and", "of", "pvt.", "ltd.",
+    "refinery",
 }
+
+# Tunable, named (owner's explicit request) rather than a bare literal
+# buried in the regex/filter logic below. A customer/supplier name word
+# shorter than this is too likely to collide with ordinary prose to mask
+# safely (e.g. masking on a 2-3 letter word would false-positive
+# constantly).
+MIN_SIGNIFICANT_TOKEN_LENGTH = 4
 
 
 def _significant_tokens(normalized_name: str) -> set[str]:
     words = re.findall(r"[a-z0-9]+", normalized_name.lower())
-    return {w for w in words if len(w) >= 4 and w not in _GENERIC_NAME_WORDS}
+    return {w for w in words if len(w) >= MIN_SIGNIFICANT_TOKEN_LENGTH and w not in _GENERIC_NAME_WORDS}
 
 
 @dataclass
@@ -180,12 +215,266 @@ def find_customer_name_spans(text: str, store: Any) -> list[tuple[int, int, str,
 
 def _customer_token(canonical_customer_id: str) -> str:
     """Stable across calls — derived from the real canonical_customer_id,
-    never a fresh counter, so the SAME real customer always maps to the
-    SAME token in every call."""
+    never a fresh counter, so the SAME real customer/supplier always maps
+    to the SAME token in every call, and in every turn of a conversation."""
     import hashlib
 
     digest = hashlib.sha256(canonical_customer_id.encode("utf-8")).hexdigest()[:6].upper()
     return f"CUST_{digest}"
+
+
+# ---------------------------------------------------------------------------
+# Person-name masking
+# ---------------------------------------------------------------------------
+
+_USERS_JSON_PATH = _Path(__file__).resolve().parents[2] / "users.json"
+
+
+def load_known_person_names(users_json_path: _Path | str | None = None) -> set[str]:
+    """Every real person's name from users.json's `people` records (the
+    multi-person-accounts feature — md/desk1-4's own real people).
+    users.json is a plain JSON file at the repo root — read directly,
+    no Node dependency. Returns normalized (lowercased, stripped) names.
+    Best-effort: a missing/unreadable file yields an empty set, never an
+    exception (the caller must still work if masking data is absent)."""
+    path = _Path(users_json_path) if users_json_path is not None else _USERS_JSON_PATH
+    try:
+        with open(path, encoding="utf-8") as f:
+            users = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return set()
+    names: set[str] = set()
+    if not isinstance(users, dict):
+        return names
+    for record in users.values():
+        if not isinstance(record, dict):
+            continue
+        for person in record.get("people") or []:
+            if not isinstance(person, dict):
+                continue
+            name = person.get("name")
+            if isinstance(name, str) and name.strip():
+                names.add(name.strip().lower())
+    return names
+
+
+# Dict KEYS (normalized: lowercased, whitespace/underscore collapsed to a
+# single space) recognized as "this value is a bare person name" — a real
+# field like visit_tracker.py's "Contact Person" column holds just a name
+# with NO title/salutation prefix in the cell value itself, so content-
+# pattern detection alone would miss it; the field's own name is the
+# signal here.
+_PERSON_FIELD_KEY_HINTS = {
+    "contact person", "contactperson", "visited by", "visitedby",
+    "salesperson", "sales person", "contact name", "contactname",
+    "person name", "personname",
+}
+
+
+def _normalize_key(key: Any) -> str:
+    return re.sub(r"[\s_]+", " ", str(key).strip().lower())
+
+
+def is_person_field_key(key: Any) -> bool:
+    return _normalize_key(key) in _PERSON_FIELD_KEY_HINTS
+
+
+# Title/salutation heuristic — 1-3 capitalized words immediately after a
+# known title/keyword. Deliberately scoped (see module docstring's HONEST
+# LIMITATION) — this is not general name detection.
+_TITLE_NAME_RE = re.compile(
+    r"\b(?:Mr|Mrs|Ms|Shri|Smt|Dr|Attn|Attention|Kind\s+attention|Contact\s+person|Contact)\b\.?\s*:?\s*"
+    r"([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+){0,2})"
+)
+
+
+def find_person_name_spans(text: str, known_person_names: set[str]) -> list[tuple[int, int, str]]:
+    """Returns (start, end, real_name) for every person-name match in
+    `text` — a known real name (whole-word, case-insensitive) OR a
+    title-heuristic match. Spans never overlap (earliest, longest wins),
+    matching find_customer_name_spans()'s own convention."""
+    raw_spans: list[tuple[int, int, str]] = []
+    for name in known_person_names:
+        if len(name) < MIN_SIGNIFICANT_TOKEN_LENGTH:
+            continue
+        for match in re.finditer(rf"\b{re.escape(name)}\b", text, re.IGNORECASE):
+            raw_spans.append((match.start(), match.end(), match.group(0)))
+    for match in _TITLE_NAME_RE.finditer(text):
+        raw_spans.append((match.start(1), match.end(1), match.group(1)))
+
+    if not raw_spans:
+        return []
+    raw_spans.sort(key=lambda s: (s[0], -(s[1] - s[0])))
+    accepted: list[tuple[int, int, str]] = []
+    last_end = -1
+    for start, end, real_name in raw_spans:
+        if start >= last_end:
+            accepted.append((start, end, real_name))
+            last_end = end
+    return accepted
+
+
+# ---------------------------------------------------------------------------
+# MaskingSession — the one shared engine behind both the one-shot
+# mask_text()/unmask_text() (Path B) and the per-conversation payload
+# masking (Path A). A session issues SEQUENTIAL, zero-padded tokens for
+# person names and regex PII (PERSON_001, EMAIL_001, ...) — stable only
+# WITHIN this one session/call, which is all that's required for those
+# categories (no persistent real-world identity to reuse, unlike a
+# customer). Customer/supplier tokens always go through _customer_token()
+# instead (hash-derived from canonical_customer_id — stable across EVERY
+# session/call for the SAME real party, a stronger guarantee than a
+# per-session counter could give, and the one already relied on by Path
+# B's own existing tests).
+# ---------------------------------------------------------------------------
+
+
+class MaskingSession:
+    def __init__(self) -> None:
+        self.token_map: dict[str, str] = {}  # token -> real value
+        self._value_to_token: dict[tuple[str, str], str] = {}  # (category, lowercased real value) -> token
+        self._counters: dict[str, int] = {}
+
+    def _next_sequential_token(self, category: str) -> str:
+        self._counters[category] = self._counters.get(category, 0) + 1
+        return f"{category}_{self._counters[category]:03d}"
+
+    def _token_for(self, category: str, real_value: str, stable_token: str | None = None) -> str:
+        """`stable_token`, when given (customer/supplier), is used as-is
+        — already globally stable, no per-session counter needed.
+        Otherwise a new sequential token is issued the first time this
+        exact (category, real_value) is seen in THIS session, and reused
+        for every later occurrence."""
+        key = (category, real_value.lower())
+        if key in self._value_to_token:
+            return self._value_to_token[key]
+        token = stable_token or self._next_sequential_token(category)
+        self._value_to_token[key] = token
+        self.token_map[token] = real_value
+        return token
+
+    def token_for_known_customer(self, canonical_customer_id: str, display_name: str) -> str:
+        """For a field that already carries a RESOLVED, verified
+        canonical_customer_id (e.g. the system prompt's own "active
+        customer" context note) — produces the exact same stable token
+        mask_text()'s own fuzzy word-matching would eventually land on
+        for this real customer, without relying on fuzzy matching at all
+        (the id is already known, so there is nothing to detect)."""
+        return self._token_for("CUST", display_name, stable_token=_customer_token(canonical_customer_id))
+
+    def mask_text(self, text: str, store: Any = None, known_person_names: set[str] | None = None) -> str:
+        if store is None:
+            from agent_core.customer_identity.store import get_customer_identity_store
+
+            store = get_customer_identity_store()
+        if known_person_names is None:
+            known_person_names = load_known_person_names()
+
+        result = text
+
+        # 1. Customer/supplier names — longest/earliest spans first so a
+        # replacement doesn't shift the positions of an edit still to come.
+        customer_spans = find_customer_name_spans(result, store)
+        for start, end, canonical_id, display_name in sorted(customer_spans, key=lambda s: s[0], reverse=True):
+            token = self._token_for("CUST", display_name, stable_token=_customer_token(canonical_id))
+            result = result[:start] + token + result[end:]
+
+        # 2. Person names — same longest/earliest, reverse-order approach.
+        person_spans = find_person_name_spans(result, known_person_names)
+        for start, end, real_name in sorted(person_spans, key=lambda s: s[0], reverse=True):
+            token = self._token_for("PERSON", real_name)
+            result = result[:start] + token + result[end:]
+
+        # 3. Regex PII, most specific first.
+        for category, pattern in _REGEX_CATEGORIES:
+            def _replace(match: re.Match, _category: str = category) -> str:
+                return self._token_for(_category, match.group(0))
+
+            result = pattern.sub(_replace, result)
+
+        # 4. Best-effort bank account number — only near an account keyword.
+        result = self._mask_bank_accounts(result)
+
+        return result
+
+    def _mask_bank_accounts(self, text: str) -> str:
+        keyword_positions = [m.end() for m in _ACCOUNT_KEYWORD_RE.finditer(text)]
+        if not keyword_positions:
+            return text
+
+        def _maybe_replace(match: re.Match) -> str:
+            near_keyword = any(0 <= match.start() - kw_end <= _ACCOUNT_CONTEXT_WINDOW for kw_end in keyword_positions)
+            if not near_keyword:
+                return match.group(0)
+            return self._token_for("BANKACCT", match.group(0))
+
+        return _LONG_DIGIT_RUN_RE.sub(_maybe_replace, text)
+
+    def mask_value(self, value: Any, store: Any = None, known_person_names: set[str] | None = None, key_hint: Any = None) -> Any:
+        """Masks ANY value found while recursively walking a tool
+        payload — a dict's own value, a list element, or a bare string.
+        `key_hint` (the dict key this value came from, if any) lets a
+        structurally-known person field (e.g. "Contact Person") be
+        masked WHOLESALE even when its value has no title prefix and
+        isn't already a known name."""
+        if isinstance(value, str):
+            if value and key_hint is not None and is_person_field_key(key_hint):
+                return self._token_for("PERSON", value)
+            return self.mask_text(value, store=store, known_person_names=known_person_names)
+        if isinstance(value, list):
+            return [self.mask_value(v, store=store, known_person_names=known_person_names) for v in value]
+        if isinstance(value, dict):
+            return {k: self.mask_value(v, store=store, known_person_names=known_person_names, key_hint=k) for k, v in value.items()}
+        return value  # numbers, bools, None — pass through unchanged
+
+    def unmask_text(self, text: str | None) -> str | None:
+        """Reverses masking on a value Claude returned. Tolerant of case
+        and leading-zero variants (e.g. "cust_4f2a1b", "PERSON_3" both
+        resolve to the real stored token's value) — the model is
+        instructed to copy tokens exactly, but is not perfectly reliable
+        about it. None passes through unchanged."""
+        if text is None:
+            return None
+        if not self.token_map:
+            return text
+
+        def _replace(match: re.Match) -> str:
+            category, suffix = match.group(1).upper(), match.group(2)
+            candidates = [f"{category}_{suffix}"]
+            if suffix.isdigit():
+                candidates.append(f"{category}_{int(suffix):03d}")
+                candidates.append(f"{category}_{suffix.lstrip('0') or '0'}")
+            else:
+                candidates.append(f"{category}_{suffix.upper()}")
+            for candidate in candidates:
+                if candidate in self.token_map:
+                    return self.token_map[candidate]
+            # Case-insensitive fallback across the whole map.
+            lowered = match.group(0).lower()
+            for token, real_value in self.token_map.items():
+                if token.lower() == lowered:
+                    return real_value
+            return match.group(0)  # not a token we issued — leave as-is
+
+        return _TOKEN_SHAPE_RE.sub(_replace, text)
+
+    def unmask_value(self, value: Any) -> Any:
+        if isinstance(value, str):
+            return self.unmask_text(value)
+        if isinstance(value, list):
+            return [self.unmask_value(v) for v in value]
+        if isinstance(value, dict):
+            return {k: self.unmask_value(v) for k, v in value.items()}
+        return value
+
+
+# Matches any of this module's own token shapes: CATEGORY_<alnum suffix>,
+# where CATEGORY is one of the real prefixes this module ever issues —
+# never a generic "any uppercase word with an underscore" pattern, which
+# would risk mangling legitimate business text that happens to look
+# similar.
+_TOKEN_CATEGORIES = ("CUST", "PERSON", "EMAIL", "PHONE", "GSTIN", "PAN", "IFSC", "BANKACCT")
+_TOKEN_SHAPE_RE = re.compile(rf"\b({'|'.join(_TOKEN_CATEGORIES)})_([0-9A-Fa-f]+)\b", re.IGNORECASE)
 
 
 # ---------------------------------------------------------------------------
@@ -199,76 +488,32 @@ class MaskingResult:
     token_map: dict[str, str] = field(default_factory=dict)  # token -> real value
 
 
-def mask_text(text: str, store: Any = None) -> MaskingResult:
-    """The one function a caller runs before building an outgoing prompt.
-    `store` is injectable (tests pass an isolated temp store); defaults
-    to the real singleton."""
-    if store is None:
-        from agent_core.customer_identity.store import get_customer_identity_store
-
-        store = get_customer_identity_store()
-
-    token_map: dict[str, str] = {}
-    result = text
-
-    # 1. Customer names — longest/earliest spans first so a replacement
-    # doesn't shift the positions of an edit still to come.
-    spans = find_customer_name_spans(result, store)
-    for start, end, canonical_id, display_name in sorted(spans, key=lambda s: s[0], reverse=True):
-        token = _customer_token(canonical_id)
-        token_map[token] = display_name
-        result = result[:start] + token + result[end:]
-
-    # 2. Regex PII, most specific first — each category gets its own
-    # per-call counter (no stable identity to reuse, unlike a customer).
-    for category, pattern in _REGEX_CATEGORIES:
-        counter = 0
-
-        def _replace(match: re.Match) -> str:
-            nonlocal counter
-            counter += 1
-            token = f"{category}_{counter:03d}"
-            token_map[token] = match.group(0)
-            return token
-
-        result = pattern.sub(_replace, result)
-
-    # 3. Best-effort bank account number — only near an account keyword.
-    result = _mask_bank_accounts_near_keywords(result, token_map)
-
-    return MaskingResult(masked_text=result, token_map=token_map)
-
-
-def _mask_bank_accounts_near_keywords(text: str, token_map: dict[str, str]) -> str:
-    keyword_positions = [m.end() for m in _ACCOUNT_KEYWORD_RE.finditer(text)]
-    if not keyword_positions:
-        return text
-
-    counter = 0
-
-    def _maybe_replace(match: re.Match) -> str:
-        nonlocal counter
-        near_keyword = any(0 <= match.start() - kw_end <= _ACCOUNT_CONTEXT_WINDOW for kw_end in keyword_positions)
-        if not near_keyword:
-            return match.group(0)
-        counter += 1
-        token = f"BANKACCT_{counter:03d}"
-        token_map[token] = match.group(0)
-        return token
-
-    return _LONG_DIGIT_RUN_RE.sub(_maybe_replace, text)
+def mask_text(text: str, store: Any = None, known_person_names: set[str] | None = None) -> MaskingResult:
+    """The one function Path B (extract_rfq_text()) runs before building
+    an outgoing prompt. `store` and `known_person_names` are both
+    injectable (tests pass an isolated temp store / a fixture name set —
+    never the real users.json in a test, same isolation convention the
+    store already follows); both default to the real source. A thin
+    wrapper around a throwaway MaskingSession — the same engine Path A's
+    per-conversation masking uses — so person-name masking (added
+    2026-11-25) applies here too with no duplicated logic. Pre-existing
+    signature/return shape unchanged: `store` was already a parameter,
+    `known_person_names` is purely additive."""
+    session = MaskingSession()
+    masked_text = session.mask_text(text, store=store, known_person_names=known_person_names)
+    return MaskingResult(masked_text=masked_text, token_map=session.token_map)
 
 
 def unmask_text(text: str | None, token_map: dict[str, str]) -> str | None:
     """Reverses mask_text() on a value Claude returned. None passes
     through unchanged (several extract_rfq_text() fields are
-    legitimately None when nothing was stated)."""
-    if text is None:
-        return None
-    result = text
-    for token, real_value in token_map.items():
-        result = result.replace(token, real_value)
-    return result
+    legitimately None when nothing was stated). Tolerant of case and
+    leading-zero token variants, same as MaskingSession.unmask_text()
+    (this is a thin wrapper around exactly that, for a caller that only
+    has a plain token_map, not a live session)."""
+    session = MaskingSession()
+    session.token_map = dict(token_map)
+    return session.unmask_text(text)
 
 
 # ---------------------------------------------------------------------------
@@ -282,13 +527,268 @@ def assert_fully_masked(masked_text: str, token_map: dict[str, str]) -> None:
     MaskingGuardError if one is found — the caller must block the send,
     never catch this and send anyway. A token's OWN text (e.g.
     "CUST_4F2A1B") never matches these patterns, so a real token is
-    never mistaken for a leak."""
+    never mistaken for a leak. Never includes the actual matched value in
+    the raised message — category/reason only (owner's explicit "never
+    log real values" rule)."""
     for category, pattern in _REGEX_CATEGORIES:
-        match = pattern.search(masked_text)
-        if match:
-            raise MaskingGuardError(f"Unmasked {category}-shaped pattern survived masking: {match.group(0)!r}")
+        if pattern.search(masked_text):
+            raise MaskingGuardError(f"Unmasked {category}-shaped pattern survived masking.")
     # A bank-account-shaped run near a keyword that somehow survived.
+    keyword_positions = [m.end() for m in _ACCOUNT_KEYWORD_RE.finditer(masked_text)]
     for match in _LONG_DIGIT_RUN_RE.finditer(masked_text):
-        keyword_positions = [m.end() for m in _ACCOUNT_KEYWORD_RE.finditer(masked_text)]
         if any(0 <= match.start() - kw_end <= _ACCOUNT_CONTEXT_WINDOW for kw_end in keyword_positions):
-            raise MaskingGuardError(f"Unmasked bank-account-shaped number survived masking: {match.group(0)!r}")
+            raise MaskingGuardError("Unmasked bank-account-shaped number survived masking.")
+
+
+def collect_known_sensitive_names(store: Any = None, known_person_names: set[str] | None = None) -> set[str]:
+    """Every real customer/supplier display name + every real person
+    name, lowercased — the exact-match list the richer outbound guard
+    below checks a masked payload against. Separate from the regex
+    detectors above (which catch a SHAPE, not a specific known value)."""
+    if store is None:
+        from agent_core.customer_identity.store import get_customer_identity_store
+
+        store = get_customer_identity_store()
+    if known_person_names is None:
+        known_person_names = load_known_person_names()
+    names = {record.display_name.lower() for record in store.list_all_canonical() if record.display_name}
+    names |= {name.lower() for name in known_person_names if name}
+    return names
+
+
+def assert_no_known_sensitive_name(text: str, known_names: set[str]) -> None:
+    """Part of the richer, owner-requested final guard: an EXACT
+    (case-insensitive, whole-word/phrase) match against a real known
+    customer/supplier/person name that somehow survived masking — e.g. a
+    name this module's looser "significant word" matching did not catch
+    in its full form. Raises MaskingGuardError (reason only, never the
+    actual matched value) rather than letting the call proceed."""
+    lowered = text.lower()
+    for name in known_names:
+        if len(name) < MIN_SIGNIFICANT_TOKEN_LENGTH:
+            continue
+        if re.search(rf"\b{re.escape(name)}\b", lowered):
+            raise MaskingGuardError("A known real customer/supplier/person name survived masking.")
+
+
+def assert_payload_fully_masked(payload: Any, known_names: set[str] | None = None) -> None:
+    """The full outbound guard, applied to an entire tool-result payload
+    (or any JSON-like structure) rather than one string — recurses into
+    every dict/list, running BOTH assert_fully_masked()'s regex-shape
+    check and (when `known_names` is given) assert_no_known_sensitive_
+    name()'s exact-match check on every string leaf. Raises
+    MaskingGuardError on the first problem found; the caller must block
+    the send, never catch-and-send-anyway."""
+    if isinstance(payload, str):
+        assert_fully_masked(payload, {})
+        if known_names:
+            assert_no_known_sensitive_name(payload, known_names)
+    elif isinstance(payload, list):
+        for item in payload:
+            assert_payload_fully_masked(item, known_names)
+    elif isinstance(payload, dict):
+        for value in payload.values():
+            assert_payload_fully_masked(value, known_names)
+
+
+# ---------------------------------------------------------------------------
+# Per-conversation session store — owner request: "Token mapping stays
+# local per conversation." Mirrors agent_core/llm/conversation_context.py's
+# OWN in-memory, bounded, thread-locked singleton store convention
+# exactly (same MAX_STORED_SESSIONS-style eviction of the oldest entry),
+# so a long-running process never accumulates sessions unboundedly.
+# NEVER persisted to disk — in-memory only, same as conversation_context.
+# ---------------------------------------------------------------------------
+
+MAX_STORED_MASKING_SESSIONS = 2000
+
+
+class MaskingSessionStore:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._sessions: dict[str, MaskingSession] = {}
+        self._last_touched: dict[str, str] = {}
+
+    def get_or_create(self, conversation_id: str) -> MaskingSession:
+        with self._lock:
+            session = self._sessions.get(conversation_id)
+            if session is None:
+                session = MaskingSession()
+                self._sessions[conversation_id] = session
+            self._last_touched[conversation_id] = datetime.now(timezone.utc).isoformat()
+            if len(self._sessions) > MAX_STORED_MASKING_SESSIONS:
+                oldest_first = sorted(self._last_touched.items(), key=lambda kv: kv[1])
+                for key, _ in oldest_first[: len(self._sessions) - MAX_STORED_MASKING_SESSIONS]:
+                    self._sessions.pop(key, None)
+                    self._last_touched.pop(key, None)
+            return session
+
+    def reset(self) -> None:
+        """Test/utility helper — same convention as every other
+        agent_core store's own reset()."""
+        self._sessions = {}
+        self._last_touched = {}
+
+
+_SESSION_STORE: MaskingSessionStore | None = None
+_session_store_lock = threading.Lock()
+
+
+def get_masking_session_store() -> MaskingSessionStore:
+    global _SESSION_STORE
+    if _SESSION_STORE is None:
+        with _session_store_lock:
+            if _SESSION_STORE is None:
+                _SESSION_STORE = MaskingSessionStore()
+    return _SESSION_STORE
+
+
+# ---------------------------------------------------------------------------
+# Streaming-safe unmasking — owner request: "Handle tokens split across
+# stream chunks." A token (e.g. "CUST_4F2A1B") can arrive split across
+# several text deltas as Claude generates it word-by-word/token-by-token.
+# This buffers just enough trailing text that MIGHT be the start of a
+# not-yet-complete token, emitting (already-unmasked) everything else
+# immediately so the live/spoken experience stays responsive.
+# ---------------------------------------------------------------------------
+
+# The longest any real token shape could need as a "might still be
+# growing" tail: the longest category name ("BANKACCT") + "_" + a
+# generous digit/hex allowance.
+_MAX_PARTIAL_TOKEN_TAIL = max(len(c) for c in _TOKEN_CATEGORIES) + 1 + 8
+
+# A suffix that could still be the START of `CATEGORY_suffix` — any
+# prefix of one of the real category names, optionally already followed
+# by "_" and some alnum suffix-so-far.
+_PARTIAL_TOKEN_TAIL_RE = re.compile(
+    "(?:" + "|".join(re.escape(c[:i]) for c in _TOKEN_CATEGORIES for i in range(1, len(c) + 1)) + r")(?:_[0-9A-Za-z]*)?$"
+)
+
+
+class StreamingUnmasker:
+    """Wraps a real on_text_delta callback: feed() it every raw delta as
+    it arrives, and it forwards the safe-to-emit, already-unmasked text
+    to the wrapped callback — holding back only the small trailing
+    portion that might still be an incomplete token. Call flush() once
+    at stream end to emit whatever remains."""
+
+    def __init__(self, session: "MaskingSession", on_text_delta: Callable[[str], None]) -> None:
+        self._session = session
+        self._on_text_delta = on_text_delta
+        self._buffer = ""
+
+    def feed(self, delta: str) -> None:
+        if not delta:
+            return
+        self._buffer += delta
+        # Only the tail needs checking — a match is always anchored at
+        # the very end ($), so searching a bounded window is equivalent
+        # to searching the whole buffer but cheaper for a long buffer.
+        window_start = max(0, len(self._buffer) - _MAX_PARTIAL_TOKEN_TAIL)
+        match = _PARTIAL_TOKEN_TAIL_RE.search(self._buffer, window_start)
+        hold_from = match.start() if match else len(self._buffer)
+        safe_part, self._buffer = self._buffer[:hold_from], self._buffer[hold_from:]
+        if safe_part:
+            self._on_text_delta(self._session.unmask_text(safe_part) or "")
+
+    def flush(self) -> None:
+        if self._buffer:
+            self._on_text_delta(self._session.unmask_text(self._buffer) or "")
+            self._buffer = ""
+
+
+# ---------------------------------------------------------------------------
+# Tiered fail-safe — owner request: a masking failure on ONE tool result
+# withholds only THAT result and lets the conversation continue; a
+# masking failure on the user message/history/system prompt instead
+# blocks the WHOLE turn (see agent_core/llm/service.py's own call site
+# for that second tier — this module has no concept of "a whole turn").
+# ---------------------------------------------------------------------------
+
+WITHHELD_STATUS = "WITHHELD"
+WITHHELD_REASON = "[withheld: masking failed]"
+
+
+def mask_tool_result_or_withhold(
+    payload: dict[str, Any],
+    session: MaskingSession,
+    store: Any = None,
+    known_person_names: set[str] | None = None,
+) -> dict[str, Any]:
+    """Masks one tool's result payload for the SAME conversation's
+    MaskingSession, then runs the full outbound guard against it. On
+    ANY failure (a masking exception, or the guard detecting a residual
+    leak), returns a fixed, non-leaking replacement payload INSTEAD of
+    the real data — the caller must send this in place of the real
+    result, never fall back to the unmasked original."""
+    try:
+        masked = session.mask_value(payload, store=store, known_person_names=known_person_names)
+        known_names = collect_known_sensitive_names(store, known_person_names)
+        assert_payload_fully_masked(masked, known_names=known_names)
+        return masked
+    except Exception:  # noqa: BLE001 — any masking failure must withhold, never raise into the chat loop
+        return {"status": WITHHELD_STATUS, "reason": WITHHELD_REASON}
+
+
+# ---------------------------------------------------------------------------
+# Admin debug view — owner request: "md-only, a field on the existing
+# admin/telemetry area, in-memory only, last 20 requests, shows the
+# masked payload exactly as sent. Not saved to disk." Deliberately a
+# SEPARATE store from agent_core/llm/telemetry.py's AiChatTelemetry —
+# that module's own docstring explicitly promises "never a prompt... or
+# any business data" (aggregate counts only); bolting a payload log onto
+# it would quietly break that stated contract. This store's payloads are
+# ALREADY masked by the time anything calls record() below (service.py
+# is the one real caller) — it never receives or stores raw text.
+# ---------------------------------------------------------------------------
+
+MAX_STORED_DEBUG_PAYLOADS = 20
+
+
+@dataclass
+class MaskedPayloadDebugEntry:
+    recorded_at: str
+    channel: str
+    system_prompt: str
+    messages: list[dict[str, Any]]
+
+
+class MaskedPayloadDebugLog:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: list[MaskedPayloadDebugEntry] = []
+
+    def record(self, system_prompt: str, messages: list[dict[str, Any]], channel: str) -> None:
+        with self._lock:
+            self._entries.append(MaskedPayloadDebugEntry(
+                recorded_at=datetime.now(timezone.utc).isoformat(),
+                channel=channel,
+                system_prompt=system_prompt,
+                messages=messages,
+            ))
+            self._entries = self._entries[-MAX_STORED_DEBUG_PAYLOADS:]
+
+    def list_recent(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [
+                {"recorded_at": e.recorded_at, "channel": e.channel, "system_prompt": e.system_prompt, "messages": e.messages}
+                for e in reversed(self._entries)
+            ]
+
+    def reset(self) -> None:
+        """Test/utility helper — same convention as every other
+        agent_core store's own reset()."""
+        self._entries = []
+
+
+_DEBUG_LOG: MaskedPayloadDebugLog | None = None
+_debug_log_lock = threading.Lock()
+
+
+def get_masked_payload_debug_log() -> MaskedPayloadDebugLog:
+    global _DEBUG_LOG
+    if _DEBUG_LOG is None:
+        with _debug_log_lock:
+            if _DEBUG_LOG is None:
+                _DEBUG_LOG = MaskedPayloadDebugLog()
+    return _DEBUG_LOG

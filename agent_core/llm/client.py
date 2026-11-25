@@ -21,6 +21,7 @@ from typing import Any, Callable
 
 from agent_core.llm.actions import is_valid_ui_action
 from agent_core.llm.config import LlmConfig, get_llm_config
+from agent_core.llm.masking import MaskingSession, StreamingUnmasker, mask_tool_result_or_withhold
 
 # Exceptions worth one bounded retry — transient/server-side. Anything else
 # (bad request, auth failure, an unexpected error) fails immediately to the
@@ -180,6 +181,7 @@ def run_chat(
     history: list[dict[str, str]] | None = None,
     username: str = "",
     on_text_delta: Callable[[str], None] | None = None,
+    masking_session: MaskingSession | None = None,
 ) -> ChatResult:
     """The controlled tool-calling loop (Requirement 9). Never runs more
     than config.max_tool_calls tool executions total across the whole
@@ -276,12 +278,25 @@ def run_chat(
     # other clean, informative status a tool itself chooses to return.
     failure_counts: dict[tuple[str, str], int] = {}
 
+    # Owner request, 2026-11-25 — PII masking for the streaming path.
+    # Wraps the caller's own on_text_delta: live deltas are unmasked
+    # (tolerating a token split across several delta chunks — see
+    # StreamingUnmasker's own docstring) before reaching the real
+    # callback, so a listener/reader never sees a raw token. Flushed
+    # after each turn's own stream completes (below), not only at the
+    # very end — a partial token should never carry over an assumption
+    # about the NEXT turn's unrelated text.
+    streaming_unmasker = StreamingUnmasker(masking_session, on_text_delta) if (masking_session is not None and on_text_delta is not None) else None
+    effective_on_text_delta = streaming_unmasker.feed if streaming_unmasker is not None else on_text_delta
+
     while True:
-        if on_text_delta is not None:
+        if effective_on_text_delta is not None:
             response = _call_with_retry(
-                lambda: _stream_and_collect(client, config, system_prompt, tool_schemas, messages, on_text_delta),
+                lambda: _stream_and_collect(client, config, system_prompt, tool_schemas, messages, effective_on_text_delta),
                 max_retries=config.max_retries,
             )
+            if streaming_unmasker is not None:
+                streaming_unmasker.flush()
         else:
             response = _call_with_retry(
                 lambda: client.messages.create(
@@ -306,6 +321,12 @@ def run_chat(
             answer = "".join(getattr(b, "text", "") for b in content_blocks if getattr(b, "type", None) == "text").strip()
             if not answer:
                 answer = "The assistant did not return a text answer for this question."
+            elif masking_session is not None:
+                # The SDK's own final reconstructed message (used here
+                # whether or not streaming was on) still carries whatever
+                # tokens Claude wrote — unmask it the same way the live
+                # streamed deltas already were.
+                answer = masking_session.unmask_text(answer) or answer
             return ChatResult(
                 answer=answer,
                 status="ok",
@@ -329,6 +350,18 @@ def run_chat(
             tool_name = getattr(block, "name", "")
             tool_args = getattr(block, "input", None) or {}
             tool_use_id = getattr(block, "id", "")
+
+            # Owner request, 2026-11-25 — PII masking. If the system
+            # prompt's own "active customer" context note was masked
+            # (agent_core/llm/service.py), Claude was told to copy that
+            # token verbatim into a tool argument (e.g.
+            # customer_name="CUST_4F2A1B") rather than guess the real
+            # name — unmask it HERE, before anything downstream (the
+            # cache key, is_tool_allowed, the real executor) ever sees
+            # it, so the real tool call still resolves correctly against
+            # the real identity store.
+            if masking_session is not None:
+                tool_args = masking_session.unmask_value(tool_args)
 
             # Phase 91 — an exact repeat of an already-successful call in
             # this same run_chat() invocation. Checked BEFORE the budget
@@ -408,6 +441,20 @@ def run_chat(
                     context_update = payload.pop("_context_update", None)
                     if isinstance(context_update, dict):
                         context_updates.append(context_update)
+                    # Owner request, 2026-11-25 — PII masking, applied at
+                    # this ONE generic choke point rather than inside
+                    # each of the ~29 individual tool executors: every
+                    # real tool result (sales/outstanding/customer
+                    # identity/visit/dispatch data, ...) is masked here,
+                    # BEFORE it is cached for a same-turn repeat AND
+                    # before it is ever sent to Claude — so a cache-hit
+                    # replay later in this turn automatically reuses the
+                    # already-masked copy, never re-sends raw data.
+                    # Fail-safe: a masking failure on ONE tool result
+                    # withholds only THAT result (never the whole turn —
+                    # see mask_tool_result_or_withhold()'s own docstring).
+                    if masking_session is not None and isinstance(payload, dict):
+                        payload = mask_tool_result_or_withhold(payload, masking_session)
                     # Phase 91 — see this function's own docstring. A real
                     # write succeeding invalidates every cached read from
                     # earlier in this turn (never trust a read from before

@@ -27,6 +27,16 @@ from agent_core.llm.client import ChatResult, ClaudeUnavailableError, regenerate
 from agent_core.llm.config import get_llm_config
 from agent_core.llm.context_resolution import classify_reference
 from agent_core.llm.conversation_context import ACTION_TYPE_TO_VIEW, get_conversation_context_store
+from agent_core.llm.masking import (
+    MaskingSession,
+    assert_fully_masked,
+    assert_no_known_sensitive_name,
+    collect_known_sensitive_names,
+    get_masked_payload_debug_log,
+    get_masking_session_store,
+    is_masking_enabled,
+    load_known_person_names,
+)
 from agent_core.llm.system_prompt import (
     apply_indian_number_grouping,
     build_system_prompt,
@@ -36,6 +46,21 @@ from agent_core.llm.system_prompt import (
 )
 from agent_core.llm.telemetry import AiChatTelemetry, get_ai_chat_telemetry
 from agent_core.llm.tools import AGENT_CORE_TOOL_EXECUTORS, is_tool_allowed, tool_schemas_for_channel
+
+# Owner request, 2026-11-25 — tells Claude that a token like CUST_4F2A1B /
+# PERSON_003 / EMAIL_001 is an opaque placeholder it must copy through
+# EXACTLY, never guess at or "fill in" with a plausible-looking name.
+# Appended to the system prompt only when masking actually produced at
+# least one token for THIS turn (an untouched system prompt for a turn
+# with nothing to mask stays byte-identical to the pre-masking behavior).
+MASKING_SYSTEM_PROMPT_NOTE = (
+    "\n\nSome text in this conversation (your own message, the conversation history, or a tool result) may "
+    "contain placeholder tokens shaped like CUST_4F2A1B, PERSON_003, EMAIL_001, PHONE_001, GSTIN_001, PAN_001, "
+    "IFSC_001, or BANKACCT_001. Each one stands in for a real name, email, phone number, or ID that has been "
+    "masked before reaching you. Treat every such token as an OPAQUE, OBLIGATORY placeholder: copy it through "
+    "into your tool calls and your answer EXACTLY as given, character for character. Never guess, invent, or "
+    "describe what a token might stand for, and never alter its spelling or casing."
+)
 
 UNAVAILABLE_MESSAGE = "AI assistant is temporarily unavailable. Existing business intelligence remains available."
 # Phase 83B Section 16 — a deterministic, zero-Claude-call clarification
@@ -258,23 +283,34 @@ def ask_business_question(
         return prepared
     config, context_store, executors, context_snapshot = prepared
 
+    masked = _apply_input_masking(message.strip(), _sanitize_history(history), context_snapshot, conversation_id, channel, telemetry)
+    if isinstance(masked, dict):
+        return masked
+    masked_message, masked_history, masked_snapshot, masking_session = masked
+
+    system_prompt = build_system_prompt(
+        role,
+        channel=channel,
+        context_snapshot=masked_snapshot,
+        current_screen=current_screen,
+        voice_language=voice_language,
+    )
+    if masking_session is not None:
+        system_prompt += MASKING_SYSTEM_PROMPT_NOTE
+    _record_debug_payload(system_prompt, masked_history + [{"role": "user", "content": masked_message}], channel)
+
     try:
         chat_result: ChatResult = run_chat(
-            message=message.strip(),
-            system_prompt=build_system_prompt(
-                role,
-                channel=channel,
-                context_snapshot=context_snapshot,
-                current_screen=current_screen,
-                voice_language=voice_language,
-            ),
+            message=masked_message,
+            system_prompt=system_prompt,
             role=role,
             tool_schemas=tool_schemas_for_channel(channel),
             tool_executors=executors,
             is_tool_allowed=is_tool_allowed,
             config=config,
-            history=_sanitize_history(history),
+            history=masked_history,
             username=username,
+            masking_session=masking_session,
         )
     except ClaudeUnavailableError as exc:
         result = _unavailable_result(str(exc))
@@ -358,6 +394,118 @@ def _prepare_call(
 
     context_snapshot = existing_context.snapshot() if existing_context else None
     return config, context_store, executors, context_snapshot
+
+
+def _mask_context_snapshot(
+    context_snapshot: dict[str, Any] | None,
+    session: MaskingSession,
+    store: Any,
+    known_person_names: set[str],
+) -> dict[str, Any] | None:
+    """Masks the two real-name fields _build_system_prompt_context_note
+    (system_prompt.py) would otherwise embed in plain text:
+    active_customer.customer_name (masked via the ALREADY-resolved
+    canonical_customer_id — a precise, single-token replacement, never
+    fuzzy matching, since there is nothing to detect) and active_
+    document.customer_name/document_reference (masked via the same
+    fuzzy text matching mask_text() uses everywhere else — this field
+    carries no canonical_customer_id of its own). canonical_customer_id
+    itself is NEVER masked: it is an opaque internal id with no human-
+    readable content, and Claude is expected to copy it verbatim into a
+    later tool call — see this module's own docstring."""
+    if not context_snapshot:
+        return context_snapshot
+    masked = dict(context_snapshot)
+
+    active_customer = masked.get("active_customer")
+    if isinstance(active_customer, dict) and active_customer.get("customer_name") and active_customer.get("canonical_customer_id"):
+        masked_customer = dict(active_customer)
+        masked_customer["customer_name"] = session.token_for_known_customer(
+            active_customer["canonical_customer_id"], active_customer["customer_name"]
+        )
+        masked["active_customer"] = masked_customer
+
+    active_document = masked.get("active_document")
+    if isinstance(active_document, dict):
+        masked_document = dict(active_document)
+        if masked_document.get("customer_name"):
+            masked_document["customer_name"] = session.mask_text(masked_document["customer_name"], store=store, known_person_names=known_person_names)
+        if masked_document.get("document_reference"):
+            masked_document["document_reference"] = session.mask_text(masked_document["document_reference"], store=store, known_person_names=known_person_names)
+        masked["active_document"] = masked_document
+
+    return masked
+
+
+def _apply_input_masking(
+    message: str,
+    history: list[dict[str, str]],
+    context_snapshot: dict[str, Any] | None,
+    conversation_id: str | None,
+    channel: str,
+    telemetry: AiChatTelemetry,
+) -> tuple[str, list[dict[str, str]], dict[str, Any] | None, MaskingSession | None] | dict[str, Any]:
+    """Owner request, 2026-11-25 — PII masking for the chat/voice
+    assistant (Path A). Masks the user's message, the already-sanitized
+    history, and the system-prompt context note's two real-name fields,
+    all through ONE MaskingSession so the SAME real customer/supplier/
+    person gets the SAME token in every turn of this conversation
+    (get_or_create keyed by conversation_id; an EPHEMERAL, never-reused
+    session when no conversation_id was given — masking still applies,
+    it just is not carried across turns, matching every other
+    conversation_id-optional feature's own behavior in this module).
+
+    Returns (masked_message, masked_history, masked_context_snapshot,
+    session) to proceed with. Returns a COMPLETE early-exit result dict
+    instead if masking itself fails for ANY of these three inputs — the
+    WHOLE turn is blocked (never a partial/best-effort send), per the
+    owner's own fail-safe rule for this tier; contrast with
+    mask_tool_result_or_withhold() (agent_core/llm/masking.py), which
+    withholds only ONE tool result and lets the turn continue. When
+    masking is disabled (MASKING_ENABLED=false), returns the inputs
+    completely unchanged and session=None — byte-identical to this
+    module's pre-masking behavior."""
+    if not is_masking_enabled():
+        return message, history, context_snapshot, None
+
+    try:
+        session = get_masking_session_store().get_or_create(conversation_id) if conversation_id else MaskingSession()
+
+        from agent_core.customer_identity.store import get_customer_identity_store
+
+        store = get_customer_identity_store()
+        known_person_names = load_known_person_names()
+
+        masked_message = session.mask_text(message, store=store, known_person_names=known_person_names)
+        masked_history = [
+            {**turn, "content": session.mask_text(turn["content"], store=store, known_person_names=known_person_names)}
+            for turn in history
+        ]
+        masked_snapshot = _mask_context_snapshot(context_snapshot, session, store, known_person_names)
+
+        known_names = collect_known_sensitive_names(store, known_person_names)
+        for text in [masked_message, *(turn["content"] for turn in masked_history)]:
+            assert_fully_masked(text, {})
+            assert_no_known_sensitive_name(text, known_names)
+
+        return masked_message, masked_history, masked_snapshot, session
+    except Exception as exc:  # noqa: BLE001 — a masking failure on the TURN's own inputs blocks the whole turn
+        result = _unavailable_result(f"blocked before sending — masking failed: {type(exc).__name__}")
+        telemetry.record(status=result["status"], duration_ms=None, channel=channel)
+        return result
+
+
+def _record_debug_payload(system_prompt: str, messages: list[dict[str, Any]], channel: str) -> None:
+    """Owner request, 2026-11-25 — the admin debug view's own data
+    source (agent_core/llm/masking.py's MaskedPayloadDebugLog, last 20,
+    in-memory only). Called right after masking, with the EXACT
+    system_prompt/messages about to be handed to run_chat() — never the
+    raw originals. Best-effort: a logging failure here must never affect
+    the real chat turn."""
+    try:
+        get_masked_payload_debug_log().record(system_prompt, messages, channel)
+    except Exception:  # noqa: BLE001 — debug logging must never break a real chat turn
+        pass
 
 
 def _finalize_chat_result(
@@ -583,13 +731,22 @@ def ask_business_question_stream(
         return
     config, context_store, executors, context_snapshot = prepared
 
+    masked = _apply_input_masking(message.strip(), _sanitize_history(history), context_snapshot, conversation_id, channel, telemetry)
+    if isinstance(masked, dict):
+        yield {"type": "done", **masked}
+        return
+    masked_message, masked_history, masked_snapshot, masking_session = masked
+
     system_prompt = build_system_prompt(
         role,
         channel=channel,
-        context_snapshot=context_snapshot,
+        context_snapshot=masked_snapshot,
         current_screen=current_screen,
         voice_language=voice_language,
     )
+    if masking_session is not None:
+        system_prompt += MASKING_SYSTEM_PROMPT_NOTE
+    _record_debug_payload(system_prompt, masked_history + [{"role": "user", "content": masked_message}], channel)
 
     event_queue: "queue.Queue[tuple[str, Any] | dict[str, Any]]" = queue.Queue()
     splitter = _StreamSplitter(voice_language=voice_language, event_queue=event_queue)
@@ -597,16 +754,17 @@ def ask_business_question_stream(
     def _run() -> None:
         try:
             chat_result = run_chat(
-                message=message.strip(),
+                message=masked_message,
                 system_prompt=system_prompt,
                 role=role,
                 tool_schemas=tool_schemas_for_channel(channel),
                 tool_executors=executors,
                 is_tool_allowed=is_tool_allowed,
                 config=config,
-                history=_sanitize_history(history),
+                history=masked_history,
                 username=username,
                 on_text_delta=splitter.on_delta,
+                masking_session=masking_session,
             )
             event_queue.put(("__result__", chat_result))
         except ClaudeUnavailableError as exc:

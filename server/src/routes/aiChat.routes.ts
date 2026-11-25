@@ -145,6 +145,19 @@ router.get("/telemetry", requireRole("md"), async (_req, res, next) => {
   }
 });
 
+// Owner request, 2026-11-25 — PII-masking admin debug view: the last 20
+// requests' actual outgoing payload, exactly as masked. Same real-auth
+// pattern as /telemetry above (requireRole("md") here is the actual
+// enforcement; the role=md FastAPI receives is Express already having
+// verified it, not a second independent check).
+router.get("/debug-log", requireRole("md"), async (_req, res, next) => {
+  try {
+    res.json(await pyClient.get("/ai/chat/debug-log", { role: "md" }));
+  } catch (err) {
+    next(err);
+  }
+});
+
 const feedbackSchema = z.object({
   question: z.string().trim().min(1).max(2000),
   tools_used: z.array(z.string()).default([]),

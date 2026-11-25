@@ -1005,6 +1005,23 @@ def ai_chat_telemetry(role: str = "md") -> dict[str, Any]:
     return get_ai_chat_telemetry().snapshot()
 
 
+@router.get("/debug-log")
+def ai_chat_debug_log(role: str = "md") -> dict[str, Any]:
+    """Owner request, 2026-11-25 — the PII-masking admin debug view: the
+    last 20 requests' ACTUAL outgoing payload (system prompt + messages),
+    exactly as masked before being sent to Claude — never the raw
+    originals (agent_core/llm/masking.py's MaskedPayloadDebugLog only
+    ever receives the already-masked text). In-memory only, never
+    written to disk. md-only, same role-gate convention as /telemetry
+    above (real enforcement is the Express layer's requireRole("md") —
+    see server/src/routes/aiChat.routes.ts)."""
+    if role != "md":
+        raise HTTPException(status_code=403, detail=f"role {role!r} is not authorized to view the AI chat debug log")
+    from agent_core.llm.masking import get_masked_payload_debug_log
+
+    return {"entries": get_masked_payload_debug_log().list_recent()}
+
+
 class AiChatFeedbackRequest(BaseModel):
     username: str
     role: str

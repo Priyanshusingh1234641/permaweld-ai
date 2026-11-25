@@ -38,9 +38,15 @@ def _empty_identity_store() -> CustomerIdentityStore:
     return CustomerIdentityStore(store_dir=tmp.name)
 
 
+_EMPTY_KNOWN_PERSON_NAMES: set[str] = set()
+"""Same isolation convention as _empty_identity_store() above, for the
+person-name masking added 2026-11-25 — every test in this file passes
+this instead of silently falling through to the real users.json."""
+
+
 class ExtractRfqTextTests(unittest.TestCase):
     def test_empty_text_is_an_error_never_a_crash(self):
-        result = rfq_agent.extract_rfq_text("", identity_store=_empty_identity_store())
+        result = rfq_agent.extract_rfq_text("", identity_store=_empty_identity_store(), known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
         self.assertEqual(result["status"], "ERROR")
 
     def test_parses_a_real_shaped_claude_response(self):
@@ -53,7 +59,7 @@ class ExtractRfqTextTests(unittest.TestCase):
         with patch("anthropic.Anthropic", return_value=mock_client):
             result = rfq_agent.extract_rfq_text(
                 "Please quote 10 KG of OMEGA 77 5KG grease, deliver to Mumbai. - ABC Corp",
-                identity_store=_empty_identity_store(),
+                identity_store=_empty_identity_store(), known_person_names=_EMPTY_KNOWN_PERSON_NAMES,
             )
         self.assertEqual(result["status"], "OK")
         self.assertEqual(result["customer_name"], "ABC Corp")
@@ -66,7 +72,7 @@ class ExtractRfqTextTests(unittest.TestCase):
         mock_client = MagicMock()
         mock_client.messages.create.return_value = _fake_anthropic_response(json_text)
         with patch("anthropic.Anthropic", return_value=mock_client):
-            result = rfq_agent.extract_rfq_text("need a widget", identity_store=_empty_identity_store())
+            result = rfq_agent.extract_rfq_text("need a widget", identity_store=_empty_identity_store(), known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
         self.assertEqual(result["items"][0]["qty"], 1.0)
 
     def test_blank_item_description_is_dropped_not_kept_as_empty(self):
@@ -74,19 +80,19 @@ class ExtractRfqTextTests(unittest.TestCase):
         mock_client = MagicMock()
         mock_client.messages.create.return_value = _fake_anthropic_response(json_text)
         with patch("anthropic.Anthropic", return_value=mock_client):
-            result = rfq_agent.extract_rfq_text("...", identity_store=_empty_identity_store())
+            result = rfq_agent.extract_rfq_text("...", identity_store=_empty_identity_store(), known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
         self.assertEqual(result["items"], [])
 
     def test_unparseable_model_output_is_an_error_not_a_crash(self):
         mock_client = MagicMock()
         mock_client.messages.create.return_value = _fake_anthropic_response("not json at all")
         with patch("anthropic.Anthropic", return_value=mock_client):
-            result = rfq_agent.extract_rfq_text("some RFQ", identity_store=_empty_identity_store())
+            result = rfq_agent.extract_rfq_text("some RFQ", identity_store=_empty_identity_store(), known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
         self.assertEqual(result["status"], "ERROR")
 
     def test_api_failure_is_an_error_not_a_crash(self):
         with patch("anthropic.Anthropic", side_effect=RuntimeError("no API key")):
-            result = rfq_agent.extract_rfq_text("some RFQ", identity_store=_empty_identity_store())
+            result = rfq_agent.extract_rfq_text("some RFQ", identity_store=_empty_identity_store(), known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
         self.assertEqual(result["status"], "ERROR")
         self.assertIn("no API key", result["reason"])
 
