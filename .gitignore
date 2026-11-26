@@ -65,3 +65,10 @@ rag/chroma/
 rag/chromadb/
 *.sqlite3
 chroma*/
+
+# Real, live quotation PDFs (a real customer's name, address, and GSTIN,
+# plus Permaweld's own GSTIN/TIN, and real transaction amounts) — found
+# committed since the repo's very first commit as
+# permaweld_quatation_format.pdf / sample_quotation.pdf. Scrubbed from
+# all history 2026-11-26; kept here, local-only, for reference.
+private_docs/
