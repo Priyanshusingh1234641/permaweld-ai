@@ -48,7 +48,7 @@ describe("PastQuotationsTab initialSearch (Phase 72)", () => {
 
     const input = screen.getByPlaceholderText("Search quotes…");
     await user.clear(input);
-    await user.type(input, "HIKAL");
+    await user.type(input, "Demo Customer 41");
 
     expect(await screen.findByText(/Demo Customer 41/)).toBeInTheDocument();
     expect(screen.queryByText(/Demo Customer 20-Unit 2/)).not.toBeInTheDocument();

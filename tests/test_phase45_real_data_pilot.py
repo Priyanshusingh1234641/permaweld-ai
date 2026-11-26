@@ -74,13 +74,20 @@ class TestCustomerIdentityStorePathIsCwdIndependent(unittest.TestCase):
         # The exact symptom from the pilot: match_customer() for a real
         # customer name returned VERIFIED when run from the repo root, but
         # UNMATCHED when the real app's tool layer ran it (cwd=
-        # fastapi_service/) prior to this fix.
+        # fastapi_service/) prior to this fix. This is a live integration
+        # test against the real customer_identity_store (never redacted —
+        # it's gitignored business data, not source); the real name comes
+        # from the local-only private_docs/real_data_test_fixtures.json
+        # fixture (tests.real_data_fixtures), never from a literal in this
+        # tracked file. See TODO_replace_real_names_in_tests.md.
+        from tests.real_data_fixtures import real_name
+
         code = (
             "import sys; sys.path.insert(0, r'" + str(REPO_ROOT) + "'); "
             "from agent_core.customer_identity.store import get_customer_identity_store; "
             "from agent_core.customer_identity.matcher import match_customer; "
             "store = get_customer_identity_store(); "
-            "r = match_customer('Demo Customer 05', store); "
+            "r = match_customer(" + repr(real_name("Demo Customer 05")) + ", store); "
             "print(r.status)"
         )
         result = subprocess.run(

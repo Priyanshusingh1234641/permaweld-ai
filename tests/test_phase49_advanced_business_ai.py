@@ -145,13 +145,20 @@ class TestCrossDomainIdentitySafety(unittest.TestCase):
     """Section 4/12 — real customer-identity data proves two similarly
     named real customers resolve to different canonical ids."""
 
+    # Live integration tests against the real customer_identity_store (never
+    # redacted — gitignored business data, not source); the real names come
+    # from the local-only private_docs/real_data_test_fixtures.json fixture,
+    # never from a literal in this tracked file. See
+    # TODO_replace_real_names_in_tests.md.
+
     def test_similarly_named_real_customers_are_distinct_canonical_ids(self):
         from agent_core.customer_identity.matcher import match_customer
         from agent_core.customer_identity.store import get_customer_identity_store
+        from tests.real_data_fixtures import real_name
 
         store = get_customer_identity_store()
-        a = match_customer("Demo Customer 41", store)
-        b = match_customer("Demo Customer 36", store)
+        a = match_customer(real_name("Demo Customer 41"), store)
+        b = match_customer(real_name("Demo Customer 36"), store)
         self.assertEqual(a.status, "VERIFIED")
         self.assertEqual(b.status, "VERIFIED")
         self.assertNotEqual(a.canonical_customer_id, b.canonical_customer_id)
@@ -160,10 +167,11 @@ class TestCrossDomainIdentitySafety(unittest.TestCase):
         from agent_core.customer_identity.customer_360 import build_customer_360
         from agent_core.customer_identity.matcher import match_customer
         from agent_core.customer_identity.store import get_customer_identity_store
+        from tests.real_data_fixtures import real_name
 
         store = get_customer_identity_store()
-        a = match_customer("Demo Customer 41", store)
-        b = match_customer("Demo Customer 36", store)
+        a = match_customer(real_name("Demo Customer 41"), store)
+        b = match_customer(real_name("Demo Customer 36"), store)
         a360 = build_customer_360(a.canonical_customer_id)
         b360 = build_customer_360(b.canonical_customer_id)
         self.assertNotEqual(a360["sales_history"], b360["sales_history"])

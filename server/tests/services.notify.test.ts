@@ -100,7 +100,7 @@ describe("notify — alertMd", () => {
     await alertMd("test");
 
     const recipients = pyClientPost.mock.calls.map((c) => c[1].to_emails[0]);
-    expect(recipients.sort()).toEqual(["priya@permaweld.com", "demo.person02@example.com"]);
+    expect(recipients.sort()).toEqual(["demo.person02@example.com", "priya@permaweld.com"]);
   });
 
   it("skips a person with no email, and every person on a disabled md account", async () => {

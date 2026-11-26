@@ -27,10 +27,17 @@ sys.path.insert(0, str(REPO_ROOT))
 
 class TestQuotationTimelinePathIsCwdIndependent(unittest.TestCase):
     def test_quotation_events_finds_real_data_from_fastapi_cwd(self):
+        # Live integration test against the real quote_log.json (never
+        # redacted — gitignored business data, not source); the real name
+        # comes from the local-only private_docs/real_data_test_fixtures.json
+        # fixture, never from a literal in this tracked file. See
+        # TODO_replace_real_names_in_tests.md.
+        from tests.real_data_fixtures import real_name
+
         code = (
             "import sys; sys.path.insert(0, r'" + str(REPO_ROOT) + "'); "
             "from agent_core.llm.tools import tool_get_customer_360; "
-            "r = tool_get_customer_360({'customer_name': 'Demo Customer 41'}, 'md'); "
+            "r = tool_get_customer_360({'customer_name': " + repr(real_name("Demo Customer 41")) + "}, 'md'); "
             "print(r.get('quotation_history'))"
         )
         result = subprocess.run(
@@ -155,22 +162,25 @@ class TestCustomer360OutstandingCaveat(unittest.TestCase):
 
     def test_multi_observation_customer_gets_a_caveat(self):
         from agent_core.llm.tools import tool_get_customer_360
+        from tests.real_data_fixtures import real_name
 
-        r = tool_get_customer_360({"customer_name": "Demo Customer 05"}, "md")
+        r = tool_get_customer_360({"customer_name": real_name("Demo Customer 05")}, "md")
         self.assertIsNotNone(r.get("outstanding_history_caveat"))
         self.assertIn("MOST RECENTLY RECORDED observation", r["outstanding_history_caveat"])
         self.assertIn("get_outstanding_intelligence", r["outstanding_history_caveat"])
 
     def test_single_observation_customer_gets_no_caveat(self):
         from agent_core.llm.tools import tool_get_customer_360
+        from tests.real_data_fixtures import real_name
 
-        r = tool_get_customer_360({"customer_name": "Demo Customer 29"}, "md")
+        r = tool_get_customer_360({"customer_name": real_name("Demo Customer 29")}, "md")
         self.assertIsNone(r.get("outstanding_history_caveat"))
 
     def test_caveat_is_absent_key_safe_when_no_outstanding_data(self):
         from agent_core.llm.tools import tool_get_customer_360
+        from tests.real_data_fixtures import real_name
 
-        r = tool_get_customer_360({"customer_name": "Demo Customer 41"}, "md")
+        r = tool_get_customer_360({"customer_name": real_name("Demo Customer 41")}, "md")
         self.assertEqual(r.get("outstanding_history"), "NOT_AVAILABLE")
         self.assertIsNone(r.get("outstanding_history_caveat"))
 

@@ -36,6 +36,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from agent_core.analytics_store.query_metric import query_metric
+from tests.real_data_fixtures import real_name
 
 GOLDEN_DATA_AS_OF = "2026-10-05"  # sales_detail_lines' real MAX(date) when this file was built
 # Part 3 review, 2026-11-10: purchase_amount's own data_as_of is a
@@ -129,11 +130,11 @@ class TestGoldenEvalSales(unittest.TestCase):
         self.assertEqual(
             top5_names,
             [
-                "Demo Customer 05",
-                "Demo Customer 60",
-                "Demo Customer 15",
-                "Demo Customer 61",
-                "Demo Customer 13",
+                real_name("Demo Customer 05"),
+                real_name("Demo Customer 60"),
+                real_name("Demo Customer 15"),
+                real_name("Demo Customer 61"),
+                real_name("Demo Customer 13"),
             ],
         )
         self.assertAlmostEqual(result["rows"][0]["value"], 14183728.69, delta=1)
@@ -260,9 +261,9 @@ class TestGoldenEvalOutstandingAndStock(unittest.TestCase):
         result = query_metric("outstanding_amount", dimension="customer")
         self.assertIn("AUTHORITATIVE", result["caveat"])
         names = [r["customer"] for r in result["rows"]]
-        self.assertNotIn("Demo Customer 10", names)  # a real creditor, never a debtor
+        self.assertNotIn(real_name("Demo Customer 10"), names)  # a real creditor, never a debtor
         top = result["rows"][0]
-        self.assertEqual(top["customer"], "Demo Customer 32")
+        self.assertEqual(top["customer"], real_name("Demo Customer 32"))
         self.assertAlmostEqual(top["value"], 3972084.00, delta=1)
 
     def test_q17_stock_quantity_of_omega_right_now(self):
@@ -500,7 +501,7 @@ class TestGoldenEvalPurchaseCrossCheck(unittest.TestCase):
         result = query_metric("purchase_amount", dimension="customer", fiscal_year="2025-26")
         _skip_if_data_has_moved(self, result, expected=GOLDEN_PURCHASE_DATA_AS_OF)
         top = result["rows"][0]
-        self.assertEqual(top["customer"], "Demo Customer 24")
+        self.assertEqual(top["customer"], real_name("Demo Customer 24"))
         self.assertAlmostEqual(top["value"], 25744538.99, delta=1)
 
     def test_q43_second_purchase_vendor_fy2025_26_is_a_real_creditor_correctly_included_here(self):
@@ -511,7 +512,7 @@ class TestGoldenEvalPurchaseCrossCheck(unittest.TestCase):
         result = query_metric("purchase_amount", dimension="customer", fiscal_year="2025-26")
         _skip_if_data_has_moved(self, result, expected=GOLDEN_PURCHASE_DATA_AS_OF)
         second = result["rows"][1]
-        self.assertEqual(second["customer"], "Demo Customer 10")
+        self.assertEqual(second["customer"], real_name("Demo Customer 10"))
         self.assertAlmostEqual(second["value"], 19618123.20, delta=1)
 
     def test_q44_purchases_by_state_fy2025_26_tamil_nadu(self):
@@ -581,7 +582,7 @@ class TestGoldenEvalMoreCoverage(unittest.TestCase):
         result = query_metric("sales_amount", dimension="customer", fiscal_year="2025-26")
         _skip_if_data_has_moved(self, result)
         top = result["rows"][0]
-        self.assertEqual(top["customer"], "Demo Customer 60")
+        self.assertEqual(top["customer"], real_name("Demo Customer 60"))
         self.assertAlmostEqual(top["value"], 12821790.28, delta=1)
 
     def test_q55_sales_qty_by_product_group_fy2025_26(self):
@@ -595,7 +596,7 @@ class TestGoldenEvalMoreCoverage(unittest.TestCase):
         result = query_metric("sales_amount", dimension="customer", filters={"product_group": "OMEGA"})
         _skip_if_data_has_moved(self, result)
         top = result["rows"][0]
-        self.assertEqual(top["customer"], "Demo Customer 05")
+        self.assertEqual(top["customer"], real_name("Demo Customer 05"))
         self.assertAlmostEqual(top["value"], 13078284.70, delta=1)
 
     def test_q57_sales_before_the_business_has_any_real_data_is_an_honest_zero(self):
@@ -691,11 +692,11 @@ class TestGoldenEvalCanonicalCustomerIdGrouping(unittest.TestCase):
         self.assertEqual(
             [name for name, _ in top5],
             [
-                "Demo Customer 60",
-                "Demo Customer 05",
-                "Demo Customer 61",
-                "Demo Customer 08",
-                "Demo Customer 01",
+                real_name("Demo Customer 60"),
+                real_name("Demo Customer 05"),
+                real_name("Demo Customer 61"),
+                real_name("Demo Customer 08"),
+                real_name("Demo Customer 01"),
             ],
         )
         self.assertAlmostEqual(top5[0][1], 12821790.28, delta=1)

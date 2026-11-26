@@ -12,7 +12,7 @@ import type { SpeechRecognitionLike, SpeechRecognitionResultEvent, SpeechRecogni
 // Phase 84A — voice-driven navigation. Closes the gap the Phase 83 audit
 // flagged and Phase 83A/83B both explicitly deferred: the Claude-fallback
 // branch of use-voice-commands.ts received a valid, READ_ONLY ui_action
-// (e.g. "open Sigachi Industries' customer page") but never auto-opened
+// (e.g. "open Demo Customer 23's customer page") but never auto-opened
 // it — only a tap-required card rendered. This asserts the fix, reusing
 // the EXISTING 3-gate Action Registry (isValidUiAction + buildNavigationHref)
 // completely unchanged; no new action type, no new executionKind, no
@@ -131,10 +131,10 @@ describe("Phase 84A — voice auto-navigates a Claude-fallback ui_action", () =>
     vi.spyOn(aiChatApi, "askBusinessAi").mockResolvedValue(makeResult({ ui_actions: [OPEN_CUSTOMER_ACTION] }));
     const { result } = renderHook(() => useVoiceCommands(), { wrapper });
 
-    await speakAndWait(result, "open Sigachi Industries' customer page");
+    await speakAndWait(result, "open Demo Customer 23's customer page");
 
-    expect(pushMock).toHaveBeenCalledWith("/customer-lookup?customer=Sigachi%20Industries%20Limited");
-    expect(result.current.lastResult?.targetRoute).toBe("/customer-lookup?customer=Sigachi%20Industries%20Limited");
+    expect(pushMock).toHaveBeenCalledWith("/customer-lookup?customer=Demo%20Customer%2023");
+    expect(result.current.lastResult?.targetRoute).toBe("/customer-lookup?customer=Demo%20Customer%2023");
     // executionKind deliberately stays "answered" — no new enum value,
     // so voice-feedback.tsx's existing gate keeps working unchanged.
     expect(result.current.lastResult?.executionKind).toBe("answered");
@@ -166,10 +166,10 @@ describe("Phase 84A — voice auto-navigates a Claude-fallback ui_action", () =>
     // Verified against the real matcher (lib/voice/command-matcher.ts) to
     // return "unknown" — this transcript must reach the Claude fallback,
     // never a deterministic intent.
-    await speakAndWait(result, "open Sigachi and also give me the collection numbers");
+    await speakAndWait(result, "open Demo Customer 23 and also give me the collection numbers");
 
     expect(pushMock).toHaveBeenCalledTimes(1);
-    expect(pushMock).toHaveBeenCalledWith("/customer-lookup?customer=Sigachi%20Industries%20Limited");
+    expect(pushMock).toHaveBeenCalledWith("/customer-lookup?customer=Demo%20Customer%2023");
   });
 
   it("skips a malformed ui_action (fails the frontend's own independent isValidUiAction gate) and never navigates on it", async () => {
@@ -233,17 +233,17 @@ describe("Phase 84A — voice auto-navigates a Claude-fallback ui_action", () =>
 // against the SAME renderHook instance — conversationIdRef is a stable
 // ref for the hook's lifetime, exactly mirroring one real voice session.
 // ---------------------------------------------------------------------------
-const SIGACHI_OUTSTANDING_RESULT = makeResult({
+const DEMO23_OUTSTANDING_RESULT = makeResult({
   answer: "Demo Customer 23 currently has no outstanding recorded.",
   tool_calls: [{ tool_name: "get_outstanding_intelligence", status: "executed", duration_ms: 110 }],
   ui_actions: [OPEN_OUTSTANDING_ACTION],
 });
-const SIGACHI_CUSTOMER_PAGE_RESULT = makeResult({
+const DEMO23_CUSTOMER_PAGE_RESULT = makeResult({
   answer: "Here is Demo Customer 23's sales history.",
   tool_calls: [{ tool_name: "get_customer_360", status: "executed", duration_ms: 95 }],
   ui_actions: [OPEN_CUSTOMER_ACTION],
 });
-const STEER_CUSTOMER_PAGE_RESULT = makeResult({
+const DEMO11_CUSTOMER_PAGE_RESULT = makeResult({
   answer: "Here is Demo Customer 11's outstanding position.",
   tool_calls: [{ tool_name: "get_customer_360", status: "executed", duration_ms: 102 }],
   ui_actions: [{ type: "OPEN_CUSTOMER", parameters: { canonical_customer_id: "cid_2", display_name: "Demo Customer 11" }, risk_level: "READ_ONLY" }],
@@ -257,20 +257,20 @@ const AMBIGUOUS_RESULT = makeResult({
 describe("Phase 88 — multi-turn voice chains (frontend's role in context continuity)", () => {
   it("turn 1 opens the correct screen for a customer's outstanding request, and turn 2's 'its sales history' follow-up navigates to the SAME verified customer", async () => {
     const spy = vi.spyOn(aiChatApi, "askBusinessAi");
-    spy.mockResolvedValueOnce(SIGACHI_OUTSTANDING_RESULT);
+    spy.mockResolvedValueOnce(DEMO23_OUTSTANDING_RESULT);
     const { result } = renderHook(() => useVoiceCommands(), { wrapper });
 
-    await speakAndWait(result, "show Sigachi Industries outstanding");
+    await speakAndWait(result, "show Demo Customer 23 outstanding");
     expect(pushMock).toHaveBeenNthCalledWith(1, "/outstanding");
 
-    spy.mockResolvedValueOnce(SIGACHI_CUSTOMER_PAGE_RESULT);
+    spy.mockResolvedValueOnce(DEMO23_CUSTOMER_PAGE_RESULT);
     // "show its sales history" was deliberately avoided here — it
     // contains the bare word "sales", which the deterministic matcher's
     // own "sales" navigation trigger matches as a whole word, bypassing
     // Claude entirely (verified against the real matcher). This phrasing
     // carries the identical intent without that collision.
     await speakAndWait(result, "give me its complete profile");
-    expect(pushMock).toHaveBeenNthCalledWith(2, "/customer-lookup?customer=Sigachi%20Industries%20Limited");
+    expect(pushMock).toHaveBeenNthCalledWith(2, "/customer-lookup?customer=Demo%20Customer%2023");
 
     // Both turns carried the exact same conversation_id — the one real
     // channel Phase 83B's backend context store is keyed on. The
@@ -283,15 +283,15 @@ describe("Phase 88 — multi-turn voice chains (frontend's role in context conti
 
   it("switching to a different customer mid-conversation navigates to the NEW customer, never the previous one", async () => {
     const spy = vi.spyOn(aiChatApi, "askBusinessAi");
-    spy.mockResolvedValueOnce(SIGACHI_CUSTOMER_PAGE_RESULT);
+    spy.mockResolvedValueOnce(DEMO23_CUSTOMER_PAGE_RESULT);
     const { result } = renderHook(() => useVoiceCommands(), { wrapper });
 
-    await speakAndWait(result, "open Sigachi Industries' customer page");
-    expect(pushMock).toHaveBeenNthCalledWith(1, "/customer-lookup?customer=Sigachi%20Industries%20Limited");
+    await speakAndWait(result, "open Demo Customer 23's customer page");
+    expect(pushMock).toHaveBeenNthCalledWith(1, "/customer-lookup?customer=Demo%20Customer%2023");
 
-    spy.mockResolvedValueOnce(STEER_CUSTOMER_PAGE_RESULT);
+    spy.mockResolvedValueOnce(DEMO11_CUSTOMER_PAGE_RESULT);
     await speakAndWait(result, "now show Demo Customer 11 instead");
-    expect(pushMock).toHaveBeenNthCalledWith(2, "/customer-lookup?customer=Steer%20Engineering%20Private%20Limited");
+    expect(pushMock).toHaveBeenNthCalledWith(2, "/customer-lookup?customer=Demo%20Customer%2011");
 
     // The second navigation must never be a no-op repeat of the first.
     expect(pushMock.mock.calls[1][0]).not.toBe(pushMock.mock.calls[0][0]);
@@ -299,16 +299,16 @@ describe("Phase 88 — multi-turn voice chains (frontend's role in context conti
 
   it("an ambiguous follow-up after an established customer never navigates at all — and never silently re-navigates to the previous customer", async () => {
     const spy = vi.spyOn(aiChatApi, "askBusinessAi");
-    spy.mockResolvedValueOnce(SIGACHI_CUSTOMER_PAGE_RESULT);
+    spy.mockResolvedValueOnce(DEMO23_CUSTOMER_PAGE_RESULT);
     const { result } = renderHook(() => useVoiceCommands(), { wrapper });
 
-    await speakAndWait(result, "open Sigachi Industries' customer page");
+    await speakAndWait(result, "open Demo Customer 23's customer page");
     expect(pushMock).toHaveBeenCalledTimes(1);
 
     spy.mockResolvedValueOnce(AMBIGUOUS_RESULT);
     await speakAndWait(result, "show its outstanding");
     // No second navigation of any kind — neither a fresh one nor a stale
-    // repeat of Sigachi's own href from turn 1.
+    // repeat of Demo Customer 23's own href from turn 1.
     expect(pushMock).toHaveBeenCalledTimes(1);
     expect(result.current.lastResult?.targetRoute).toBeNull();
     expect(result.current.lastResult?.responseText).toContain("more than one possible match");

@@ -207,7 +207,9 @@ class TestReconciledStoreContentIntegrity(unittest.TestCase):
         with open(REPO_ROOT / "data" / "agent_reports" / "automation_kill_switch.json", encoding="utf-8") as f:
             ks = json.load(f)
         self.assertEqual(len(ks["history"]), 12)
-        raghavendra_entries = [h for h in ks["history"] if h["changed_by"] == "Demo Person 02"]
+        from tests.real_data_fixtures import real_name
+
+        raghavendra_entries = [h for h in ks["history"] if h["changed_by"] == real_name("Demo Person 02")]
         self.assertEqual(len(raghavendra_entries), 4, "all 4 CONFIRMED PRODUCTION Demo Person 02 events (PHASE73A_RECONCILIATION_PROPOSAL.md §7A) must survive reconciliation byte-for-byte")
 
     def test_alert_lifecycle_canonical_copy_has_the_richer_run_log_not_the_stale_one(self):

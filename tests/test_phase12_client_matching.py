@@ -41,7 +41,7 @@ class TestExactClientMatch(unittest.TestCase):
 
     def test_is_case_insensitive(self):
         series = pd.Series(["Demo Customer 25"])
-        mask = _exact_match(series, "Demo Customer 55 india pvt. ltd.,")
+        mask = _exact_match(series, "demo customer 25")
         self.assertTrue(mask.iloc[0])
 
     def test_ignores_leading_and_trailing_whitespace(self):
