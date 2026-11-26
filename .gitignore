@@ -54,3 +54,14 @@ stock_debug.csv
 # One-off investigation/debug dumps and probe scripts — never source,
 # never committed (owner request, 2026-11-25).
 scratch/
+
+# RAG vector-store DBs — found carrying REAL customer/sales data (company
+# names, rupee figures, a real person's name) embedded in their full-text
+# index, committed since the repo's very first commit. Scrubbed from all
+# history 2026-11-26 (git-filter-repo); these folders are regenerated
+# locally by rag/ingestor.py and must never be committed again. Same
+# "business data, not source" principle as data/ above.
+rag/chroma/
+rag/chromadb/
+*.sqlite3
+chroma*/
