@@ -33,10 +33,35 @@ consideration by a later, broader pattern):
    the same conservative tiers agent_core.customer_identity.matcher.
    match_customer() uses for identity MERGES (which must never auto-merge
    on a fuzzy guess) — a masking false positive just costs a token in the
-   outgoing text, so this matches more aggressively (any "significant"
-   word from a real name, e.g. "reliance" from "Reliance Industries Ltd"
-   matches a casual reference like "reliance wala") and NEVER writes
-   anything back to the identity store itself.
+   outgoing text, so this matches more aggressively than that (a casual
+   reference like "reliance wala" still masks against "Reliance
+   Industries Ltd") and NEVER writes anything back to the identity store
+   itself.
+
+   False-match fix (owner request, 2026-11-26) — a single word is only
+   ever matched SOLO when it is (a) not one of the explicit
+   _SOLO_BLOCKED_BUSINESS_WORDS (generic business vocabulary — real
+   companies legitimately use "products"/"steel"/"engineering" etc. in
+   their names, but the bare word must never BE the match), (b) at least
+   MIN_DISTINCTIVE_SOLO_TOKEN_LENGTH characters, and (c) distinctive —
+   appears in exactly ONE real candidate's name across the whole store.
+   Live reproduction found two real false matches from skipping this
+   check: the common word "products" (shared by 13+ real customer names)
+   matched whichever one happened first in iteration order, and the bare
+   word "permaweld" — OUR OWN company name — matched a bogus
+   "Permaweld Mumbai A/c" record (one of our own bank/cash ledgers,
+   wrongly present in the identity store as if it were a customer).
+   Permaweld is additionally excluded at the CANDIDATE level (never
+   loaded as a maskable "customer" at all, regardless of wording) and at
+   the WORD level (_OWN_COMPANY_WORDS) — belt and suspenders, since
+   masking our own name as a customer is categorically wrong, not just
+   usually-wrong-when-ambiguous like the other business words.
+   A word that fails the solo check can still match as half of a
+   BIGRAM — two CONSECUTIVE words lifted directly from that candidate's
+   own real name/alias (never two unrelated words that merely appear
+   near each other in the outgoing text) — so "metal products" or
+   "reliance industries" still mask correctly even though "products" and
+   "industries" alone never do.
 
 2. Person-name masking (mask_person_names) — three sources, all producing
    PERSON_xxx tokens: (a) every real person's name from users.json's
@@ -174,30 +199,85 @@ _REGEX_CATEGORIES: list[tuple[str, re.Pattern]] = [
 # Customer-name masking
 # ---------------------------------------------------------------------------
 
-# Corporate-suffix / generic words excluded from "significant tokens" —
-# matching on these alone would mask nearly every company's name against
-# nearly every OTHER company's reference (e.g. "limited" appears in
-# hundreds of real customer names) and defeats the whole point of a
-# stable, customer-specific token. Owner's own explicit list, plus the
-# pre-existing set this module already carried.
-_GENERIC_NAME_WORDS = {
+# Pure legal/connective words — zero identifying value even PAIRED with
+# another word ("Limited Products" tells you nothing) — so these never
+# contribute to a token at all, solo or as half of a bigram. Owner's own
+# explicit list, plus the pre-existing set this module already carried.
+_PURE_CONNECTIVE_WORDS = {
     "ltd", "limited", "pvt", "private", "inc", "incorporated", "corp",
-    "corporation", "co", "company", "llp", "llc", "industries",
-    "enterprises", "group", "india", "the", "and", "of", "pvt.", "ltd.",
-    "refinery",
+    "corporation", "co", "company", "llp", "llc", "india", "the", "and",
+    "of", "pvt.", "ltd.",
+}
+
+# Owner request, 2026-11-26 (false-match fix) — "Permaweld" is OUR OWN
+# company, never a customer to mask under any circumstance. Same
+# zero-contribution treatment as the pure connective words above, PLUS a
+# candidate-level filter in _load_customer_candidates() for defense in
+# depth (so a bogus own-ledger record like "Permaweld Mumbai A/c" —
+# found live in the real store — contributes nothing at all, not even
+# its other words).
+_OWN_COMPANY_WORDS = {"permaweld"}
+
+_NEVER_MATCH_WORDS = _PURE_CONNECTIVE_WORDS | _OWN_COMPANY_WORDS
+
+# Owner request, 2026-11-26 (false-match fix) — common business-sector/
+# descriptor words. Real companies legitimately use these in their
+# names, so a 2+ word match is still allowed (see _bigram_patterns()),
+# but one of these must NEVER be the single, sole basis for a match —
+# that was this module's real false-positive bug: "products" alone
+# (shared by 13+ real customer names) matched whichever one happened to
+# be first in iteration order for a question like "What products does
+# Permaweld sell?".
+_SOLO_BLOCKED_BUSINESS_WORDS = {
+    "products", "steel", "industries", "services", "engineering",
+    "works", "solutions", "systems", "traders", "enterprises", "metals",
+    "power", "plant", "refinery", "group", "automotive", "technologies",
+    "tech", "chemicals", "industrial", "international", "pharma",
+    "universal", "auto", "motors", "energy", "textiles", "mills",
+    "unit", "units",
+    # Owner request, 2026-11-26 — found via a live leak-check against the
+    # REAL production store (not hypothetical): each of these happens to
+    # be "distinctive" (carried by exactly one current real customer)
+    # TODAY, purely by luck of today's customer list, which is exactly
+    # the scenario an explicit stopword list exists to guard against —
+    # a common conversational/business word must stay safe even when
+    # today's data makes it look momentarily unique.
+    "sales", "division", "manager", "officer", "manufacturer",
+    "manufacturing", "distributor", "distributors", "supplier",
+    "suppliers", "contractor", "contractors", "consulting", "advisors",
+    "advisory", "marketing", "research", "training", "testing",
+    "security", "quality", "digital", "online", "smart", "water",
+    "foods", "food", "vehicles", "truck", "government", "district",
+    "station", "airport", "travel", "retail", "express", "point",
+    "house", "complex", "estate", "world", "local", "south", "southern",
+    "national", "standard", "project", "projects", "payment",
+    "expenses", "current", "active", "connect",
 }
 
 # Tunable, named (owner's explicit request) rather than a bare literal
 # buried in the regex/filter logic below. A customer/supplier name word
 # shorter than this is too likely to collide with ordinary prose to mask
 # safely (e.g. masking on a 2-3 letter word would false-positive
-# constantly).
+# constantly). Applies to BOTH solo and bigram-participant eligibility.
 MIN_SIGNIFICANT_TOKEN_LENGTH = 4
+
+# Owner request, 2026-11-26 (false-match fix) — a word may only match
+# SOLO (with no second word from the same name alongside it) when it is
+# at least this long AND distinctive (see _word_candidate_counts()).
+# Deliberately longer than MIN_SIGNIFICANT_TOKEN_LENGTH: a 4-letter word
+# standing completely alone as "the" match is riskier than a 4-letter
+# word that's merely ONE half of a 2-word bigram.
+MIN_DISTINCTIVE_SOLO_TOKEN_LENGTH = 5
+
+
+def _is_own_company_text(text: str) -> bool:
+    words = re.findall(r"[a-z0-9]+", text.lower())
+    return any(w in _OWN_COMPANY_WORDS for w in words)
 
 
 def _significant_tokens(normalized_name: str) -> set[str]:
     words = re.findall(r"[a-z0-9]+", normalized_name.lower())
-    return {w for w in words if len(w) >= MIN_SIGNIFICANT_TOKEN_LENGTH and w not in _GENERIC_NAME_WORDS}
+    return {w for w in words if len(w) >= MIN_SIGNIFICANT_TOKEN_LENGTH and w not in _NEVER_MATCH_WORDS}
 
 
 @dataclass
@@ -211,6 +291,13 @@ class CustomerCandidate:
 def _load_customer_candidates(store: Any) -> list[CustomerCandidate]:
     candidates: list[CustomerCandidate] = []
     for record in store.list_all_canonical():
+        # False-match fix, 2026-11-26 — never load OUR OWN company as a
+        # maskable "customer", regardless of which of its words a real
+        # record happens to carry (see _OWN_COMPANY_WORDS).
+        if _is_own_company_text(record.display_name) or _is_own_company_text(record.normalized_customer_name):
+            continue
+        if any(_is_own_company_text(alias) for alias in record.aliases):
+            continue
         tokens = _significant_tokens(record.normalized_customer_name)
         full_names = [record.normalized_customer_name]
         for alias in record.aliases:
@@ -219,6 +306,48 @@ def _load_customer_candidates(store: Any) -> list[CustomerCandidate]:
         if tokens:
             candidates.append(CustomerCandidate(record.canonical_customer_id, record.display_name, tokens, full_names))
     return candidates
+
+
+def _word_candidate_counts(candidates: list[CustomerCandidate]) -> dict[str, int]:
+    """How many DISTINCT candidates contain each significant word —
+    the basis for the "is this word distinctive" half of the false-
+    match fix (owner request, 2026-11-26). A word shared by 2+ real
+    customers (e.g. "reliance" across several real Reliance-group
+    branches, or "metal" across many unrelated metal companies) is not
+    safe to match SOLO — find_customer_name_spans() then falls back to
+    requiring a bigram instead."""
+    counts: dict[str, int] = {}
+    for candidate in candidates:
+        for word in candidate.tokens:
+            counts[word] = counts.get(word, 0) + 1
+    return counts
+
+
+def _bigram_patterns(full_name: str) -> list[re.Pattern]:
+    """Owner request, 2026-11-26 (false-match fix) — one pattern per
+    CONSECUTIVE word pair lifted directly from this candidate's own
+    real name/alias text (never two unrelated words that merely appear
+    near each other in the outgoing text — each pattern is anchored to
+    THIS specific candidate's own word sequence). Used so a word that
+    fails the solo-match bar (_SOLO_BLOCKED_BUSINESS_WORDS, or simply
+    ambiguous — shared by 2+ real customers) still masks correctly when
+    it appears together with its neighboring word, e.g. "metal
+    products" or "reliance industries". Both words must still clear the
+    base significance bar — neither a pure connective/own-company word
+    nor shorter than MIN_SIGNIFICANT_TOKEN_LENGTH — so "Limited
+    Products" or "Permaweld Mumbai" (zero identifying value either way)
+    never becomes a pattern."""
+    words = re.findall(r"[a-z0-9]+", full_name.lower())
+    patterns: list[re.Pattern] = []
+    for first, second in zip(words, words[1:]):
+        if (
+            len(first) >= MIN_SIGNIFICANT_TOKEN_LENGTH
+            and len(second) >= MIN_SIGNIFICANT_TOKEN_LENGTH
+            and first not in _NEVER_MATCH_WORDS
+            and second not in _NEVER_MATCH_WORDS
+        ):
+            patterns.append(re.compile(rf"\b{re.escape(first)}\s+{re.escape(second)}\b", re.IGNORECASE))
+    return patterns
 
 
 def _full_name_pattern(name: str) -> re.Pattern | None:
@@ -241,29 +370,42 @@ def _full_name_pattern(name: str) -> re.Pattern | None:
 
 def find_customer_name_spans(text: str, store: Any) -> list[tuple[int, int, str, str]]:
     """Returns (start, end, canonical_customer_id, display_name) for every
-    whole-word match of any real customer's "significant" name token in
-    `text` — deliberately looser than the identity system's own merge-
-    safety tiers (see module docstring) — PLUS, when the customer's own
-    complete name/alias appears contiguously, a second, longer span
-    covering the whole run (Finding 1 fix, see _full_name_pattern()).
-    Spans never overlap: the longest, earliest match at each position
-    wins, so the full-name span (when present) is preferred over the
-    single-significant-word one at the same start. Never touches the
-    identity store — read-only, masking-only."""
+    match of a real customer's name in `text` — deliberately looser than
+    the identity system's own merge-safety tiers (see module docstring)
+    — via three mechanisms, longest/earliest-wins where they overlap:
+    (1) a SOLO significant word, only when it is distinctive (exactly
+    one real candidate carries it) and not one of the explicit
+    _SOLO_BLOCKED_BUSINESS_WORDS (the false-match fix, 2026-11-26 — see
+    module docstring); (2) a BIGRAM — two consecutive words lifted from
+    that SAME candidate's own name/alias (_bigram_patterns()), covering
+    a word that failed check (1); (3) the customer's own complete name/
+    alias appearing contiguously (Finding 1 fix, _full_name_pattern()).
+    Never touches the identity store — read-only, masking-only."""
     candidates = _load_customer_candidates(store)
     if not candidates:
         return []
 
+    word_counts = _word_candidate_counts(candidates)
+
     raw_spans: list[tuple[int, int, str, str]] = []
     for candidate in candidates:
         for token in candidate.tokens:
+            if token in _SOLO_BLOCKED_BUSINESS_WORDS:
+                continue
+            if len(token) < MIN_DISTINCTIVE_SOLO_TOKEN_LENGTH:
+                continue
+            if word_counts.get(token, 0) != 1:
+                continue
             for match in re.finditer(rf"\b{re.escape(token)}\b", text, re.IGNORECASE):
                 raw_spans.append((match.start(), match.end(), candidate.canonical_customer_id, candidate.display_name))
         for full_name in candidate.full_names:
-            pattern = _full_name_pattern(full_name)
-            if pattern is None:
+            for pattern in _bigram_patterns(full_name):
+                for match in pattern.finditer(text):
+                    raw_spans.append((match.start(), match.end(), candidate.canonical_customer_id, candidate.display_name))
+            full_pattern = _full_name_pattern(full_name)
+            if full_pattern is None:
                 continue
-            for match in pattern.finditer(text):
+            for match in full_pattern.finditer(text):
                 raw_spans.append((match.start(), match.end(), candidate.canonical_customer_id, candidate.display_name))
 
     if not raw_spans:
@@ -677,14 +819,23 @@ def collect_known_sensitive_names(store: Any = None, known_person_names: set[str
     """Every real customer/supplier display name + every real person
     name, lowercased — the exact-match list the richer outbound guard
     below checks a masked payload against. Separate from the regex
-    detectors above (which catch a SHAPE, not a specific known value)."""
+    detectors above (which catch a SHAPE, not a specific known value).
+    Excludes OUR OWN company (_is_own_company_text()) — same reasoning
+    as _load_customer_candidates()'s own filter: a bogus own-ledger
+    record isn't a customer whose name is sensitive to US, so it must
+    not be able to block an otherwise-fine send that happens to mention
+    our own company."""
     if store is None:
         from agent_core.customer_identity.store import get_customer_identity_store
 
         store = get_customer_identity_store()
     if known_person_names is None:
         known_person_names = load_known_person_names()
-    names = {record.display_name.lower() for record in store.list_all_canonical() if record.display_name}
+    names = {
+        record.display_name.lower()
+        for record in store.list_all_canonical()
+        if record.display_name and not _is_own_company_text(record.display_name)
+    }
     names |= {name.lower() for name in known_person_names if name}
     return names
 

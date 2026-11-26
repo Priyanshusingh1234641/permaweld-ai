@@ -218,6 +218,144 @@ class TestMaskingModule(unittest.TestCase):
         self.assertIn("will call back tomorrow about the order", result.masked_text)
 
 
+def _nalco_record() -> CanonicalCustomerRecord:
+    return CanonicalCustomerRecord(
+        canonical_customer_id="cust_nalco_test",
+        display_name="Nalco Metal Products Limited",
+        normalized_customer_name="nalco metal products limited",
+    )
+
+
+def _permaweld_own_ledger_record() -> CanonicalCustomerRecord:
+    """The real, live shape of the false-match bug found 2026-11-26 —
+    a bogus own-company bank/cash ledger wrongly present in the
+    identity store as if it were a customer."""
+    return CanonicalCustomerRecord(
+        canonical_customer_id="cust_permaweld_own_ledger",
+        display_name="Permaweld Mumbai A/c",
+        normalized_customer_name="permaweld mumbai a/c",
+    )
+
+
+def _orion_dynamics_record() -> CanonicalCustomerRecord:
+    return CanonicalCustomerRecord(
+        canonical_customer_id="cust_orion_test",
+        display_name="Orion Dynamics Pvt Ltd",
+        normalized_customer_name="orion dynamics pvt ltd",
+    )
+
+
+def _falcon_dynamics_record() -> CanonicalCustomerRecord:
+    return CanonicalCustomerRecord(
+        canonical_customer_id="cust_falcon_test",
+        display_name="Falcon Dynamics Services",
+        normalized_customer_name="falcon dynamics services",
+    )
+
+
+class TestFalseMatchFix(unittest.TestCase):
+    """Owner request, 2026-11-26 — common business words like
+    "products" and our own company name "Permaweld" were false-
+    matching against real customer/ledger name fragments and leaking
+    into the outgoing masked payload. Covers the fix: an explicit
+    stopword list for common business vocabulary, a distinctiveness +
+    2-word-bigram rule for everything else, and an absolute exclusion
+    for our own company."""
+
+    def test_products_alone_never_matches_even_though_a_real_customer_name_contains_it(self):
+        store = _store_with(_nalco_record())
+        result = masking.mask_text(
+            "What products does Permaweld sell this month?", store=store, known_person_names=_EMPTY_KNOWN_PERSON_NAMES
+        )
+        self.assertEqual(result.token_map, {})
+        self.assertIn("products", result.masked_text.lower())
+
+    def test_steel_services_engineering_alone_never_match(self):
+        store = _store_with(_nalco_record())
+        for word in ("steel", "services", "engineering", "industries", "sales", "division"):
+            result = masking.mask_text(f"Please check the {word} report for this quarter.", store=store, known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
+            self.assertEqual(result.token_map, {}, f"{word!r} unexpectedly triggered a match")
+
+    def test_permaweld_is_never_masked_even_when_a_bogus_own_ledger_record_exists(self):
+        """The real live bug — a bogus "Permaweld Mumbai A/c" record in
+        the identity store previously made every mention of our OWN
+        company name mask against it."""
+        store = _store_with(_permaweld_own_ledger_record(), _nalco_record())
+        result = masking.mask_text(
+            "What products does Permaweld sell?", store=store, known_person_names=_EMPTY_KNOWN_PERSON_NAMES
+        )
+        self.assertEqual(result.token_map, {})
+        self.assertIn("permaweld", result.masked_text.lower())
+        self.assertIn("products", result.masked_text.lower())
+
+    def test_permaweld_own_ledger_record_is_excluded_from_the_sensitive_name_guard_too(self):
+        """collect_known_sensitive_names()/assert_no_known_sensitive_name()
+        must not treat our own bogus ledger record as a name that blocks
+        an otherwise-fine send."""
+        store = _store_with(_permaweld_own_ledger_record())
+        known_names = masking.collect_known_sensitive_names(store=store, known_person_names=set())
+        self.assertNotIn("permaweld mumbai a/c", known_names)
+
+    def test_ambiguous_word_shared_by_two_real_customers_does_not_match_solo(self):
+        """"dynamics" is not on the explicit stopword list, but it's
+        shared by two DIFFERENT real customers in this store — it must
+        not match alone (the fix's distinctiveness rule), even though
+        "reliance"-style single-candidate words still do."""
+        store = _store_with(_orion_dynamics_record(), _falcon_dynamics_record())
+        result = masking.mask_text("quote for the dynamics team, usual terms", store=store, known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
+        self.assertEqual(result.token_map, {})
+
+    def test_ambiguous_word_still_matches_as_part_of_a_two_word_bigram(self):
+        """The same ambiguous "dynamics" word DOES still mask correctly
+        once paired with its real neighboring word — "2+ consecutive
+        words" must still work, per the owner's explicit requirement."""
+        store = _store_with(_orion_dynamics_record(), _falcon_dynamics_record())
+        result = masking.mask_text("quote for falcon dynamics, usual terms", store=store, known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
+        self.assertEqual(len(result.token_map), 1)
+        self.assertEqual(next(iter(result.token_map.values())), "Falcon Dynamics Services")
+        self.assertNotIn("falcon", result.masked_text.lower())
+        self.assertNotIn("dynamics", result.masked_text.lower())
+
+    def test_reliance_wala_partial_reference_still_matches_unaffected_by_the_fix(self):
+        """Regression guard — the fix must not weaken the module's own
+        documented example of a distinctive single word still matching
+        a casual partial reference."""
+        store = _store_with(_reliance_record())
+        result = masking.mask_text("quote for reliance wala, usual terms", store=store, known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
+        self.assertEqual(len(result.token_map), 1)
+        self.assertEqual(next(iter(result.token_map.values())), "Reliance Industries Ltd")
+
+    def test_full_real_customer_name_still_masks_completely_as_one_token(self):
+        """The fix must not weaken the strongest, safest match — the
+        customer's own complete name appearing verbatim."""
+        store = _store_with(_nalco_record())
+        result = masking.mask_text("quote for Nalco Metal Products Limited please", store=store, known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
+        self.assertEqual(len(result.token_map), 1)
+        self.assertEqual(next(iter(result.token_map.values())), "Nalco Metal Products Limited")
+        self.assertNotIn("nalco", result.masked_text.lower())
+        self.assertNotIn("products", result.masked_text.lower())
+
+    def test_no_real_customer_name_survives_in_the_outgoing_text_across_sample_leak_questions(self):
+        """The actual leak check the owner asked for — across several
+        sample questions built from the real reported bug words, no
+        real customer/ledger name must ever survive in the masked
+        text that would actually be sent."""
+        store = _store_with(_nalco_record(), _permaweld_own_ledger_record())
+        real_names = {"nalco metal products limited", "permaweld mumbai a/c"}
+        questions = [
+            "What products does Permaweld sell?",
+            "Give me the steel industries outstanding report.",
+            "What services does Permaweld offer to its customers?",
+            "Is this an engineering question or a sales one?",
+            "Can you check division sales for this quarter?",
+        ]
+        for question in questions:
+            result = masking.mask_text(question, store=store, known_person_names=_EMPTY_KNOWN_PERSON_NAMES)
+            lowered = result.masked_text.lower()
+            for real_name in real_names:
+                self.assertNotIn(real_name, lowered, f"real name survived masking for question: {question!r}")
+
+
 class TestExtractRfqTextMasking(unittest.TestCase):
     """The real guarantee the owner asked for: no real customer name,
     email, phone, or GSTIN from the DB/RFQ text ever reaches the actual
