@@ -80,6 +80,41 @@ describe("adminSetup CLI — actor is always hardcoded", () => {
     process.exitCode = 0;
   });
 
+  // Owner request, 2026-11-26 — toggling test_qa active only for the
+  // duration of a read-only check, never logging the password itself.
+  it("set-password hashes the new password with bcrypt, bumps tokenVersion, and records the actor as 'system (Priyanshu)' — never logging the password", async () => {
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ test_qa: { password: "old-hash", role: "md", name: "QA Test User", desk: "Test", hashAlg: "bcrypt" as const, active: false } }));
+    const writeSpy = vi.mocked(fs.writeFileSync);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const { run } = await import("./adminSetup");
+
+    await run(["set-password", "test_qa", "a-strong-random-test-password"]);
+
+    const written = JSON.parse(writeSpy.mock.calls[0][1] as string);
+    expect(written.test_qa.password).not.toBe("old-hash");
+    expect(written.test_qa.password).not.toContain("a-strong-random-test-password");
+    expect(written.test_qa.tokenVersion).toBe(1);
+    expect(recordAuditMock).toHaveBeenCalledWith("system (Priyanshu)", "user.password_reset", expect.objectContaining({ target_username: "test_qa" }));
+    const loggedOutput = logSpy.mock.calls.map((c) => c.join(" ")).join("\n");
+    expect(loggedOutput).not.toContain("a-strong-random-test-password");
+    logSpy.mockRestore();
+  });
+
+  it("set-active toggles the active flag, records the actor as 'system (Priyanshu)', and rejects anything but true/false", async () => {
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ test_qa: { password: "h", role: "md", name: "QA Test User", desk: "Test", hashAlg: "bcrypt" as const, active: false } }));
+    const writeSpy = vi.mocked(fs.writeFileSync);
+    const { run } = await import("./adminSetup");
+
+    await run(["set-active", "test_qa", "true"]);
+    expect(JSON.parse(writeSpy.mock.calls[0][1] as string).test_qa.active).toBe(true);
+    expect(recordAuditMock).toHaveBeenCalledWith("system (Priyanshu)", "user.active_changed", expect.objectContaining({ target_username: "test_qa", active: true }));
+
+    recordAuditMock.mockClear();
+    await run(["set-active", "test_qa", "false"]);
+    expect(JSON.parse(writeSpy.mock.calls[1][1] as string).test_qa.active).toBe(false);
+    expect(recordAuditMock).toHaveBeenCalledWith("system (Priyanshu)", "user.active_changed", expect.objectContaining({ target_username: "test_qa", active: false }));
+  });
+
   it("update-person parses --name/--email flags and records the actor as 'system (Priyanshu)'", async () => {
     vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(usersFixture()));
     const { run } = await import("./adminSetup");

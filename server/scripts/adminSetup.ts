@@ -6,7 +6,7 @@
 // "Demo Person 02" (or anyone else) to drive the real admin API is exactly the
 // mistake this script replaces. See seq 44-59 in the audit log for why.
 import bcrypt from "bcrypt";
-import { createUser, deleteUser, loadUsers, UserRecord } from "../src/auth/users";
+import { createUser, deleteUser, loadUsers, resetUserPassword, setUserActive, UserRecord } from "../src/auth/users";
 import { addPerson, listPeople, removePerson, updatePerson } from "../src/auth/people";
 import { recordAudit } from "../src/services/auditLog";
 
@@ -24,6 +24,8 @@ function usage(): never {
       "  add-person <username> <name> [email]",
       "  remove-person <username> <personId>",
       "  update-person <username> <personId> [--name=X] [--email=Y]",
+      "  set-password <username> <password>",
+      "  set-active <username> <true|false>",
       "  audit <action> <detailsJson>",
     ].join("\n")
   );
@@ -37,7 +39,7 @@ export async function run(argv: string[]) {
     case "list-users": {
       const users = loadUsers();
       for (const [username, u] of Object.entries(users)) {
-        console.log(`${username}\trole=${u.role}\tname=${u.name}\tpeople=${(u.people ?? []).length}`);
+        console.log(`${username}\trole=${u.role}\tname=${u.name}\tactive=${u.active !== false}\tpeople=${(u.people ?? []).length}`);
       }
       break;
     }
@@ -108,6 +110,30 @@ export async function run(argv: string[]) {
       }
       await recordAudit(ACTOR, "person.updated", { target_username: username, person_id: personId, ...patch });
       console.log(`Updated person ${personId} on ${username}.`);
+      break;
+    }
+
+    // Owner request, 2026-11-26 — for toggling a dedicated test account
+    // (e.g. test_qa) active ONLY for the duration of a read-only
+    // verification check, then back to inactive immediately after. Never
+    // logs the password itself — only confirmation that it changed.
+    case "set-password": {
+      const [username, password] = args;
+      if (!username || !password) usage();
+      const hash = await bcrypt.hash(password, 12);
+      resetUserPassword(username, hash);
+      await recordAudit(ACTOR, "user.password_reset", { target_username: username });
+      console.log(`Password updated for ${username}.`);
+      break;
+    }
+
+    case "set-active": {
+      const [username, activeStr] = args;
+      if (!username || (activeStr !== "true" && activeStr !== "false")) usage();
+      const active = activeStr === "true";
+      setUserActive(username, active);
+      await recordAudit(ACTOR, "user.active_changed", { target_username: username, active });
+      console.log(`${username} is now ${active ? "active" : "inactive"}.`);
       break;
     }
 
