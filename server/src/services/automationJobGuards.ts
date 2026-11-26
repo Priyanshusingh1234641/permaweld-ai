@@ -261,3 +261,48 @@ export async function pollUntilJobFinishes<T extends PollableJobStatus>(
     await new Promise((r) => setTimeout(r, intervalMs));
   }
 }
+
+// ---------------------------------------------------------------------------
+// retryUntilLockFree — Fix, 2026-11-26. Real-world finding: tallyIngestion
+// and stockMasterSync share ONE Tally-connection lock (agent_core.
+// tally_history.sync_run_status) — before this fix, whichever job's
+// background-start call landed second simply saw "already_running" and
+// gave up outright for the day (recorded "skipped", never retried). On
+// any day the two jobs' real durations genuinely overlapped (tallyIngestion
+// alone routinely takes 4-8+ minutes — see tallyIngestionScheduler.ts's
+// own INGESTION_TIMEOUT_MS comment), one of them silently never ran at
+// all that day.
+//
+// Queues instead of dropping: re-attempts the exact same start call every
+// `checkIntervalMs` (default 60s) until the lock is free, giving up only
+// after `maxWaitMs` (default 30 minutes) — long enough for either job's
+// own real duration to finish naturally, short enough to still surface a
+// genuine stuck-lock problem as a clear warning rather than retrying
+// forever.
+// ---------------------------------------------------------------------------
+export interface LockStartResponse {
+  status: "started" | "already_running";
+  running_job_type?: string | null;
+  started_at?: string | null;
+}
+
+export interface RetryUntilLockFreeResult {
+  response: LockStartResponse | undefined;
+  gaveUp: boolean;
+}
+
+export async function retryUntilLockFree(
+  attemptStart: () => Promise<LockStartResponse>,
+  options: { checkIntervalMs?: number; maxWaitMs?: number } = {}
+): Promise<RetryUntilLockFreeResult> {
+  const checkIntervalMs = options.checkIntervalMs ?? 60_000;
+  const maxWaitMs = options.maxWaitMs ?? 30 * 60 * 1000;
+  const deadline = Date.now() + maxWaitMs;
+  let last: LockStartResponse | undefined;
+  for (;;) {
+    last = await attemptStart();
+    if (last?.status !== "already_running") return { response: last, gaveUp: false };
+    if (Date.now() + checkIntervalMs > deadline) return { response: last, gaveUp: true };
+    await new Promise((r) => setTimeout(r, checkIntervalMs));
+  }
+}

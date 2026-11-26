@@ -2,10 +2,12 @@ import cron from "node-cron";
 import { pyClient } from "./pyClient";
 import { isJobEnabled } from "./automationConfigClient";
 import {
+  LockStartResponse,
   OverlapGuard,
   PollableJobStatus,
   pollUntilJobFinishes,
   pushRunHistory,
+  retryUntilLockFree,
   shouldRunCatchUpNow,
   waitForFastApiHealthy,
   withConnectionRefusedBackoff,
@@ -44,7 +46,7 @@ const JOB_KEY = "stockMasterSync";
  * schedulerLock.ts, same as every other scheduler — index.ts starts
  * this only inside the same `if (acquireSchedulerLock())` block.
  */
-const SCHEDULE = getScheduleFor(JOB_KEY); // default: 6:00am daily — before the 7pm Daily Business Report
+const SCHEDULE = getScheduleFor(JOB_KEY); // default: 10:30 AM IST daily (owner request, 2026-11-26) — before tallyIngestion's own 10:45 AM slot, both well before the 7pm Daily Business Report
 
 type StockMasterSyncResult = "success" | "error" | "skipped";
 
@@ -112,14 +114,18 @@ async function runStockMasterSyncJob(): Promise<void> {
     }
     delete status.lastReason;
 
-    const startResp = await pyClient.post<{ status: "started" | "already_running"; running_job_type?: string | null; started_at?: string | null }>(
-      "/tally-connect/stock-master-sync/background",
-      {}
+    // Fix, 2026-11-26 — this lock is SHARED with tallyIngestion. A
+    // single immediate "already_running" skip used to drop this run
+    // entirely for the day; retryUntilLockFree() queues instead, re-
+    // attempting every 60s for up to 30 minutes before giving up.
+    const { response: startResp, gaveUp } = await retryUntilLockFree(() =>
+      pyClient.post<LockStartResponse>("/tally-connect/stock-master-sync/background", {})
     );
-    if (startResp?.status === "already_running") {
+    if (gaveUp) {
       status.lastResult = "skipped";
-      status.lastReason = `${startResp.running_job_type ?? "a sync"} is already running (started ${startResp.started_at ?? "unknown time"})`;
+      status.lastReason = `gave up after 30 minutes waiting for the shared Tally lock — still held by ${startResp?.running_job_type ?? "another sync"} (started ${startResp?.started_at ?? "unknown time"})`;
       pushRunHistory(status.history, { startedAt: now, result: "skipped", error: status.lastReason });
+      console.warn(`[stockMasterSyncScheduler] ${status.lastReason}`);
       return;
     }
 
@@ -185,20 +191,30 @@ export function startStockMasterSyncScheduler(): void {
   started = true;
   cron.schedule(SCHEDULE, () => void runStockMasterSyncJob());
 
-  // Same startup-catch-up reasoning as tallyIngestionScheduler.ts's own
-  // (node-cron never catches up a missed tick on its own) — this job is
-  // idempotent-by-day server-side (override_existing=True simply
-  // re-refreshes the same snapshot), so a late or repeated call is
-  // always safe.
-  if (shouldRunCatchUpNow(SCHEDULE, new Date())) {
-    console.log("[stockMasterSyncScheduler] today's scheduled slot already passed — running a one-time startup catch-up");
-    void waitForFastApiHealthy().then(() => withConnectionRefusedBackoff(async () => {
-      await runStockMasterSyncJob();
-      return { connectionRefused: status.lastError?.includes("ECONNREFUSED") ?? false };
-    }));
-  }
-
   console.log(`Stock master sync scheduler started: ${SCHEDULE} — isolated from other schedulers`);
+}
+
+// Same startup-catch-up reasoning as tallyIngestionScheduler.ts's own
+// (node-cron never catches up a missed tick on its own) — this job is
+// idempotent-by-day server-side (override_existing=True simply
+// re-refreshes the same snapshot), so a late or repeated call is always
+// safe.
+//
+// Fix, 2026-11-26 — deliberately NOT fired from inside
+// startStockMasterSyncScheduler() anymore (it used to be, racing against
+// tallyIngestionScheduler.ts's own independent catch-up, since both
+// share one Tally-connection lock). This is now a separate, awaitable
+// function index.ts calls FIRST (before tallyIngestion's own catch-up),
+// so the two never race on startup — see index.ts's own comment at that
+// call site.
+export async function catchUpStockMasterSyncIfNeeded(): Promise<void> {
+  if (!shouldRunCatchUpNow(SCHEDULE, new Date())) return;
+  console.log("[stockMasterSyncScheduler] today's scheduled slot already passed — running a one-time startup catch-up");
+  await waitForFastApiHealthy();
+  await withConnectionRefusedBackoff(async () => {
+    await runStockMasterSyncJob();
+    return { connectionRefused: status.lastError?.includes("ECONNREFUSED") ?? false };
+  });
 }
 
 export function getStockMasterSyncSchedulerStatus() {

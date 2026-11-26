@@ -3,8 +3,8 @@ import { env } from "./config/env";
 import { startScheduler } from "./services/scheduler";
 import { startSnapshotScheduler } from "./services/snapshotScheduler";
 import { startAlertObservationScheduler } from "./services/alertObservationScheduler";
-import { startTallyIngestionScheduler } from "./services/tallyIngestionScheduler";
-import { startStockMasterSyncScheduler } from "./services/stockMasterSyncScheduler";
+import { catchUpTallyIngestionIfNeeded, startTallyIngestionScheduler } from "./services/tallyIngestionScheduler";
+import { catchUpStockMasterSyncIfNeeded, startStockMasterSyncScheduler } from "./services/stockMasterSyncScheduler";
 import { startDataIngestionScheduler } from "./services/dataIngestionScheduler";
 import { startDailyReportScheduler } from "./services/dailyReportScheduler";
 import { startQuotationFollowupScheduler } from "./services/quotationFollowupScheduler";
@@ -45,6 +45,23 @@ const server = app.listen(env.serverPort, env.serverBindHost, () => {
     startBusinessReportDigestScheduler();
     startStockManagerEmailFetchScheduler();
     startTenderDeadlineReminderScheduler();
+
+    // Fix, 2026-11-26 — tallyIngestion and stockMasterSync share one
+    // Tally-connection lock (agent_core.tally_history.sync_run_status).
+    // Each scheduler used to fire its own startup catch-up independently
+    // (both racing to grab the lock the moment FastAPI became healthy);
+    // now each exposes an awaitable catchUp*IfNeeded() instead, and THIS
+    // is the one place that sequences them — stockMasterSync's catch-up
+    // runs to completion first, then tallyIngestion's — so startup never
+    // races them against each other. A regular (non-startup) cron-tick
+    // overlap between their now 15-minutes-apart schedules is still
+    // possible if one run genuinely takes longer than that; that case is
+    // handled separately by retryUntilLockFree() inside each job itself
+    // (queue-and-retry, not a race).
+    void (async () => {
+      await catchUpStockMasterSyncIfNeeded();
+      await catchUpTallyIngestionIfNeeded();
+    })();
   } else {
     console.warn(
       "[schedulerLock] Another process on this machine already holds the scheduler lock — " +

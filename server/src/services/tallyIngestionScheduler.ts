@@ -2,10 +2,12 @@ import cron from "node-cron";
 import { pyClient } from "./pyClient";
 import { isJobEnabled } from "./automationConfigClient";
 import {
+  LockStartResponse,
   OverlapGuard,
   PollableJobStatus,
   pollUntilJobFinishes,
   pushRunHistory,
+  retryUntilLockFree,
   shouldRunCatchUpNow,
   waitForFastApiHealthy,
   withConnectionRefusedBackoff,
@@ -46,7 +48,7 @@ const JOB_KEY = "tallyIngestion";
  * successful or failed — those live in different files with their own
  * status objects, and this file calls none of them.
  */
-const SCHEDULE = getScheduleFor(JOB_KEY); // default: 5:30 AM daily — ahead of the 7am snapshot job
+const SCHEDULE = getScheduleFor(JOB_KEY); // default: 10:45 AM IST daily (owner request, 2026-11-26) — after stockMasterSync's own 10:30 AM slot
 
 type TallyIngestionResult = "success" | "partial_error" | "unavailable" | "error" | "skipped" | "company_mismatch";
 
@@ -245,14 +247,19 @@ async function runTallyIngestionJob(): Promise<void> {
     // timeout. See pollUntilJobFinishes's own comment (automationJob
     // Guards.ts) for why a background-job pattern was chosen over just
     // raising the timeout.
-    const startResp = await pyClient.post<{ status: "started" | "already_running"; running_job_type?: string | null; started_at?: string | null }>(
-      "/tally-connect/ingest-historical/background",
-      {}
+    //
+    // Fix, 2026-11-26 — this lock is SHARED with stockMasterSync. A
+    // single immediate "already_running" skip used to drop this run
+    // entirely for the day; retryUntilLockFree() queues instead, re-
+    // attempting every 60s for up to 30 minutes before giving up.
+    const { response: startResp, gaveUp } = await retryUntilLockFree(() =>
+      pyClient.post<LockStartResponse>("/tally-connect/ingest-historical/background", {})
     );
-    if (startResp?.status === "already_running") {
+    if (gaveUp) {
       status.lastResult = "skipped";
-      status.lastReason = `${startResp.running_job_type ?? "a sync"} is already running (started ${startResp.started_at ?? "unknown time"})`;
+      status.lastReason = `gave up after 30 minutes waiting for the shared Tally lock — still held by ${startResp?.running_job_type ?? "another sync"} (started ${startResp?.started_at ?? "unknown time"})`;
       pushRunHistory(status.history, { startedAt: now, result: "skipped", error: status.lastReason });
+      console.warn(`[tallyIngestionScheduler] ${status.lastReason}`);
       return;
     }
 
@@ -327,23 +334,32 @@ export function startTallyIngestionScheduler(): void {
   started = true;
   cron.schedule(SCHEDULE, () => void runTallyIngestionJob());
 
-  // Real-world finding, 2026-11-11: node-cron's own tick loop missed
-  // every slot for hours that day (confirmed via its own "missed
-  // execution" warnings), including this job's own 5:30am run — and
-  // node-cron never catches up a missed tick on its own. The real
-  // ingestion is dedup/append-only by design (agent_core/tally_history/
-  // ingestion.py's own guarantee), so a late or repeated call is always
-  // safe — a one-time startup catch-up closes the gap instead of
-  // silently waiting until tomorrow.
-  if (shouldRunCatchUpNow(SCHEDULE, new Date())) {
-    console.log("[tallyIngestionScheduler] today's 5:30am slot already passed — running a one-time startup catch-up");
-    void waitForFastApiHealthy().then(() => withConnectionRefusedBackoff(async () => {
-      await runTallyIngestionJob();
-      return { connectionRefused: status.lastError?.includes("ECONNREFUSED") ?? false };
-    }));
-  }
+  console.log("Tally ingestion scheduler started: historical sync (10:45am) — isolated from other schedulers");
+}
 
-  console.log("Tally ingestion scheduler started: historical sync (5:30am) — isolated from other schedulers");
+// Real-world finding, 2026-11-11: node-cron's own tick loop missed every
+// slot for hours that day (confirmed via its own "missed execution"
+// warnings), and node-cron never catches up a missed tick on its own. The
+// real ingestion is dedup/append-only by design (agent_core/tally_history/
+// ingestion.py's own guarantee), so a late or repeated call is always
+// safe — a one-time startup catch-up closes the gap instead of silently
+// waiting until tomorrow.
+//
+// Fix, 2026-11-26 — deliberately NOT fired from inside
+// startTallyIngestionScheduler() anymore (it used to be, racing against
+// stockMasterSyncScheduler.ts's own independent catch-up, since both
+// share one Tally-connection lock). This is now a separate, awaitable
+// function index.ts calls explicitly AFTER stockMasterSync's own catch-up
+// has fully finished, so the two never race on startup — see index.ts's
+// own comment at that call site.
+export async function catchUpTallyIngestionIfNeeded(): Promise<void> {
+  if (!shouldRunCatchUpNow(SCHEDULE, new Date())) return;
+  console.log("[tallyIngestionScheduler] today's 10:45am slot already passed — running a one-time startup catch-up");
+  await waitForFastApiHealthy();
+  await withConnectionRefusedBackoff(async () => {
+    await runTallyIngestionJob();
+    return { connectionRefused: status.lastError?.includes("ECONNREFUSED") ?? false };
+  });
 }
 
 export function getTallyIngestionSchedulerStatus() {

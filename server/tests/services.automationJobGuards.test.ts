@@ -4,6 +4,7 @@ import {
   hasSimpleCronTimePassedToday,
   pollUntilJobFinishes,
   pushRunHistory,
+  retryUntilLockFree,
   shouldRunCatchUpNow,
   waitForFastApiHealthy,
   withConnectionRefusedBackoff,
@@ -307,5 +308,71 @@ describe("pollUntilJobFinishes", () => {
     expect(timedOut).toBe(false);
     expect(finalStatus?.status).toBe("error");
     expect(check).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Fix, 2026-11-26 — tallyIngestion and stockMasterSync share one Tally-
+// connection lock; an immediate "already_running" used to be a permanent
+// skip for the day. retryUntilLockFree() queues instead: re-attempts the
+// same start call every checkIntervalMs until the lock frees up, giving
+// up only after maxWaitMs.
+describe("retryUntilLockFree", () => {
+  it("returns immediately when the first attempt already starts", async () => {
+    const attempt = vi.fn().mockResolvedValue({ status: "started" });
+
+    const { response, gaveUp } = await retryUntilLockFree(attempt);
+
+    expect(gaveUp).toBe(false);
+    expect(response).toEqual({ status: "started" });
+    expect(attempt).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries at the given interval until the lock is released, then succeeds", async () => {
+    vi.useFakeTimers();
+    const attempt = vi
+      .fn()
+      .mockResolvedValueOnce({ status: "already_running", running_job_type: "stock_master_sync" })
+      .mockResolvedValueOnce({ status: "already_running", running_job_type: "stock_master_sync" })
+      .mockResolvedValueOnce({ status: "started" });
+
+    const promise = retryUntilLockFree(attempt, { checkIntervalMs: 1000, maxWaitMs: 60_000 });
+    await vi.advanceTimersByTimeAsync(2500);
+    const { response, gaveUp } = await promise;
+
+    expect(gaveUp).toBe(false);
+    expect(response?.status).toBe("started");
+    expect(attempt).toHaveBeenCalledTimes(3);
+    vi.useRealTimers();
+  });
+
+  it("gives up and reports gaveUp once the wait budget elapses, never retrying forever", async () => {
+    vi.useFakeTimers();
+    const attempt = vi.fn().mockResolvedValue({ status: "already_running", running_job_type: "tally_ingestion", started_at: "2026-11-26T05:00:00+00:00" });
+
+    const promise = retryUntilLockFree(attempt, { checkIntervalMs: 1000, maxWaitMs: 3000 });
+    await vi.advanceTimersByTimeAsync(5000);
+    const { response, gaveUp } = await promise;
+
+    expect(gaveUp).toBe(true);
+    expect(response?.status).toBe("already_running");
+    expect(response?.running_job_type).toBe("tally_ingestion");
+    // ~3000ms budget / 1000ms interval — bounded, not unbounded retrying
+    expect(attempt.mock.calls.length).toBeLessThanOrEqual(4);
+    vi.useRealTimers();
+  });
+
+  it("uses the real 60s/30min production defaults when no options are given", async () => {
+    vi.useFakeTimers();
+    const attempt = vi.fn().mockResolvedValue({ status: "already_running" });
+
+    const promise = retryUntilLockFree(attempt);
+    // Just under 30 minutes — must still be retrying, not given up yet.
+    await vi.advanceTimersByTimeAsync(29 * 60_000);
+    expect(attempt.mock.calls.length).toBeGreaterThanOrEqual(28);
+    // Push past the 30-minute budget — now it must give up.
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    const { gaveUp } = await promise;
+    expect(gaveUp).toBe(true);
+    vi.useRealTimers();
   });
 });

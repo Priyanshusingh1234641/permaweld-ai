@@ -43,11 +43,18 @@ export const DEFAULT_SCHEDULES: Record<string, string> = {
   "core.eveningSummary": "0 18 * * *",
   "core.autoStockReport": "0 8 * * 1", // MASTER TASK v4 default: "weekly stock Mon 8:00"
   snapshot: "0 7 * * *",
-  tallyIngestion: "30 5 * * *",
+  // Owner request, 2026-11-26 — moved from 5:30 AM to 10:45 AM ("laptop
+  // is reliably on by then"); kept 15 minutes after stockMasterSync's own
+  // 10:30 AM slot (both share one Tally-connection lock — see
+  // automationJobGuards.ts's retryUntilLockFree() for what happens if
+  // stockMasterSync is still running when this fires).
+  tallyIngestion: "45 10 * * *",
   // Owner request, 2026-11-25 — early morning, before the 7pm Daily
   // Business Report, so that report's stock-value/critical-stock-count
-  // figures reflect a same-day refresh of stock_item_current.
-  stockMasterSync: "0 6 * * *",
+  // figures reflect a same-day refresh of stock_item_current. Owner
+  // request, 2026-11-26 — moved from 6:00 AM to 10:30 AM, same "laptop
+  // reliably on by then" reasoning as tallyIngestion above.
+  stockMasterSync: "30 10 * * *",
   alertObservation: "0 * * * *",
   quotationFollowup: "0 * * * *",
   collectionFollowup: "15 * * * *",

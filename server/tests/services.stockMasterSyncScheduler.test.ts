@@ -135,21 +135,62 @@ describe("stockMasterSyncScheduler", () => {
     expect(status.lastReason).toBe("disabled");
   });
 
-  it("is skipped (never polls) while the Python-side lock reports already_running — e.g. a Tally ingestion is in progress", async () => {
-    pyClientPost.mockImplementation((path: string) => {
-      if (path === "/tally-connect/stock-master-sync/background") {
-        return Promise.resolve({ status: "already_running", started_at: "2026-11-25T05:30:00+00:00" });
-      }
-      throw new Error(`unexpected post to ${path}`);
+  // Fix, 2026-11-26 — a shared-lock conflict used to be an immediate,
+  // permanent-for-the-day skip; it now queues and retries (every 60s, up
+  // to 30 minutes) before giving up. These two tests replace the old
+  // single-attempt "is skipped" test.
+  describe("shared-lock conflict (retry, not drop)", () => {
+    it("retries every 60s and succeeds once the lock is released, never giving up", async () => {
+      vi.useFakeTimers();
+      let attempts = 0;
+      pyClientPost.mockImplementation((path: string) => {
+        if (path === "/tally-connect/stock-master-sync/background") {
+          attempts += 1;
+          if (attempts < 3) return Promise.resolve({ status: "already_running", running_job_type: "tally_ingestion", started_at: "2026-11-26T05:00:00+00:00" });
+          return Promise.resolve({ status: "started" });
+        }
+        throw new Error(`unexpected post to ${path}`);
+      });
+      pyClientGet.mockImplementation((path: string) => {
+        if (path === "/tally-connect/sync-status") {
+          return Promise.resolve({ stock_master_sync: { status: "success", result: { status: "OK", records_fetched: 1, records_added: 1, duplicates_skipped: 0, errors: [] } } });
+        }
+        throw new Error(`unexpected get to ${path}`);
+      });
+      const { runStockMasterSyncJobNow, getStockMasterSyncSchedulerStatus } = await import("../src/services/stockMasterSyncScheduler");
+
+      const runPromise = runStockMasterSyncJobNow();
+      await vi.advanceTimersByTimeAsync(2 * 60_000 + 500); // two 60s retries elapse
+
+      await runPromise;
+      expect(attempts).toBe(3); // two conflicts, then success — never gave up
+      const { status } = getStockMasterSyncSchedulerStatus();
+      expect(status.lastResult).toBe("success");
     });
-    const { runStockMasterSyncJobNow, getStockMasterSyncSchedulerStatus } = await import("../src/services/stockMasterSyncScheduler");
 
-    await runStockMasterSyncJobNow();
+    it("gives up after 30 minutes of a still-held lock, with a clear warning and a 'skipped' status", async () => {
+      vi.useFakeTimers();
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      pyClientPost.mockImplementation((path: string) => {
+        if (path === "/tally-connect/stock-master-sync/background") {
+          return Promise.resolve({ status: "already_running", running_job_type: "tally_ingestion", started_at: "2026-11-26T05:00:00+00:00" });
+        }
+        throw new Error(`unexpected post to ${path}`);
+      });
+      const { runStockMasterSyncJobNow, getStockMasterSyncSchedulerStatus } = await import("../src/services/stockMasterSyncScheduler");
 
-    expect(pyClientGet).not.toHaveBeenCalled();
-    const { status } = getStockMasterSyncSchedulerStatus();
-    expect(status.lastResult).toBe("skipped");
-    expect(status.lastReason).toContain("already running");
+      const runPromise = runStockMasterSyncJobNow();
+      await vi.advanceTimersByTimeAsync(31 * 60_000);
+      await runPromise;
+
+      expect(pyClientGet).not.toHaveBeenCalled();
+      const { status } = getStockMasterSyncSchedulerStatus();
+      expect(status.lastResult).toBe("skipped");
+      expect(status.lastReason).toContain("gave up after 30 minutes");
+      expect(status.lastReason).toContain("tally_ingestion");
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("gave up after 30 minutes"));
+      warnSpy.mockRestore();
+    });
   });
 
   it("a second overlapping Node-side invocation is skipped while the first is still polling", async () => {
@@ -189,25 +230,38 @@ describe("stockMasterSyncScheduler", () => {
     expect(status.history[0].result).toBe("success");
   });
 
+  // Fix, 2026-11-26 — catch-up is no longer fired from inside
+  // startStockMasterSyncScheduler() (that used to race tallyIngestion's
+  // own independent catch-up; see index.ts's own sequencing comment).
+  // These tests now call catchUpStockMasterSyncIfNeeded() directly.
+  // Schedule is now 10:30am IST.
   describe("startup catch-up", () => {
-    it("runs a catch-up on startup when 6:00am has already passed today", async () => {
+    it("runs a catch-up when 10:30am has already passed today", async () => {
       vi.useFakeTimers();
-      vi.setSystemTime(new Date(2026, 10, 25, 9, 0)); // Wed Nov 25 2026, 9:00 AM
-      const scheduleMock = vi.fn();
-      vi.doMock("node-cron", () => ({ default: { schedule: scheduleMock, validate: () => true } }));
+      vi.setSystemTime(new Date(2026, 10, 25, 11, 0)); // Wed Nov 25 2026, 11:00 AM
       mockSyncCompletesWith({ status: "OK", records_fetched: 0, records_added: 0, duplicates_skipped: 0, errors: [] });
-      const { startStockMasterSyncScheduler, getStockMasterSyncSchedulerStatus } = await import("../src/services/stockMasterSyncScheduler");
+      const { catchUpStockMasterSyncIfNeeded, getStockMasterSyncSchedulerStatus } = await import("../src/services/stockMasterSyncScheduler");
 
-      startStockMasterSyncScheduler();
-      await vi.advanceTimersByTimeAsync(50);
+      await catchUpStockMasterSyncIfNeeded();
 
       expect(pyClientPost).toHaveBeenCalledWith("/tally-connect/stock-master-sync/background", {});
       expect(getStockMasterSyncSchedulerStatus().status.lastResult).toBe("success");
     });
 
-    it("does NOT run a catch-up on startup before 6:00am", async () => {
+    it("does NOT run a catch-up before 10:30am", async () => {
       vi.useFakeTimers();
-      vi.setSystemTime(new Date(2026, 10, 25, 5, 0)); // Wed Nov 25 2026, 5:00 AM
+      vi.setSystemTime(new Date(2026, 10, 25, 9, 0)); // Wed Nov 25 2026, 9:00 AM
+      const { catchUpStockMasterSyncIfNeeded, getStockMasterSyncSchedulerStatus } = await import("../src/services/stockMasterSyncScheduler");
+
+      await catchUpStockMasterSyncIfNeeded();
+
+      expect(pyClientPost).not.toHaveBeenCalled();
+      expect(getStockMasterSyncSchedulerStatus().status.lastRun).toBeNull();
+    });
+
+    it("startStockMasterSyncScheduler() itself only registers the cron job — it never runs a catch-up", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(2026, 10, 25, 11, 0)); // well after 10:30am
       const scheduleMock = vi.fn();
       vi.doMock("node-cron", () => ({ default: { schedule: scheduleMock, validate: () => true } }));
       const { startStockMasterSyncScheduler, getStockMasterSyncSchedulerStatus } = await import("../src/services/stockMasterSyncScheduler");
@@ -215,6 +269,7 @@ describe("stockMasterSyncScheduler", () => {
       startStockMasterSyncScheduler();
       await vi.advanceTimersByTimeAsync(50);
 
+      expect(scheduleMock).toHaveBeenCalled();
       expect(pyClientPost).not.toHaveBeenCalled();
       expect(getStockMasterSyncSchedulerStatus().status.lastRun).toBeNull();
     });

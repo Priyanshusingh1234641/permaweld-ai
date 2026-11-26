@@ -177,21 +177,64 @@ describe("tallyIngestionScheduler", () => {
     expect(status.lastReason).toBe("disabled");
   });
 
-  it("is skipped (never a second real start) while the Python-side lock reports already_running", async () => {
-    pyClientPost.mockImplementation((path: string) => {
-      if (path === "/tally-connect/ingest-historical/background") {
-        return Promise.resolve({ status: "already_running", started_at: "2026-11-25T02:00:00+00:00" });
-      }
-      throw new Error(`unexpected post to ${path}`);
+  // Fix, 2026-11-26 — a shared-lock conflict used to be an immediate,
+  // permanent-for-the-day skip; it now queues and retries (every 60s, up
+  // to 30 minutes) before giving up. These two tests replace the old
+  // single-attempt "is skipped" test.
+  describe("shared-lock conflict (retry, not drop)", () => {
+    it("retries every 60s and succeeds once the lock is released, never giving up", async () => {
+      vi.useFakeTimers();
+      let attempts = 0;
+      pyClientPost.mockImplementation((path: string) => {
+        if (path === "/tally-connect/ingest-historical/background") {
+          attempts += 1;
+          if (attempts < 3) return Promise.resolve({ status: "already_running", running_job_type: "stock_master_sync", started_at: "2026-11-26T05:00:00+00:00" });
+          return Promise.resolve({ status: "started" });
+        }
+        if (path === "/data-accuracy/rebuild?role=md") return Promise.resolve({ status: "OK", errors: [] });
+        if (path === "/smart-stock/check-alerts?role=md") return Promise.resolve({ status: "OK", queued: [] });
+        throw new Error(`unexpected post to ${path}`);
+      });
+      pyClientGet.mockImplementation((path: string) => {
+        if (path === "/tally-connect/sync-status") {
+          return Promise.resolve({ tally_ingestion: { status: "success", result: { status: "OK", records_fetched: 1, records_added: 1, duplicates_skipped: 0, errors: [] } } });
+        }
+        throw new Error(`unexpected get to ${path}`);
+      });
+      const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
+
+      const runPromise = runTallyIngestionJobNow();
+      await vi.advanceTimersByTimeAsync(2 * 60_000 + 500); // two 60s retries elapse
+
+      await runPromise;
+      expect(attempts).toBe(3); // two conflicts, then success — never gave up
+      const { status } = getTallyIngestionSchedulerStatus();
+      expect(status.lastResult).toBe("success");
     });
-    const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
 
-    await runTallyIngestionJobNow();
+    it("gives up after 30 minutes of a still-held lock, with a clear warning and a 'skipped' status", async () => {
+      vi.useFakeTimers();
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      pyClientPost.mockImplementation((path: string) => {
+        if (path === "/tally-connect/ingest-historical/background") {
+          return Promise.resolve({ status: "already_running", running_job_type: "stock_master_sync", started_at: "2026-11-26T05:00:00+00:00" });
+        }
+        throw new Error(`unexpected post to ${path}`);
+      });
+      const { runTallyIngestionJobNow, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
 
-    expect(pyClientGet).not.toHaveBeenCalled(); // never polls a job it didn't start
-    const { status } = getTallyIngestionSchedulerStatus();
-    expect(status.lastResult).toBe("skipped");
-    expect(status.lastReason).toContain("already running");
+      const runPromise = runTallyIngestionJobNow();
+      await vi.advanceTimersByTimeAsync(31 * 60_000);
+      await runPromise;
+
+      expect(pyClientGet).not.toHaveBeenCalled(); // never actually started, so never polls
+      const { status } = getTallyIngestionSchedulerStatus();
+      expect(status.lastResult).toBe("skipped");
+      expect(status.lastReason).toContain("gave up after 30 minutes");
+      expect(status.lastReason).toContain("stock_master_sync");
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("gave up after 30 minutes"));
+      warnSpy.mockRestore();
+    });
   });
 
   it("a second overlapping Node-side invocation is skipped while the first is still polling", async () => {
@@ -378,27 +421,42 @@ describe("tallyIngestionScheduler", () => {
 
   // MASTER TASK v4 — generalized startup catch-up, 2026-11-11: node-cron
   // missed every tick for hours that day, including this job's own
-  // 5:30am run. The real ingestion is dedup/append-only by design, so a
-  // late or repeated call is always safe.
+  // scheduled run. The real ingestion is dedup/append-only by design, so
+  // a late or repeated call is always safe.
+  //
+  // Fix, 2026-11-26 — catch-up is no longer fired from inside
+  // startTallyIngestionScheduler() (that used to race stockMasterSync's
+  // own independent catch-up; see index.ts's own sequencing comment).
+  // These tests now call catchUpTallyIngestionIfNeeded() directly —
+  // startTallyIngestionScheduler() itself only ever registers the cron
+  // job, never runs a catch-up. Schedule is now 10:45am IST.
   describe("startup catch-up", () => {
-    it("runs a catch-up on startup when 5:30am has already passed today", async () => {
+    it("runs a catch-up when 10:45am has already passed today", async () => {
       vi.useFakeTimers();
       vi.setSystemTime(new Date(2026, 10, 11, 14, 10)); // Wed Nov 11 2026, 2:10 PM
-      const scheduleMock = vi.fn();
-      vi.doMock("node-cron", () => ({ default: { schedule: scheduleMock, validate: () => true } }));
       mockIngestionCompletesWith({ status: "OK", records_fetched: 0, records_added: 0, duplicates_skipped: 0, errors: [] });
-      const { startTallyIngestionScheduler, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
+      const { catchUpTallyIngestionIfNeeded, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
 
-      startTallyIngestionScheduler();
-      await vi.advanceTimersByTimeAsync(50);
+      await catchUpTallyIngestionIfNeeded();
 
       expect(pyClientPost).toHaveBeenCalledWith("/tally-connect/ingest-historical/background", {});
       expect(getTallyIngestionSchedulerStatus().status.lastResult).toBe("success");
     });
 
-    it("does NOT run a catch-up on startup before 5:30am", async () => {
+    it("does NOT run a catch-up before 10:45am", async () => {
       vi.useFakeTimers();
-      vi.setSystemTime(new Date(2026, 10, 11, 5, 0)); // Wed Nov 11 2026, 5:00 AM
+      vi.setSystemTime(new Date(2026, 10, 11, 10, 0)); // Wed Nov 11 2026, 10:00 AM
+      const { catchUpTallyIngestionIfNeeded, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
+
+      await catchUpTallyIngestionIfNeeded();
+
+      expect(pyClientPost).not.toHaveBeenCalled();
+      expect(getTallyIngestionSchedulerStatus().status.lastRun).toBeNull();
+    });
+
+    it("startTallyIngestionScheduler() itself only registers the cron job — it never runs a catch-up", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(2026, 10, 11, 14, 10)); // well after 10:45am
       const scheduleMock = vi.fn();
       vi.doMock("node-cron", () => ({ default: { schedule: scheduleMock, validate: () => true } }));
       const { startTallyIngestionScheduler, getTallyIngestionSchedulerStatus } = await import("../src/services/tallyIngestionScheduler");
@@ -406,6 +464,7 @@ describe("tallyIngestionScheduler", () => {
       startTallyIngestionScheduler();
       await vi.advanceTimersByTimeAsync(50);
 
+      expect(scheduleMock).toHaveBeenCalled();
       expect(pyClientPost).not.toHaveBeenCalled();
       expect(getTallyIngestionSchedulerStatus().status.lastRun).toBeNull();
     });
