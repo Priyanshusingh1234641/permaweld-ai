@@ -1,5 +1,5 @@
 import { apiDelete, apiGet, apiPost, apiPut } from "./client";
-import type { AdminUserRow, BackupEntry, BackupStats, EditUserFormState, LoginHistoryRow, NewUserFormState, PersonRow, TrustedDeviceRow } from "@/types/admin";
+import type { AdminUserRow, BackupEntry, BackupStats, EditUserFormState, LoginBypassResult, LoginHistoryRow, NewUserFormState, PersonRow, TrustedDeviceRow } from "@/types/admin";
 
 // Reuses the identical Express routes web/src/pages/Admin.tsx calls
 // (server/src/routes/admin.routes.ts, server/src/routes/backup.routes.ts) —
@@ -66,6 +66,13 @@ export function revokeDevice(username: string, personId: string, deviceId: strin
 
 export function revokeAllDevices(username: string, personId: string) {
   return apiPost<{ status: string }>(`/api/admin/users/${encodeURIComponent(username)}/people/${encodeURIComponent(personId)}/devices/revoke-all`);
+}
+
+// Admin-issued one-time login bypass — md-only; server/src/routes/
+// admin.routes.ts rate-limits this and audits who/for whom/when, never
+// the code. The plaintext code comes back exactly once in this response.
+export function issueLoginBypass(username: string, personId: string) {
+  return apiPost<LoginBypassResult>(`/api/admin/users/${encodeURIComponent(username)}/people/${encodeURIComponent(personId)}/login-bypass`);
 }
 
 export function getLoginHistory() {

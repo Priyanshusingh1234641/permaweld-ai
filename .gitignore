@@ -14,6 +14,7 @@ data/
 login_history.json
 otp_codes.json
 recovery_codes.json
+login_bypass_codes.json
 
 # Python
 __pycache__/

@@ -125,5 +125,43 @@ class TestMessageHasDateAndMessageIdHeaders(unittest.TestCase):
         self.assertIn("date_header", result)
 
 
+class TestFromDisplayName(unittest.TestCase):
+    """Owner request, 2026-11-27 — the login-code email (server/src/
+    services/notify.ts) needs a distinct "Permaweld Security" From name
+    without changing any existing report-sending caller's own "Permaweld
+    Reports" name. send_email_with_pdf() takes an optional `from_name`
+    param, defaulted to "Permaweld Reports" — the real GMAIL_USER address
+    itself is always unchanged, only the display name in front of it."""
+
+    def test_default_from_name_is_unchanged_for_every_existing_caller(self):
+        import report_sender
+
+        mock_server = _mock_smtp_server()
+        with patch.dict("os.environ", {"LIVE_SEND_ENABLED": "true", "LIVE_SEND_ALLOWED_RECIPIENTS": "md@example.com"}), \
+             patch("smtplib.SMTP_SSL") as mock_smtp:
+            mock_smtp.return_value.__enter__.return_value = mock_server
+            result = report_sender.send_email_with_pdf(to_emails=["md@example.com"], subject="s", body_text="b", pdf_bytes=b"%PDF-1.4")
+        if result["message"] == "GMAIL_USER or GMAIL_APP_PASSWORD not set in .env":
+            self.skipTest("GMAIL_USER/GMAIL_APP_PASSWORD not configured in this environment")
+        sent_payload = mock_server.data.call_args[0][0]
+        self.assertIn("From: Permaweld Reports <", sent_payload)
+
+    def test_custom_from_name_is_used_when_passed(self):
+        import report_sender
+
+        mock_server = _mock_smtp_server()
+        with patch.dict("os.environ", {"LIVE_SEND_ENABLED": "true", "LIVE_SEND_ALLOWED_RECIPIENTS": "md@example.com"}), \
+             patch("smtplib.SMTP_SSL") as mock_smtp:
+            mock_smtp.return_value.__enter__.return_value = mock_server
+            result = report_sender.send_email_with_pdf(
+                to_emails=["md@example.com"], subject="s", body_text="b", pdf_bytes=b"%PDF-1.4", from_name="Permaweld Security"
+            )
+        if result["message"] == "GMAIL_USER or GMAIL_APP_PASSWORD not set in .env":
+            self.skipTest("GMAIL_USER/GMAIL_APP_PASSWORD not configured in this environment")
+        sent_payload = mock_server.data.call_args[0][0]
+        self.assertIn("From: Permaweld Security <", sent_payload)
+        self.assertNotIn("From: Permaweld Reports <", sent_payload)
+
+
 if __name__ == "__main__":
     unittest.main()

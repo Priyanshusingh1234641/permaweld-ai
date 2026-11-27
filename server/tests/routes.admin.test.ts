@@ -40,6 +40,12 @@ vi.mock("../src/services/pyClient", () => ({
   pyClient: { post: (...a: unknown[]) => pyClientPost(...a), get: vi.fn() },
 }));
 
+const issueBypassCode = vi.fn();
+
+vi.mock("../src/auth/loginBypass", () => ({
+  issueBypassCode: (...a: unknown[]) => issueBypassCode(...a),
+}));
+
 function tokenFor(username: string, role: string) {
   return signAccessToken({ username, role, name: `Test ${username}` });
 }
@@ -493,6 +499,93 @@ describe("admin routes — reset-password rule, audit log, delete safety", () =>
         const app = await makeApp();
         const res = await request(app).post("/api/admin/users/desk4/people/p1/devices/revoke-all").set("Authorization", `Bearer ${tokenFor("desk1", "desk1")}`);
         expect(res.status).toBe(403);
+      });
+    });
+
+    // Admin-issued one-time login bypass (owner request, 2026-11-27) — md
+    // generates a 15-minute single-use code for a specific person, shown
+    // once in the response, for sharing by phone. Audited who/for whom/
+    // when, never the code. issueBypassCode()'s own hashing/expiry/
+    // single-use internals have dedicated unit tests
+    // (auth.loginBypass.test.ts) — mocked here.
+    describe("POST /users/:username/people/:personId/login-bypass", () => {
+      // A fresh module per test, so this route's own rate limiter (a
+      // module-level singleton, same pattern as app.ts's loginLimiter)
+      // never carries request counts between tests — only the dedicated
+      // rate-limit test below deliberately exhausts it within itself.
+      beforeEach(() => {
+        vi.resetModules();
+      });
+
+      it("returns a freshly generated code and expiry exactly once, never persisting or logging the code itself", async () => {
+        getUser.mockReturnValue({ ...usersFixture().desk4, people: [personFixture()] });
+        issueBypassCode.mockResolvedValue({ code: "482913", expiresAt: 1234567890 });
+        const app = await makeApp();
+
+        const res = await request(app)
+          .post("/api/admin/users/desk4/people/p1/login-bypass")
+          .set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
+
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual({ code: "482913", expiresAt: 1234567890 });
+        expect(issueBypassCode).toHaveBeenCalledWith("desk4", "p1");
+      });
+
+      it("writes an audit entry recording who issued it, for whom, and when — never the code itself", async () => {
+        getUser.mockReturnValue({ ...usersFixture().desk4, people: [personFixture()] });
+        issueBypassCode.mockResolvedValue({ code: "482913", expiresAt: 1234567890 });
+        const app = await makeApp();
+
+        await request(app)
+          .post("/api/admin/users/desk4/people/p1/login-bypass")
+          .set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
+
+        expect(pyClientPost).toHaveBeenCalledWith("/audit-log/record?role=md", {
+          actor: "Test md1",
+          action: "person.login_bypass_issued",
+          details: { target_username: "desk4", person_id: "p1", person_name: "Demo Person 04" },
+        });
+        expect(JSON.stringify(pyClientPost.mock.calls[0])).not.toContain("482913");
+      });
+
+      it("404s for a person that does not exist, never calling issueBypassCode", async () => {
+        getUser.mockReturnValue(usersFixture().desk4);
+        const app = await makeApp();
+
+        const res = await request(app)
+          .post("/api/admin/users/desk4/people/not-a-real-person/login-bypass")
+          .set("Authorization", `Bearer ${tokenFor("md1", "md")}`);
+
+        expect(res.status).toBe(404);
+        expect(issueBypassCode).not.toHaveBeenCalled();
+      });
+
+      it("returns 403 for a non-md role, never calling issueBypassCode", async () => {
+        const app = await makeApp();
+
+        const res = await request(app)
+          .post("/api/admin/users/desk4/people/p1/login-bypass")
+          .set("Authorization", `Bearer ${tokenFor("desk1", "desk1")}`);
+
+        expect(res.status).toBe(403);
+        expect(issueBypassCode).not.toHaveBeenCalled();
+      });
+
+      it("rate-limits repeated issuance from the same caller", async () => {
+        getUser.mockReturnValue({ ...usersFixture().desk4, people: [personFixture()] });
+        issueBypassCode.mockResolvedValue({ code: "482913", expiresAt: 1234567890 });
+        const app = await makeApp();
+        const token = tokenFor("md1", "md");
+
+        let lastStatus = 0;
+        for (let i = 0; i < 11; i++) {
+          const res = await request(app)
+            .post("/api/admin/users/desk4/people/p1/login-bypass")
+            .set("Authorization", `Bearer ${token}`);
+          lastStatus = res.status;
+        }
+
+        expect(lastStatus).toBe(429);
       });
     });
   });

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { getUser, resetUserPassword, PersonRecord, UserRecord } from "../auth/users";
 import { resolveAutoPerson } from "../auth/people";
 import { recordLogin } from "../auth/loginHistory";
-import { env } from "../config/env";
+import { env, isLoginEmailCodeEnforced } from "../config/env";
 import {
   signAccessToken,
   signRefreshToken,
@@ -20,6 +20,7 @@ import {
 import { canResend, clearCode, generateCode, issueCode, resendCode, verifyAttempt } from "../auth/otp";
 import { clearFailedPassword, isLocked, recordFailedPassword } from "../auth/loginSecurity";
 import { isTrustedDevice, issueDeviceTrust } from "../auth/trustedDevices";
+import { consumeBypassCode, hasActiveBypassCode } from "../auth/loginBypass";
 import { consumeRecoveryCode, generateRecoveryCodes, looksLikeRecoveryCode } from "../auth/recoveryCodes";
 import { alertMd, sendLoginCode } from "../services/notify";
 import { canReceiveLoginCode } from "../services/liveSendGate";
@@ -107,9 +108,15 @@ async function proceedWithPerson(
   username: string,
   person: PersonRecord | null
 ) {
+  // Per-person OTP enforcement (owner request, 2026-11-27) — the mode
+  // check above decides WHETHER a code is ever required at all; this
+  // decides WHO it actually applies to. A person not on
+  // LOGIN_EMAIL_CODE_ENFORCED_EMAILS logs in with password only, exactly
+  // like today, regardless of mode.
   const needsCode =
-    env.loginEmailCodeMode === "every_login" ||
-    (env.loginEmailCodeMode === "new_device" && !isTrustedDevice(username, person?.id ?? null, req.cookies?.[DEVICE_COOKIE]));
+    isLoginEmailCodeEnforced(person?.email) &&
+    (env.loginEmailCodeMode === "every_login" ||
+      (env.loginEmailCodeMode === "new_device" && !isTrustedDevice(username, person?.id ?? null, req.cookies?.[DEVICE_COOKIE])));
 
   const displayName = person?.name ?? user.name;
 
@@ -118,20 +125,31 @@ async function proceedWithPerson(
     return res.json(issueSession(res, username, user.role, displayName, user.tokenVersion ?? 0, person?.id));
   }
 
-  if (!person?.email) {
+  // Admin-issued one-time login bypass (server/src/auth/loginBypass.ts) —
+  // an md-shared code can rescue a person who'd otherwise be blocked here
+  // (no email on file, or whose emailed code fails to send). Existence
+  // check only — the actual code is verified at /verify-code.
+  const bypassActive = person?.id ? hasActiveBypassCode(username, person.id) : false;
+
+  if (!person?.email && !bypassActive) {
     await blockForUndeliverableCode(username, person, "no email on file for this person", "login.blocked_no_email");
     return res.status(403).json({ error: "No email is on file for this person. Contact your administrator." });
   }
 
-  const code = generateCode();
-  const sendResult = await sendLoginCode(person.email, code);
-  if (!sendResult.success) {
-    await blockForUndeliverableCode(username, person, sendResult.message, "login.blocked_code_undeliverable");
-    return res.status(403).json({ error: "Unable to send your login code right now. Contact your administrator." });
+  if (person?.email) {
+    const code = generateCode();
+    const sendResult = await sendLoginCode(person.email, code);
+    if (sendResult.success) {
+      await issueCode(username, code);
+    } else if (!bypassActive) {
+      await blockForUndeliverableCode(username, person, sendResult.message, "login.blocked_code_undeliverable");
+      return res.status(403).json({ error: "Unable to send your login code right now. Contact your administrator." });
+    }
+    // else: the email failed to send, but an active bypass code covers
+    // it — fall through without a real emailed code.
   }
 
-  await issueCode(username, code);
-  return res.json({ pendingTwoFactor: true, loginToken: signPendingTwoFactorToken(username, person.id) });
+  return res.json({ pendingTwoFactor: true, loginToken: signPendingTwoFactorToken(username, person!.id) });
 }
 
 router.post("/login", validate(loginSchema), async (req, res) => {
@@ -228,12 +246,20 @@ router.post("/verify-code", validate(verifyCodeSchema), async (req, res) => {
   const user = getUser(username);
   if (!user) return res.status(401).json({ error: "Unknown user" });
 
-  // md backup recovery codes — an alternative to the emailed OTP, never
-  // the other way around (a non-md submitting a recovery-code-shaped
-  // value just falls through to the normal "Incorrect code" path below).
-  // The person was already chosen before this step (loginToken carries
-  // it regardless of which verifier completes the flow).
-  if (user.role === "md" && looksLikeRecoveryCode(code)) {
+  // Admin-issued one-time login bypass (server/src/auth/loginBypass.ts) —
+  // checked first, ahead of md's own recovery codes, as another
+  // alternative to the emailed OTP. Single-use: a correct match consumes
+  // it immediately. Scoped to the specific person this loginToken
+  // already carries — never usable for a different person on the same
+  // shared login.
+  if (personId && (await consumeBypassCode(username, personId, code))) {
+    clearCode(username); // the pending emailed OTP, if any, is moot now
+  } else if (user.role === "md" && looksLikeRecoveryCode(code)) {
+    // md backup recovery codes — an alternative to the emailed OTP, never
+    // the other way around (a non-md submitting a recovery-code-shaped
+    // value just falls through to the normal "Incorrect code" path below).
+    // The person was already chosen before this step (loginToken carries
+    // it regardless of which verifier completes the flow).
     const consumed = await consumeRecoveryCode(username, code);
     if (!consumed) return res.status(401).json({ error: "Incorrect code." });
     clearCode(username); // the pending emailed OTP, if any, is moot now

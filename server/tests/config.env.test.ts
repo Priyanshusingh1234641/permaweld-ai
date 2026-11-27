@@ -117,3 +117,46 @@ describe("resolveLoginEmailCodeMode (via env.loginEmailCodeMode)", () => {
     warnSpy.mockRestore();
   });
 });
+
+// Per-person OTP enforcement (owner request, 2026-11-27 — staged
+// rollout). isLoginEmailCodeEnforced() is what routes/auth.routes.ts's
+// proceedWithPerson() ANDs with the mode check above.
+describe("isLoginEmailCodeEnforced (via LOGIN_EMAIL_CODE_ENFORCED_EMAILS)", () => {
+  beforeEach(() => {
+    delete process.env.LOGIN_EMAIL_CODE_ENFORCED_EMAILS;
+  });
+
+  it("enforces nobody when unset (the safe default)", async () => {
+    const { isLoginEmailCodeEnforced } = await import("../src/config/env");
+    expect(isLoginEmailCodeEnforced("priyanshu@permaweld.com")).toBe(false);
+    expect(isLoginEmailCodeEnforced(undefined)).toBe(false);
+  });
+
+  it("enforces nobody when set to an empty string", async () => {
+    process.env.LOGIN_EMAIL_CODE_ENFORCED_EMAILS = "   ";
+    const { isLoginEmailCodeEnforced } = await import("../src/config/env");
+    expect(isLoginEmailCodeEnforced("priyanshu@permaweld.com")).toBe(false);
+  });
+
+  it("enforces only the listed emails, case-insensitively and trimmed", async () => {
+    process.env.LOGIN_EMAIL_CODE_ENFORCED_EMAILS = " Priyanshu@Permaweld.com , lijo@permaweld.com ";
+    const { isLoginEmailCodeEnforced } = await import("../src/config/env");
+    expect(isLoginEmailCodeEnforced("priyanshu@permaweld.com")).toBe(true);
+    expect(isLoginEmailCodeEnforced("PRIYANSHU@PERMAWELD.COM")).toBe(true);
+    expect(isLoginEmailCodeEnforced("lijo@permaweld.com")).toBe(true);
+    expect(isLoginEmailCodeEnforced("someone-else@permaweld.com")).toBe(false);
+  });
+
+  it('"*" enforces everyone, including a person with no email at all', async () => {
+    process.env.LOGIN_EMAIL_CODE_ENFORCED_EMAILS = "*";
+    const { isLoginEmailCodeEnforced } = await import("../src/config/env");
+    expect(isLoginEmailCodeEnforced("anyone@example.com")).toBe(true);
+    expect(isLoginEmailCodeEnforced(undefined)).toBe(true);
+  });
+
+  it("a person with no email is never enforced by list membership (nothing to match)", async () => {
+    process.env.LOGIN_EMAIL_CODE_ENFORCED_EMAILS = "priyanshu@permaweld.com";
+    const { isLoginEmailCodeEnforced } = await import("../src/config/env");
+    expect(isLoginEmailCodeEnforced(undefined)).toBe(false);
+  });
+});

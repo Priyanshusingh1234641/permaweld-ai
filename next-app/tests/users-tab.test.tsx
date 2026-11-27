@@ -41,6 +41,7 @@ describe("UsersTab", () => {
     vi.spyOn(adminApi, "addPerson").mockResolvedValue({ person: { id: "new-person", name: "New Person", email: "" } });
     vi.spyOn(adminApi, "updatePerson").mockResolvedValue({ person: { id: "p1", name: "Demo Person 04", email: "manju@permaweld.com" } });
     vi.spyOn(adminApi, "removePerson").mockResolvedValue({ status: "ok" });
+    vi.spyOn(adminApi, "issueLoginBypass").mockResolvedValue({ code: "482913", expiresAt: Date.now() + 15 * 60 * 1000 });
     vi.spyOn(authApi, "generateRecoveryCodes").mockResolvedValue({ codes: ["abc1234567", "def8901234"] });
   });
 
@@ -409,6 +410,87 @@ describe("UsersTab", () => {
       await screen.findByText("No trusted devices.");
 
       expect(screen.queryByRole("button", { name: /^revoke all$/i })).not.toBeInTheDocument();
+    });
+  });
+
+  // Admin-issued one-time login bypass (owner request, 2026-11-27) — per
+  // PERSON, opened from the same row inside the People dialog as Devices.
+  describe("Login bypass dialog (per person)", () => {
+    function usersWithOnePerson() {
+      return { ...usersFixture(), desk4: { ...usersFixture().desk4, people: [{ id: "p1", name: "Demo Person 04", email: "manju@permaweld.com" }] } };
+    }
+
+    async function openPersonBypass(user: ReturnType<typeof userEvent.setup>) {
+      renderWithQueryClient(<UsersTab />);
+      await screen.findByText("desk4");
+      const row = screen.getByText("desk4").closest("div")!.parentElement!;
+      await user.click(within(row).getByRole("button", { name: /^people \(1\)$/i }));
+      await screen.findByText("Demo Person 04");
+      await user.click(screen.getByRole("button", { name: /^login bypass$/i }));
+    }
+
+    it("does not generate a code until the admin explicitly asks for one", async () => {
+      vi.spyOn(adminApi, "getUsers").mockResolvedValue({ users: usersWithOnePerson() });
+      const user = userEvent.setup();
+      await openPersonBypass(user);
+
+      expect(adminApi.issueLoginBypass).not.toHaveBeenCalled();
+      expect(screen.queryByText("482913")).not.toBeInTheDocument();
+    });
+
+    it("generating calls the real API scoped to that exact person and shows the code exactly once", async () => {
+      vi.spyOn(adminApi, "getUsers").mockResolvedValue({ users: usersWithOnePerson() });
+      const user = userEvent.setup();
+      await openPersonBypass(user);
+      await user.click(screen.getByRole("button", { name: /^generate code$/i }));
+
+      await waitFor(() => expect(adminApi.issueLoginBypass).toHaveBeenCalledWith("desk4", "p1"));
+      await screen.findByText("482913");
+      // Once shown, the Generate button is gone — a second code can only
+      // come from reopening (a fresh issue, invalidating this one).
+      expect(screen.queryByRole("button", { name: /^generate code$/i })).not.toBeInTheDocument();
+    });
+
+    it("a failed generate surfaces a real error instead of failing silently", async () => {
+      vi.spyOn(adminApi, "getUsers").mockResolvedValue({ users: usersWithOnePerson() });
+      vi.spyOn(adminApi, "issueLoginBypass").mockRejectedValue(new ApiError(404, { error: "Person not found" }));
+      const user = userEvent.setup();
+      await openPersonBypass(user);
+      await user.click(screen.getByRole("button", { name: /^generate code$/i }));
+
+      await screen.findByText("Person not found");
+    });
+
+    it("surfaces the rate-limit message when the admin generates too many codes too quickly", async () => {
+      vi.spyOn(adminApi, "getUsers").mockResolvedValue({ users: usersWithOnePerson() });
+      vi.spyOn(adminApi, "issueLoginBypass").mockRejectedValue(new ApiError(429, { error: "Too many bypass codes requested — try again later" }));
+      const user = userEvent.setup();
+      await openPersonBypass(user);
+      await user.click(screen.getByRole("button", { name: /^generate code$/i }));
+
+      await screen.findByText("This action is rate-limited — please wait a moment and try again.");
+    });
+
+    it("clears the shown code when the dialog is closed", async () => {
+      vi.spyOn(adminApi, "getUsers").mockResolvedValue({ users: usersWithOnePerson() });
+      const user = userEvent.setup();
+      await openPersonBypass(user);
+      await user.click(screen.getByRole("button", { name: /^generate code$/i }));
+      await screen.findByText("482913");
+
+      // Two dialogs are open at once here (People, with Login bypass
+      // nested on top) — each contributes its own explicit footer Close
+      // button plus Radix's own top-right X icon (sr-only "Close"), so
+      // scope to the topmost (Login bypass) dialog and pick its
+      // non-icon Close button specifically.
+      const dialogs = screen.getAllByRole("dialog");
+      const bypassDialog = dialogs[dialogs.length - 1];
+      const closeButtons = within(bypassDialog).getAllByRole("button", { name: /^close$/i });
+      const footerClose = closeButtons.find((btn) => !btn.className.includes("absolute"))!;
+      await user.click(footerClose);
+      await user.click(screen.getByRole("button", { name: /^login bypass$/i }));
+
+      expect(screen.queryByText("482913")).not.toBeInTheDocument();
     });
   });
 

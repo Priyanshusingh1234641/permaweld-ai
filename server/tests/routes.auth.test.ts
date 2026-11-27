@@ -82,6 +82,17 @@ vi.mock("../src/auth/trustedDevices", () => ({
   issueDeviceTrust: (...a: unknown[]) => issueDeviceTrust(...a),
 }));
 
+// Admin-issued one-time login bypass — mocked at the same module boundary
+// as otp/recoveryCodes above; its own internals (hashing, expiry,
+// single-use) have dedicated unit tests in auth.loginBypass.test.ts.
+const hasActiveBypassCode = vi.fn(() => false);
+const consumeBypassCode = vi.fn();
+
+vi.mock("../src/auth/loginBypass", () => ({
+  hasActiveBypassCode: (...a: unknown[]) => hasActiveBypassCode(...a),
+  consumeBypassCode: (...a: unknown[]) => consumeBypassCode(...a),
+}));
+
 // Multi-person accounts' allowlist greyout — mocked so chooseIdentity
 // tests are deterministic regardless of the real .env's LIVE_SEND_*
 // values (liveSendGate.test.ts covers the real parsing logic in
@@ -355,6 +366,11 @@ describe("auth routes — LOGIN_EMAIL_CODE_MODE=every_login", () => {
     vi.clearAllMocks();
     vi.resetModules();
     process.env.LOGIN_EMAIL_CODE_MODE = "every_login";
+    // Per-person enforcement defaults to nobody (own describe block
+    // below) — these tests are about the MODE itself, so enforce
+    // everyone here to keep their original, pre-enforcement-feature
+    // behavior and intent.
+    process.env.LOGIN_EMAIL_CODE_ENFORCED_EMAILS = "*";
   });
 
   afterEach(() => {
@@ -550,6 +566,8 @@ describe("auth routes — LOGIN_EMAIL_CODE_MODE=new_device", () => {
     vi.clearAllMocks();
     vi.resetModules();
     process.env.LOGIN_EMAIL_CODE_MODE = "new_device";
+    // See the every_login block above for why this is set to everyone.
+    process.env.LOGIN_EMAIL_CODE_ENFORCED_EMAILS = "*";
   });
 
   afterEach(() => {
@@ -589,6 +607,147 @@ describe("auth routes — LOGIN_EMAIL_CODE_MODE=new_device", () => {
     },
     15000
   );
+});
+
+// Per-person OTP enforcement (owner request, 2026-11-27) — narrows WHO a
+// configured LOGIN_EMAIL_CODE_MODE actually applies to, via
+// LOGIN_EMAIL_CODE_ENFORCED_EMAILS. Always tested against every_login
+// (the strictest mode — no trusted-device escape hatch to muddy whether
+// a skip came from the mode or the enforcement list).
+describe("auth routes — LOGIN_EMAIL_CODE_ENFORCED_EMAILS (per-person enforcement)", () => {
+  const ORIGINAL_ENV = { ...process.env };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.resetModules();
+    process.env.LOGIN_EMAIL_CODE_MODE = "every_login";
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.env = { ...ORIGINAL_ENV };
+  });
+
+  it("logs straight in with password only when the enforced-emails list is unset (safe default), even with every_login configured", async () => {
+    delete process.env.LOGIN_EMAIL_CODE_ENFORCED_EMAILS;
+    getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", people: [{ id: "p1", name: "Desk One", email: "desk1@permaweld.com" }] });
+    const { default: app } = await import("../src/app");
+
+    const res = await request(app).post("/api/auth/login").send({ username: "desk1", password: "correctpw" });
+
+    expect(res.status).toBe(200);
+    expect(res.body.pendingTwoFactor).toBeUndefined();
+    expect(res.body.accessToken).toBeTruthy();
+    expect(sendLoginCode).not.toHaveBeenCalled();
+  });
+
+  it("logs straight in with password only for a person NOT on the enforced-emails list", async () => {
+    process.env.LOGIN_EMAIL_CODE_ENFORCED_EMAILS = "someone-else@permaweld.com";
+    getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", people: [{ id: "p1", name: "Desk One", email: "desk1@permaweld.com" }] });
+    const { default: app } = await import("../src/app");
+
+    const res = await request(app).post("/api/auth/login").send({ username: "desk1", password: "correctpw" });
+
+    expect(res.status).toBe(200);
+    expect(res.body.pendingTwoFactor).toBeUndefined();
+    expect(res.body.accessToken).toBeTruthy();
+    expect(sendLoginCode).not.toHaveBeenCalled();
+  });
+
+  it("requires a code for a person whose email IS on the enforced-emails list, case-insensitively", async () => {
+    process.env.LOGIN_EMAIL_CODE_ENFORCED_EMAILS = "Desk1@Permaweld.com";
+    getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", people: [{ id: "p1", name: "Desk One", email: "desk1@permaweld.com" }] });
+    sendLoginCode.mockResolvedValue({ success: true, message: "sent" });
+    const { default: app } = await import("../src/app");
+
+    const res = await request(app).post("/api/auth/login").send({ username: "desk1", password: "correctpw" });
+
+    expect(res.status).toBe(200);
+    expect(res.body.pendingTwoFactor).toBe(true);
+    expect(sendLoginCode).toHaveBeenCalledWith("desk1@permaweld.com", "654321");
+  });
+
+  it('"*" requires a code for every person, including one not explicitly listed', async () => {
+    process.env.LOGIN_EMAIL_CODE_ENFORCED_EMAILS = "*";
+    getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", people: [{ id: "p1", name: "Desk One", email: "desk1@permaweld.com" }] });
+    sendLoginCode.mockResolvedValue({ success: true, message: "sent" });
+    const { default: app } = await import("../src/app");
+
+    const res = await request(app).post("/api/auth/login").send({ username: "desk1", password: "correctpw" });
+
+    expect(res.status).toBe(200);
+    expect(res.body.pendingTwoFactor).toBe(true);
+  });
+
+  it("a desk user not on the enforced list is never blocked even with no email on file", async () => {
+    delete process.env.LOGIN_EMAIL_CODE_ENFORCED_EMAILS;
+    getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", people: [{ id: "p1", name: "Desk One" }] });
+    const { default: app } = await import("../src/app");
+
+    const res = await request(app).post("/api/auth/login").send({ username: "desk1", password: "correctpw" });
+
+    expect(res.status).toBe(200);
+    expect(res.body.accessToken).toBeTruthy();
+  });
+});
+
+// Admin-issued one-time login bypass (owner request, 2026-11-27) — an
+// md-shared code can rescue a person who'd otherwise be blocked at
+// /login, letting them reach the code-entry step without a real emailed
+// OTP. Always tested against every_login + enforced "*" so the rescue
+// path is exercised the same way the normal blocking tests above are.
+describe("auth routes — admin-issued login bypass rescues a blocked /login", () => {
+  const ORIGINAL_ENV = { ...process.env };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.resetModules();
+    process.env.LOGIN_EMAIL_CODE_MODE = "every_login";
+    process.env.LOGIN_EMAIL_CODE_ENFORCED_EMAILS = "*";
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.env = { ...ORIGINAL_ENV };
+  });
+
+  it("issues a pendingTwoFactor loginToken for a person with NO email on file when an active bypass exists, never blocking", async () => {
+    hasActiveBypassCode.mockReturnValue(true);
+    getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", people: [{ id: "p1", name: "Desk One" }] });
+    const { default: app } = await import("../src/app");
+
+    const res = await request(app).post("/api/auth/login").send({ username: "desk1", password: "correctpw" });
+
+    expect(res.status).toBe(200);
+    expect(res.body.pendingTwoFactor).toBe(true);
+    expect(sendLoginCode).not.toHaveBeenCalled();
+    expect(alertMd).not.toHaveBeenCalled();
+  });
+
+  it("issues a pendingTwoFactor loginToken when the emailed code fails to send but an active bypass exists", async () => {
+    hasActiveBypassCode.mockReturnValue(true);
+    getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", people: [{ id: "p1", name: "Desk One", email: "desk1@permaweld.com" }] });
+    sendLoginCode.mockResolvedValue({ success: false, message: "blocked: not in allowlist" });
+    const { default: app } = await import("../src/app");
+
+    const res = await request(app).post("/api/auth/login").send({ username: "desk1", password: "correctpw" });
+
+    expect(res.status).toBe(200);
+    expect(res.body.pendingTwoFactor).toBe(true);
+    expect(issueCode).not.toHaveBeenCalled();
+    expect(alertMd).not.toHaveBeenCalled();
+  });
+
+  it("still blocks a person with no email and no active bypass (unchanged default behavior)", async () => {
+    hasActiveBypassCode.mockReturnValue(false);
+    getUser.mockReturnValue({ password: bcryptHashFor("correctpw"), role: "desk1", name: "Desk One", desk: "Sales", hashAlg: "bcrypt", people: [{ id: "p1", name: "Desk One" }] });
+    const { default: app } = await import("../src/app");
+
+    const res = await request(app).post("/api/auth/login").send({ username: "desk1", password: "correctpw" });
+
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ error: "No email is on file for this person. Contact your administrator." });
+  });
 });
 
 // POST /verify-code.
@@ -678,6 +837,54 @@ describe("auth routes — POST /verify-code", () => {
 
     expect(res.status).toBe(401);
     expect(res.body).toEqual({ error: "This account has been disabled. Contact an administrator." });
+  });
+
+  // Admin-issued one-time login bypass — checked first, ahead of the
+  // emailed OTP, scoped to the exact person the loginToken carries.
+  it("completes login with a valid bypass code, never touching the emailed-OTP verifier", async () => {
+    getUser.mockReturnValue({ role: "desk1", name: "Desk One", desk: "Sales", people: [{ id: "p1", name: "Desk One" }] });
+    consumeBypassCode.mockResolvedValue(true);
+    const { default: app } = await import("../src/app");
+    const { signPendingTwoFactorToken } = await import("../src/auth/jwt");
+    const loginToken = signPendingTwoFactorToken("desk1", "p1");
+
+    const res = await request(app).post("/api/auth/verify-code").send({ loginToken, code: "222222" });
+
+    expect(res.status).toBe(200);
+    expect(consumeBypassCode).toHaveBeenCalledWith("desk1", "p1", "222222");
+    expect(verifyAttempt).not.toHaveBeenCalled();
+    expect(clearCode).toHaveBeenCalledWith("desk1");
+  });
+
+  it("also trusts the device after a successful bypass code, in new_device mode", async () => {
+    const ORIGINAL_ENV = { ...process.env };
+    process.env.LOGIN_EMAIL_CODE_MODE = "new_device";
+    getUser.mockReturnValue({ role: "desk1", name: "Desk One", desk: "Sales", people: [{ id: "p1", name: "Desk One" }] });
+    consumeBypassCode.mockResolvedValue(true);
+    issueDeviceTrust.mockReturnValue("a-real-device-token");
+    const { default: app } = await import("../src/app");
+    const { signPendingTwoFactorToken } = await import("../src/auth/jwt");
+    const loginToken = signPendingTwoFactorToken("desk1", "p1");
+
+    const res = await request(app).post("/api/auth/verify-code").send({ loginToken, code: "222222" });
+
+    expect(res.status).toBe(200);
+    expect(issueDeviceTrust).toHaveBeenCalledWith("desk1", "p1", expect.any(String));
+    process.env = ORIGINAL_ENV;
+  });
+
+  it("falls through to the normal emailed-code check when no bypass code matches", async () => {
+    getUser.mockReturnValue({ role: "desk1", name: "Desk One", desk: "Sales", people: [{ id: "p1", name: "Desk One" }] });
+    consumeBypassCode.mockResolvedValue(false);
+    verifyAttempt.mockResolvedValue({ ok: true });
+    const { default: app } = await import("../src/app");
+    const { signPendingTwoFactorToken } = await import("../src/auth/jwt");
+    const loginToken = signPendingTwoFactorToken("desk1", "p1");
+
+    const res = await request(app).post("/api/auth/verify-code").send({ loginToken, code: "654321" });
+
+    expect(res.status).toBe(200);
+    expect(verifyAttempt).toHaveBeenCalledWith("desk1", "654321");
   });
 });
 

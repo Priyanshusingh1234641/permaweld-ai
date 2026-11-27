@@ -1,8 +1,10 @@
 import bcrypt from "bcrypt";
 import { Router } from "express";
+import rateLimit from "express-rate-limit";
 import { z } from "zod";
 import { createUser, deleteUser, loadUsers, renameUser, resetUserPassword, setUserActive, updateUser } from "../auth/users";
 import { addPerson, getPerson, removePerson, updatePerson } from "../auth/people";
+import { issueBypassCode } from "../auth/loginBypass";
 import { clearHistory, getHistory } from "../auth/loginHistory";
 import { listDevices, revokeAllDevices, revokeDevice } from "../auth/trustedDevices";
 import { requireAuth, requireMd } from "../middleware/auth";
@@ -11,6 +13,16 @@ import { recordAudit as recordAdminAudit } from "../services/auditLog";
 
 const router = Router();
 router.use(requireAuth);
+
+// Admin-issued one-time login bypass (owner request, 2026-11-27) — a
+// route-specific limiter, same style as app.ts's own loginLimiter, since
+// this is a sensitive action worth capping independently of the global
+// /api limiter even though it's already md-gated below.
+const loginBypassLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  message: { error: "Too many bypass codes requested — try again later" },
+});
 
 // Only the MD role can manage other users / view login history / clear it.
 // requireMd is the shared middleware/auth.ts implementation (Phase 14, Part 4
@@ -226,6 +238,21 @@ router.post("/users/:username/people/:personId/devices/revoke-all", requireMd, a
   revokeAllDevices(username, personId);
   await recordAdminAudit(req.user!.name, "person.devices_revoked_all", { target_username: username, person_id: personId });
   res.json({ status: "ok" });
+});
+
+// Admin-issued one-time login bypass (server/src/auth/loginBypass.ts) —
+// md-only, rate-limited. Generates a fresh 15-minute single-use code for
+// this one person and returns its plaintext exactly once, here, for the
+// md user to share by phone — never persisted or logged in plaintext
+// anywhere. Audited with who issued it, for whom, and when — never the
+// code itself.
+router.post("/users/:username/people/:personId/login-bypass", loginBypassLimiter, requireMd, async (req, res) => {
+  const { username, personId } = req.params;
+  const person = getPerson(username, personId);
+  if (!person) return res.status(404).json({ error: "Person not found" });
+  const { code, expiresAt } = await issueBypassCode(username, personId);
+  await recordAdminAudit(req.user!.name, "person.login_bypass_issued", { target_username: username, person_id: personId, person_name: person.name });
+  res.json({ code, expiresAt });
 });
 
 router.get("/login-history", requireMd, (_req, res) => {

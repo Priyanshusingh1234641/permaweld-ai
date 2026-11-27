@@ -11,6 +11,7 @@ import {
   getDevices,
   getLoginHistory,
   getUsers,
+  issueLoginBypass,
   removePerson,
   resetUserPassword,
   revokeAllDevices,
@@ -57,6 +58,13 @@ export function useDeviceMutations(username: string | null, personId: string | n
   const revoke = useMutation({ mutationFn: (deviceId: string) => revokeDevice(username!, personId!, deviceId), onSuccess: invalidate });
   const revokeAll = useMutation({ mutationFn: () => revokeAllDevices(username!, personId!), onSuccess: invalidate });
   return { revoke, revokeAll };
+}
+
+// Admin-issued one-time login bypass — no cache invalidation needed, it
+// never changes anything useAdminUsers()'s own query returns.
+export function useLoginBypassMutation(username: string, personId: string) {
+  const issue = useMutation({ mutationFn: () => issueLoginBypass(username, personId) });
+  return { issue };
 }
 
 export function useLoginHistory() {

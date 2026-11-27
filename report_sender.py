@@ -113,7 +113,8 @@ def send_email_with_pdf(
     body_text: str,
     pdf_bytes: bytes,
     pdf_filename: str = "report.pdf",
-    body_html: str = ""
+    body_html: str = "",
+    from_name: str = "Permaweld Reports"
 ) -> dict:
     """
     Send email with PDF attachment via Gmail SMTP.
@@ -154,7 +155,7 @@ def send_email_with_pdf(
 
     try:
         msg = MIMEMultipart("mixed")
-        msg["From"]    = f"Permaweld Reports <{GMAIL_USER}>"
+        msg["From"]    = f"{from_name} <{GMAIL_USER}>"
         msg["To"]      = ", ".join(to_emails)
         msg["Subject"] = subject
         # Real bug fix, 2026-11-20 — this message had NO Date or

@@ -75,6 +75,29 @@ function resolveLoginEmailCodeMode(): LoginEmailCodeMode {
   return "off";
 }
 
+export interface LoginEmailCodeEnforcement {
+  all: boolean;
+  emails: Set<string>;
+}
+
+// Per-person OTP enforcement (owner request, 2026-11-27 — staged
+// rollout: Stage 1 one person, Stage 2 a few, Stage 3 everyone).
+// Comma-separated list of PERSON emails (case-insensitive). Only
+// relevant when LOGIN_EMAIL_CODE_MODE is new_device/every_login —
+// routes/auth.routes.ts ANDs this with that mode check. "*" means
+// everyone; unset/empty means nobody (the safe default — adding this
+// var changes nothing for anyone until a real value is set).
+function resolveLoginEmailCodeEnforcedEmails(): LoginEmailCodeEnforcement {
+  const raw = process.env.LOGIN_EMAIL_CODE_ENFORCED_EMAILS;
+  if (!raw || !raw.trim()) return { all: false, emails: new Set() };
+  const parts = raw
+    .split(",")
+    .map((e) => e.trim())
+    .filter(Boolean);
+  if (parts.includes("*")) return { all: true, emails: new Set() };
+  return { all: false, emails: new Set(parts.map((e) => e.toLowerCase())) };
+}
+
 export const env = {
   jwtSecret: required("JWT_SECRET"),
   jwtRefreshSecret: required("JWT_REFRESH_SECRET"),
@@ -82,6 +105,7 @@ export const env = {
   fastapiSharedSecret: required("FASTAPI_SHARED_SECRET"),
   serverPort: Number(process.env.SERVER_PORT || 4000),
   loginEmailCodeMode: resolveLoginEmailCodeMode(),
+  loginEmailCodeEnforcedEmails: resolveLoginEmailCodeEnforcedEmails(),
   // Production Readiness Remediation (PRODUCTION_READINESS_AUDIT.md X1,
   // HIGH) — this process previously called app.listen(port) with no host,
   // which binds to every network interface (0.0.0.0), making it reachable
@@ -97,3 +121,17 @@ export const env = {
   corsAllowedOrigins: resolveCorsOrigins(),
   isProd,
 };
+
+// Whether a login-code second factor should ever be required for this
+// specific person's email — independent of LOGIN_EMAIL_CODE_MODE itself
+// (callers AND this with the mode check; see routes/auth.routes.ts's
+// proceedWithPerson()). A person with no email on file is never enforced
+// by list membership (there's nothing to match against), only by the "*"
+// (everyone) case — which then simply falls through to the existing
+// "no email on file" block.
+export function isLoginEmailCodeEnforced(email: string | undefined): boolean {
+  const cfg = env.loginEmailCodeEnforcedEmails;
+  if (cfg.all) return true;
+  if (!email) return false;
+  return cfg.emails.has(email.trim().toLowerCase());
+}

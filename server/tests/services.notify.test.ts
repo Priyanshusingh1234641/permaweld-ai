@@ -33,7 +33,7 @@ describe("notify — loginCodeEmailBody / sendLoginCode", () => {
     );
   });
 
-  it("sendLoginCode posts to the existing plain-text /notifications/send-email path with pdf_bytes omitted", async () => {
+  it("sendLoginCode posts to the existing plain-text /notifications/send-email path with pdf_bytes omitted, and a distinct from_name", async () => {
     pyClientPost.mockResolvedValue({ success: true, message: "sent" });
     const { sendLoginCode } = await import("../src/services/notify");
 
@@ -43,6 +43,7 @@ describe("notify — loginCodeEmailBody / sendLoginCode", () => {
       to_emails: ["desk1@permaweld.com"],
       subject: "Your Permaweld AI login code",
       body_text: "Your Permaweld AI login code is 654321. Valid for 10 minutes. If this wasn't you, contact Priyanshu.",
+      from_name: "Permaweld Security",
     });
     expect(result).toEqual({ success: true, message: "sent" });
   });
@@ -88,6 +89,10 @@ describe("notify — alertMd", () => {
 
     const recipients = pyClientPost.mock.calls.map((c) => c[1].to_emails[0]);
     expect(recipients.sort()).toEqual(["md1@permaweld.com", "md2@permaweld.com"]);
+    // Only the login-code send itself gets "Permaweld Security" — an
+    // alertMd notification keeps the default "Permaweld Reports" name
+    // (no from_name field sent at all) exactly like it always has.
+    expect(pyClientPost.mock.calls[0][1].from_name).toBeUndefined();
   });
 
   it("notifies EVERY person on an md account with an email — a shared login can be several real people", async () => {

@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogClose } from "@/components/ui/dialog";
 import { SectionSkeleton, ErrorState } from "@/components/shared/state-views";
-import { useAdminUserMutations, useAdminUsers, useDeviceMutations, useDevices, usePeopleMutations } from "@/hooks/use-admin";
+import { useAdminUserMutations, useAdminUsers, useDeviceMutations, useDevices, useLoginBypassMutation, usePeopleMutations } from "@/hooks/use-admin";
 import { useAuthStore } from "@/stores/auth-store";
 import { ROLE_LABELS, type AdminUserRow, type EditUserFormState, type NewUserFormState, type PersonRow } from "@/types/admin";
 import { describeError } from "@/lib/utils/error";
@@ -140,6 +140,73 @@ function DevicesDialog({ username, personId, personName }: { username: string; p
   );
 }
 
+// Admin-issued one-time login bypass (owner request, 2026-11-27) — a
+// 15-minute single-use code for THIS person, for md to share by phone
+// when they're stuck (e.g. a desk terminal with no personal email access
+// handy, or an undeliverable login code). Using it lets them complete
+// login once and trusts that device. Mirrors RecoveryCodesDialog's own
+// "shown exactly once, never retrievable again" structure.
+function LoginBypassDialog({ username, personId, personName }: { username: string; personId: string; personName: string }) {
+  const [open, setOpen] = React.useState(false);
+  const [result, setResult] = React.useState<{ code: string; expiresAt: number } | null>(null);
+  const [error, setError] = React.useState<string | null>(null);
+  const { issue } = useLoginBypassMutation(username, personId);
+
+  async function handleIssue() {
+    setError(null);
+    try {
+      const res = await issue.mutateAsync();
+      setResult(res);
+    } catch (err) {
+      setError(describeError(err).description);
+    }
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) {
+          setResult(null);
+          setError(null);
+        }
+      }}
+    >
+      <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+        Login bypass
+      </Button>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>One-time login bypass — {personName}</DialogTitle>
+          <DialogDescription>
+            {result
+              ? "Share this code with them by phone now. It is shown only this once, works one time, and expires in 15 minutes."
+              : "Creates a single-use code that lets this person complete login once without an emailed code, then trusts their device. Use this when they cannot check their email right now."}
+          </DialogDescription>
+        </DialogHeader>
+        {result && (
+          <div className="rounded-[var(--radius-control)] border border-border bg-accent-soft/40 p-3 text-center">
+            <div className="font-mono text-2xl font-semibold tracking-widest text-foreground">{result.code}</div>
+            <div className="mt-1 text-xs text-muted-foreground">Expires at {new Date(result.expiresAt).toLocaleTimeString()}</div>
+          </div>
+        )}
+        {error && <p className="text-sm text-danger">{error}</p>}
+        <DialogFooter>
+          <DialogClose asChild>
+            <Button variant="outline">Close</Button>
+          </DialogClose>
+          {!result && (
+            <Button disabled={issue.isPending} onClick={handleIssue}>
+              {issue.isPending ? "Generating…" : "Generate code"}
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 // Multi-person accounts — each account's own list of real people, each
 // with an optional email (the ONLY address a login code is ever sent to
 // for THAT person). md-only add/remove, each audited server-side
@@ -187,6 +254,7 @@ function PeopleDialog({ username, people }: { username: string; people: PersonRo
               </div>
               <div className="flex gap-2">
                 <DevicesDialog username={username} personId={p.id} personName={p.name} />
+                <LoginBypassDialog username={username} personId={p.id} personName={p.name} />
                 <Button size="sm" variant="destructive" disabled={remove.isPending} onClick={() => remove.mutate(p.id)}>
                   Remove
                 </Button>

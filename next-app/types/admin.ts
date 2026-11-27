@@ -56,6 +56,14 @@ export interface TrustedDeviceRow {
   expiresAt: string;
 }
 
+// Admin-issued one-time login bypass (server/src/auth/loginBypass.ts) —
+// the plaintext code is returned exactly once, here, for the md user to
+// share by phone; never retrievable again after this dialog closes.
+export interface LoginBypassResult {
+  code: string;
+  expiresAt: number;
+}
+
 export interface LoginHistoryRow {
   date: string;
   time: string;

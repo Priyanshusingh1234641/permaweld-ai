@@ -28,13 +28,20 @@ class EmailRequest(BaseModel):
     to_emails: list[str]
     subject: str
     body_text: str
+    # Optional override of the "From" display name — server/src/services/
+    # notify.ts's login-code send uses this to show "Permaweld Security"
+    # instead of the default "Permaweld Reports" shared by every other
+    # caller of this endpoint (daily/stock reports, briefings), which get
+    # report_sender.send_email_with_pdf()'s own default unchanged.
+    from_name: str | None = None
 
 
 @router.post("/send-email")
 async def send_email(body: EmailRequest):
     from report_sender import send_email_with_pdf
+    kwargs = {"from_name": body.from_name} if body.from_name else {}
     return await run_in_threadpool(
-        send_email_with_pdf, body.to_emails, body.subject, body.body_text, b"", "report.pdf", ""
+        send_email_with_pdf, body.to_emails, body.subject, body.body_text, b"", "report.pdf", "", **kwargs
     )
 
 

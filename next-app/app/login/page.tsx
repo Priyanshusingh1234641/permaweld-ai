@@ -232,7 +232,8 @@ export default function LoginPage() {
         {loginToken && (
           <form onSubmit={codeForm.handleSubmit(onVerifyCode)} className="space-y-4" noValidate>
             <p className="text-sm text-muted-foreground">
-              We emailed you a 6-digit login code. Enter it below to continue (valid 10 minutes).
+              Enter your login code below to continue. This is either the 6-digit code we emailed you (valid 10
+              minutes), or a one-time code your administrator gave you by phone.
             </p>
             <div className="space-y-1.5">
               <Label htmlFor="code">Login code</Label>
