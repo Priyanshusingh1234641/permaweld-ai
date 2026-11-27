@@ -7,12 +7,23 @@ garbage or crashing deep inside the parser.
 """
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import openpyxl
 
+logger = logging.getLogger(__name__)
+
 STOCK_SHEET_NAME = "Stock"
 DISPATCH_SHEET_PREFIX = "Billing & Dispatch"  # the suffix encodes the FY (e.g. "26-2027") and changes every year
+
+# Confirmed-seen past names for the stock sheet, in case the stock manager's
+# tool renames it again — tried after an exact and case-insensitive match
+# both fail, before falling back to a header-shape scan (see
+# _resolve_stock_sheet_name below). Empty for now: no rename has been
+# confirmed yet, but the list exists so one can be added without restructuring
+# this resolution logic.
+KNOWN_STOCK_SHEET_ALTERNATE_NAMES: tuple[str, ...] = ()
 
 EXPECTED_DISPATCH_COLUMNS = [
     "Sl. No.", "Inv. Date", "Inv. No.", "Customer", "Place of Delivery",
@@ -32,6 +43,75 @@ def _find_dispatch_sheet_name(sheet_names: list[str]) -> str | None:
     return None
 
 
+def _stock_header_mismatch_reason(ws: Any) -> str | None:
+    """None if `ws` looks like the stock sheet (row 3's header + the A2
+    title); otherwise a specific, human-readable reason it doesn't."""
+    header_row = [ws.cell(row=3, column=c).value for c in range(1, 18)]
+    product_count = sum(1 for v in header_row if isinstance(v, str) and v.strip() == "Product")
+    bal_qty_count = sum(1 for v in header_row if isinstance(v, str) and v.strip() == "Bal. Qty")
+    if product_count < 3 or bal_qty_count < 3:
+        return (
+            "row 3 does not look like the usual header row (expected 'Product' and 'Bal. Qty' 3 times each — "
+            f"found {product_count} and {bal_qty_count})"
+        )
+    title_cell = ws.cell(row=2, column=1).value
+    if not isinstance(title_cell, str) or "STOCK LIST" not in title_cell.upper():
+        return f"A2 cell should read 'STOCK LIST on <date>' — found {title_cell!r}"
+    return None
+
+
+def _resolve_stock_sheet_name(wb: Any) -> str:
+    """Finds the stock sheet by exact name first, then (logging a clear
+    warning instead of letting a rename crash deep inside the parser as a
+    bare "Worksheet not found") a case-insensitive match, then a known
+    alternate name, then the first sheet whose layout matches the expected
+    headers. Raises StockManagerFormatError if none of those finds anything
+    — a genuinely unrecognizable file still fails loudly and specifically,
+    per this module's own docstring."""
+    sheet_names = wb.sheetnames
+    if STOCK_SHEET_NAME in sheet_names:
+        return STOCK_SHEET_NAME
+
+    lowered = {name.lower(): name for name in sheet_names}
+    if STOCK_SHEET_NAME.lower() in lowered:
+        resolved = lowered[STOCK_SHEET_NAME.lower()]
+        logger.warning(
+            "Stock manager workbook has no sheet named exactly %r — using case-insensitive match %r instead.",
+            STOCK_SHEET_NAME, resolved,
+        )
+        return resolved
+
+    for alt in KNOWN_STOCK_SHEET_ALTERNATE_NAMES:
+        if alt in sheet_names:
+            logger.warning(
+                "Stock manager workbook has no sheet named %r — using known alternate name %r instead.",
+                STOCK_SHEET_NAME, alt,
+            )
+            return alt
+        if alt.lower() in lowered:
+            resolved = lowered[alt.lower()]
+            logger.warning(
+                "Stock manager workbook has no sheet named %r — using known alternate name %r (case-insensitive) instead.",
+                STOCK_SHEET_NAME, resolved,
+            )
+            return resolved
+
+    for name in sheet_names:
+        if _stock_header_mismatch_reason(wb[name]) is None:
+            logger.warning(
+                "Stock manager workbook has no sheet named %r or any known alternate — falling back to sheet %r, "
+                "whose layout matches the expected stock-sheet headers.",
+                STOCK_SHEET_NAME, name,
+            )
+            return name
+
+    raise StockManagerFormatError(
+        f"Expected a sheet named exactly {STOCK_SHEET_NAME!r} (or a case-insensitive/known-alternate match, or any "
+        f"sheet whose headers match the expected layout) — found {sheet_names!r}. This does not look like the "
+        "stock manager's usual report."
+    )
+
+
 def validate_workbook(path: str) -> dict[str, Any]:
     """Returns {"stock_sheet": "Stock", "dispatch_sheet": "Billing & ..."}
     on success. Raises StockManagerFormatError with a specific reason on
@@ -42,11 +122,7 @@ def validate_workbook(path: str) -> dict[str, Any]:
         raise StockManagerFormatError(f"Could not open '{path}' as an Excel workbook: {exc}") from exc
 
     sheet_names = wb.sheetnames
-    if STOCK_SHEET_NAME not in sheet_names:
-        raise StockManagerFormatError(
-            f"Expected a sheet named exactly {STOCK_SHEET_NAME!r} — found {sheet_names!r}. "
-            "This does not look like the stock manager's usual report."
-        )
+    stock_sheet = _resolve_stock_sheet_name(wb)
     dispatch_sheet = _find_dispatch_sheet_name(sheet_names)
     if dispatch_sheet is None:
         raise StockManagerFormatError(
@@ -54,20 +130,11 @@ def validate_workbook(path: str) -> dict[str, Any]:
             f"expected to change each year) — found {sheet_names!r}."
         )
 
-    stock_ws = wb[STOCK_SHEET_NAME]
-    header_row = [stock_ws.cell(row=3, column=c).value for c in range(1, 18)]
-    product_count = sum(1 for v in header_row if isinstance(v, str) and v.strip() == "Product")
-    bal_qty_count = sum(1 for v in header_row if isinstance(v, str) and v.strip() == "Bal. Qty")
-    if product_count < 3 or bal_qty_count < 3:
+    stock_ws = wb[stock_sheet]
+    mismatch_reason = _stock_header_mismatch_reason(stock_ws)
+    if mismatch_reason is not None:
         raise StockManagerFormatError(
-            f"'{STOCK_SHEET_NAME}' sheet's row 3 does not look like the usual header row "
-            f"(expected 'Product' and 'Bal. Qty' 3 times each — found {product_count} and "
-            f"{bal_qty_count}). The report's column layout may have changed."
-        )
-    title_cell = stock_ws.cell(row=2, column=1).value
-    if not isinstance(title_cell, str) or "STOCK LIST" not in title_cell.upper():
-        raise StockManagerFormatError(
-            f"'{STOCK_SHEET_NAME}' sheet's A2 cell should read 'STOCK LIST on <date>' — found {title_cell!r}."
+            f"'{stock_sheet}' sheet's {mismatch_reason}. The report's column layout may have changed."
         )
 
     dispatch_ws = wb[dispatch_sheet]
@@ -79,4 +146,4 @@ def validate_workbook(path: str) -> dict[str, Any]:
             f"Expected: {EXPECTED_DISPATCH_COLUMNS}\nFound:    {dispatch_header_clean}"
         )
 
-    return {"stock_sheet": STOCK_SHEET_NAME, "dispatch_sheet": dispatch_sheet}
+    return {"stock_sheet": stock_sheet, "dispatch_sheet": dispatch_sheet}

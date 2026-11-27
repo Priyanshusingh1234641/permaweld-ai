@@ -115,9 +115,15 @@ def _is_header_row(vals: list[Any]) -> bool:
 
 def parse_report_date(path: str) -> _date:
     """Reads the Stock sheet's own A2 title cell — the report's real,
-    self-declared date, never the file's mtime or the current date."""
+    self-declared date, never the file's mtime or the current date. Goes
+    through validate_workbook()'s own tolerant sheet-name resolution (case-
+    insensitive / known-alternate / header-shape fallback), the same as
+    parse_stock_sheet()/parse_dispatch_sheet() below — a bare wb["Stock"]
+    here would bypass that tolerance and crash on a renamed sheet instead
+    of logging a warning."""
+    info = validate_workbook(path)
     wb = openpyxl.load_workbook(path, data_only=True, read_only=False)
-    ws = wb["Stock"]
+    ws = wb[info["stock_sheet"]]
     title = ws.cell(row=2, column=1).value
     match = _STOCK_LIST_DATE_RE.search(str(title or ""))
     if not match:

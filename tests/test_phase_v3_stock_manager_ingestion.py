@@ -48,10 +48,12 @@ from agent_core.stock_manager_reports.validation import EXPECTED_DISPATCH_COLUMN
 DISPATCH_SHEET_NAME = "Billing & Dispatch 26-2027"
 
 
-def _build_sample_workbook(path: Path, report_date: str = "09-11-2026", dispatch_rows: list[list] | None = None) -> None:
+def _build_sample_workbook(
+    path: Path, report_date: str = "09-11-2026", dispatch_rows: list[list] | None = None, stock_sheet_title: str = "Stock",
+) -> None:
     wb = openpyxl.Workbook()
     stock_ws = wb.active
-    stock_ws.title = "Stock"
+    stock_ws.title = stock_sheet_title
     stock_ws.cell(row=2, column=1, value=f"STOCK LIST on {report_date}")
     stock_ws.cell(row=3, column=1, value="Product")
     header = [
@@ -124,9 +126,33 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(result["stock_sheet"], "Stock")
         self.assertEqual(result["dispatch_sheet"], DISPATCH_SHEET_NAME)
 
-    def test_missing_stock_sheet_rejected(self):
+    def test_renamed_stock_sheet_falls_back_to_header_match(self):
+        # 2026-11-26 fastapi_task.log incident: the stock manager's tool
+        # renamed the sheet but its row-3 header/A2 title still look like
+        # the usual format — this must be tolerated (with a warning
+        # logged), never crash with "Worksheet named 'Stock' not found".
         wb = openpyxl.load_workbook(self.path)
         wb["Stock"].title = "StockRenamed"
+        wb.save(self.path)
+        with self.assertLogs("agent_core.stock_manager_reports.validation", level="WARNING") as log_ctx:
+            result = validation.validate_workbook(str(self.path))
+        self.assertEqual(result["stock_sheet"], "StockRenamed")
+        self.assertTrue(any("StockRenamed" in msg for msg in log_ctx.output))
+
+    def test_renamed_stock_sheet_case_insensitive_match(self):
+        case_path = self.tmp / "case_insensitive.xlsx"
+        _build_sample_workbook(case_path, stock_sheet_title="STOCK")
+        with self.assertLogs("agent_core.stock_manager_reports.validation", level="WARNING"):
+            result = validation.validate_workbook(str(case_path))
+        self.assertEqual(result["stock_sheet"], "STOCK")
+
+    def test_renamed_stock_sheet_with_unrecognizable_layout_still_rejected(self):
+        # Tolerance is for a RENAME, never for a genuinely different
+        # file — if the layout doesn't match either, it must still fail
+        # loudly and specifically, per this module's own docstring.
+        wb = openpyxl.load_workbook(self.path)
+        wb["Stock"].title = "SomethingElseEntirely"
+        wb["SomethingElseEntirely"].cell(row=3, column=6, value="Not Bal. Qty")
         wb.save(self.path)
         with self.assertRaises(StockManagerFormatError) as ctx:
             validation.validate_workbook(str(self.path))
@@ -168,6 +194,19 @@ class ParserTests(unittest.TestCase):
         wb.save(self.path)
         with self.assertRaises(StockManagerFormatError):
             parser.parse_report_date(str(self.path))
+
+    def test_parse_report_date_tolerates_renamed_stock_sheet(self):
+        # Direct regression for the 2026-11-26 fastapi_task.log incident:
+        # parse_report_date() used to hardcode wb["Stock"] directly,
+        # bypassing validate_workbook()'s own tolerant resolution (unlike
+        # parse_stock_sheet()/parse_dispatch_sheet() below), so a rename
+        # crashed here with a bare "Worksheet named 'Stock' not found"
+        # instead of a clear StockManagerFormatError or a tolerated match.
+        wb = openpyxl.load_workbook(self.path)
+        wb["Stock"].title = "StockRenamed"
+        wb.save(self.path)
+        with self.assertLogs("agent_core.stock_manager_reports.validation", level="WARNING"):
+            self.assertEqual(parser.parse_report_date(str(self.path)), date(2026, 11, 9))
 
     def test_parse_stock_sheet_groups_and_forward_fill(self):
         items = parser.parse_stock_sheet(str(self.path))
@@ -486,12 +525,26 @@ class IngestionTests(unittest.TestCase):
 
     def test_ingest_report_rejects_bad_format_without_writing_anything(self):
         wb = openpyxl.load_workbook(self.path)
-        wb["Stock"].title = "StockRenamed"
+        wb["Stock"].title = "SomethingElseEntirely"
+        wb["SomethingElseEntirely"].cell(row=3, column=6, value="Not Bal. Qty")
         wb.save(self.path)
         with self.assertRaises(StockManagerFormatError):
             ingestion.ingest_report(str(self.path))
         self.assertEqual(store_mod.get_stock_report_store().list_report_dates(), [])
         self.assertEqual(dispatch_store_mod.get_dispatch_store().list_all(), [])
+
+    def test_ingest_report_tolerates_renamed_stock_sheet(self):
+        # End-to-end regression for the 2026-11-26 fastapi_task.log
+        # incident — a renamed-but-otherwise-valid Stock sheet must
+        # ingest normally (with a warning logged), never crash the
+        # whole ingestion with a bare "Worksheet named 'Stock' not found".
+        wb = openpyxl.load_workbook(self.path)
+        wb["Stock"].title = "StockRenamed"
+        wb.save(self.path)
+        with self.assertLogs("agent_core.stock_manager_reports.validation", level="WARNING"):
+            result = ingestion.ingest_report(str(self.path))
+        self.assertEqual(str(result["report_date"]), "2026-11-09")
+        self.assertEqual(store_mod.get_stock_report_store().list_report_dates(), [date(2026, 11, 9)])
 
     def test_reimporting_same_report_is_idempotent(self):
         first = ingestion.ingest_report(str(self.path))
