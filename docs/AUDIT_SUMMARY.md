@@ -102,13 +102,43 @@ real-data figures above (`from_date`/`to_date` plumbing exists
 server-side in `query_metric()`/`build_item_reconciliation()`, but no
 UI control is wired to it anywhere yet).
 
-## 5. Click-testing — NOT STARTED
+## 5. Click-testing — DONE for the pages touched this pass
 
-Not reached. The pages directly touched this pass (Live Tally, Sync,
-Outstanding) were verified via direct backend calls + a clean
-`tsc --noEmit` pass + the existing Vitest suite, but not click-tested
-end-to-end in a browser as `test_qa`/md per CLAUDE.md's dedicated
-account procedure.
+Live Tally (all 7 tabs), Sync, and Outstanding (including the new
+Payables card) were click-tested end-to-end in a browser as `test_qa`
+(md role), per CLAUDE.md's dedicated-account procedure — activated,
+tested, deactivated and confirmed inactive again afterward.
+
+**Critical deployment gap found and fixed**: every backend/frontend
+file edited earlier in this pass had only been changed ON DISK — the
+actually-running FastAPI process (uvicorn, no `--reload`) and the
+Next.js process (`next start`, serving a pre-built `.next/`) were both
+still serving the OLD code from before this session's edits. All of
+today's fixes were silently inert in the running app. Confirmed via:
+`curl .../tally/overview` returning the OLD response shape
+(`files`/`loaded_at`/`oos_count`) after the code was already rewritten,
+and a real browser crash on `/tally`
+(`TypeError: Cannot convert undefined or null to object` — the OLD
+compiled frontend calling `Object.entries(data.files)` on a backend
+response that no longer has a `files` field). Fixed by rebuilding and
+restarting BOTH: `cd server && npm run build` + the documented
+FastAPI/Express restart, and `cd next-app && npm run build` then
+restarting the `next start` process (not covered by CLAUDE.md's
+existing restart procedure — worth adding there). Re-verified after
+restart: all 7 Live Tally tabs, the Sync page's real alerts/"Not
+available" USD-INR, and the Outstanding page's new Payables card all
+render correctly with real data, no console errors.
+
+One pre-existing, unrelated-to-this-audit cosmetic issue found: alert
+message text is low-contrast in dark mode on the Sync page's "Live
+Alerts" list (`bg-warning-soft` + `text-foreground/80`, unchanged by
+this pass) — reads fine in light mode. Likely affects every page using
+that same token pair in dark mode, not specific to this audit's
+changes; not fixed here (out of scope — a broader dark-theme token
+issue, not a Tally-data correctness issue).
+
+Remaining pages (global nav has ~70+ routes) were not click-tested —
+out of time for this pass.
 
 ## 6. Import Tally backup flow — NOT STARTED
 

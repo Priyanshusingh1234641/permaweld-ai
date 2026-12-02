@@ -15,6 +15,21 @@ this machine — do not skip steps or shortcut via a bare process kill.
 
 Starting FastAPI before Express matters: Express's own scheduler catch-up logic calls FastAPI on boot, and starting Express first just means it burns through its own connection-refused backoff waiting — not fatal, but avoidable by following the order above.
 
+**Next.js (`next-app/`) is not in the above — it runs as a plain
+background process (`next start`), not a scheduled task, and is just
+as stale-code-prone.** Confirmed live, 2026-12-02: editing files under
+`next-app/` does nothing to the running app until it's rebuilt and
+restarted — `next start` serves the pre-built `.next/` output, so
+backend-shape changes (a route's response fields changing) can crash
+the OLD compiled frontend (`TypeError: Cannot convert undefined or
+null to object` from code that still expects a field the backend no
+longer sends). After any `next-app/` change: `cd next-app && npm run
+build`, find the running process (`Get-CimInstance Win32_Process
+-Filter "Name='node.exe'"`, the one running `next start`, not the
+Express `dist\index.js` one), `taskkill //PID <pid> //T //F`, then
+restart it (`npm run start`, backgrounded) and verify with `curl
+http://localhost:3000/`.
+
 ## Read-only verification checks — never mint a real user's token
 
 Minting a JWT (`signAccessToken()`) for a real account (e.g. the MD account)
