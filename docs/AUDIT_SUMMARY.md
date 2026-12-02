@@ -60,6 +60,28 @@ both per CLAUDE.md.
 - **Purchases**: already matches Tally's own Purchase Register exactly
   (fixed 2026-11-10, prior session) — exposed on the Live Tally page's
   Purchases tab as part of item 1 above.
+- **Second real bug found during the force_full resync itself**: the
+  company-split resync left the SAME real voucher/bill/ledger recorded
+  TWICE — once under the old company, once under the new one — because
+  a party ledger's own display name changed slightly across the split
+  (e.g. "VALV TECHNOLOGIES PRIVATE LIMITED" -> "...  Dr"; never a fixed
+  suffix, so it can't be normalized away). This silently double-counted
+  sales/purchases/receipts and resurrected already-settled ledger
+  balances. Fixed with a new, shared
+  `agent_core/tally_history/cross_company_dedup.py` (three variants —
+  voucher-shaped, bill-shaped, ledger/master-shaped — since each entity
+  type's own stable-key shape differs), wired into every real consumer:
+  `agent_core/analytics_store/loaders.py` (sales/purchase/receipt/
+  outstanding/ledger_outstanding/stock_item_current/stock_item_master),
+  `utils/sales_loader.py`, `agent_core/tally_history/outstanding_rollup.py`,
+  `agent_core/tally_history/stock_summary.py`.
+
+  **Verified after all three fixes (totals_table + force_full resync +
+  cross-company dedup)**: every single month, April through November,
+  now matches Tally's own Sales Register report exactly (confirmed via
+  a live SVFROMDATE/SVTODATE report pull) — grand total Rs
+  8,31,91,121.63, an EXACT match to the paisa. Zero mismatches for the
+  current FY-to-date.
 
 ## 3. Stock — quick report-based approach
 

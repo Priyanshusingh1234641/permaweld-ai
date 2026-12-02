@@ -577,6 +577,7 @@ def _load_sales_from_tally_all() -> pd.DataFrame:
 
 
 def _load_sales_from_tally_all_uncached() -> pd.DataFrame:
+    from agent_core.tally_history.cross_company_dedup import dedupe_cross_company_voucher_records
     from agent_core.tally_history.store import get_tally_historical_store
 
     store = get_tally_historical_store()
@@ -584,7 +585,12 @@ def _load_sales_from_tally_all_uncached() -> pd.DataFrame:
     # to call _tally_sales_available() (its own separate list_all scan,
     # discarded, just to get a bool) and then immediately list_all again
     # for the real loop below — redundant scan work on every cache miss.
-    sales_detail_records = store.list_all("sales_detail")
+    # dedupe_cross_company_voucher_records() — real bug found live,
+    # 2026-12-02 (MD-priority sales reconciliation): see that function's
+    # own module docstring for the full story (a company-split resync
+    # can leave the SAME real voucher recorded under two different
+    # company labels with a slightly different party name each time).
+    sales_detail_records = dedupe_cross_company_voucher_records(store.list_all("sales_detail"))
     if not sales_detail_records:
         return pd.DataFrame()
 

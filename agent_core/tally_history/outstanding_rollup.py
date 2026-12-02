@@ -139,12 +139,19 @@ def build_outstanding_rollup_from_store(store: Any = None) -> list[dict[str, Any
     TallyHistoricalStore — calls list_all("outstanding") and hands the
     result to the pure function above. Never writes, never mutates the
     store. `store` is injectable for tests; defaults to the real
-    singleton (agent_core.tally_history.store.get_tally_historical_store())."""
+    singleton (agent_core.tally_history.store.get_tally_historical_store()).
+
+    dedupe_cross_company_bill_records() — real bug found live,
+    2026-12-02 (MD-priority sales reconciliation pass): a company-split
+    resync can leave the SAME real bill recorded twice under two
+    different company labels (see that function's own docstring)."""
+    from agent_core.tally_history.cross_company_dedup import dedupe_cross_company_bill_records
+
     if store is None:
         from agent_core.tally_history.store import get_tally_historical_store
 
         store = get_tally_historical_store()
-    return rollup_outstanding_by_customer(store.list_all("outstanding"))
+    return rollup_outstanding_by_customer(dedupe_cross_company_bill_records(store.list_all("outstanding")))
 
 
 def _to_float(v: Any) -> float:
@@ -242,10 +249,21 @@ def build_ledger_level_outstanding_from_store(store: Any = None, parent: str = "
     """Read-only convenience wrapper — calls list_all("ledger_outstanding")
     and list_all("group") (for the group-hierarchy resolver above) and
     hands both to build_ledger_level_outstanding(). `store` is
-    injectable for tests; defaults to the real singleton."""
+    injectable for tests; defaults to the real singleton.
+
+    dedupe_cross_company_ledger_records() — real bug found live,
+    2026-12-02 (MD-priority payables/receivables reconciliation pass):
+    a ledger synced under more than one company (the normal case for
+    this company's own history) can carry a real but now-superseded
+    nonzero balance under an old company alongside 0/None under the
+    current one — summing every record (the old behavior) silently
+    added a stale, already-settled balance back in."""
+    from agent_core.tally_history.cross_company_dedup import dedupe_cross_company_ledger_records
+
     if store is None:
         from agent_core.tally_history.store import get_tally_historical_store
 
         store = get_tally_historical_store()
     group_index = {r["data"]["name"]: r["data"].get("parent") for r in store.list_all("group") if r.get("data", {}).get("name")}
-    return build_ledger_level_outstanding(store.list_all("ledger_outstanding"), parent=parent, group_index=group_index)
+    ledger_records = dedupe_cross_company_ledger_records(store.list_all("ledger_outstanding"))
+    return build_ledger_level_outstanding(ledger_records, parent=parent, group_index=group_index)

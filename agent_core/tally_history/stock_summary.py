@@ -100,12 +100,19 @@ def build_stock_summary_from_store(store: Any = None) -> dict[str, Any]:
     """Read-only convenience wrapper — calls list_all("stock_item_
     current")/("stock_item_master") and hands the result to
     build_stock_summary() above. `store` is injectable for tests;
-    defaults to the real singleton."""
+    defaults to the real singleton.
+
+    dedupe_cross_company_ledger_records() — real bug found live,
+    2026-12-02 (MD-priority reconciliation pass): the same stock item
+    can be synced under more than one company; see that function's own
+    docstring (written for the identical ledger_outstanding case)."""
+    from agent_core.tally_history.cross_company_dedup import dedupe_cross_company_ledger_records
+
     if store is None:
         from agent_core.tally_history.store import get_tally_historical_store
 
         store = get_tally_historical_store()
     return build_stock_summary(
-        store.list_all("stock_item_current"),
-        store.list_all("stock_item_master"),
+        dedupe_cross_company_ledger_records(store.list_all("stock_item_current")),
+        dedupe_cross_company_ledger_records(store.list_all("stock_item_master")),
     )

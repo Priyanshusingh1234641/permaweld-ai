@@ -36,22 +36,28 @@ def _file_freshness(path: str) -> dict[str, Any]:
 
 
 def load_sales() -> tuple[list[dict], dict]:
+    from agent_core.tally_history.cross_company_dedup import dedupe_cross_company_voucher_records
+
     store = get_tally_historical_store()
-    records = store.list_all("sales")
+    records = dedupe_cross_company_voucher_records(store.list_all("sales"))
     rows = [dict(r["data"]) for r in records]
     return rows, _entity_freshness("sales", records)
 
 
 def load_purchase() -> tuple[list[dict], dict]:
+    from agent_core.tally_history.cross_company_dedup import dedupe_cross_company_voucher_records
+
     store = get_tally_historical_store()
-    records = store.list_all("purchase")
+    records = dedupe_cross_company_voucher_records(store.list_all("purchase"))
     rows = [dict(r["data"]) for r in records]
     return rows, _entity_freshness("purchase", records)
 
 
 def load_receipt() -> tuple[list[dict], dict]:
+    from agent_core.tally_history.cross_company_dedup import dedupe_cross_company_voucher_records
+
     store = get_tally_historical_store()
-    records = store.list_all("receipt")
+    records = dedupe_cross_company_voucher_records(store.list_all("receipt"))
     rows = [dict(r["data"]) for r in records]
     return rows, _entity_freshness("receipt", records)
 
@@ -128,10 +134,11 @@ def load_ledger_outstanding() -> tuple[list[dict], dict]:
     type — no live Tally call needed here) so `query_metric.py`'s
     outstanding_amount can finally filter on it instead of the raw,
     unreliable `parent`."""
+    from agent_core.tally_history.cross_company_dedup import dedupe_cross_company_ledger_records
     from agent_core.tally_history.outstanding_rollup import resolve_debtor_creditor_bucket
 
     store = get_tally_historical_store()
-    records = store.list_all("ledger_outstanding")
+    records = dedupe_cross_company_ledger_records(store.list_all("ledger_outstanding"))
     group_records = store.list_all("group")
     group_index = {g["data"]["name"]: g["data"].get("parent") for g in group_records if g["data"].get("name")}
     rows = []
@@ -149,15 +156,19 @@ def load_outstanding() -> tuple[list[dict], dict]:
     MASTER_V3_PROGRESS.md. Will be empty until the next scheduled sync
     ingests at least one real run after that fix; an empty table here is
     honest, not a bug in this loader."""
+    from agent_core.tally_history.cross_company_dedup import dedupe_cross_company_bill_records
+
     store = get_tally_historical_store()
-    records = store.list_all("outstanding")
+    records = dedupe_cross_company_bill_records(store.list_all("outstanding"))
     rows = [dict(r["data"]) for r in records]
     return rows, _entity_freshness("outstanding", records)
 
 
 def _flatten_stock(entity_type: str, balance_field: str) -> tuple[list[dict], dict]:
+    from agent_core.tally_history.cross_company_dedup import dedupe_cross_company_ledger_records
+
     store = get_tally_historical_store()
-    records = store.list_all(entity_type)
+    records = dedupe_cross_company_ledger_records(store.list_all(entity_type))
     rows = []
     for rec in records:
         d = dict(rec["data"])
