@@ -170,3 +170,100 @@ Verified against the **running app** on 2026-12-03 (commits `fa1e0bd`,
 - **Status vocabulary** will be unified to Draft / Final / Awarded / Lost
   / Cancelled, with the existing Tender values mapped (`Pending`→`Draft`,
   `Won`→`Awarded`) on read, so no stored data is rewritten.
+
+---
+
+# Progress update — 2026-12-03
+
+Built since the audit above. Every item marked Done here was verified
+against the **running app**, not just unit-tested.
+
+## Shared foundation (new — `agent_core/portal/`)
+
+Pure logic, no file access, so its tests are hermetic by construction.
+
+| What | Status | Where |
+|---|---|---|
+| Indian states + UTs **with GST state codes**, one source of truth | **Done** | `portal/states.py` |
+| Old stored UT names still resolve (`Daman and Diu`, `Pondicherry`, `Orissa`) | **Done** | `_ALIASES` — read-side only, nothing rewritten |
+| Invoice-correct 2dp rounding (half-UP, not banker's) | **Done** | `portal/money.py` |
+| Amount in words, Indian format (lakh/crore) | **Done** | `portal/money.py` |
+| GST: Apply toggle, 0/5/12/18/28, Karnataka→CGST+SGST else IGST | **Done** | `portal/gst.py` |
+| GSTIN format + real check digit; state mismatch warns, never blocks | **Done** | `portal/gstin.py` |
+| Desk permission matrix | **Done** | `portal/permissions.py` |
+| Ownership, uniqueness, audit, atomic writes | **Done** | `portal/store.py` |
+| Quotation ↔ Awarded ↔ Sales linking | **Done** | `portal/linking.py` |
+| Status vocabulary unified on read | **Done** | `portal/config.py` |
+
+`modules_data.calculate_gst()` now delegates to `portal/gst.py`. That
+fixed a live bug on the way: it compared `state.lower() == "karnataka"`,
+so `"KARNATAKA "` or any alias silently became IGST.
+
+## Section A — 2 Dec email: **complete**, and two more bugs fixed
+
+| # | Item | Status |
+|---|---|---|
+| A9 | Deleting a **draft** quotation was a hard 500 (`os.remove()` on the quotations folder) — Mani could not delete a draft at all | **Fixed** |
+| A10 | Express **hung with no response** whenever FastAPI returned a non-JSON error body (`JSON.parse` threw inside the `catch`) | **Fixed** |
+| A11 | Quotation deletes are now audited (`quotation.deleted`) | **Done** |
+
+## Section B2 — Awarded module: **complete**
+
+| # | Requirement | Status | Where |
+|---|---|---|---|
+| B2.1 | Category auto from linked quotation, changeable | **Done** | `add-awarded-tab.tsx` |
+| B2.2 | **Searchable** Offer No. with number, client, date, value | **Done** | `offer-picker.tsx`, `GET /tender/offer-options` |
+| B2.3 | Auto-fill Client, Address, **State** (+ derived State Code) | **Done** | state was never stored before |
+| B2.4 | "View quotation" link | **Done** | also "View tender" |
+| B2.5 | Product: Type of Product, Quantity + unit, Delivery date | **Done** | there were **no** product fields before |
+| B2.6 | Service: Validity from–to, Type of Audit (editable list), No. of Audits | **Done** | `validity_from` / `validity_to` |
+| B2.7 | Saving Awarded sets the **quotation** status to Awarded | **Done** | verified live: Past Quotations shows `Awarded` |
+| B2.8 | One Awarded per quotation; warn, md can override | **Done** | 409 naming the existing P.O.; md needs `confirm_replace` |
+
+## Section B5 — Desk ownership: mostly done
+
+| # | Requirement | Status | Note |
+|---|---|---|---|
+| B5.1 | Module-level desk split | **Done** | enforced in Express **and** FastAPI |
+| B5.2 | desk1 **read-only** on Awarded | **Done** | the whole router used to 403 desk1, so Lijo could not reach it at all |
+| B5.3 | desk1 cannot edit Quotations/Awarded | **Partial** | Awarded/tender writes blocked. `QUOTATION_ROLES` still includes desk1 — shared with Customer Follow-up, so **owner decision needed** |
+| B5.4 | desk3 read-only on Sales Invoices | **Missing** | invoices router untouched this pass |
+| B5.6 | `created_by` from session | **Done** | tenders + awarded; a client-supplied owner is ignored |
+| B5.7 | Per-record filtering | **Done** | `sales_visible_to()` scopes desk2's Sales view |
+| B5.8 | Audit on create/edit/delete/status | **Done** | tenders + awarded + quotation deletes. Invoices still missing |
+
+## Section B1 — Tenders/Quotations: the data-loss bug is fixed
+
+| # | Requirement | Status | Note |
+|---|---|---|---|
+| B1.3 | Offer No. unique | **Done** | `save_tender()` used to **overwrite** the row. Verified live: 409, real `T-001` intact |
+| B1.7-B1.13 | City, Pincode, State Code, GSTIN, Contact/Phone/Email | **Partial** | stored and accepted by the API; **form fields not added yet** |
+| B1.16 | Status with date | **Partial** | vocabulary unified, `status_date` stored; dropdown not rebuilt |
+
+## Still outstanding
+
+- **PART 4 Sales module — not started.** The backend helpers it needs
+  (GST toggle, rate dropdown, amount in words, state codes, GSTIN) are
+  all built and tested; `invoices.py` has not been wired to them.
+- **PART 2 form fields** — the new Tender/Quotation fields are accepted
+  by the API but not yet on the screen.
+- **PART 5** — list filters/sort/pagination, Excel export, the
+  linked-records panel UI (`GET /tender/chain/:offerNo` exists and works),
+  the "Tenders & Sales" sidebar group.
+- **PART 7** — `PORTAL_USER_GUIDE.md`.
+
+### A test-hygiene finding worth keeping
+
+`test_phase_v4_tender_parser_{router,service}` isolated
+`modules_data.TENDER_FILE`, but the write moved onto `PortalStore`, which
+resolves its path from `portal.config.DEFAULT_PATHS` — so the write
+slipped out from under the fixture and a fake "Indian Railways" tender
+landed in the **real** `data/tenders.json`. It had been overwriting the
+same row invisibly on every run for as long as the test existed;
+refusing duplicates is what finally made it visible. Both fixtures now
+isolate `DEFAULT_PATHS`, the fake row is removed, and the store's sha256
+is unchanged across a full suite run.
+
+**Any test that writes a portal record must patch
+`agent_core.portal.config.DEFAULT_PATHS`** — patching `modules_data`
+paths is no longer sufficient.
