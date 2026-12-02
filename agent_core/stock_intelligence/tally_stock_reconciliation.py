@@ -45,8 +45,40 @@ master fields are not period-dependent at all and were never
 implicated by the balance-field finding above.
 
 Other empirically confirmed facts (live, this same session):
-  - No godowns, no batches are used by this company — those sections
-    are reported as NOT_APPLICABLE, never fabricated.
+  - CORRECTION to an earlier finding in this same investigation: batches
+    ARE genuinely used by this company (real batch names like "3005
+    OCT/2026" found on real voucher inventory lines for "OMEGA 65 5KG",
+    "OMEGA 85 5KG", "MAGNA 940 TUBE", "OMEGA 917 5LT") — the item
+    master's own $HasBatchGodown field reading None/empty was a sampling
+    error (only tested against non-tracked items at first), not evidence
+    batches are unused. Godowns: every real voucher names exactly one
+    godown, "Main Location" — Tally's own implicit default, never
+    user-created as a named Godown master object (which is why
+    fetch_godowns_live() returns 0 rows) — so godown-wise is still
+    effectively a single-row breakdown in practice, but NOT_APPLICABLE
+    is no longer the honest label; see batch_wise handling below.
+  - A 4th, separate reliability finding, specific to date precision:
+    fetch_stock_summary_item_level_live()'s SVTODATE is reliable for a
+    date either (a) far enough in the real past that Tally has settled
+    (empirically, roughly a month or more before "now"), or (b) exactly
+    "now" — but for a date in the recent past close to "now" (confirmed:
+    within the same ~1 week), it can return the SAME ALREADY-SETTLED
+    "now" value regardless of which exact recent date is requested,
+    rather than the true historical value at that date. Confirmed
+    conclusively: "OMEGA 85 5KG" read as a flat 65.00 KGS for every date
+    from 2026-11-24 through 2026-12-02 (even though real Sales vouchers
+    exist in that window), while the SAME function correctly showed
+    300.00 KGS on 2026-10-31 vs. 65.00 KGS on 2026-11-30 — a real,
+    accurately-captured 235kg change across that wider, settled gap.
+    This is NOT a data error and NOT the earlier StockItem-object
+    finding — it is a precision limit of this remote query for very
+    recent dates. Mitigation: build_monthly_reconciliation() below
+    scopes every comparison to calendar-month boundaries (matching the
+    owner's own "month-by-month" request), which are always far enough
+    in the past to be reliable for every completed month; only the
+    current, still-in-progress month's own tail end carries this
+    caveat, and build_monthly_reconciliation() labels that month
+    "provisional" rather than silently presenting it as settled.
   - 0/283 items have a reorder level set in Tally — reported as
     DATA_NOT_AVAILABLE, never an invented threshold.
   - Stock Categories are entirely unconfigured (" Not Applicable" on
@@ -80,6 +112,7 @@ from typing import Any
 
 import utils.tally_connector as tally_connector
 from agent_core.tally_history.business_unit_classification import classify_stock_item
+from agent_core.tally_history.stock_summary import _parse_qty, _to_float
 from utils.tally_company import CompanyMismatchError, get_target_companies, verify_target_company
 from agent_core.tally_history.voucher_detail_ingestion import _month_windows
 
@@ -128,6 +161,37 @@ def fetch_item_closing_map(to_date: str, delay_s: float = 1.5) -> dict[str, dict
     return {
         r["name"]: {"closing_qty": r["closing_qty"], "closing_value": r["closing_value"], "closing_rate": r["closing_rate"]}
         for r in rows if r.get("name") and r["name"] not in group_names
+    }
+
+
+def fetch_master_opening_map() -> dict[str, dict[str, Any]]:
+    """{item_name: {closing_qty, closing_value, closing_rate}} — same
+    shape as fetch_item_closing_map()'s own return, but sourced from
+    the StockItem master's own $OpeningBalance/$OpeningValue (the
+    books-beginning figure Tally itself carried over when this company
+    was split off) rather than a Stock Summary report query for "the
+    day before the FY starts".
+
+    FIX — real bug found this phase: querying the Stock Summary report
+    for a date right at/before this company's own books-beginning hits
+    the SAME edge-of-range unreliability as querying a date too close
+    to "now" (see module docstring's 4th finding) — confirmed live:
+    "MAGNA 303 10G" read as 10.00 KGS "as of 2026-03-31" via the report,
+    but the item master's own $OpeningBalance says 21.00 KGS, and 49 of
+    50 items mismatched in April carried the EXACT SAME mismatch
+    unchanged into May (proving the error is fixed at the opening, not
+    an ongoing monthly gap). Only used for the FY's first month — every
+    later month's opening is the PRIOR month's real closing, safely
+    interior to the data range, which fetch_item_closing_map() already
+    handles correctly."""
+    rows = tally_connector.fetch_stock_item_masters_live()
+    return {
+        r["name"]: {
+            "closing_qty": _parse_qty(r.get("opening_balance")),
+            "closing_value": _to_float(r.get("opening_value")),
+            "closing_rate": None,
+        }
+        for r in rows if r.get("name")
     }
 
 
@@ -218,7 +282,16 @@ def build_item_reconciliation(from_date: str, to_date: str) -> dict[str, Any]:
     # docstring for why.
     master_rows = tally_connector.fetch_stock_item_current_balances_live()
     time.sleep(1.5)
-    opening_map = fetch_item_closing_map(_day_before(from_date))
+    # The FY's first month's opening comes from the item master's own
+    # $OpeningBalance (reliable — see fetch_master_opening_map()'s own
+    # docstring for the real bug this avoids), never a Stock Summary
+    # query for "the day before FY start", which sits right at the
+    # same unreliable edge of the queryable date range as "too close
+    # to now".
+    if from_date == current_fy_start():
+        opening_map = fetch_master_opening_map()
+    else:
+        opening_map = fetch_item_closing_map(_day_before(from_date))
     time.sleep(1.5)
     closing_map = fetch_item_closing_map(to_date)
     time.sleep(1.5)
@@ -261,8 +334,16 @@ def build_item_reconciliation(from_date: str, to_date: str) -> dict[str, Any]:
             "is_negative": closing_qty < 0,
             "is_zero": closing_qty == 0,
             "reorder_level": "DATA_NOT_AVAILABLE",
-            "godown_wise": "NOT_APPLICABLE",
-            "batch_wise": "NOT_APPLICABLE",
+            # Corrected finding (see module docstring): every real voucher
+            # names exactly one godown ("Main Location", Tally's own
+            # implicit default — never a user-created Godown master
+            # object), so a godown-wise breakdown would be one trivial
+            # row; batches ARE genuinely used by some items (real batch
+            # numbers found on real vouchers) but a per-batch breakdown
+            # isn't built yet — DATA_NOT_AVAILABLE here means "a real
+            # gap in this engine," never "batches aren't used."
+            "godown_wise": "Main Location (single implicit godown)",
+            "batch_wise": "DATA_NOT_AVAILABLE",
             "mismatch": is_mismatch,
         })
         if is_mismatch:
@@ -308,3 +389,55 @@ def build_totals(items: list[dict[str, Any]], group_field: str) -> list[dict[str
         {group_field: key, "opening_value": round(v["opening_value"], 2), "closing_value": round(v["closing_value"], 2), "item_count": v["item_count"]}
         for key, v in sorted(buckets.items())
     ]
+
+
+def _today_str() -> str:
+    return datetime.now().strftime("%Y%m%d")
+
+
+def build_monthly_reconciliation(from_date: str, to_date: str, delay_s: float = 2.0) -> dict[str, Any]:
+    """Runs build_item_reconciliation() once per calendar month in
+    [from_date, to_date] (via _month_windows(), the same month-chunking
+    voucher_detail_ingestion.py already uses) and returns
+    {status, months: [{from_date, to_date, provisional, ...same shape
+    as build_item_reconciliation()'s own result}], total_mismatches}.
+
+    This is the reliable way to reconcile a wide date range — see the
+    module docstring's 4th finding: a single [from_date, to_date] call
+    spanning many months would ask for an opening balance "as of" a
+    date deep in the middle of the range, which is exactly the
+    unreliable-for-recent-dates case if that date happens to be close
+    to "now". Scoping every single comparison to calendar-month
+    boundaries keeps every completed month's own dates safely far from
+    "now". The LAST month in the range is marked `provisional: True`
+    when `to_date` is today (or later) — its own closing is real and
+    reliable (closing is always read as-of exactly `to_date`, which for
+    the current month-in-progress IS "now", the other reliable case),
+    but its NEXT month hasn't happened yet, so it's still "in
+    progress," not a settled, closed period the way every prior month
+    in the list is."""
+    if not tally_connector.is_tally_running():
+        return {"status": "TALLY_UNAVAILABLE", "from_date": from_date, "to_date": to_date, "months": []}
+
+    windows = _month_windows(from_date, to_date)
+    today = _today_str()
+    months: list[dict[str, Any]] = []
+    first = True
+    for i, (month_from, month_to) in enumerate(windows):
+        if not first:
+            time.sleep(delay_s)
+        first = False
+        result = build_item_reconciliation(month_from, month_to)
+        if result["status"] != "OK":
+            return result  # TALLY_UNAVAILABLE/COMPANY_MISMATCH — surface immediately, never partial-fabricate the rest
+        result["provisional"] = (i == len(windows) - 1) and month_to >= today
+        months.append(result)
+
+    return {
+        "status": "OK",
+        "source_company": months[0]["source_company"] if months else None,
+        "from_date": from_date,
+        "to_date": to_date,
+        "months": months,
+        "total_mismatches": sum(len(m["mismatches"]) for m in months),
+    }

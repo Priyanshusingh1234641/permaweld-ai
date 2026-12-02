@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import sys
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -130,7 +131,8 @@ class TestFetchItemMovement(unittest.TestCase):
 
 
 class TestBuildItemReconciliation(unittest.TestCase):
-    def _patch_common(self, master_rows=None, opening_rows=None, closing_rows=None, movement_vouchers=None, group_names=None):
+    def _patch_common(self, master_rows=None, opening_rows=None, closing_rows=None, movement_vouchers=None, group_names=None,
+                       real_to_date="20261130", master_opening_rows=None):
         master_rows = master_rows if master_rows is not None else []
         opening_rows = opening_rows if opening_rows is not None else []
         closing_rows = closing_rows if closing_rows is not None else []
@@ -139,12 +141,12 @@ class TestBuildItemReconciliation(unittest.TestCase):
 
         def fetch_summary(_from, to_date):
             # opening is called with to_date = day before from_date; closing with the real to_date.
-            return opening_rows if to_date != "20261130" else closing_rows
+            return opening_rows if to_date != real_to_date else closing_rows
 
         def fetch_voucher(vtype, _from, _to):
             return movement_vouchers.get(vtype, [])
 
-        return [
+        patches = [
             patch(f"{MOD}.tally_connector.is_tally_running", return_value=True),
             patch(f"{MOD}.verify_target_company", return_value="Permaweld Private Limited 2026-27"),
             patch(f"{MOD}.tally_connector.fetch_stock_item_current_balances_live", return_value=master_rows),
@@ -154,6 +156,9 @@ class TestBuildItemReconciliation(unittest.TestCase):
             patch(f"{MOD}.current_fy_start", return_value="20260401"),
             patch(f"{MOD}.time.sleep"),
         ]
+        if master_opening_rows is not None:
+            patches.append(patch(f"{MOD}.tally_connector.fetch_stock_item_masters_live", return_value=master_opening_rows))
+        return patches
 
     def test_tally_unavailable_is_reported_honestly(self):
         from agent_core.stock_intelligence.tally_stock_reconciliation import build_item_reconciliation
@@ -242,11 +247,13 @@ class TestBuildItemReconciliation(unittest.TestCase):
         self.assertFalse(by_name["ZERO-ITEM"]["is_negative"])
         self.assertTrue(by_name["NEG-ITEM"]["is_negative"])
 
-    def test_reorder_level_and_godown_batch_are_honestly_not_applicable(self):
+    def test_reorder_level_and_batch_wise_are_honestly_not_fabricated(self):
         """Confirmed live facts for this real company: 0/283 items have a
-        reorder level set, and no godowns/batches are used at all — these
-        must never be fabricated, even when a real value could plausibly
-        be guessed."""
+        reorder level set in Tally, and a per-batch breakdown isn't
+        built yet (even though batches ARE genuinely used by some
+        items — corrected finding, see module docstring) — neither may
+        ever be fabricated, even when a real value could plausibly be
+        guessed."""
         from agent_core.stock_intelligence.tally_stock_reconciliation import build_item_reconciliation
 
         master = [{"name": "ITEM-Y", "parent": "GRP", "category": "", "base_units": "NOS", "costing_method": "FIFO"}]
@@ -256,8 +263,104 @@ class TestBuildItemReconciliation(unittest.TestCase):
 
         item = result["items"][0]
         self.assertEqual(item["reorder_level"], "DATA_NOT_AVAILABLE")
-        self.assertEqual(item["godown_wise"], "NOT_APPLICABLE")
-        self.assertEqual(item["batch_wise"], "NOT_APPLICABLE")
+        self.assertEqual(item["batch_wise"], "DATA_NOT_AVAILABLE")
+
+    def test_the_fy_first_month_reads_opening_from_the_item_master_not_the_report(self):
+        """Real bug fix: querying the Stock Summary report for a date
+        right at/before this company's own books-beginning is as
+        unreliable as querying too close to "now" — confirmed live,
+        "MAGNA 303 10G" read 10.00 KGS "as of 2026-03-31" via the report
+        while the item master's own $OpeningBalance said 21.00 KGS, and
+        49/50 April mismatches carried unchanged into May, proving the
+        error sits at the opening, not an ongoing gap. The FY's first
+        month must use fetch_master_opening_map() instead."""
+        from agent_core.stock_intelligence.tally_stock_reconciliation import build_item_reconciliation
+
+        master = [{"name": "MAGNA 303 10G", "parent": "MAGNA", "category": "", "base_units": "KGS", "costing_method": "FIFO",
+                   "opening_balance": "21.00 KGS", "opening_value": "3,12,553.30"}]
+        closing = [{"name": "MAGNA 303 10G", "closing_qty": 25.0, "closing_value": 350000.0, "closing_rate": 14000.0}]
+        # This item-level report fetch is also used to resolve opening for
+        # any LATER month — stubbed to return something clearly WRONG
+        # (10.0) to prove the first-month path never calls it for opening.
+        wrong_report_opening = [{"name": "MAGNA 303 10G", "closing_qty": 10.0, "closing_value": 140000.0, "closing_rate": 14000.0}]
+        patches = self._patch_common(
+            master_rows=master, opening_rows=wrong_report_opening, closing_rows=closing, group_names=["MAGNA"],
+            real_to_date="20260430", master_opening_rows=master,
+        )
+        with ExitStack() as stack:
+            for p in patches:
+                stack.enter_context(p)
+            result = build_item_reconciliation("20260401", "20260430")  # from_date == current_fy_start()
+
+        item = result["items"][0]
+        self.assertEqual(item["opening_qty"], 21.0)  # master's own, not the report's 10.0
+        self.assertEqual(item["opening_value"], 312553.3)
+
+
+class TestBuildMonthlyReconciliation(unittest.TestCase):
+    """build_monthly_reconciliation() is the reliable way to reconcile a
+    wide date range (see module docstring's 4th finding) — it must call
+    build_item_reconciliation() once per calendar month, never one call
+    spanning many months at once."""
+
+    def test_calls_build_item_reconciliation_once_per_calendar_month(self):
+        from agent_core.stock_intelligence.tally_stock_reconciliation import build_monthly_reconciliation
+
+        calls = []
+
+        def fake_build(from_date, to_date):
+            calls.append((from_date, to_date))
+            return {"status": "OK", "source_company": "Co", "from_date": from_date, "to_date": to_date, "items": [], "mismatches": []}
+
+        with patch(f"{MOD}.tally_connector.is_tally_running", return_value=True), \
+             patch(f"{MOD}.build_item_reconciliation", side_effect=fake_build), \
+             patch(f"{MOD}.time.sleep"):
+            result = build_monthly_reconciliation("20260401", "20260615")
+
+        self.assertEqual(result["status"], "OK")
+        self.assertEqual([c[0] for c in calls], ["20260401", "20260501", "20260601"])
+        self.assertEqual([c[1] for c in calls], ["20260430", "20260531", "20260615"])
+
+    def test_the_last_month_is_marked_provisional_when_it_reaches_today(self):
+        from agent_core.stock_intelligence.tally_stock_reconciliation import build_monthly_reconciliation
+
+        def fake_build(from_date, to_date):
+            return {"status": "OK", "source_company": "Co", "from_date": from_date, "to_date": to_date, "items": [], "mismatches": []}
+
+        with patch(f"{MOD}.tally_connector.is_tally_running", return_value=True), \
+             patch(f"{MOD}.build_item_reconciliation", side_effect=fake_build), \
+             patch(f"{MOD}._today_str", return_value="20261202"), \
+             patch(f"{MOD}.time.sleep"):
+            result = build_monthly_reconciliation("20260401", "20261202")
+
+        self.assertFalse(result["months"][0]["provisional"])  # April — long settled
+        self.assertTrue(result["months"][-1]["provisional"])  # Dec 1-2 — still in progress
+
+    def test_a_tally_unavailable_month_short_circuits_the_whole_call(self):
+        """Never partial-fabricate the remaining months once one fails."""
+        from agent_core.stock_intelligence.tally_stock_reconciliation import build_monthly_reconciliation
+
+        with patch(f"{MOD}.tally_connector.is_tally_running", return_value=True), \
+             patch(f"{MOD}.build_item_reconciliation", return_value={"status": "TALLY_UNAVAILABLE", "from_date": "x", "to_date": "y", "items": []}), \
+             patch(f"{MOD}.time.sleep"):
+            result = build_monthly_reconciliation("20260401", "20260615")
+
+        self.assertEqual(result["status"], "TALLY_UNAVAILABLE")
+
+
+class TestFetchMasterOpeningMap(unittest.TestCase):
+    def test_parses_the_compound_opening_balance_text(self):
+        from agent_core.stock_intelligence.tally_stock_reconciliation import fetch_master_opening_map
+
+        with patch(f"{MOD}.tally_connector.fetch_stock_item_masters_live", return_value=[
+            {"name": "MAGNA 303 10G", "opening_balance": "21.00 KGS", "opening_value": "3,12,553.30"},
+            {"name": "ZERO-ITEM", "opening_balance": None, "opening_value": "0.00"},
+        ]):
+            result = fetch_master_opening_map()
+
+        self.assertEqual(result["MAGNA 303 10G"]["closing_qty"], 21.0)
+        self.assertEqual(result["MAGNA 303 10G"]["closing_value"], 312553.3)
+        self.assertEqual(result["ZERO-ITEM"]["closing_qty"], 0.0)
 
 
 class TestBuildTotals(unittest.TestCase):
