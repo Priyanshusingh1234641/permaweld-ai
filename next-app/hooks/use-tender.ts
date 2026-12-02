@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   deleteSavedTender,
   getAwardedTenders,
+  getOfferOptions,
+  getRecordChain,
   getSavedTenders,
   getTenderData,
   getTenderMeta,
@@ -31,6 +33,21 @@ export function useAwardedTenders() {
   return useQuery({ queryKey: ["tender-awarded"], queryFn: getAwardedTenders });
 }
 
+// The searchable Offer No. dropdown. Includes already_awarded, so the
+// Awarded form can warn before the user fills it in.
+export function useOfferOptions() {
+  return useQuery({ queryKey: ["tender-offer-options"], queryFn: getOfferOptions });
+}
+
+// Linked-records panel. Disabled until an offer is actually picked.
+export function useRecordChain(offerNo: string | undefined) {
+  return useQuery({
+    queryKey: ["tender-chain", offerNo],
+    queryFn: () => getRecordChain(offerNo!),
+    enabled: Boolean(offerNo),
+  });
+}
+
 // Part 10-style rule applied here too even though this isn't an approval
 // flow: never optimistic, always invalidate + refetch real backend state
 // after a save/delete/award.
@@ -40,6 +57,11 @@ export function useTenderMutations() {
     qc.invalidateQueries({ queryKey: ["tender-saved"] });
     qc.invalidateQueries({ queryKey: ["tender-awarded"] });
     qc.invalidateQueries({ queryKey: ["tender-meta"] });
+    qc.invalidateQueries({ queryKey: ["tender-offer-options"] });
+    qc.invalidateQueries({ queryKey: ["tender-chain"] });
+    // An award flips the linked quotation's status, so Past Quotations
+    // must refetch too or it keeps showing the old status.
+    qc.invalidateQueries({ queryKey: ["quotation-history"] });
   };
   const save = useMutation({ mutationFn: saveTender, onSuccess: invalidateAll });
   const remove = useMutation({ mutationFn: deleteSavedTender, onSuccess: invalidateAll });
