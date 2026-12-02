@@ -324,7 +324,10 @@ def get_company_name() -> str:
 # logic per category.
 # ════════════════════════════════════════════════════════════
 
-def _fetch_collection_rows(type_name: str, field_exprs: dict, timeout: int = 30) -> list[dict]:
+def _fetch_collection_rows(
+    type_name: str, field_exprs: dict, timeout: int = 30,
+    as_on_date: str | None = None, name_filter_exact: list[str] | None = None,
+) -> list[dict]:
     """field_exprs: {output_key: tally_$expression}, e.g. {"name": "$Name",
     "parent": "$Parent"}. Returns a list of dicts with exactly those keys,
     in collection order, for every record Tally returns — never a capped
@@ -333,10 +336,39 @@ def _fetch_collection_rows(type_name: str, field_exprs: dict, timeout: int = 30)
     raising, so one unsupported category never aborts a caller fetching
     several in sequence; a genuine connection failure (timeout/refused)
     DOES raise, so it is never silently mistaken for "this category has
-    zero records"."""
+    zero records".
+
+    `as_on_date` (YYYYMMDD, optional) adds <SVTODATE> to the request —
+    confirmed live (Stock-vs-Tally Reconciliation phase) that Tally
+    genuinely scopes a StockItem's $ClosingBalance/$ClosingValue/
+    $ClosingRate to that historical date rather than always "now",
+    computed using that item's own real configured valuation method
+    (FIFO/Avg. Cost/...) — this is how a past period's closing balance is
+    read from Tally directly, never recomputed here.
+
+    `name_filter_exact` (optional) restricts the collection to exactly
+    those names via a $Name = "..." OR ... TDL filter — omitted entirely
+    (fetch everything) when None, never an empty-result footgun for an
+    empty list vs. None being conflated."""
     keys = list(field_exprs.keys())
     field_names = ",".join(f"PF{i+1}" for i in range(len(keys)))
     field_tags = "".join(f'<FIELD NAME="PF{i+1}"><SET>{field_exprs[k]}</SET></FIELD>' for i, k in enumerate(keys))
+    # Confirmed live this phase: SVTODATE alone is NOT enough to pin a
+    # StockItem's $ClosingBalance to a past date for a date near "now" —
+    # Tally silently kept returning today's live figure. SVFROMDATE set
+    # to the SAME date alongside it is what actually makes Tally scope
+    # the object fetch to that exact point in time (proven: value genuinely
+    # varies by month when both are set; a SVTODATE-only probe against
+    # several near-today dates returned the identical, unchanged figure
+    # every time despite real intervening Sales vouchers).
+    as_on_tag = f"<SVFROMDATE>{as_on_date}</SVFROMDATE><SVTODATE>{as_on_date}</SVTODATE>" if as_on_date else ""
+    filter_tag = ""
+    filter_system = ""
+    if name_filter_exact:
+        escaped = [n.replace('"', '""') for n in name_filter_exact]
+        expr = " OR ".join(f'$Name = "{n}"' for n in escaped)
+        filter_tag = "<FILTER>PermaweldNameFilter</FILTER>"
+        filter_system = f'<SYSTEM TYPE="Formulae" NAME="PermaweldNameFilter">{expr}</SYSTEM>'
     xml = f"""<ENVELOPE>
   <HEADER>
     <VERSION>1</VERSION>
@@ -348,12 +380,15 @@ def _fetch_collection_rows(type_name: str, field_exprs: dict, timeout: int = 30)
     <DESC>
       <STATICVARIABLES>
         <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+        {as_on_tag}
       </STATICVARIABLES>
       <TDL>
         <TDLMESSAGE>
           <COLLECTION NAME="PermaweldMasterCollection" ISINITIALIZE="Yes">
             <TYPE>{type_name}</TYPE>
+            {filter_tag}
           </COLLECTION>
+          {filter_system}
           <REPORT NAME="PermaweldMasterReport">
             <FORMS>PermaweldMasterForm</FORMS>
           </REPORT>
@@ -471,13 +506,75 @@ def fetch_stock_item_current_balances_live() -> list[dict]:
     verbatim; no numeric value is invented if Tally itself has none for
     an item. This is distinct from fetch_stock_live()'s "Stock Summary"
     report (which this TallyPrime version summarizes by STOCK GROUP, not
-    item — see that function's own docstring)."""
+    item — see that function's own docstring).
+
+    Stock-vs-Tally Reconciliation phase — also includes $Category and
+    $CostingMethod.
+
+    CORRECTNESS WARNING (confirmed live, 2026-12-02 — read before using
+    $ClosingBalance/$ClosingValue/$ClosingRate from this function for
+    anything that must match Tally): this object-level field was
+    DISPROVEN against real data — it returned "5.00 KGS" for "OMEGA 65
+    5KG" while Tally's own Stock Summary screen, checked directly by the
+    owner at the same moment, showed "185.00 KGS" (and the SAME wrong
+    reading persisted across repeated calls — not a one-off blip). The
+    likely cause: this reads an internally cached "quick" aggregate on
+    the StockItem object, which can go stale, vs. fetch_stock_summary_item_level_live()
+    (same module), which does a live report recomputation every call and
+    matched Tally's UI exactly across 4 independently-checked items.
+    $Category/$CostingMethod (master attributes, not balances) are NOT
+    implicated by this finding and remain fine to read from here.
+    agent_core.stock_intelligence.tally_stock_reconciliation now uses
+    fetch_stock_summary_item_level_live() for every quantity/value
+    figure — this function's balance fields are kept only for callers
+    that don't need exactness (e.g. a quick existence/presence check)."""
     return _fetch_collection_rows(
         "StockItem",
-        {"name": "$Name", "parent": "$Parent", "base_units": "$BaseUnits",
+        {"name": "$Name", "parent": "$Parent", "category": "$Category", "base_units": "$BaseUnits",
          "closing_balance": "$ClosingBalance", "closing_value": "$ClosingValue",
-         "closing_rate": "$ClosingRate"},
+         "closing_rate": "$ClosingRate", "costing_method": "$CostingMethod"},
         timeout=30,
+    )
+
+
+def fetch_stock_item_balances_as_of(as_on_date: str, item_names: list[str] | None = None) -> list[dict]:
+    """Same StockItem object fields as fetch_stock_item_current_balances_live(),
+    scoped to a historical `as_on_date` (YYYYMMDD) via <SVFROMDATE>/
+    <SVTODATE> (both required — SVTODATE alone was confirmed live to
+    silently return today's figure unchanged for a date near "now").
+
+    RELIABILITY WARNING (confirmed live, Stock-vs-Tally Reconciliation
+    phase, 2026-12-02): for a date in the recent past (days to a few
+    weeks before Tally's own last-entry date), THIS SAME QUERY — same
+    date, same item, no code change — returned different, each
+    internally-consistent-for-its-own-session answers across separate
+    test runs (185.00 KGS, then later 145.00 KGS, then 185.00 KGS again
+    after a Tally restart), for "OMEGA 65 5KG" at "as of 2026-11-24".
+    One of those readings was independently proven wrong: it equaled the
+    *current* (2026-12-01) closing even though a real intervening Sales
+    voucher existed, which is arithmetically impossible if that reading
+    were a correct historical snapshot. A date well in the past (months,
+    not days/weeks, before the last entry) read consistently every time
+    this session — the instability is specific to dates close to "now".
+
+    Because of this, agent_core.stock_intelligence.tally_stock_reconciliation
+    deliberately does NOT call this function for its production path —
+    it uses fetch_stock_summary_item_level_live() (a Stock Summary
+    REPORT fetch, not this StockItem OBJECT fetch) for both opening and
+    closing instead, which was independently proven correct against 4
+    real items read directly off Tally's own UI, including at a
+    historical SVTODATE. This function is kept as a documented-risky
+    primitive (useful for sanity-spot-checking a single item/date by
+    hand, or once this instability is root-caused) — any future caller
+    MUST treat its result as unverified until cross-checked, never as
+    ground truth on its own. `item_names`, when given, scopes the
+    request to exactly those items; None fetches every stock item."""
+    return _fetch_collection_rows(
+        "StockItem",
+        {"name": "$Name", "parent": "$Parent", "category": "$Category", "base_units": "$BaseUnits",
+         "closing_balance": "$ClosingBalance", "closing_value": "$ClosingValue",
+         "closing_rate": "$ClosingRate", "costing_method": "$CostingMethod"},
+        timeout=30, as_on_date=as_on_date, name_filter_exact=item_names,
     )
 
 
@@ -694,6 +791,94 @@ def fetch_stock_live(as_on_date: str = None) -> pd.DataFrame:
         return pd.DataFrame()
 
 
+def fetch_stock_summary_item_level_live(from_date: str, to_date: str) -> list[dict]:
+    """Stock-vs-Tally Reconciliation phase. The SAME "Stock Summary"
+    REPORTNAME fetch_stock_live() already uses, but with <EXPLODEFLAG>Yes</EXPLODEFLAG>
+    added — confirmed live this phase: without it, this report is
+    Stock-GROUP-level only (fetch_stock_live()'s own long-standing
+    docstring); with it, every individual stock item appears too.
+
+    THIS is the one Stock Summary figure proven, live, to exactly match
+    Tally's own UI (cross-checked against 4 real items the owner read
+    directly off Tally's Stock Summary screen: "OMEGA 65 5KG" 185.00
+    KGS/Rs 5,52,490.60, "OMEGA 64 5KG" 5.00 KGS, "OMEGA 38 5KG" 5.00 KGS,
+    "OMEGA 612-30 (2O LTR)" 480.00 LIT — all matched exactly, including
+    at a historical SVTODATE). Use THIS for any closing/opening figure
+    that must match Tally exactly — never the StockItem object's own
+    $ClosingBalance field (fetch_stock_item_current_balances_live() /
+    fetch_stock_item_balances_as_of()), which was independently proven
+    WRONG against this same real data (returned a stale, months-old
+    figure for "OMEGA 65 5KG" while this report was correct) — see
+    those two functions' own docstrings for the full incident.
+
+    Only a closing qty/value/rate is available per item from this report
+    shape (no opening/inward/outward columns exist in it, exploded or
+    not) — call this twice, once per date boundary, for an opening vs
+    closing comparison; inward/outward still come from real voucher
+    data (fetch_voucher_register_detail_live()).
+
+    Returns one dict per row, INCLUDING stock-group header rows (blank
+    `quantity_display`) interleaved with real item rows — callers must
+    filter using agent_core.stock_intelligence.tally_stock_reconciliation's
+    own is-this-a-real-item logic (a header row's name is also always an
+    exact match against fetch_stock_groups_live()'s own real names), not
+    assume every row here is an item."""
+    xml = f"""<ENVELOPE>
+  <HEADER>
+    <TALLYREQUEST>Export Data</TALLYREQUEST>
+  </HEADER>
+  <BODY>
+    <EXPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>Stock Summary</REPORTNAME>
+        <STATICVARIABLES>
+          <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+          <SVFROMDATE>{from_date}</SVFROMDATE>
+          <SVTODATE>{to_date}</SVTODATE>
+          <EXPLODEFLAG>Yes</EXPLODEFLAG>
+        </STATICVARIABLES>
+      </REQUESTDESC>
+    </EXPORTDATA>
+  </BODY>
+</ENVELOPE>"""
+    resp = _post(xml, timeout=90)
+    return _parse_stock_item_level(resp)
+
+
+def _parse_stock_item_level(xml_text: str) -> list[dict]:
+    """Same DSPACCNAME/DSPSTKINFO/DSPSTKCL shape _parse_stock() already
+    parses (see that function's own docstring for the real, confirmed
+    quirks: compound "qty + unit" text, "(-)" for negative, blank
+    rate/amount meaning 0 — all preserved here identically), just kept
+    as a plain list[dict] (never a DataFrame) and never filtered to
+    stock-group rows only — fetch_stock_summary_item_level_live()'s own
+    docstring explains why both header and item rows are returned."""
+    root = ET.fromstring(xml_text)
+    rows: list[dict] = []
+    pending_name = None
+    for child in root:
+        if child.tag == "DSPACCNAME":
+            disp = child.find("DSPDISPNAME")
+            pending_name = (disp.text or "").strip() if disp is not None and disp.text else None
+        elif child.tag == "DSPSTKINFO" and pending_name:
+            cl = child.find("DSPSTKCL")
+            if cl is not None:
+                qty_display = (cl.findtext("DSPCLQTY") or "").strip()
+                qty_num_match = re.search(r"\d[\d.]*", qty_display)
+                qty = float(qty_num_match.group()) if qty_num_match else 0.0
+                if qty and ("(-)" in qty_display or qty_display.startswith("-")):
+                    qty = -qty
+                rate = _safe_float(cl.findtext("DSPCLRATE") or "0")
+                value = _safe_float(cl.findtext("DSPCLAMTA") or "0")
+                if pending_name not in ("", "Total"):
+                    rows.append({
+                        "name": pending_name, "closing_qty": qty, "quantity_display": qty_display,
+                        "closing_rate": rate, "closing_value": abs(value),
+                    })
+            pending_name = None
+    return rows
+
+
 # ════════════════════════════════════════════════════════════
 # OUTSTANDING BILLS (LIVE)
 # ════════════════════════════════════════════════════════════
@@ -822,24 +1007,41 @@ def _parse_voucher_details(xml_text: str, vtype: str) -> list[dict]:
                 "is_party_ledger": entry.findtext("ISPARTYLEDGER"),
             })
 
-        inventory_entries = []
-        for item in voucher.iter("ALLINVENTORYENTRIES.LIST"):
-            def _num(tag):
-                txt = item.findtext(tag)
-                if txt is None:
-                    return None
-                try:
-                    return float(str(txt).split()[0])  # Tally renders "100.00 KGS" — numeric part only here; raw text kept separately
-                except (ValueError, IndexError):
-                    return None
-            inventory_entries.append({
+        def _num(item, tag):
+            txt = item.findtext(tag)
+            if txt is None:
+                return None
+            try:
+                return float(str(txt).split()[0])  # Tally renders "100.00 KGS" — numeric part only here; raw text kept separately
+            except (ValueError, IndexError):
+                return None
+
+        def _entry(item, direction):
+            amt_txt = item.findtext("AMOUNT")
+            return {
                 "stock_item_name": item.findtext("STOCKITEMNAME"),
                 "actual_qty_display": item.findtext("ACTUALQTY"),  # raw, unit preserved verbatim
-                "actual_qty": _num("ACTUALQTY"),
+                "actual_qty": _num(item, "ACTUALQTY"),
                 "billed_qty_display": item.findtext("BILLEDQTY"),
                 "rate_display": item.findtext("RATE"),
-                "amount": float(item.findtext("AMOUNT")) if item.findtext("AMOUNT") else None,
-            })
+                "amount": float(amt_txt) if amt_txt else None,
+                # None for the standard tag below — direction there is
+                # implied by the voucher TYPE (Purchase=in, Sales=out,
+                # ...), decided by the caller, not per-line. "in"/"out"
+                # only for Stock Journal's own two separate lists.
+                "direction": direction,
+            }
+
+        inventory_entries = [_entry(item, None) for item in voucher.iter("ALLINVENTORYENTRIES.LIST")]
+        # Stock Journal (confirmed live, Stock-vs-Tally Reconciliation
+        # phase: real vouchers, e.g. an assembly consuming two components
+        # into one finished item) does NOT use ALLINVENTORYENTRIES.LIST
+        # at all — it has two separate, differently-named lists for the
+        # receiving side and the consuming side. Missing this entirely
+        # would silently return inventory_entries=[] for a voucher type
+        # that genuinely moves real stock.
+        inventory_entries += [_entry(item, "in") for item in voucher.iter("INVENTORYENTRIESIN.LIST")]
+        inventory_entries += [_entry(item, "out") for item in voucher.iter("INVENTORYENTRIESOUT.LIST")]
 
         rows.append({
             "date": vdate,

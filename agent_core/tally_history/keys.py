@@ -116,6 +116,14 @@ STABLE_FIELDS: dict[str, tuple[str, ...]] = {
     "contra_detail": ("date", "voucher_no", "vch_type", "party"),
     "sales_return_detail": ("date", "voucher_no", "vch_type", "party"),
     "purchase_return_detail": ("date", "voucher_no", "vch_type", "party"),
+    # Stock-vs-Tally Reconciliation phase — Stock Journal (internal
+    # transfer/consumption, no party ledger involved) is a real,
+    # confirmed-live voucher type for this company (7 vouchers, current
+    # FY). Same key shape as every other *_detail type above; PARTYLEDGERNAME
+    # is typically empty for this voucher type, which is fine — date +
+    # voucher_no + vch_type is already enough to distinguish real vouchers,
+    # same accepted limitation documented for every voucher key in this file.
+    "stock_journal_detail": ("date", "voucher_no", "vch_type", "party"),
     # Business-unit classification (Complete TallyPrime Data Extraction
     # phase, Task 8) — a SEPARATE, derived record referencing its source
     # detail record by stable key; never stored on/mutating the raw

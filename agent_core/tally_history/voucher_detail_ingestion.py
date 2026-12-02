@@ -48,6 +48,15 @@ _DETAIL_ENTITY_TYPES = (
     ("payment_detail", "Payment"),
     ("journal_detail", "Journal"),
     ("contra_detail", "Contra"),
+    # Stock-vs-Tally Reconciliation phase — a real gap found while
+    # building the reconciliation engine: this company genuinely uses
+    # Stock Journal (confirmed live, 7 vouchers in the current FY) for
+    # internal stock transfer/consumption, which moves real inventory
+    # without being a Sales/Purchase/Credit/Debit Note — omitting it
+    # would leave item-wise inward/outward permanently short by exactly
+    # those vouchers' effect. Same connector function, same generic
+    # parser, zero new fetch/parse code — only this mapping entry.
+    ("stock_journal_detail", "Stock Journal"),
 )
 
 
