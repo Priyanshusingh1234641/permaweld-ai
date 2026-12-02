@@ -226,3 +226,127 @@ None of the 52 touch a file this audit actually changed
 `utils/sales_loader.py`). A full recalibration of the golden/count
 tests is a real, separate follow-up — not attempted here, out of
 scope for a Tally reconciliation audit.
+
+---
+
+# Session addendum (2026-12-02 evening / 12-03)
+
+Separate, owner-directed session. Scope delivered: the tender desk's
+"Quotation/Offer number must be editable" blocker, plus a real
+verification of the test baseline the section above records.
+
+## 7. Editable quotation number + date — DONE, LIVE (commit `fa1e0bd`)
+
+The quotation number was auto-allocated and read-only, and the date was
+always "now" — but the desk enters OLD quotations, which carry their own
+real numbers and dates. Both are now editable on the New and Edit
+screens, verified live on all three tiers.
+
+- Validation is hard but deliberately permissive. `quote_log.json`
+  already holds `Q-23`, `001`, `QP-01` and
+  `LL/TN/2026-27/O-QTN/ DEVI/PMB -02`; a strict `Q-N/MM/YYYY` rule
+  would make the genuine historical series un-enterable. Only what
+  breaks the PDF filename or escapes `QUOTE_DIR` is refused.
+- The house pattern is a NON-BLOCKING note on an otherwise successful
+  save, never a rejection.
+- Uniqueness is hard: 409 `Quotation number <n> already exists`.
+- Auto counter = highest-ever-used + 1 across BOTH the counter file and
+  the log, so a deleted quotation never frees its number. Free-text
+  numbers are excluded from that scan — `LL/TN/2026-27/...` contains
+  "2026" and would otherwise jump the series to 2027.
+- A renumber renames the live PDF and every `_v1`/`_v2` backup, audited
+  as `quotation.number_changed` (old -> new, actor, timestamp, no
+  customer data). Renaming runs BEFORE the version-backup step so no
+  backup is left naming a number that no longer exists.
+
+Two real bugs found by these tests, both fixed in the same commit:
+
+- **500 on PDF generation.** The warning text carried an em dash; on the
+  PDF paths it travels as the `X-Number-Warning` header, and header
+  values are latin-1 — Node threw `Invalid character in header content`
+  and a *successful* PDF generation returned 500.
+- **Rejected requests burned quotation numbers.** `save_new`/`generate`
+  committed the number before validating the date, so any failed
+  request punched a permanent gap in the series.
+
+**Incident (self-inflicted, repaired).** The first version of
+`tests/test_quotation_editable_number.py` was not hermetic and advanced
+the real `data/quote_counter.json` from 360 to 368 while exercising the
+rejection paths — burning Q-361..Q-368 out of the live series. That is
+how bug 2 above was discovered. Restored to 360 after confirming no real
+Q-361..368 exists in `quote_log.json`; the suite now points
+`COUNTER_FILE` at a temp dir and asserts a rejected request allocates
+nothing. **Any test that allocates a quotation number must isolate
+`COUNTER_FILE` — `data/` is gitignored live business data.**
+
+## 8. Test baseline — the "all 52 are pre-existing" claim, re-examined
+
+**My changes introduced zero regressions.** Same checkout, same live
+data, full `pytest tests/`:
+
+| run | failed | passed | note |
+|---|---|---|---|
+| 21:28, before commit `fa1e0bd` | 52 | 3824 | the run recorded above |
+| 22:05, after commit `fa1e0bd` | 51 | 3866 | +40 new quotation tests |
+
+Name-level diff of the two FAILED lists: **zero new failures.** The one
+that went away (`test_phase46_controlled_rollout.py::
+TestQuotationTimelinePathIsCwdIndependent::test_quotation_events_
+finds_real_data_from_fastapi_cwd`) is flaky, not fixed — it passes in
+isolation at ~8s/test against a 30s subprocess timeout it exceeds under
+full-suite load.
+
+**The "which failures are NEW today" question is still open, and a git
+worktree cannot answer it.** Attempted: the 17 test files containing the
+failures, run at `4ca04f9` (last pre-today commit, 2026-11-27) = 26
+failed; the same 17 at HEAD = 50. That looks like "26 new today" and it
+is **not a valid measurement**: `git worktree add` does not copy
+gitignored `data/`, so the worktree had *no live runtime state at all*.
+Proved directly — `AutomationKillSwitch().is_active` is `True` in the
+real repo and `False` in the worktree. The 26-failure delta therefore
+measures "missing live data", not today's code.
+
+So the section above's "none of the 52 touch a file this audit changed"
+is accurate as a *file-overlap* statement, but it was never a verified
+before/after. The only sound regression measure taken so far is the
+52 -> 51 same-checkout comparison, and it is clean. A real "new today"
+baseline needs the worktree seeded with a snapshot of `data/` — a
+genuine, separate follow-up, not done here.
+
+## 9. OPERATIONAL FINDING — automation kill switch ACTIVE since Dec 1
+
+`data/agent_reports/automation_kill_switch.json` is `"active": true`,
+set **2026-12-01T06:12:28Z by RAGHAVENDRA with `reason: null`** — and
+never deactivated. Every one of the 18 prior activations in that file's
+history was switched back off within seconds or minutes. This one has
+been on for ~2 days.
+
+Scoped impact, verified rather than assumed:
+
+- **BLOCKED:** Python-side `MultiAgentOrchestrator.run()` returns
+  `{"status": "BLOCKED"}` before dispatching anything — multi-agent
+  workflows and event processing are off. This is the direct cause of
+  the 9 `test_phase5_orchestration.py` failures (`KeyError:
+  'overall_risk'`, because the BLOCKED dict has no such key), and of
+  the `test_phase2_agents.py` trigger failures.
+- **NOT blocked:** `tallyIngestion`, `stockMasterSync` and the other
+  Express schedulers. `automationJobGuards`/`automationConfigClient`'s
+  `isJobEnabled()` reads only `automation_job_config.json`, never the
+  kill switch.
+
+**tallyIngestion + stockMasterSync are enabled and running** —
+`enabled: true` in the job config (set 2026-12-02 10:44 by "system
+(Priyanshu)"), and both ran startup catch-ups after the 21:55 restart
+per `logs/express_task.log`.
+
+Owner decision needed: was the Dec 1 kill-switch activation
+intentional? If not, agent workflows have been silently off for two
+days. Not changed here — flipping it is an owner-authority action.
+
+## 10. Not started this session
+
+Steps 2-5 of the owner's brief were not reached: Portal Upgradation
+(`PORTAL_UPGRADATION_STATUS.md` + the Tenders/Awarded/Sales build-out),
+stock exact-match (286 mismatches), the global period/FY selector, and
+the Import-Tally-backup flow. Section 3's stock findings and sections
+4/6 above still stand as written.
