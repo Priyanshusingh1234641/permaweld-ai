@@ -1,7 +1,7 @@
 import FormData from "form-data";
 import axios from "axios";
 import multer from "multer";
-import { Router } from "express";
+import { NextFunction, Response, Router } from "express";
 import { z } from "zod";
 import { env } from "../config/env";
 import { requireAuth, requireRole } from "../middleware/auth";
@@ -11,11 +11,54 @@ import { pyClient } from "../services/pyClient";
 
 const router = Router();
 router.use(requireAuth);
-router.use(requireRole("md","desk2"));
+
+// Desk ownership (owner's 2026-12-03 clarification). The whole router used
+// to be requireRole("md","desk2"), which blocked desk1 from EVERYTHING
+// here — so Lijo could not reach the Awarded list at all, and the "pick an
+// Awarded entry to raise the invoice from" flow was impossible.
+//
+// Tender/Quotation tracking stays desk2 + md. The three Awarded READ
+// endpoints below additionally allow desk1, because Awarded records are
+// owned by the DESK, not the individual, and Lijo needs to read Mani's.
+// Writes stay desk2 + md and are enforced AGAIN in FastAPI via
+// agent_core.portal.permissions — this is defense in depth, not the only
+// gate (see server/tests/routes.tender.permissions.test.ts).
+const tenderDeskOnly = requireRole("md", "desk2");
+const awardedReaders = requireRole("md", "desk2", "desk1");
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
 
-router.get("/years", async (_req, res, next) => {
+// Always the real session role — never a client-supplied value, same rule
+// quotation.routes.ts already follows for saved_by/acting_role.
+function actorOf(req: { user?: { username: string; role: string; name?: string } }): string {
+  const u = req.user!;
+  return u.name && u.name !== u.username ? `${u.username} (${u.role}) - ${u.name}` : `${u.username} (${u.role})`;
+}
+
+// The portal layer's 403/409 messages are written to be shown to the user
+// as-is ("Offer number X is already awarded …", "You can view awarded
+// entries but not change them — that is the desk2 desk's work"), so they
+// must reach the browser instead of being flattened to a generic 500.
+// Guarded JSON.parse for the same reason quotation.routes.ts needs it: a
+// non-JSON body from FastAPI used to throw inside the catch and hang the
+// request.
+function unwrapPyError(err: any, res: Response, next: NextFunction) {
+  if (err.response?.data) {
+    const raw = Buffer.isBuffer(err.response.data) ? Buffer.from(err.response.data).toString() : err.response.data;
+    let detail: unknown = raw;
+    if (typeof raw === "string") {
+      try {
+        detail = JSON.parse(raw);
+      } catch {
+        detail = { detail: raw || "The server rejected this request." };
+      }
+    }
+    return res.status(err.response.status).json(detail);
+  }
+  next(err);
+}
+
+router.get("/years", tenderDeskOnly, async (_req, res, next) => {
   try {
     const { value, hit } = await getOrSet("tender:years", 5 * 60 * 1000, () => pyClient.get("/tender/years"));
     res.set("X-Cache", hit ? "HIT" : "MISS").json(value);
@@ -26,7 +69,7 @@ router.get("/years", async (_req, res, next) => {
 
 const yearQuery = z.object({ year: z.string().optional() });
 
-router.get("/overview", validate(yearQuery, "query"), async (req, res, next) => {
+router.get("/overview", tenderDeskOnly, validate(yearQuery, "query"), async (req, res, next) => {
   try {
     const { year } = req.query as unknown as z.infer<typeof yearQuery>;
     const { value, hit } = await getOrSet(`tender:overview:${year ?? "all"}`, 5 * 60 * 1000, () =>
@@ -38,7 +81,7 @@ router.get("/overview", validate(yearQuery, "query"), async (req, res, next) => 
   }
 });
 
-router.get("/data", validate(yearQuery, "query"), async (req, res, next) => {
+router.get("/data", tenderDeskOnly, validate(yearQuery, "query"), async (req, res, next) => {
   try {
     const { year } = req.query as unknown as z.infer<typeof yearQuery>;
     const { value, hit } = await getOrSet(`tender:data:${year ?? "all"}`, 5 * 60 * 1000, () =>
@@ -50,7 +93,7 @@ router.get("/data", validate(yearQuery, "query"), async (req, res, next) => {
   }
 });
 
-router.get("/meta", async (_req, res, next) => {
+router.get("/meta", awardedReaders, async (_req, res, next) => {
   try {
     res.json(await pyClient.get("/tender/meta"));
   } catch (err) {
@@ -58,7 +101,7 @@ router.get("/meta", async (_req, res, next) => {
   }
 });
 
-router.get("/saved", async (_req, res, next) => {
+router.get("/saved", tenderDeskOnly, async (_req, res, next) => {
   try {
     const { value, hit } = await getOrSet("tender:saved", 30 * 1000, () => pyClient.get("/tender/saved"));
     res.set("X-Cache", hit ? "HIT" : "MISS").json(value);
@@ -97,7 +140,7 @@ const savedTenderEntry = z.object({
   no_audits: z.string().optional(),
 });
 
-router.post("/saved", validate(savedTenderEntry), async (req, res, next) => {
+router.post("/saved", tenderDeskOnly, validate(savedTenderEntry), async (req, res, next) => {
   try {
     const data = await pyClient.post("/tender/saved", req.body);
     invalidate("tender:");
@@ -107,7 +150,7 @@ router.post("/saved", validate(savedTenderEntry), async (req, res, next) => {
   }
 });
 
-router.delete("/saved/:offerNo", async (req, res, next) => {
+router.delete("/saved/:offerNo", tenderDeskOnly, async (req, res, next) => {
   try {
     const data = await pyClient.delete(`/tender/saved/${encodeURIComponent(req.params.offerNo)}`);
     invalidate("tender:");
@@ -117,12 +160,42 @@ router.delete("/saved/:offerNo", async (req, res, next) => {
   }
 });
 
-router.get("/awarded", async (_req, res, next) => {
+// The searchable Offer No. dropdown for the Awarded screen — number,
+// client, date, value, plus already_awarded so the UI can warn BEFORE a
+// duplicate award rather than after.
+router.get("/offer-options", awardedReaders, async (req, res, next) => {
   try {
-    const { value, hit } = await getOrSet("tender:awarded", 30 * 1000, () => pyClient.get("/tender/awarded"));
+    const role = req.user!.role;
+    const { value, hit } = await getOrSet(`tender:offer-options:${role}`, 30 * 1000, () =>
+      pyClient.get("/tender/offer-options", { role })
+    );
     res.set("X-Cache", hit ? "HIT" : "MISS").json(value);
-  } catch (err) {
-    next(err);
+  } catch (err: any) {
+    unwrapPyError(err, res, next);
+  }
+});
+
+// Linked-records panel: Quotation <-> Awarded <-> Sales for one number.
+router.get("/chain/:offerNo", awardedReaders, async (req, res, next) => {
+  try {
+    res.json(await pyClient.get(`/tender/chain/${encodeURIComponent(req.params.offerNo)}`, { role: req.user!.role }));
+  } catch (err: any) {
+    unwrapPyError(err, res, next);
+  }
+});
+
+router.get("/awarded", awardedReaders, async (req, res, next) => {
+  try {
+    // Cache key is per-role: FastAPI filters on this same real session
+    // role, so a shared key would serve one desk's view to another —
+    // the same bug quotation.routes.ts's history cache already avoids.
+    const role = req.user!.role;
+    const { value, hit } = await getOrSet(`tender:awarded:${role}`, 30 * 1000, () =>
+      pyClient.get("/tender/awarded", { role })
+    );
+    res.set("X-Cache", hit ? "HIT" : "MISS").json(value);
+  } catch (err: any) {
+    unwrapPyError(err, res, next);
   }
 });
 
@@ -134,32 +207,56 @@ const awardedTenderEntry = z.object({
   category: z.string().optional(),
   client_name: z.string().optional(),
   address: z.string().optional(),
+  state: z.string().optional(),
+  state_code: z.string().optional(),
   awarded_value: z.coerce.number().optional(),
   po_no: z.string().optional(),
   po_date: z.string().optional(),
+  // Product fields — Mani's 21 May email asked for these and the Awarded
+  // form had none of them (service fields only).
+  product_type: z.string().optional(),
+  quantity: z.string().optional(),
+  unit: z.string().optional(),
+  delivery_date: z.string().optional(),
+  // Service fields, incl. "Validity (from date - to date)" which used to
+  // be a single "months" box.
   service_type: z.string().optional(),
   type_of_audit: z.string().optional(),
   no_of_audits: z.string().optional(),
+  validity_from: z.string().optional(),
+  validity_to: z.string().optional(),
   po_validity: z.string().optional(),
   frequency: z.string().optional(),
   scope: z.string().optional(),
   location: z.string().optional(),
   remarks: z.string().optional(),
+  other_details: z.string().optional(),
+  // md-only, and checked again in FastAPI.
+  confirm_replace: z.boolean().optional(),
 });
 
-router.post("/awarded", validate(awardedTenderEntry), async (req, res, next) => {
+router.post("/awarded", tenderDeskOnly, validate(awardedTenderEntry), async (req, res, next) => {
   try {
-    const data = await pyClient.post("/tender/awarded", req.body);
+    const data = await pyClient.post("/tender/awarded", {
+      ...req.body,
+      // Identity always from the verified session, never the body.
+      acting_role: req.user!.role,
+      actor: actorOf(req),
+    });
+    // An award changes the linked quotation's status too, so the
+    // quotation caches must go as well — otherwise Past Quotations keeps
+    // showing the old status for up to 30s.
     invalidate("tender:");
+    invalidate("quotation:");
     res.json(data);
-  } catch (err) {
-    next(err);
+  } catch (err: any) {
+    unwrapPyError(err, res, next);
   }
 });
 
 // MASTER TASK v4, Phase 4 — Tender Parser. role/username always come
 // from the verified JWT, never the request body.
-router.post("/parse", upload.single("file"), async (req, res, next) => {
+router.post("/parse", tenderDeskOnly, upload.single("file"), async (req, res, next) => {
   try {
     if (!req.file) return res.status(400).json({ error: "No file uploaded" });
 
@@ -177,7 +274,7 @@ router.post("/parse", upload.single("file"), async (req, res, next) => {
   }
 });
 
-router.get("/drafts", async (req, res, next) => {
+router.get("/drafts", tenderDeskOnly, async (req, res, next) => {
   try {
     res.json(await pyClient.get("/tender/drafts", { role: req.user!.role, status: req.query.status }));
   } catch (err) {
@@ -185,7 +282,7 @@ router.get("/drafts", async (req, res, next) => {
   }
 });
 
-router.get("/drafts/:draftId", async (req, res, next) => {
+router.get("/drafts/:draftId", tenderDeskOnly, async (req, res, next) => {
   try {
     res.json(await pyClient.get(`/tender/drafts/${encodeURIComponent(req.params.draftId)}`, { role: req.user!.role }));
   } catch (err) {
@@ -193,7 +290,7 @@ router.get("/drafts/:draftId", async (req, res, next) => {
   }
 });
 
-router.post("/drafts/:draftId/approve", validate(savedTenderEntry), async (req, res, next) => {
+router.post("/drafts/:draftId/approve", tenderDeskOnly, validate(savedTenderEntry), async (req, res, next) => {
   try {
     res.json(
       await pyClient.post(`/tender/drafts/${encodeURIComponent(req.params.draftId)}/approve`, {
@@ -207,7 +304,7 @@ router.post("/drafts/:draftId/approve", validate(savedTenderEntry), async (req, 
   }
 });
 
-router.post("/drafts/:draftId/reject", async (req, res, next) => {
+router.post("/drafts/:draftId/reject", tenderDeskOnly, async (req, res, next) => {
   try {
     res.json(
       await pyClient.post(`/tender/drafts/${encodeURIComponent(req.params.draftId)}/reject`, {
@@ -221,7 +318,7 @@ router.post("/drafts/:draftId/reject", async (req, res, next) => {
   }
 });
 
-router.get("/deadlines/upcoming", async (req, res, next) => {
+router.get("/deadlines/upcoming", tenderDeskOnly, async (req, res, next) => {
   try {
     res.json(await pyClient.get("/tender/deadlines/upcoming", { role: req.user!.role }));
   } catch (err) {

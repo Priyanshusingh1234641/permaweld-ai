@@ -45,17 +45,33 @@ class AwardedTenderEntry(BaseModel):
     category: str | None = None
     client_name: str | None = None
     address: str | None = None
+    state: str | None = None          # was never stored, so never auto-filled
+    state_code: str | None = None
     awarded_value: float | None = None
     po_no: str | None = None
     po_date: str | None = None
+    # --- Product (Mani's 21 May email: these had no fields at all) ---
+    product_type: str | None = None
+    quantity: str | None = None
+    unit: str | None = None
+    delivery_date: str | None = None
+    # --- Service ---
     service_type: str | None = None
     type_of_audit: str | None = None
     no_of_audits: str | None = None
+    validity_from: str | None = None  # "Validity (from date - to date)"
+    validity_to: str | None = None
     po_validity: str | None = None
     frequency: str | None = None
     scope: str | None = None
     location: str | None = None
     remarks: str | None = None
+    other_details: str | None = None
+    # Express stamps these from the real session — never client-supplied.
+    acting_role: str = ""
+    actor: str = ""
+    # md-only escape hatch for "one quotation can have one Awarded entry".
+    confirm_replace: bool = False
 
 
 @router.get("/years")
@@ -169,32 +185,158 @@ def delete_tender_entry(offer_no: str):
     return {"status": "ok"}
 
 
-@router.get("/awarded")
-def awarded_list():
-    from modules_data import get_awarded_df
+# ---------------------------------------------------------------------------
+# Awarded module — reworked onto agent_core.portal (Mani's 21 May email).
+#
+# What this replaces: the old save_awarded_entry() called
+# modules_data.save_awarded(), which OVERWROTE any existing entry with the
+# same offer_no without a word, recorded no owner, wrote no audit entry,
+# and set status "Won" only on tenders.json — so a real quotation never
+# showed "Awarded" in Past Quotations, which is the half Mani actually
+# asked for.
+# ---------------------------------------------------------------------------
 
-    df = get_awarded_df()
-    return {"rows": df.fillna("").to_dict(orient="records") if not df.empty else []}
+def _awarded_store():
+    from agent_core.portal import MODULE_AWARDED, PortalStore
+    from agent_core.portal.config import DEFAULT_PATHS
+
+    return PortalStore(
+        str(DEFAULT_PATHS.awarded), module=MODULE_AWARDED, key_field="offer_no", label="Offer number"
+    )
+
+
+def _as_http_error(exc: Exception) -> HTTPException:
+    """Map the portal layer's own exceptions onto the right status codes,
+    keeping their plain-English messages — they are written to be shown to
+    the user as-is."""
+    from agent_core.portal import DuplicateKeyError, PortalPermissionError
+    from agent_core.portal.store import RecordNotFoundError
+
+    if isinstance(exc, PortalPermissionError):
+        return HTTPException(status_code=403, detail=str(exc))
+    if isinstance(exc, DuplicateKeyError):
+        return HTTPException(status_code=409, detail=str(exc))
+    if isinstance(exc, RecordNotFoundError):
+        return HTTPException(status_code=404, detail=str(exc).strip("'"))
+    return HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/offer-options")
+def offer_options_list(role: str = "desk2"):
+    """The searchable Offer No. dropdown for the Awarded screen: number,
+    client, date and value, from BOTH quotations and the tender tracker.
+    Also flags which already have an Awarded entry, so the UI can warn
+    before a duplicate award instead of after."""
+    from agent_core.portal import MODULE_AWARDED, require_read
+    from agent_core.portal.config import DEFAULT_PATHS
+    from agent_core.portal.linking import awarded_for_offer, offer_options
+
+    try:
+        require_read(MODULE_AWARDED, role)
+    except Exception as exc:
+        raise _as_http_error(exc) from exc
+
+    options = offer_options(DEFAULT_PATHS)
+    for option in options:
+        option["already_awarded"] = awarded_for_offer(option["offer_no"], DEFAULT_PATHS) is not None
+    return {"options": options}
+
+
+@router.get("/chain/{offer_no:path}")
+def offer_chain(offer_no: str, role: str = "desk2"):
+    """Linked-records panel: Quotation <-> Awarded <-> Sales for one
+    number."""
+    from agent_core.portal import MODULE_AWARDED, require_read
+    from agent_core.portal.config import DEFAULT_PATHS
+    from agent_core.portal.linking import record_chain
+
+    try:
+        require_read(MODULE_AWARDED, role)
+    except Exception as exc:
+        raise _as_http_error(exc) from exc
+    return record_chain(offer_no, DEFAULT_PATHS)
+
+
+@router.get("/awarded")
+def awarded_list(role: str = "desk2"):
+    """Every desk that may read Awarded sees the whole list — these are
+    DESK-owned records, and Lijo (desk1) must be able to pick Mani's entry
+    to raise an invoice from it."""
+    try:
+        rows = _awarded_store().all_records(role)
+    except Exception as exc:
+        raise _as_http_error(exc) from exc
+
+    from agent_core.portal.config import normalise_status
+
+    for row in rows:
+        row["status"] = normalise_status(row.get("status"))
+    return {"rows": rows}
 
 
 @router.post("/awarded")
 def save_awarded_entry(entry: AwardedTenderEntry):
-    from modules_data import load_tenders, save_awarded, save_tender
+    from agent_core.portal.config import DEFAULT_PATHS, STATUS_AWARDED
+    from agent_core.portal.linking import awarded_for_offer, find_offer, set_quotation_status
 
     body = entry.model_dump(exclude_none=True)
-    body["created_at"] = datetime.now().strftime("%Y-%m-%d %H:%M")
-    if not save_awarded(body):
-        raise HTTPException(status_code=500, detail="Failed to save awarded order")
+    for server_only in ("acting_role", "actor", "confirm_replace"):
+        body.pop(server_only, None)
 
-    tenders = load_tenders()
-    for t in tenders:
-        if t.get("offer_no") == body["offer_no"]:
-            t["status"] = "Won"
-            save_tender(t)
-            break
+    offer_no = (entry.offer_no or "").strip()
+    store = _awarded_store()
+
+    # "One quotation can have one Awarded entry (warn if already awarded;
+    # md can override)" — Mani's email. The old code just overwrote.
+    existing = awarded_for_offer(offer_no, DEFAULT_PATHS)
+    if existing is not None:
+        if entry.acting_role != "md":
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Offer number {offer_no} is already awarded "
+                    f"(P.O. {existing.get('po_no') or 'not recorded'}, "
+                    f"value {existing.get('awarded_value') or 0}). "
+                    "Only MD can replace an existing awarded entry."
+                ),
+            )
+        if not entry.confirm_replace:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Offer number {offer_no} is already awarded. "
+                    "Resubmit with confirm_replace=true to replace it."
+                ),
+            )
+
+    try:
+        if existing is not None:
+            saved = store.update(offer_no, body, role=entry.acting_role, actor=entry.actor)
+        else:
+            saved = store.create(body, role=entry.acting_role, actor=entry.actor)
+    except Exception as exc:
+        raise _as_http_error(exc) from exc
+
+    # The missing half: push "Awarded" onto the linked quotation AND/OR
+    # tender so Past Quotations actually shows it.
+    linked = set_quotation_status(
+        offer_no, STATUS_AWARDED, actor=entry.actor, paths=DEFAULT_PATHS,
+        status_date=entry.po_date or datetime.now().strftime("%Y-%m-%d"),
+    )
+
+    source = find_offer(offer_no, DEFAULT_PATHS)
+    if source and source.get("status") in ("Won", "Lost"):
+        _add_cross_notif({**body, "tender_value": body.get("awarded_value", 0)}, "Won")
 
     invalidate("tender:")
-    return {"status": "ok"}
+    return {
+        "status": "ok",
+        "offer_no": saved.get("offer_no"),
+        "replaced": existing is not None,
+        # Honest about what was actually linked — never claims a link that
+        # does not exist (set_quotation_status returns what it touched).
+        "linked_status_updated": linked,
+    }
 
 
 _CDN_FILE = r"C:\Users\rajpu\Desktop\permaweld_ai\data\cross_desk_notifications.json"

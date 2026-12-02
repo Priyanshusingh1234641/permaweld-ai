@@ -144,32 +144,138 @@ class TestAwardedTenderEntryValidation(unittest.TestCase):
         )
         self.assertEqual(entry.awarded_value, 75000)
 
-    def test_route_handler_saves_and_marks_matching_tender_won(self):
+    # The two tests that used to live here asserted the OLD
+    # implementation's internals — modules_data.save_awarded() returning a
+    # bool, and the "Won" flip on tenders.json. Both were deliberately
+    # replaced (2026-12-03, Mani's 21 May email): the Awarded module now
+    # runs on agent_core.portal, so it refuses a duplicate award instead of
+    # silently overwriting, records an owner and an audit entry, and pushes
+    # "Awarded" onto the linked QUOTATION as well — which is the half Mani
+    # actually asked for and the old code never did.
+    #
+    # The replacements below are hermetic (tmpdir stores), unlike the
+    # originals which patched module-level functions on the real stores.
+
+    def _portal_env(self):
+        """A throwaway store set + patched audit log."""
+        import tempfile
+        from pathlib import Path
+
+        from agent_core.portal.config import PortalPaths
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        paths = PortalPaths.under(Path(tmp.name))
+        patches = [
+            patch("agent_core.portal.config.DEFAULT_PATHS", paths),
+            patch("agent_core.portal.linking.DEFAULT_PATHS", paths),
+            patch("agent_core.integrations.audit_log.record_decision"),
+            patch("routers.tender.invalidate"),
+        ]
+        started = [p.start() for p in patches]
+        for p in patches:
+            self.addCleanup(p.stop)
+        return paths, started[2]
+
+    def test_route_handler_saves_and_marks_the_linked_quotation_awarded(self):
+        import json
+
         from routers.tender import AwardedTenderEntry, save_awarded_entry
 
-        entry = AwardedTenderEntry(offer_no="OFFER-012")
-        existing_tenders = [{"offer_no": "OFFER-012", "status": "Pending"}]
-        with patch("modules_data.save_awarded", return_value=True) as mock_save_awarded, patch(
-            "modules_data.load_tenders", return_value=existing_tenders
-        ), patch("modules_data.save_tender") as mock_save_tender, patch("routers.tender.invalidate"):
-            result = save_awarded_entry(entry)
-        self.assertEqual(result, {"status": "ok"})
-        mock_save_awarded.assert_called_once()
-        # The matching tender's status is flipped to Won, matching the
-        # existing (unchanged) cross-reference logic.
-        mock_save_tender.assert_called_once()
-        self.assertEqual(mock_save_tender.call_args[0][0]["status"], "Won")
+        paths, _ = self._portal_env()
+        paths.quote_log.parent.mkdir(parents=True, exist_ok=True)
+        paths.quote_log.write_text(
+            json.dumps([{"quote_no": "OFFER-012", "status": "final", "saved_by": "desk2"}]), encoding="utf-8"
+        )
 
-    def test_route_handler_failure_to_save_returns_500(self):
+        entry = AwardedTenderEntry(offer_no="OFFER-012", acting_role="desk2", actor="mani (desk2)")
+        with patch("routers.tender._awarded_store") as mock_store_factory:
+            from agent_core.portal import MODULE_AWARDED, PortalStore
+
+            mock_store_factory.return_value = PortalStore(
+                str(paths.awarded), module=MODULE_AWARDED, key_field="offer_no", label="Offer number"
+            )
+            result = save_awarded_entry(entry)
+
+        self.assertEqual(result["status"], "ok")
+        self.assertFalse(result["replaced"])
+        # The quotation — not just a tender — is now Awarded.
+        self.assertEqual(result["linked_status_updated"], ["quotation"])
+        self.assertEqual(json.loads(paths.quote_log.read_text(encoding="utf-8"))[0]["status"], "Awarded")
+
+    def test_a_second_award_on_the_same_offer_is_refused_for_a_desk(self):
+        """Mani's email: one quotation, one Awarded entry. The old code
+        overwrote the first one without a word."""
+        import json
+
         from fastapi import HTTPException
 
         from routers.tender import AwardedTenderEntry, save_awarded_entry
 
-        entry = AwardedTenderEntry(offer_no="OFFER-013")
-        with patch("modules_data.save_awarded", return_value=False), patch("routers.tender.invalidate"):
-            with self.assertRaises(HTTPException) as ctx:
-                save_awarded_entry(entry)
-        self.assertEqual(ctx.exception.status_code, 500)
+        paths, _ = self._portal_env()
+        paths.awarded.parent.mkdir(parents=True, exist_ok=True)
+        paths.awarded.write_text(json.dumps([{"offer_no": "OFFER-012", "po_no": "PO-1", "awarded_value": 500}]), encoding="utf-8")
+
+        entry = AwardedTenderEntry(offer_no="OFFER-012", acting_role="desk2", actor="mani (desk2)")
+        with self.assertRaises(HTTPException) as ctx:
+            save_awarded_entry(entry)
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertIn("already awarded", ctx.exception.detail)
+        self.assertIn("Only MD can replace", ctx.exception.detail)
+
+    def test_md_can_replace_an_existing_award_but_must_confirm(self):
+        import json
+
+        from fastapi import HTTPException
+
+        from routers.tender import AwardedTenderEntry, save_awarded_entry
+
+        paths, _ = self._portal_env()
+        paths.awarded.parent.mkdir(parents=True, exist_ok=True)
+        paths.awarded.write_text(json.dumps([{"offer_no": "OFFER-012", "po_no": "PO-1"}]), encoding="utf-8")
+
+        # Without the confirmation flag: still refused, but with a path forward.
+        with self.assertRaises(HTTPException) as ctx:
+            save_awarded_entry(AwardedTenderEntry(offer_no="OFFER-012", acting_role="md", actor="priyanshu (md)"))
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertIn("confirm_replace=true", ctx.exception.detail)
+
+        with patch("routers.tender._awarded_store") as mock_store_factory:
+            from agent_core.portal import MODULE_AWARDED, PortalStore
+
+            mock_store_factory.return_value = PortalStore(
+                str(paths.awarded), module=MODULE_AWARDED, key_field="offer_no", label="Offer number"
+            )
+            result = save_awarded_entry(
+                AwardedTenderEntry(offer_no="OFFER-012", po_no="PO-2", acting_role="md", actor="priyanshu (md)", confirm_replace=True)
+            )
+        self.assertTrue(result["replaced"])
+        self.assertEqual(json.loads(paths.awarded.read_text(encoding="utf-8"))[0]["po_no"], "PO-2")
+
+    def test_a_desk_without_write_access_cannot_create_an_award(self):
+        from fastapi import HTTPException
+
+        from routers.tender import AwardedTenderEntry, save_awarded_entry
+
+        self._portal_env()
+        with self.assertRaises(HTTPException) as ctx:
+            save_awarded_entry(AwardedTenderEntry(offer_no="OFFER-014", acting_role="desk1", actor="lijo (desk1)"))
+        self.assertEqual(ctx.exception.status_code, 403)
+
+    def test_an_award_on_an_unlinked_number_reports_no_link_rather_than_claiming_one(self):
+        from routers.tender import AwardedTenderEntry, save_awarded_entry
+
+        paths, _ = self._portal_env()
+        with patch("routers.tender._awarded_store") as mock_store_factory:
+            from agent_core.portal import MODULE_AWARDED, PortalStore
+
+            mock_store_factory.return_value = PortalStore(
+                str(paths.awarded), module=MODULE_AWARDED, key_field="offer_no", label="Offer number"
+            )
+            result = save_awarded_entry(
+                AwardedTenderEntry(offer_no="NOT-A-REAL-OFFER", acting_role="desk2", actor="mani (desk2)")
+            )
+        self.assertEqual(result["linked_status_updated"], [])
 
 
 if __name__ == "__main__":
