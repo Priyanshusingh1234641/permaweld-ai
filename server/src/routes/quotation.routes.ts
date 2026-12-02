@@ -68,6 +68,15 @@ const generateSchema = z.object({
   terms: z.array(z.string()).optional(),
   scope: z.string().optional(),
   saved_by: z.string().optional(),
+  // Quotation number and date are both editable (2026-12-02, tender
+  // desk). Only the length guard lives here — the real format,
+  // uniqueness and renumbering rules are FastAPI's
+  // (routers/quotation.py), which is also the layer that owns
+  // quote_log.json, so there is exactly one authority on them rather
+  // than two copies that can drift. On a create, blank = "allocate the
+  // next auto number"/"today"; on an edit, blank = "leave unchanged".
+  quote_no: z.string().max(60).optional(),
+  quote_date: z.string().max(10).optional(),
 });
 
 // "Save Quotation" (no PDF) is deliberately more lenient than "Generate
@@ -83,6 +92,22 @@ const saveSchema = generateSchema.extend({ items: z.array(itemSchema) });
 function describeActor(req: Request): string {
   const u = req.user!;
   return u.name && u.name !== u.username ? `${u.username} (${u.role}) - ${u.name}` : `${u.username} (${u.role})`;
+}
+
+// A PDF response carries the quotation's own identity in headers, which
+// a Blob body can't. X-Number-Warning is the non-blocking "this number
+// doesn't match your usual pattern" hint — the quotation is already
+// saved either way, so it is surfaced, never treated as an error.
+function forwardQuotationHeaders(response: { headers: Record<string, any> }, res: Response) {
+  res.set("Content-Type", "application/pdf");
+  res.set("Content-Disposition", response.headers["content-disposition"]);
+  if (response.headers["x-quote-no"]) res.set("X-Quote-No", response.headers["x-quote-no"]);
+  // Node throws "Invalid character in header content" on anything outside
+  // latin-1, which would turn a successfully generated PDF into a 500.
+  // FastAPI already keeps this message ASCII; this is the backstop.
+  if (response.headers["x-number-warning"]) {
+    res.set("X-Number-Warning", String(response.headers["x-number-warning"]).replace(/[^\x20-\x7E]/g, ""));
+  }
 }
 
 function unwrapPyError(err: any, res: Response, next: NextFunction) {
@@ -107,9 +132,7 @@ router.post("/generate", validate(generateSchema), async (req, res, next) => {
       actor: describeActor(req),
     });
     invalidate("quotation:");
-    res.set("Content-Type", "application/pdf");
-    res.set("Content-Disposition", response.headers["content-disposition"]);
-    if (response.headers["x-quote-no"]) res.set("X-Quote-No", response.headers["x-quote-no"]);
+    forwardQuotationHeaders(response, res);
     res.send(Buffer.from(response.data));
   } catch (err: any) {
     unwrapPyError(err, res, next);
@@ -163,9 +186,7 @@ router.put("/:quoteNo", validate(generateSchema), async (req, res, next) => {
       actor: describeActor(req),
     });
     invalidate("quotation:");
-    res.set("Content-Type", "application/pdf");
-    res.set("Content-Disposition", response.headers["content-disposition"]);
-    if (response.headers["x-quote-no"]) res.set("X-Quote-No", response.headers["x-quote-no"]);
+    forwardQuotationHeaders(response, res);
     res.send(Buffer.from(response.data));
   } catch (err: any) {
     unwrapPyError(err, res, next);
@@ -249,9 +270,7 @@ router.post("/rfq/drafts/:draftId/approve", requireMdOnly, validate(rfqDecisionS
       { role: req.user!.role, decided_by: req.user!.username, ...req.body }
     );
     invalidate("quotation:");
-    res.set("Content-Type", "application/pdf");
-    res.set("Content-Disposition", response.headers["content-disposition"]);
-    if (response.headers["x-quote-no"]) res.set("X-Quote-No", response.headers["x-quote-no"]);
+    forwardQuotationHeaders(response, res);
     res.send(Buffer.from(response.data));
   } catch (err: any) {
     if (err.response?.data) {

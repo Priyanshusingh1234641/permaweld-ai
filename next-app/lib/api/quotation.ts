@@ -5,8 +5,18 @@ import type { QuotationClient, QuotationHistoryEntry, QuotationIntelligenceSumma
 // (server/src/routes/quotation.routes.ts) — md/desk1/desk2 on the backend.
 // PDF generation/download stays exactly the binary round-trip the Python
 // service already produces; the frontend never builds a PDF itself.
+export interface NextQuoteNumber {
+  quote_no: string;
+  // The shape the backend expects the house series to look like, e.g.
+  // "Q-<number>/MM/YYYY" — shown as a hint next to the editable number
+  // field rather than hard-coded in the UI.
+  pattern_hint: string;
+  today: string;
+  defaults: { terms: string[] };
+}
+
 export function getNextQuoteNumber() {
-  return apiGet<{ quote_no: string; defaults: { terms: string[] } }>("/api/quotation/next-number");
+  return apiGet<NextQuoteNumber>("/api/quotation/next-number");
 }
 
 export function getQuotationHistory() {
@@ -26,6 +36,13 @@ export interface GenerateQuotationPayload {
   add_pf: boolean;
   terms: string[];
   scope: string;
+  // Both editable on New and Edit (2026-12-02, tender desk — they enter
+  // old quotations too). On a create, blank quote_no = "allocate the next
+  // auto number"; on an edit, it is the number the quotation should
+  // BECOME (the URL still carries the current one), and blank leaves it
+  // alone. Same convention for quote_date (YYYY-MM-DD).
+  quote_no?: string;
+  quote_date?: string;
 }
 
 export function generateQuotation(payload: GenerateQuotationPayload) {
@@ -41,8 +58,13 @@ export function updateQuotation(quoteNo: string, payload: GenerateQuotationPaylo
 
 export interface SaveQuotationResult {
   quote_no: string;
+  date: string;
   status: QuotationStatus;
   grand_total: number;
+  // Non-blocking: the quotation IS saved. Set only when the number does
+  // not match the house pattern (the real log holds "Q-23", "001",
+  // "QP-01" and worse, so an unusual shape can't be a hard error).
+  number_warning: string | null;
 }
 
 // "Save Quotation" — no PDF, status "draft". More lenient than

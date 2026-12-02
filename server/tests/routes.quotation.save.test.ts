@@ -203,6 +203,91 @@ describe("PUT /quotation/:quoteNo — Generate PDF on an existing quotation", ()
   });
 });
 
+// ---------------------------------------------------------------------------
+// Editable quotation number + date (2026-12-02, tender desk blocker). This
+// layer only passes them through and bounds their length — the format,
+// uniqueness and renumbering rules live in FastAPI, which owns
+// quote_log.json, so there is one authority on them instead of two copies.
+// ---------------------------------------------------------------------------
+
+describe("quote_no / quote_date pass-through", () => {
+  it("forwards a desk-entered number and date on a create", async () => {
+    pyPost.mockResolvedValue({ quote_no: "Q-120/05/2026", date: "2026-05-08", status: "draft", grand_total: 0, number_warning: null });
+    const app = await makeApp();
+    const res = await request(app)
+      .post("/api/quotation/save")
+      .set("Authorization", `Bearer ${tokenFor("desk1")}`)
+      .send({ ...VALID_BODY, quote_no: "Q-120/05/2026", quote_date: "2026-05-08" });
+    expect(res.status).toBe(200);
+    expect(pyPost).toHaveBeenCalledWith("/quotation/save", expect.objectContaining({ quote_no: "Q-120/05/2026", quote_date: "2026-05-08" }));
+  });
+
+  it("forwards the NEW number on a renumbering edit while the URL still carries the old one", async () => {
+    pyPut.mockResolvedValue({ quote_no: "Q-171/11/2026", date: "2026-11-20", status: "draft", grand_total: 1180, number_warning: null });
+    const app = await makeApp();
+    const res = await request(app)
+      .put("/api/quotation/Q-170%2F11%2F2026/save")
+      .set("Authorization", `Bearer ${tokenFor("desk1")}`)
+      .send({ ...VALID_BODY, quote_no: "Q-171/11/2026" });
+    expect(res.status).toBe(200);
+    expect(res.body.quote_no).toBe("Q-171/11/2026");
+    expect(pyPut).toHaveBeenCalledWith("/quotation/Q-170%2F11%2F2026/save", expect.objectContaining({ quote_no: "Q-171/11/2026" }));
+  });
+
+  it("an absurdly long number is rejected here before it ever reaches FastAPI", async () => {
+    const app = await makeApp();
+    const res = await request(app)
+      .post("/api/quotation/save")
+      .set("Authorization", `Bearer ${tokenFor("desk1")}`)
+      .send({ ...VALID_BODY, quote_no: "Q".repeat(200) });
+    expect(res.status).toBe(400);
+    expect(pyPost).not.toHaveBeenCalled();
+  });
+
+  it("a FastAPI 409 (duplicate number) is forwarded verbatim so the desk sees the real message", async () => {
+    pyPost.mockRejectedValue({ response: { status: 409, data: { detail: "Quotation number Q-360/12/2026 already exists" } } });
+    const app = await makeApp();
+    const res = await request(app)
+      .post("/api/quotation/save")
+      .set("Authorization", `Bearer ${tokenFor("desk1")}`)
+      .send({ ...VALID_BODY, quote_no: "Q-360/12/2026" });
+    expect(res.status).toBe(409);
+    expect(res.body.detail).toBe("Quotation number Q-360/12/2026 already exists");
+  });
+
+  it("a duplicate number on Generate PDF is forwarded verbatim too (the body is a Buffer on that path)", async () => {
+    pyPostBinary.mockRejectedValue({
+      response: { status: 409, data: Buffer.from(JSON.stringify({ detail: "Quotation number Q-360/12/2026 already exists" })) },
+    });
+    const app = await makeApp();
+    const res = await request(app)
+      .post("/api/quotation/generate")
+      .set("Authorization", `Bearer ${tokenFor("desk1")}`)
+      .send({ ...VALID_BODY, quote_no: "Q-360/12/2026" });
+    expect(res.status).toBe(409);
+    expect(res.body.detail).toBe("Quotation number Q-360/12/2026 already exists");
+  });
+
+  it("surfaces the non-blocking pattern note from a PDF response, which a Blob body can't carry", async () => {
+    pyPutBinary.mockResolvedValue({
+      data: Buffer.from("pdf"),
+      headers: {
+        "content-disposition": 'attachment; filename="Q.pdf"',
+        "x-quote-no": "WEIRD ONE",
+        "x-number-warning": "This number does not match the usual pattern (Q-<number>/MM/YYYY) - it has been saved as entered.",
+      },
+    });
+    const app = await makeApp();
+    const res = await request(app)
+      .put("/api/quotation/Q-170%2F11%2F2026")
+      .set("Authorization", `Bearer ${tokenFor("md")}`)
+      .send({ ...VALID_BODY, quote_no: "WEIRD ONE" });
+    expect(res.status).toBe(200);
+    expect(res.headers["x-quote-no"]).toBe("WEIRD ONE");
+    expect(res.headers["x-number-warning"]).toContain("does not match the usual pattern");
+  });
+});
+
 describe("GET /quotation/history — filtered per the real session role, cached per role", () => {
   it("passes the real role through to FastAPI, never a client-suppliable value", async () => {
     pyGet.mockResolvedValue({ quotes: [{ quote_no: "Q-1" }] });

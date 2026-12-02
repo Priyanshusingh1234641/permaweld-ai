@@ -151,18 +151,36 @@ function filenameFromContentDisposition(header: string | null): string | null {
 // X-Quote-No response header — needed by Generate PDF on a brand-new
 // quotation, which only learns the real allocated number from this
 // response (the pre-save "next number" is just a non-committing peek).
-export async function apiPostBlob(path: string, body: unknown): Promise<{ blob: Blob; filename: string | null; quoteNo: string | null }> {
+// numberWarning is the backend's non-blocking "this quotation number
+// doesn't match your usual pattern" hint (X-Number-Warning) — the
+// quotation IS saved, so the caller shows it as a note, never an error.
+export interface BlobResponse {
+  blob: Blob;
+  filename: string | null;
+  quoteNo: string | null;
+  numberWarning: string | null;
+}
+
+function blobMeta(res: Response): Omit<BlobResponse, "blob"> {
+  return {
+    filename: filenameFromContentDisposition(res.headers.get("Content-Disposition")),
+    quoteNo: res.headers.get("X-Quote-No"),
+    numberWarning: res.headers.get("X-Number-Warning"),
+  };
+}
+
+export async function apiPostBlob(path: string, body: unknown): Promise<BlobResponse> {
   const res = await apiFetch(path, { method: "POST", body: JSON.stringify(body) });
   if (!res.ok) throw new ApiError(res.status, await parseErrorBody(res));
   const blob = await res.blob();
-  return { blob, filename: filenameFromContentDisposition(res.headers.get("Content-Disposition")), quoteNo: res.headers.get("X-Quote-No") };
+  return { blob, ...blobMeta(res) };
 }
 
-export async function apiPutBlob(path: string, body: unknown): Promise<{ blob: Blob; filename: string | null; quoteNo: string | null }> {
+export async function apiPutBlob(path: string, body: unknown): Promise<BlobResponse> {
   const res = await apiFetch(path, { method: "PUT", body: JSON.stringify(body) });
   if (!res.ok) throw new ApiError(res.status, await parseErrorBody(res));
   const blob = await res.blob();
-  return { blob, filename: filenameFromContentDisposition(res.headers.get("Content-Disposition")), quoteNo: res.headers.get("X-Quote-No") };
+  return { blob, ...blobMeta(res) };
 }
 
 export async function apiGetBlob(path: string): Promise<{ blob: Blob; filename: string | null }> {

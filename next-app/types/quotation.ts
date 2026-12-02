@@ -59,6 +59,9 @@ export const EMPTY_QUOTATION_CLIENT: QuotationClient = {
 
 export interface EditQuote {
   quote_no: string;
+  // The stored quotation date (YYYY-MM-DD) — editable on the Edit screen,
+  // so it has to come back out of Past Quotations with the entry.
+  date?: string;
   category?: string;
   client_name?: string;
   client?: string;

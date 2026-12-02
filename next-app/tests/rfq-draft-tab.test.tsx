@@ -124,7 +124,9 @@ describe("RfqDraftTab", () => {
     draft.draft.line_items[0].rate = null;
     draft.draft.line_items[0].needs_review = true;
     vi.spyOn(rfqApi, "getRfqDrafts").mockResolvedValue({ drafts: [draft] });
-    const approveSpy = vi.spyOn(rfqApi, "approveRfqDraft").mockResolvedValue({ blob: new Blob(["pdf"]), filename: "Q.pdf", quoteNo: "Q-170/11/2026" });
+    const approveSpy = vi
+      .spyOn(rfqApi, "approveRfqDraft")
+      .mockResolvedValue({ blob: new Blob(["pdf"]), filename: "Q.pdf", quoteNo: "Q-170/11/2026", numberWarning: null });
 
     renderWithQueryClient(<RfqDraftTab />);
     const user = userEvent.setup();

@@ -33,30 +33,257 @@ QUOTE_TERMS_DEFAULT = [
 ]
 
 
-def _peek_quote_no() -> str:
+# ---------------------------------------------------------------------------
+# Quotation number: auto-allocated, but editable (2026-12-02, tender desk)
+#
+# The desk enters OLD quotations as well as new ones, so the number and
+# the date both have to be typeable — not just whatever today's counter
+# says. Three separate concerns, deliberately kept apart:
+#
+#   1. VALIDATION (hard, _normalise_quote_no): only what would break the
+#      PDF filename this number becomes part of, or escape QUOTE_DIR, is
+#      rejected. It is intentionally permissive, because the real
+#      quote_log.json already holds "Q-23", "001", "QP-01" and
+#      "LL/TN/2026-27/O-QTN/ DEVI/PMB -02" — a strict rule would make the
+#      genuine historical series un-enterable.
+#   2. PATTERN HINT (soft, _pattern_warning): tells the user their number
+#      doesn't look like the current house series. Never blocks — see (1).
+#   3. UNIQUENESS (hard, _assert_number_is_free): two quotations may never
+#      share a number, and the auto counter never hands back a number that
+#      has ever been used.
+# ---------------------------------------------------------------------------
+
+QUOTE_NO_MAX_LEN = 60
+
+# Safe-in-a-filename characters only: \ : * ? " < > | and control chars
+# are out, as is any path traversal (checked separately below).
+_QUOTE_NO_ALLOWED_RE = re.compile(r"^[A-Za-z0-9/\-_. ]+$")
+
+# The current house series — Q-<running number>/<MM>/<YYYY>, e.g.
+# Q-361/12/2026 — plus the older bare forms ("Q-23", "001", "QP-01") that
+# are really the same running series without the date suffix. Used to
+# derive the next auto number and for the soft hint, never to reject.
+_SERIES_RE = re.compile(r"^(?P<prefix>[A-Za-z]{0,4}-?)(?P<num>\d{1,6})(?:/(?P<mm>\d{2})/(?P<yyyy>\d{4}))?$")
+
+CANONICAL_PATTERN_HINT = "Q-<number>/MM/YYYY"
+
+
+def _normalise_quote_no(raw: str) -> str:
+    """Trim and hard-validate a user-entered quotation number. Raises 400
+    with a plain-English message the desk can act on."""
+    quote_no = (raw or "").strip()
+    if not quote_no:
+        raise HTTPException(status_code=400, detail="Quotation number is required")
+    if len(quote_no) > QUOTE_NO_MAX_LEN:
+        raise HTTPException(status_code=400, detail=f"Quotation number is too long (maximum {QUOTE_NO_MAX_LEN} characters)")
+    if not _QUOTE_NO_ALLOWED_RE.match(quote_no):
+        raise HTTPException(
+            status_code=400,
+            detail="Quotation number may only contain letters, numbers, spaces and the symbols / - _ .",
+        )
+    if ".." in quote_no or quote_no.startswith("/") or quote_no.endswith("/"):
+        raise HTTPException(status_code=400, detail="Quotation number may not start or end with / or contain ..")
+    return quote_no
+
+
+def _pattern_warning(quote_no: str) -> str | None:
+    """Soft, non-blocking: the number is accepted either way. Returns a
+    message only when it does not look like the house series at all.
+
+    Kept deliberately ASCII-only (plain "-", not an em dash): on the PDF
+    paths this message travels as the X-Number-Warning response header,
+    and HTTP header values are latin-1 — a non-latin-1 character makes
+    both Starlette and Express throw while sending, turning a successful
+    PDF generation into a 500. _header_safe() below is the backstop."""
+    if _SERIES_RE.match(quote_no):
+        return None
+    return f"This number does not match the usual pattern ({CANONICAL_PATTERN_HINT}) - it has been saved as entered."
+
+
+def _header_safe(value: str) -> str:
+    """Anything that cannot survive a latin-1 HTTP header is dropped —
+    see _pattern_warning above for why this matters."""
+    return value.encode("latin-1", errors="ignore").decode("latin-1")
+
+
+def _series_num(quote_no: str) -> int | None:
+    match = _SERIES_RE.match((quote_no or "").strip())
+    return int(match.group("num")) if match else None
+
+
+def _counter_last_num() -> int:
     try:
         if os.path.exists(COUNTER_FILE):
             with open(COUNTER_FILE, encoding="utf-8") as f:
-                num = json.load(f).get("last_num", 168) + 1
-        else:
-            num = 169
-        return f"Q-{num}/{datetime.now().strftime('%m/%Y')}"
+                return int(json.load(f).get("last_num", 0))
     except Exception:
-        return f"Q-169/{datetime.now().strftime('%m/%Y')}"
+        pass
+    return 0
 
 
-def _commit_quote_no() -> str:
+def _write_counter(num: int) -> None:
     try:
-        if os.path.exists(COUNTER_FILE):
-            with open(COUNTER_FILE, encoding="utf-8") as f:
-                num = json.load(f).get("last_num", 168) + 1
-        else:
-            num = 169
+        os.makedirs(os.path.dirname(COUNTER_FILE), exist_ok=True)
         with open(COUNTER_FILE, "w", encoding="utf-8") as f:
             json.dump({"last_num": num}, f)
-        return f"Q-{num}/{datetime.now().strftime('%m/%Y')}"
     except Exception:
-        return f"Q-169/{datetime.now().strftime('%m/%Y')}"
+        pass
+
+
+def _highest_used_num(log: list) -> int:
+    """Highest running number ever used — the counter file AND every
+    number actually present in the log, so a manually-typed number higher
+    than the counter still pushes the counter past itself and can never be
+    handed out again."""
+    nums = [n for n in (_series_num(q.get("quote_no", "")) for q in log) if n is not None]
+    return max([_counter_last_num(), *nums]) if nums else _counter_last_num()
+
+
+def _peek_quote_no(log: list | None = None) -> str:
+    """Next auto number WITHOUT consuming it (the New Quotation screen's
+    pre-fill). Highest existing + 1, never a reused number."""
+    num = _highest_used_num(_load_log() if log is None else log) + 1
+    return f"Q-{num}/{datetime.now().strftime('%m/%Y')}"
+
+
+def _commit_quote_no(log: list | None = None) -> str:
+    """Next auto number, counter advanced so it is never handed out twice."""
+    quote_no = _peek_quote_no(log)
+    num = _series_num(quote_no)
+    if num is not None:
+        _write_counter(num)
+    return quote_no
+
+
+def _assert_number_is_free(log: list, quote_no: str, *, except_for: str = "") -> None:
+    if any(q.get("quote_no") == quote_no for q in log if q.get("quote_no") != except_for):
+        raise HTTPException(status_code=409, detail=f"Quotation number {quote_no} already exists")
+
+
+def _resolve_new_number(log: list, requested: str) -> tuple[str, str | None]:
+    """The number a brand-new quotation should get: the desk's own entry
+    if they typed one (validated + unique), otherwise the auto number.
+    Returns (quote_no, soft warning or None)."""
+    if (requested or "").strip():
+        quote_no = _normalise_quote_no(requested)
+        _assert_number_is_free(log, quote_no)
+        # A manually-entered number must still push the counter, so the
+        # auto allocator can never later hand the same number out again.
+        num = _series_num(quote_no)
+        if num is not None and num > _counter_last_num():
+            _write_counter(num)
+        return quote_no, _pattern_warning(quote_no)
+    return _commit_quote_no(log), None
+
+
+def _parse_quote_date(raw: str) -> datetime:
+    """The desk types the real date of an old quotation; blank means
+    today. Stored and compared as YYYY-MM-DD everywhere."""
+    value = (raw or "").strip()
+    if not value:
+        return datetime.now()
+    try:
+        return datetime.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Quotation date must be a real date in YYYY-MM-DD format")
+
+
+def _pdf_filename(quote_no: str, client_name: str) -> str:
+    safe = client_name[:20].replace(" ", "_")
+    return f"Quotation_{quote_no.replace('/', '_')}_{safe}.pdf"
+
+
+def _rename_quote_pdfs(old_no: str, new_no: str, other_quote_nos: list[str]) -> list[dict[str, str]]:
+    """Renaming a quotation's number renames every PDF that carries it —
+    the live file AND every _v1/_v2 … backup — so the folder never holds a
+    file whose name claims a number that no longer exists.
+
+    Once "/" is slugified to "_", a shorter number is a textual prefix of a
+    longer one ("Q-01" vs "Q-01/04/2026"), so any file that belongs to a
+    longer number still present in the log is deliberately left alone."""
+    old_prefix = f"Quotation_{old_no.replace('/', '_')}_"
+    new_prefix = f"Quotation_{new_no.replace('/', '_')}_"
+    foreign_prefixes = [f"Quotation_{n.replace('/', '_')}_" for n in other_quote_nos if len(n) > len(old_no)]
+
+    renamed: list[dict[str, str]] = []
+    if not os.path.isdir(QUOTE_DIR):
+        return renamed
+    for name in sorted(os.listdir(QUOTE_DIR)):
+        if not name.startswith(old_prefix) or not name.lower().endswith(".pdf"):
+            continue
+        if any(name.startswith(p) for p in foreign_prefixes):
+            continue
+        new_name = new_prefix + name[len(old_prefix):]
+        dst = os.path.join(QUOTE_DIR, new_name)
+        if os.path.exists(dst):
+            # Never clobber a file that already belongs to the new number.
+            continue
+        os.rename(os.path.join(QUOTE_DIR, name), dst)
+        renamed.append({"from": name, "to": new_name})
+    return renamed
+
+
+def _apply_number_change(log: list, idx: int, new_no: str, actor: str) -> str:
+    """Renumber the log entry at `idx`, rename its PDFs, and audit it.
+    Returns the new live-PDF filename for that entry (unchanged in name
+    shape, just renumbered). Caller still writes the log."""
+    existing = log[idx]
+    old_no = existing.get("quote_no", "")
+    _assert_number_is_free(log, new_no, except_for=old_no)
+
+    others = [q.get("quote_no", "") for i, q in enumerate(log) if i != idx and q.get("quote_no")]
+    renamed = _rename_quote_pdfs(old_no, new_no, others)
+
+    old_file = existing.get("file", "")
+    new_file = next((r["to"] for r in renamed if r["from"] == old_file), old_file) if old_file else ""
+
+    from agent_core.integrations.audit_log import record_decision
+
+    # Numbers and filenames only — never the client, address or line items
+    # (same rule _audit below follows).
+    record_decision(
+        "quotation", new_no, "number_changed", actor or "unknown",
+        extra={"old_quote_no": old_no, "new_quote_no": new_no, "renamed_files": len(renamed)},
+    )
+    return new_file
+
+
+def _resolve_edit_identity(log: list, idx: int, body: "QuotationActionRequest") -> tuple[str, str, str, str | None, list[str]]:
+    """The identity half of an edit — the number and the date, both of
+    which the desk may now change. Returns (quote_no, date, live PDF
+    filename, soft warning, extra changed-field labels for the audit
+    entry).
+
+    Both PUT /{quote_no}/save and PUT /{quote_no} go through here so they
+    can never drift apart on what renumbering actually does."""
+    existing = log[idx]
+    old_no = existing.get("quote_no", "")
+    new_file = existing.get("file", "")
+    warning: str | None = None
+    changed: list[str] = []
+
+    new_no = old_no
+    if (body.quote_no or "").strip():
+        candidate = _normalise_quote_no(body.quote_no)
+        if candidate != old_no:
+            new_no = candidate
+            warning = _pattern_warning(new_no)
+            new_file = _apply_number_change(log, idx, new_no, body.actor)
+            changed.append("quote_no")
+            num = _series_num(new_no)
+            if num is not None and num > _counter_last_num():
+                # A renumber past the counter must push it, so the auto
+                # allocator can never hand this number out again.
+                _write_counter(num)
+
+    old_date = existing.get("date") or datetime.now().strftime("%Y-%m-%d")
+    new_date = old_date
+    if (body.quote_date or "").strip():
+        new_date = _parse_quote_date(body.quote_date).strftime("%Y-%m-%d")
+        if new_date != old_date:
+            changed.append("date")
+
+    return new_no, new_date, new_file, warning, changed
 
 
 def _load_log() -> list:
@@ -77,7 +304,17 @@ def _save_log(log: list):
 
 @router.get("/next-number")
 def next_number():
-    return {"quote_no": _peek_quote_no(), "defaults": {"terms": QUOTE_TERMS_DEFAULT}}
+    """The pre-fill for a new quotation. `quote_no` is a PEEK — it is not
+    consumed until the quotation is actually saved, and the desk may
+    overwrite it with any number they like (see POST /save, /generate).
+    `today` and `pattern_hint` let the screen pre-fill the date field and
+    show the expected shape without hard-coding either in the frontend."""
+    return {
+        "quote_no": _peek_quote_no(),
+        "pattern_hint": CANONICAL_PATTERN_HINT,
+        "today": datetime.now().strftime("%Y-%m-%d"),
+        "defaults": {"terms": QUOTE_TERMS_DEFAULT},
+    }
 
 
 @router.get("/history")
@@ -161,6 +398,15 @@ class QuotationRequest(BaseModel):
     terms: list[str] = QUOTE_TERMS_DEFAULT
     scope: str = ""
     saved_by: str = ""
+    # The number this quotation should carry. On a create (POST /save,
+    # POST /generate) blank means "allocate the next auto number". On an
+    # edit (PUT /{quote_no}…) the path holds the CURRENT number and this
+    # holds the number it should become — blank means "leave it alone".
+    quote_no: str = ""
+    # The real quotation date (YYYY-MM-DD) — the desk is entering old
+    # quotations, so this is not always today. Blank means today on a
+    # create, and "unchanged" on an edit.
+    quote_date: str = ""
 
 
 class QuotationActionRequest(QuotationRequest):
@@ -285,20 +531,23 @@ def generate(body: QuotationActionRequest):
     if not body.items or all(i.qty * i.rate <= 0 for i in body.items):
         raise HTTPException(status_code=400, detail="Add at least one item with price")
 
-    quote_no = _peek_quote_no()
-    quote_date = datetime.now()
+    log = _load_log()
+    # Date BEFORE number, always: _resolve_new_number advances the real
+    # counter, so allocating first would permanently burn a quotation
+    # number every time a request failed validation afterwards — leaving
+    # gaps in the series the desk can never fill.
+    quote_date = _parse_quote_date(body.quote_date)
+    quote_no, number_warning = _resolve_new_number(log, body.quote_no)
 
     pdf_bytes, final_items, is_igst, gst_amt, grand, sub_final = _calc_and_render(quote_no, quote_date, body)
 
     os.makedirs(QUOTE_DIR, exist_ok=True)
-    safe = body.client.name[:20].replace(" ", "_")
-    fname = f"Quotation_{quote_no.replace('/', '_')}_{safe}.pdf"
+    fname = _pdf_filename(quote_no, body.client.name)
     fpath = os.path.join(QUOTE_DIR, fname)
     with open(fpath, "wb") as f:
         f.write(pdf_bytes)
 
     content = _content_fields(body, final_items, is_igst, gst_amt, grand, sub_final)
-    log = _load_log()
     log.append({
         "quote_no": quote_no,
         "date": quote_date.strftime("%Y-%m-%d"),
@@ -311,20 +560,18 @@ def generate(body: QuotationActionRequest):
         "last_edited_by": body.actor or body.saved_by,
     })
     _save_log(log)
-    _commit_quote_no()
 
     _audit("pdf_generated", quote_no, body.actor, status=STATUS_FINAL, pdf_version=1, changed_fields=[], old_grand_total=None, new_grand_total=int(grand))
 
-    return Response(
-        content=pdf_bytes,
-        media_type="application/pdf",
-        headers={
-            "Content-Disposition": f'attachment; filename="{fname}"',
-            "X-Quote-No": quote_no,
-            "X-Grand-Total": str(grand),
-            "X-Pdf-Version": "1",
-        },
-    )
+    headers = {
+        "Content-Disposition": f'attachment; filename="{fname}"',
+        "X-Quote-No": quote_no,
+        "X-Grand-Total": str(grand),
+        "X-Pdf-Version": "1",
+    }
+    if number_warning:
+        headers["X-Number-Warning"] = _header_safe(number_warning)
+    return Response(content=pdf_bytes, media_type="application/pdf", headers=headers)
 
 
 @router.post("/save")
@@ -336,12 +583,15 @@ def save_new(body: QuotationActionRequest):
     if not body.client.name:
         raise HTTPException(status_code=400, detail="Client name is required")
 
-    quote_no = _commit_quote_no()
-    quote_date = datetime.now()
+    log = _load_log()
+    # Date before number — see the same note in generate() above: an
+    # allocated number is gone for good, so nothing may be allocated until
+    # every input has passed validation.
+    quote_date = _parse_quote_date(body.quote_date)
+    quote_no, number_warning = _resolve_new_number(log, body.quote_no)
     final_items, is_igst, gst_amt, grand, sub_final = _calc_totals(body)
     content = _content_fields(body, final_items, is_igst, gst_amt, grand, sub_final)
 
-    log = _load_log()
     log.append({
         "quote_no": quote_no,
         "date": quote_date.strftime("%Y-%m-%d"),
@@ -357,7 +607,13 @@ def save_new(body: QuotationActionRequest):
 
     _audit("created", quote_no, body.actor, status=STATUS_DRAFT, pdf_version=0, changed_fields=[], old_grand_total=None, new_grand_total=int(grand))
 
-    return {"quote_no": quote_no, "status": STATUS_DRAFT, "grand_total": int(grand)}
+    return {
+        "quote_no": quote_no,
+        "date": quote_date.strftime("%Y-%m-%d"),
+        "status": STATUS_DRAFT,
+        "grand_total": int(grand),
+        "number_warning": number_warning,
+    }
 
 
 @router.put("/{quote_no:path}/save")
@@ -381,9 +637,15 @@ def save_existing(quote_no: str, body: QuotationActionRequest):
     content = _content_fields(body, final_items, is_igst, gst_amt, grand, sub_final)
     changed = _changed_field_names(existing, content)
 
+    new_no, new_date, new_file, number_warning, renumber_changes = _resolve_edit_identity(log, idx, body)
+    changed.extend(renumber_changes)
+
     log[idx] = {
         **existing,
         **content,
+        "quote_no": new_no,
+        "date": new_date,
+        "file": new_file,
         # A content save without a fresh PDF never claims "final" — the
         # on-disk PDF (if any) no longer reflects this saved content.
         "status": STATUS_DRAFT,
@@ -395,9 +657,15 @@ def save_existing(quote_no: str, body: QuotationActionRequest):
     }
     _save_log(log)
 
-    _audit("saved", quote_no, body.actor, status=STATUS_DRAFT, pdf_version=int(existing.get("pdf_version", 0)), changed_fields=changed, old_grand_total=existing.get("grand_total"), new_grand_total=int(grand))
+    _audit("saved", new_no, body.actor, status=STATUS_DRAFT, pdf_version=int(existing.get("pdf_version", 0)), changed_fields=changed, old_grand_total=existing.get("grand_total"), new_grand_total=int(grand))
 
-    return {"quote_no": quote_no, "status": STATUS_DRAFT, "grand_total": int(grand)}
+    return {
+        "quote_no": new_no,
+        "date": new_date,
+        "status": STATUS_DRAFT,
+        "grand_total": int(grand),
+        "number_warning": number_warning,
+    }
 
 
 @router.get("/download/{quote_no:path}")
@@ -449,18 +717,22 @@ def update(quote_no: str, body: QuotationActionRequest):
     existing = log[idx]
     _require_ownership(existing, body.acting_role)
 
-    # The printed quote date stays whatever it originally was — editing a
-    # quote fixes its content, it doesn't re-issue it on today's date.
-    quote_date_str = existing.get("date") or datetime.now().strftime("%Y-%m-%d")
+    # Number and date are both editable (2026-12-02): renaming happens
+    # FIRST, so the version-backup block below operates on already-
+    # renumbered files and never leaves a _v1 backup carrying the old
+    # number. The date only moves if the desk actually changed it —
+    # editing a quote otherwise fixes its content without re-issuing it on
+    # today's date.
+    new_quote_no, quote_date_str, renamed_live_file, number_warning, renumber_changes = _resolve_edit_identity(log, idx, body)
     quote_date = datetime.strptime(quote_date_str, "%Y-%m-%d")
-    pdf_bytes, final_items, is_igst, gst_amt, grand, sub_final = _calc_and_render(quote_no, quote_date, body)
+    pdf_bytes, final_items, is_igst, gst_amt, grand, sub_final = _calc_and_render(new_quote_no, quote_date, body)
     content = _content_fields(body, final_items, is_igst, gst_amt, grand, sub_final)
     changed = _changed_field_names(existing, content)
+    changed.extend(renumber_changes)
 
     os.makedirs(QUOTE_DIR, exist_ok=True)
-    safe = body.client.name[:20].replace(" ", "_")
-    fname = f"Quotation_{quote_no.replace('/', '_')}_{safe}.pdf"
-    old_file = existing.get("file", "")
+    fname = _pdf_filename(new_quote_no, body.client.name)
+    old_file = renamed_live_file
     old_version = int(existing.get("pdf_version", 0))
     if old_file:
         old_fpath = os.path.join(QUOTE_DIR, old_file)
@@ -480,6 +752,8 @@ def update(quote_no: str, body: QuotationActionRequest):
     log[idx] = {
         **existing,
         **content,
+        "quote_no": new_quote_no,
+        "date": quote_date_str,
         "status": STATUS_FINAL,
         "file": fname,
         "pdf_version": new_version,
@@ -489,18 +763,17 @@ def update(quote_no: str, body: QuotationActionRequest):
     }
     _save_log(log)
 
-    _audit("updated", quote_no, body.actor, status=STATUS_FINAL, pdf_version=new_version, changed_fields=changed, old_grand_total=existing.get("grand_total"), new_grand_total=int(grand))
+    _audit("updated", new_quote_no, body.actor, status=STATUS_FINAL, pdf_version=new_version, changed_fields=changed, old_grand_total=existing.get("grand_total"), new_grand_total=int(grand))
 
-    return Response(
-        content=pdf_bytes,
-        media_type="application/pdf",
-        headers={
-            "Content-Disposition": f'attachment; filename="{fname}"',
-            "X-Quote-No": quote_no,
-            "X-Grand-Total": str(grand),
-            "X-Pdf-Version": str(new_version),
-        },
-    )
+    headers = {
+        "Content-Disposition": f'attachment; filename="{fname}"',
+        "X-Quote-No": new_quote_no,
+        "X-Grand-Total": str(grand),
+        "X-Pdf-Version": str(new_version),
+    }
+    if number_warning:
+        headers["X-Number-Warning"] = _header_safe(number_warning)
+    return Response(content=pdf_bytes, media_type="application/pdf", headers=headers)
 
 
 @router.delete("/{quote_no:path}")

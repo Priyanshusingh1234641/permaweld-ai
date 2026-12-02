@@ -63,12 +63,25 @@ export function NewQuotationTab({
   // Once a quote_no is bound (either opened via Past Quotations, or
   // allocated by this session's own first Save/Generate), every
   // subsequent Save/Generate click in this component updates THAT exact
-  // entry — never allocates another new one.
+  // entry — never allocates another new one. This is the number as the
+  // SERVER currently has it, i.e. the one that goes in the request URL —
+  // distinct from quoteNoOverride below, which is what the user has typed
+  // into the (editable) field and may not be saved yet.
   const [boundQuoteNo, setBoundQuoteNo] = React.useState<string | null>(editQuote?.quote_no ?? null);
-  // Before anything is bound, show the next-number peek (a
-  // non-committing preview) so the user still sees what number they'll
-  // get.
-  const quoteNo = boundQuoteNo ?? nextNumber.data?.quote_no ?? "";
+
+  // Quotation number and date are both editable (2026-12-02, tender desk
+  // request) — the desk enters OLD quotations too, so neither "today" nor
+  // "whatever the counter says" can be forced on them.
+  //
+  // null = the user hasn't touched this field, so it shows the bound
+  // number if there is one, else the next-number peek (non-committing —
+  // see /quotation/next-number). Same null-means-untouched pattern
+  // termsOverride below already uses, so no effect is needed to re-sync
+  // the field when the peek finally loads.
+  const [quoteNoOverride, setQuoteNoOverride] = React.useState<string | null>(editQuote?.quote_no ?? null);
+  const quoteNo = quoteNoOverride ?? boundQuoteNo ?? nextNumber.data?.quote_no ?? "";
+  const [quoteDateOverride, setQuoteDateOverride] = React.useState<string | null>(editQuote?.date ?? null);
+  const quoteDate = quoteDateOverride ?? nextNumber.data?.today ?? "";
 
   const [category, setCategory] = React.useState<"Product" | "Service">(() => (editQuote?.category as "Product" | "Service") || defaultCategory);
   const [client, setClient] = React.useState(() =>
@@ -111,7 +124,7 @@ export function NewQuotationTab({
     }
     setDirty(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [category, client, items, svc, addPf, termsOverride, scope]);
+  }, [category, client, items, svc, addPf, termsOverride, scope, quoteNoOverride, quoteDateOverride]);
 
   React.useEffect(() => {
     onDirtyChange?.(dirty);
@@ -145,22 +158,41 @@ export function NewQuotationTab({
       add_pf: addPf,
       terms: terms.split("\n").filter((t) => t.trim()),
       scope,
+      // Only send a number the user actually typed. Echoing back an
+      // untouched peek would turn it into an explicit request for THAT
+      // number, which another desk may have taken since the peek loaded —
+      // a pointless "already exists" conflict. Blank means "allocate the
+      // next free number", which is what an untouched field means.
+      // On an edit the field is seeded with the real number, so it is
+      // always sent; the backend no-ops when it hasn't changed.
+      quote_no: quoteNoOverride !== null ? quoteNo.trim() : "",
+      quote_date: quoteDate,
     };
+  }
+
+  // A save/generate that succeeded but came back with a pattern note is
+  // still a success — the quotation IS saved under the typed number.
+  function reportSaved(text: string, warning: string | null | undefined) {
+    setStatus(warning ? { type: "warning", text: `${text}. ${warning}` } : { type: "success", text });
   }
 
   async function handleSave() {
     if (!client.name) return setStatus({ type: "error", text: "Client name is required" });
+    if (quoteNoOverride !== null && !quoteNo.trim()) return setStatus({ type: "error", text: "Quotation number is required" });
 
     setStatus(null);
     try {
-      if (boundQuoteNo) {
-        await saveExisting.mutateAsync({ quoteNo: boundQuoteNo, payload: buildPayload() });
-      } else {
-        const result = await saveNew.mutateAsync(buildPayload());
-        setBoundQuoteNo(result.quote_no);
-      }
+      const result = boundQuoteNo
+        ? await saveExisting.mutateAsync({ quoteNo: boundQuoteNo, payload: buildPayload() })
+        : await saveNew.mutateAsync(buildPayload());
+      // Rebind to whatever the server says the number now is — on a
+      // renumber that is the NEW number, and every later Save/Generate
+      // must address the entry by it, not by the one it used to have.
+      setBoundQuoteNo(result.quote_no);
+      setQuoteNoOverride(result.quote_no);
+      setQuoteDateOverride(result.date);
       setDirty(false);
-      setStatus({ type: "success", text: "Quotation saved" });
+      reportSaved("Quotation saved", result.number_warning);
     } catch (err) {
       setStatus({ type: "error", text: describeError(err).description });
     }
@@ -168,6 +200,7 @@ export function NewQuotationTab({
 
   async function handleGeneratePdf() {
     if (!client.name) return setStatus({ type: "error", text: "Client name is required" });
+    if (quoteNoOverride !== null && !quoteNo.trim()) return setStatus({ type: "error", text: "Quotation number is required" });
     if (subtotal <= 0) {
       return setStatus({ type: "error", text: category === "Service" ? "Enter service quantity and rate" : "Add at least one item with price" });
     }
@@ -177,16 +210,20 @@ export function NewQuotationTab({
 
     setStatus(null);
     try {
-      if (boundQuoteNo) {
-        const { blob } = await update.mutateAsync({ quoteNo: boundQuoteNo, payload });
-        downloadBlob(blob, `Quotation_${boundQuoteNo.replace(/\//g, "_")}.pdf`);
-      } else {
-        const { blob, quoteNo: newQuoteNo } = await generate.mutateAsync(payload);
-        if (newQuoteNo) setBoundQuoteNo(newQuoteNo);
-        downloadBlob(blob, `Quotation_${(newQuoteNo ?? quoteNo).replace(/\//g, "_")}.pdf`);
+      const { blob, quoteNo: savedQuoteNo, numberWarning } = boundQuoteNo
+        ? await update.mutateAsync({ quoteNo: boundQuoteNo, payload })
+        : await generate.mutateAsync(payload);
+      // Same rebinding rule as handleSave — on an edit this is also how a
+      // renumber takes effect, since the response header is the one real
+      // authority on which number the entry now carries.
+      const effectiveQuoteNo = savedQuoteNo ?? boundQuoteNo ?? quoteNo;
+      if (savedQuoteNo) {
+        setBoundQuoteNo(savedQuoteNo);
+        setQuoteNoOverride(savedQuoteNo);
       }
+      downloadBlob(blob, `Quotation_${effectiveQuoteNo.replace(/\//g, "_")}.pdf`);
       setDirty(false);
-      setStatus({ type: "success", text: "PDF generated" });
+      reportSaved("PDF generated", numberWarning);
       // A brand-new quotation that's just been issued resets to a clean
       // slate for the next one — but an edit (bound before this call)
       // never clears the screen out from under the user.
@@ -195,6 +232,10 @@ export function NewQuotationTab({
         setItems([{ ...EMPTY_QUOTATION_ITEM }]);
         setSvc({ type: "", qty: 1, rate: 0 });
         setBoundQuoteNo(null);
+        // Back to "untouched", so both fields follow the refreshed
+        // next-number peek instead of holding the number just issued.
+        setQuoteNoOverride(null);
+        setQuoteDateOverride(null);
       }
     } catch (err) {
       setStatus({ type: "error", text: describeError(err).description });
@@ -206,18 +247,33 @@ export function NewQuotationTab({
 
   return (
     <div>
-      <div className="mb-4 flex items-center gap-4">
-        <div className="rounded-[var(--radius-control)] border border-accent/20 bg-accent-soft px-4 py-2 text-sm text-success">
-          {editQuote ? "Editing Quotation No:" : "Quotation No:"} <b>{quoteNo}</b>
-        </div>
-        <div>
-          <Field label="Category">
-            <select className={nativeSelectClass} value={category} onChange={(e) => setCategory(e.target.value as "Product" | "Service")}>
-              <option>Product</option>
-              <option>Service</option>
-            </select>
-          </Field>
-        </div>
+      {/* Number and date are plain editable inputs, not a read-only badge
+          (2026-12-02): the tender desk enters old quotations, so they must
+          be able to type the real number and the real date. The number is
+          pre-filled with the next free one and is checked for uniqueness
+          server-side on save. */}
+      <div className="mb-4 grid max-w-3xl grid-cols-1 gap-4 sm:grid-cols-3">
+        <Field label="Quotation No *">
+          <Input
+            value={quoteNo}
+            onChange={(e) => setQuoteNoOverride(e.target.value)}
+            placeholder={nextNumber.data?.pattern_hint ?? ""}
+            aria-label="Quotation number"
+          />
+          <p className="mt-1 text-xs text-muted-foreground">
+            {editQuote ? "Change this to renumber the quotation" : `Auto: next free number. Usual format ${nextNumber.data?.pattern_hint ?? "Q-<number>/MM/YYYY"}`}
+          </p>
+        </Field>
+        <Field label="Quotation Date *">
+          <Input type="date" value={quoteDate} onChange={(e) => setQuoteDateOverride(e.target.value)} aria-label="Quotation date" />
+          <p className="mt-1 text-xs text-muted-foreground">Use the real date for an old quotation</p>
+        </Field>
+        <Field label="Category">
+          <select className={nativeSelectClass} value={category} onChange={(e) => setCategory(e.target.value as "Product" | "Service")}>
+            <option>Product</option>
+            <option>Service</option>
+          </select>
+        </Field>
       </div>
 
       <h3 className="font-display mb-2 text-sm font-semibold text-foreground">Customer Details</h3>
