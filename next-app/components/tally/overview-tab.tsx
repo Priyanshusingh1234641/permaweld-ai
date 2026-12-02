@@ -2,9 +2,12 @@
 import { SectionSkeleton, ErrorState } from "@/components/shared/state-views";
 import { MetricCard } from "@/components/dashboard/metric-card";
 import { useTallyOverview } from "@/hooks/use-tally";
-import { formatCompactInr } from "@/lib/utils/format";
+import { formatCompactInr, formatLongDate } from "@/lib/utils/format";
 
-// Port of web/src/pages/Tally.tsx's OverviewTab.
+// Port of web/src/pages/Tally.tsx's OverviewTab. Batch 2 (2026-12-02) —
+// every figure here now comes from the real, Tally-synced store (see
+// types/tally.ts's own header comment); a `null` value renders as "Not
+// available" via MetricCard, never a fabricated 0.
 export function TallyOverviewTab() {
   const { data, isLoading, isError, refetch } = useTallyOverview();
 
@@ -16,11 +19,28 @@ export function TallyOverviewTab() {
 
   return (
     <div>
+      <p className="mb-3 text-xs text-muted-foreground">
+        Tally data as of {data.as_of ? formatLongDate(data.as_of) : "Not available"}
+        {data.health.stale && " — stale, a sync is due"}
+      </p>
+
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <MetricCard label="Business Health" value={`${data.health.score}/100 — ${data.health.status}`} tone={tone} />
-        <MetricCard label="Revenue" value={formatCompactInr(data.sales_summary.total_revenue)} tone="success" />
-        <MetricCard label="Outstanding" value={formatCompactInr(data.outstanding_summary.total_outstanding)} tone="warning" />
-        <MetricCard label="Out of Stock" value={`${data.stock_summary.oos_count} products`} tone={data.stock_summary.oos_count > 0 ? "danger" : "success"} />
+        <MetricCard
+          label="Revenue"
+          value={data.sales_summary ? formatCompactInr(data.sales_summary.total_revenue) : null}
+          tone="success"
+        />
+        <MetricCard
+          label="Outstanding"
+          value={data.outstanding_summary?.total_outstanding != null ? formatCompactInr(data.outstanding_summary.total_outstanding) : null}
+          tone="warning"
+        />
+        <MetricCard
+          label="Out of Stock"
+          value={data.stock_summary ? `${data.stock_summary.out_of_stock} products` : null}
+          tone={data.stock_summary && data.stock_summary.out_of_stock > 0 ? "danger" : "success"}
+        />
       </div>
 
       {data.health.alerts.length > 0 && (
@@ -32,14 +52,6 @@ export function TallyOverviewTab() {
           ))}
         </div>
       )}
-
-      <div className="mt-4 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
-        {Object.entries(data.files).map(([name, ok]) => (
-          <div key={name} className="rounded-[var(--radius-control)] border border-border p-3">
-            {name}: <b className={ok ? "text-success" : "text-danger"}>{ok ? "Available" : "Missing"}</b>
-          </div>
-        ))}
-      </div>
     </div>
   );
 }

@@ -8,27 +8,26 @@ import { useTallyOutstanding } from "@/hooks/use-tally";
 import { formatCompactInr, formatNumber } from "@/lib/utils/format";
 import { categoricalColor } from "@/lib/utils/chart-colors";
 
-// Port of web/src/pages/Tally.tsx's OutstandingTab. This is Tally's OWN
-// outstanding figure, computed from a separate Tally export
-// (tally_outstanding.xlsx) — a distinct real source from the
-// authoritative Accounts "Outstanding" page (smart_accounts.py, ₹17.5M,
-// data/desk3_accounts/outstanding_data.xlsx). The two can legitimately
-// differ (different export, possibly different period/scope); this page
-// never merges or compares them — each is labeled by its own real source.
+// Port of web/src/pages/Tally.tsx's OutstandingTab. Batch 2 (2026-12-02)
+// — now the real, Tally-synced per-customer rollup (agent_core.
+// tally_history.outstanding_rollup), not the old tally_outstanding.xlsx
+// export. A distinct real source/scope from the Accounts "Outstanding"
+// page (smart_accounts.py) — the two can legitimately differ; this page
+// never merges or compares them, each is labeled by its own real source.
 export function TallyOutstandingTab() {
   const { data, isLoading, isError, refetch } = useTallyOutstanding();
 
   if (isLoading) return <SectionSkeleton rows={4} />;
   if (isError || !data) return <ErrorState description="Could not load Tally outstanding data." onRetry={() => refetch()} />;
-  if (data.total_bills === 0) return <NoDataWarning hint="Export tally_outstanding.xlsx from Tally → Bills Receivable." />;
+  if (!data.total_clients) return <NoDataWarning hint="Waiting for the real Tally outstanding sync to run." />;
 
   return (
     <div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-        <MetricCard label="Outstanding (Tally)" value={formatCompactInr(data.total_outstanding)} tone="warning" />
-        <MetricCard label="Bills" value={formatNumber(data.total_bills)} />
-        <MetricCard label="Overdue" value={data.overdue_count} tone="warning" />
-        <MetricCard label="Critical >45d" value={data.critical_count} tone="danger" />
+        <MetricCard label="Outstanding (Tally)" value={data.total_outstanding != null ? formatCompactInr(data.total_outstanding) : null} tone="warning" />
+        <MetricCard label="Clients" value={data.total_clients != null ? formatNumber(data.total_clients) : null} />
+        <MetricCard label="High Risk (180-360d)" value={data.high_risk_count} tone="warning" />
+        <MetricCard label="Critical >360d" value={data.critical_count} tone="danger" />
       </div>
       <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card>
@@ -54,12 +53,12 @@ export function TallyOutstandingTab() {
           <CardContent>
             <ResponsiveContainer width="100%" height={260}>
               <PieChart>
-                <Pie data={data.ageing} dataKey="count" nameKey="bucket" innerRadius={50} outerRadius={90}>
+                <Pie data={data.ageing} dataKey="amount" nameKey="bucket" innerRadius={50} outerRadius={90}>
                   {data.ageing.map((_, i) => (
                     <Cell key={i} fill={categoricalColor(i)} />
                   ))}
                 </Pie>
-                <Tooltip />
+                <Tooltip formatter={(v) => formatCompactInr(Number(v ?? 0))} />
               </PieChart>
             </ResponsiveContainer>
           </CardContent>

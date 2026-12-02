@@ -11,13 +11,13 @@ export function TallyStockTab() {
 
   if (isLoading) return <SectionSkeleton rows={3} />;
   if (isError || !data) return <ErrorState description="Could not load Tally stock data." onRetry={() => refetch()} />;
-  if (data.total_products === 0) return <NoDataWarning hint="Export tally_stock.xlsx from Tally → Stock Summary." />;
+  if (data.total_products === 0) return <NoDataWarning hint="Waiting for the real Tally stock sync to run." />;
 
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
       <MetricCard label="Products" value={formatNumber(data.total_products)} tone="success" />
-      <MetricCard label="Out of Stock" value={data.oos_count} tone="danger" />
-      <MetricCard label="Low Stock" value={data.low_stock_count} tone="warning" />
+      <MetricCard label="Out of Stock" value={data.out_of_stock} tone="danger" />
+      <MetricCard label="Low Stock" value={data.low_stock} tone="warning" />
     </div>
   );
 }

@@ -1,15 +1,41 @@
-// Mirrors web/src/pages/Tally.tsx's per-tab response shapes exactly —
-// each backed by a real fastapi_service Tally endpoint, sourced from
-// Excel exports the user pulls from TallyPrime (tally_sales.xlsx,
-// tally_stock.xlsx, tally_outstanding.xlsx, tally_purchases.xlsx).
+// Batch 2 (2026-12-02) — retired the old data/tally_exports/*.xlsx
+// pipeline as this page's source. Every endpoint below is now backed by
+// the real, Tally-synced store (agent_core.tally_history /
+// agent_core.analytics_store) — see fastapi_service/routers/tally.py's
+// own per-endpoint comments for exactly which real loader replaced
+// which Excel one. A figure that isn't synced yet is `null`, never a
+// fabricated 0 — MetricCard already renders `null` as "Not available".
+
+export interface TallyWorkingCapital {
+  period?: { from: string; to: string };
+  revenue: number | null;
+  purchases: number | null;
+  receivables: number | null;
+  stock_value: number | null;
+  dso_days: number | null;
+  days_inventory: number | null;
+  gross_margin_est: number | null;
+  purchase_ratio_pct: number | null;
+  net_working_capital: number | null;
+  cash_conversion_cycle: number | null;
+}
+
+export interface TallyHealth {
+  score: number;
+  status: "Healthy" | "Watch" | "Caution" | "Critical";
+  alerts: string[];
+  as_of: string | null;
+  stale: boolean;
+  staleness_days: number | null;
+}
 
 export interface TallyOverview {
-  health: { score: number; status: string; alerts: string[] };
-  working_capital: Record<string, number>;
-  sales_summary: { total_revenue: number; total_clients: number; total_transactions: number };
-  stock_summary: { total_products: number; oos_count: number };
-  outstanding_summary: { total_outstanding: number; overdue_count: number };
-  files: Record<string, boolean>;
+  health: TallyHealth;
+  working_capital: TallyWorkingCapital;
+  sales_summary: { total_revenue: number; total_transactions: number; total_clients: number | null } | null;
+  stock_summary: TallyStock | null;
+  outstanding_summary: { status?: string; total_outstanding: number | null; critical_clients: number | null; high_risk_clients: number | null; total_clients: number | null } | null;
+  as_of: string | null;
 }
 
 export interface TallySales {
@@ -22,37 +48,35 @@ export interface TallySales {
 
 export interface TallyStock {
   total_products: number;
-  oos_count: number;
-  low_stock_count: number;
+  physical_product_count?: number;
+  service_item_count?: number;
+  total_value: number;
+  out_of_stock: number;
+  low_stock: number;
+  categories?: Record<string, { count: number; total_bal: number; out_of_stock: number }>;
 }
 
 export interface TallyOutstanding {
-  total_outstanding: number;
-  total_bills: number;
-  overdue_count: number;
-  critical_count: number;
+  total_outstanding: number | null;
+  total_clients: number | null;
+  critical_count: number | null;
+  high_risk_count: number | null;
   top_outstanding: { client: string; amount: number }[];
-  ageing: { bucket: string; count: number }[];
+  ageing: { bucket: string; amount: number }[];
 }
 
 export interface TallyPurchases {
-  total_purchases?: number;
-  total_bills?: number;
-  unique_vendors?: number;
-  top_vendors?: { vendor: string; purchase: number }[];
-}
-
-export interface TallyFxSimulation {
-  error?: string;
-  cost_increase_inr?: number;
-  margin_squeeze_pct?: number;
-  recommendation?: string;
+  period?: { from: string; to: string };
+  total_purchases: number | null;
+  total_vendors: number | null;
+  top_vendors: { vendor: string; amount: number }[];
+  monthly: { month: string; amount: number }[];
 }
 
 export interface TallyAnalytics {
-  working_capital: Record<string, number>;
-  slow_movers: Record<string, unknown>[];
-  fx_simulation: TallyFxSimulation;
+  working_capital: TallyWorkingCapital;
+  slow_movers: Record<string, unknown>[] | null;
+  fx_simulation: Record<string, unknown> | null;
 }
 
 export interface TallyQuickQuestions {
@@ -128,35 +152,40 @@ export interface TallyAgentQueryResult {
   result: Record<string, unknown> & { status: string; reason?: string };
 }
 
-// Live Sync — loads Tally Excel exports into the local SQLite database
-// and generates freshness alerts.
+// Live Sync ("Sync" page) — Batch 2: "Run Sync Now" triggers the real
+// tallyIngestion/stockMasterSync jobs (agent_core.tally_history) plus a
+// real analytics-store rebuild; status/alerts read the real synced
+// store. See fastapi_service/routers/live_sync.py's own module
+// docstring for what this replaced.
 export interface LiveSyncTodaySummary {
-  today_revenue: number;
-  today_txns: number;
-  total_outstanding: number;
-  usd_inr: number;
-}
-
-export interface LiveSyncFileStatus {
-  exists: boolean;
-  fresh: boolean;
-  age_hrs: number;
+  today_revenue: number | null;
+  today_txns: number | null;
+  today_customers: number | null;
+  recent_sales: { date: string; client_name: string; gross_total: number }[];
+  total_outstanding: number | null;
+  usd_inr: number | null;
 }
 
 export interface LiveSyncAlert {
+  type: string;
   priority: string;
   message: string;
+  action?: string;
 }
 
 export interface LiveSyncStatus {
   alerts: LiveSyncAlert[];
   critical_count: number;
   high_count: number;
-  sync_status: { files: Record<string, LiveSyncFileStatus> };
+  sync_status: { jobs: Record<string, { status: string; completed_at: string | null; result?: Record<string, unknown> }> };
   last_sync: string;
+  as_of: string | null;
 }
 
 export interface LiveSyncResult {
   status: "success" | "error";
+  tally_ingestion?: Record<string, unknown>;
+  stock_master_sync?: Record<string, unknown>;
+  analytics_rebuild?: Record<string, unknown>;
   error?: string;
 }

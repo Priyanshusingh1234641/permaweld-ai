@@ -13,7 +13,7 @@ export function TallySalesTab() {
 
   if (isLoading) return <SectionSkeleton rows={4} />;
   if (isError || !data) return <ErrorState description="Could not load Tally sales data." onRetry={() => refetch()} />;
-  if (data.total_transactions === 0) return <NoDataWarning hint="Export tally_sales.xlsx from Tally → Sales Register." />;
+  if (data.total_transactions === 0) return <NoDataWarning hint="Waiting for the real Tally sales sync to run." />;
 
   return (
     <div>
