@@ -12,17 +12,12 @@ TENDER_FILE   = os.path.join(DATA_DIR, "tenders.json")
 AWARDED_FILE  = os.path.join(DATA_DIR, "awarded.json")
 SALES_FILE    = os.path.join(DATA_DIR, "sales_invoices.json")
 
-INDIAN_STATES = [
-    "Andhra Pradesh","Arunachal Pradesh","Assam","Bihar","Chhattisgarh",
-    "Goa","Gujarat","Haryana","Himachal Pradesh","Jharkhand","Karnataka",
-    "Kerala","Madhya Pradesh","Maharashtra","Manipur","Meghalaya","Mizoram",
-    "Nagaland","Odisha","Punjab","Rajasthan","Sikkim","Tamil Nadu","Telangana",
-    "Tripura","Uttar Pradesh","Uttarakhand","West Bengal",
-    "Andaman and Nicobar Islands","Chandigarh","Dadra and Nagar Haveli",
-    "Daman and Diu","Delhi","Jammu and Kashmir","Ladakh","Lakshadweep","Puducherry"
-]
-
-GST_RATES = [0, 5, 12, 18, 28]
+# The states list and the GST rates now live in agent_core.portal.states /
+# .gst — one source of truth, and the states there carry their GST state
+# codes (Mani's 21 May email asks for State Code to fill in automatically,
+# which this list could never do). Re-exported under the old names so every
+# existing caller keeps working unchanged.
+from agent_core.portal import GST_RATES, INDIAN_STATES  # noqa: E402,F401
 
 
 # ════════════════════════════════════════════════════════════
@@ -149,37 +144,37 @@ def get_sales_invoice_df() -> pd.DataFrame:
     return pd.DataFrame(invoices)
 
 
-def calculate_gst(amount: float, gst_rate: float, state: str) -> dict:
-    """Calculate GST based on state"""
-    gst_amount = amount * gst_rate / 100
-    is_karnataka = state.lower() == "karnataka"
+def calculate_gst(amount: float, gst_rate: float, state: str, apply_gst: bool = True) -> dict:
+    """GST split for an already-computed amount.
 
-    if is_karnataka:
-        return {
-            "subtotal":    amount,
-            "cgst_rate":   gst_rate / 2,
-            "sgst_rate":   gst_rate / 2,
-            "cgst_amount": gst_amount / 2,
-            "sgst_amount": gst_amount / 2,
-            "igst_rate":   0,
-            "igst_amount": 0,
-            "gst_amount":  gst_amount,
-            "grand_total": amount + gst_amount,
-            "type":        "CGST+SGST"
-        }
-    else:
-        return {
-            "subtotal":    amount,
-            "cgst_rate":   0,
-            "sgst_rate":   0,
-            "cgst_amount": 0,
-            "sgst_amount": 0,
-            "igst_rate":   gst_rate,
-            "igst_amount": gst_amount,
-            "gst_amount":  gst_amount,
-            "grand_total": amount + gst_amount,
-            "type":        "IGST"
-        }
+    Thin adapter over agent_core.portal.gst.compute_totals (the one real
+    implementation) kept at this name and shape so existing callers —
+    fastapi_service/routers/invoices.py — keep working unchanged. Three
+    things this gains over the hand-rolled version it replaces:
+      - rounds to 2 decimals (an invoice figure, not a raw float), and
+        derives CGST+SGST from the halves so they always sum to gst_amount
+      - resolves the state properly, so "KARNATAKA " or an old alias no
+        longer silently falls through to IGST
+      - carries the amount in words, which Mani's email asks for
+    """
+    from agent_core.portal import amount_in_words, compute_totals
+
+    totals = compute_totals(
+        [{"qty": 1, "rate": amount}], state=state, apply_gst=apply_gst, gst_rate=gst_rate
+    )
+    return {
+        "subtotal":    totals["subtotal"],
+        "cgst_rate":   totals["cgst_rate"],
+        "sgst_rate":   totals["sgst_rate"],
+        "cgst_amount": totals["cgst_amount"],
+        "sgst_amount": totals["sgst_amount"],
+        "igst_rate":   totals["igst_rate"],
+        "igst_amount": totals["igst_amount"],
+        "gst_amount":  totals["gst_amount"],
+        "grand_total": totals["grand_total"],
+        "grand_total_in_words": amount_in_words(totals["grand_total"]),
+        "type":        totals["gst_type"],
+    }
 
 
 def get_financial_year() -> str:

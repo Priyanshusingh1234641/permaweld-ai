@@ -113,22 +113,23 @@ def data(year: str | None = None):
 # tender_data.xlsx that /data and /overview above read).
 # ════════════════════════════════════════════════════════════
 
-INDIAN_STATES = [
-    "Andhra Pradesh", "Arunachal Pradesh", "Assam", "Bihar", "Chhattisgarh",
-    "Goa", "Gujarat", "Haryana", "Himachal Pradesh", "Jharkhand", "Karnataka",
-    "Kerala", "Madhya Pradesh", "Maharashtra", "Manipur", "Meghalaya", "Mizoram",
-    "Nagaland", "Odisha", "Punjab", "Rajasthan", "Sikkim", "Tamil Nadu", "Telangana",
-    "Tripura", "Uttar Pradesh", "Uttarakhand", "West Bengal",
-    "Andaman and Nicobar Islands", "Chandigarh", "Dadra and Nagar Haveli",
-    "Daman and Diu", "Delhi", "Jammu and Kashmir", "Ladakh", "Lakshadweep", "Puducherry",
-]
+# Was a verbatim duplicate of modules_data.INDIAN_STATES. Both now come
+# from agent_core.portal.states, which also carries the GST state codes.
+from agent_core.portal import GST_STATE_CODES, INDIAN_STATES  # noqa: E402
 
 
 @router.get("/meta")
 def meta():
+    """Dropdown data for the Tender/Quotation form. `state_codes` lets the
+    State Code box fill itself in from the chosen state (Mani's 21 May
+    email) instead of being typed by hand."""
     from modules_data import get_next_offer_no
 
-    return {"states": INDIAN_STATES, "next_offer_no": get_next_offer_no()}
+    return {
+        "states": INDIAN_STATES,
+        "state_codes": {name: code for code, name in GST_STATE_CODES.items()},
+        "next_offer_no": get_next_offer_no(),
+    }
 
 
 @router.get("/saved")
