@@ -37,6 +37,31 @@ def _fixture_connection() -> duckdb.DuckDBPyConnection:
         ('2026-04-01', 'V4', 'Sales', 'Beta Traders', 'cust_2', 'OMEGA 85 5KG', 1, '100/KGS', 100.0, 'OMEGA'),
         ('2025-07-01', 'V5', 'Sales', 'Gamma Co', 'cust_3', 'UNKNOWN ITEM', 1, '50/No', 50.0, NULL)
     """)
+    # Real bug fix, 2026-12-02: voucher-level `sales` table, the one
+    # query_metric's sales_amount now uses as its totals_table (mirrors
+    # purchase_amount's own 2026-11-10 fix) — matches Tally's own Sales
+    # Register total exactly (confirmed live). Per-voucher totals here
+    # equal the sum of that voucher's own sales_detail_lines rows (V1=
+    # 1000, V2=1000, V3=2000, V4=100, V5=50) so every pre-existing total
+    # stays numerically identical to before; V6 is a sales voucher with
+    # NO corresponding sales_detail_lines row at all (a service-only
+    # invoice) — the real-world case the old line-item-only sum missed
+    # entirely, exercised by the dedicated totals_table tests below.
+    con.execute("""
+        CREATE TABLE sales (
+            date VARCHAR, voucher_no VARCHAR, party VARCHAR, vch_type VARCHAR,
+            amount DOUBLE, source_company VARCHAR, canonical_customer_id VARCHAR
+        )
+    """)
+    con.execute("""
+        INSERT INTO sales VALUES
+        ('2025-04-15', 'V1', 'Acme Ltd', 'Sales', 1000.0, 'Co', 'cust_1'),
+        ('2025-05-20', 'V2', 'Acme Ltd', 'Sales', 1000.0, 'Co', 'cust_1'),
+        ('2025-06-10', 'V3', 'Beta Traders', 'Sales', 2000.0, 'Co', 'cust_2'),
+        ('2026-04-01', 'V4', 'Beta Traders', 'Sales', 100.0, 'Co', 'cust_2'),
+        ('2025-07-01', 'V5', 'Gamma Co', 'Sales', 50.0, 'Co', 'cust_3'),
+        ('2025-07-15', 'V6', 'Gamma Co', 'Sales', 500.0, 'Co', 'cust_3')
+    """)
     con.execute("""
         CREATE TABLE purchase_detail_lines (
             date VARCHAR, voucher_no VARCHAR, vch_type VARCHAR, party VARCHAR,
@@ -156,10 +181,16 @@ class TestQueryMetricBasics(unittest.TestCase):
         self.assertIn("Unknown metric", result["message"])
 
     def test_total_sales_no_dimension(self):
+        """sales_amount's "none" dimension uses the voucher-level `sales`
+        totals_table (2026-12-02 fix, mirrors purchase_amount) — V6
+        (500.0, a service-only sale with no sales_detail_lines row at
+        all) is real revenue Tally's own Sales Register counts, so it is
+        included here even though the line-item table never had it."""
         result = qm.query_metric("sales_amount", dimension="none")
         self.assertEqual(result["status"], "success")
-        self.assertAlmostEqual(result["total"], 1000.0 + 1000.0 + 2000.0 + 100.0 + 50.0, delta=0.01)
-        self.assertEqual(result["caveat"], qm._METRICS["sales_amount"].caveat)
+        self.assertAlmostEqual(result["total"], 1000.0 + 1000.0 + 2000.0 + 100.0 + 50.0 + 500.0, delta=0.01)
+        self.assertEqual(result["caveat"], qm._METRICS["sales_amount"].totals_caveat)
+        self.assertIn("matches Tally's own Sales Register", result["caveat"])
 
     def test_sales_by_product_group_sums_correctly_and_unclassified_is_grouped(self):
         result = qm.query_metric("sales_amount", dimension="product_group")
@@ -217,7 +248,9 @@ class TestQueryMetricBasics(unittest.TestCase):
         self.assertEqual(result["period"]["from_date"], "2025-04-01")
         self.assertEqual(result["period"]["to_date"], "2026-03-31")
         # V4 (2026-04-01) is FY2026-27, excluded from FY2025-26's total.
-        self.assertAlmostEqual(result["total"], 1000.0 + 1000.0 + 2000.0 + 50.0, delta=0.01)
+        # V6 (2025-07-15, 500.0) is in-range and included — see
+        # test_total_sales_no_dimension's own comment on the totals_table fix.
+        self.assertAlmostEqual(result["total"], 1000.0 + 1000.0 + 2000.0 + 50.0 + 500.0, delta=0.01)
 
     def test_explicit_date_range_overrides_and_excludes_outside_rows(self):
         result = qm.query_metric("sales_amount", dimension="none", from_date="2025-04-01", to_date="2025-05-31")
@@ -234,9 +267,14 @@ class TestQueryMetricBasics(unittest.TestCase):
         grouping by canonical_customer_id — two sales rows under
         DIFFERENT raw party-name spellings but the SAME real customer
         (same canonical_customer_id) must merge into one row, not two."""
+        # sales_amount's "customer" dimension now uses the voucher-level
+        # `sales` table (2026-12-02 totals_table fix) — the extra row
+        # goes there, not sales_detail_lines, to actually exercise this
+        # dimension's real query path. Voucher no "V9" (not "V6") to
+        # avoid colliding with the fixture's own existing V6 row.
         self._con.execute("""
-            INSERT INTO sales_detail_lines VALUES
-            ('2025-08-01', 'V6', 'Sales', 'ACME LIMITED (TYPO SPELLING)', 'cust_1', 'OMEGA 85 5KG', 1, '100/KGS', 500.0, 'OMEGA')
+            INSERT INTO sales VALUES
+            ('2025-08-01', 'V9', 'ACME LIMITED (TYPO SPELLING)', 'Sales', 500.0, 'Co', 'cust_1')
         """)
         result = qm.query_metric("sales_amount", dimension="customer")
         by_cust = {r["customer"]: r["value"] for r in result["rows"]}
@@ -252,8 +290,8 @@ class TestQueryMetricBasics(unittest.TestCase):
         too, confirming two different NULL-canonical rows on two
         different tables each keep their own distinct name)."""
         self._con.execute("""
-            INSERT INTO sales_detail_lines VALUES
-            ('2025-08-02', 'V7', 'Sales', 'Brand New Customer Co', NULL, 'OMEGA 85 5KG', 1, '100/KGS', 700.0, 'OMEGA')
+            INSERT INTO sales VALUES
+            ('2025-08-02', 'V10', 'Brand New Customer Co', 'Sales', 700.0, 'Co', NULL)
         """)
         result = qm.query_metric("sales_amount", dimension="customer")
         by_cust = {r["customer"]: r["value"] for r in result["rows"]}
@@ -264,8 +302,8 @@ class TestQueryMetricBasics(unittest.TestCase):
         gone missing from the identity store (e.g. a store reset) must
         keep showing the raw ID rather than erroring or dropping the row."""
         self._con.execute("""
-            INSERT INTO sales_detail_lines VALUES
-            ('2025-08-03', 'V8', 'Sales', 'Orphaned ID Co', 'cust_does_not_exist', 'OMEGA 85 5KG', 1, '100/KGS', 300.0, 'OMEGA')
+            INSERT INTO sales VALUES
+            ('2025-08-03', 'V11', 'Orphaned ID Co', 'Sales', 300.0, 'Co', 'cust_does_not_exist')
         """)
         result = qm.query_metric("sales_amount", dimension="customer")
         by_cust = {r["customer"]: r["value"] for r in result["rows"]}
@@ -354,6 +392,46 @@ class TestQueryMetricBasics(unittest.TestCase):
         self.assertEqual(totals_result["data_as_of"], "2026-04-05")  # MAX(date) on `purchase`
         detail_result = qm.query_metric("purchase_amount", dimension="product_group")
         self.assertEqual(detail_result["data_as_of"], "2025-04-10")  # MAX(date) on purchase_detail_lines
+
+    def test_sales_amount_none_dimension_uses_the_voucher_level_totals_table(self):
+        """Real bug fix, 2026-12-02 (MD-priority sales reconciliation):
+        mirrors purchase_amount's own 2026-11-10 fix. The OLD behavior
+        (summing sales_detail_lines) would have returned 4150.0 here —
+        V6 has no inventory line at all (a service-only sale), mirroring
+        the real, live-confirmed finding (Tally's own Sales Register
+        total was ~27% higher than sales_detail_lines' sum for the
+        current FY). The fixed behavior must use the voucher-level
+        `sales` table (1000+1000+2000+100+50+500 = 4650)."""
+        result = qm.query_metric("sales_amount", dimension="none")
+        self.assertEqual(result["total"], 4650.0)
+        self.assertEqual(result["caveat"], qm._METRICS["sales_amount"].totals_caveat)
+        self.assertIn("matches Tally's own Sales Register", result["caveat"])
+
+    def test_sales_amount_by_product_group_still_uses_the_line_item_table_and_is_caveated_lower(self):
+        """product_group has no column on the voucher-level `sales` table
+        — this dimension must fall back to sales_detail_lines (the only
+        table that was ever correct here, a real subset: 4150.0, not the
+        full 4650.0), with the detail-table caveat explaining the gap
+        rather than the reliable totals_caveat."""
+        result = qm.query_metric("sales_amount", dimension="product_group")
+        self.assertAlmostEqual(sum(r["value"] for r in result["rows"]), 4150.0, delta=0.01)
+        self.assertEqual(result["caveat"], qm._METRICS["sales_amount"].caveat)
+
+    def test_sales_amount_product_group_filter_also_forces_the_line_item_table(self):
+        """Even with dimension='none', a product_group FILTER needs the
+        line-item table (only it has that column) — must not silently try
+        to filter the voucher-level `sales` table, which has no such
+        column."""
+        result = qm.query_metric("sales_amount", dimension="none", filters={"product_group": "OMEGA"})
+        self.assertEqual(result["status"], "success")
+        self.assertAlmostEqual(result["total"], 1000.0 + 2000.0 + 100.0, delta=0.01)
+        self.assertEqual(result["caveat"], qm._METRICS["sales_amount"].caveat)
+
+    def test_sales_amount_data_as_of_reflects_the_table_actually_used(self):
+        totals_result = qm.query_metric("sales_amount", dimension="none")
+        self.assertEqual(totals_result["data_as_of"], "2026-04-01")  # MAX(date) on `sales`
+        detail_result = qm.query_metric("sales_amount", dimension="product_group")
+        self.assertEqual(detail_result["data_as_of"], "2026-04-01")  # MAX(date) on sales_detail_lines (V4)
 
     def test_outstanding_amount_is_ledger_level_with_an_honest_caveat(self):
         """Total is 8000.0 (Acme 5000 + Beta 3000) — Gamma Supplier's real

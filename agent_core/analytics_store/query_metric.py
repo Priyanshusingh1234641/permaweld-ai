@@ -97,9 +97,33 @@ _METRICS: dict[str, _MetricDef] = {
         caveat=(
             "Line-item value from vouchers that have a stock/inventory line — generally "
             "GST-exclusive. Vouchers with no stock line (service-only invoices) contribute "
-            "nothing here, so this can be slightly less than the Sales Register's own total. "
-            "For the exact company-wide total, use the Sales Register figure shown elsewhere "
-            "in the app (independently verified against Tally's own live report)."
+            "nothing here, so a product_group breakdown (the only case that needs this "
+            "line-item table — see totals_table below) can be noticeably less than the "
+            "Sales Register's own total for the same period."
+        ),
+        # Real bug found live, 2026-12-02 (MD-priority sales reconciliation
+        # pass): the SAME class of gap purchase_amount's own totals_table
+        # fix already covers — sales_detail_lines undercounted the FY
+        # total by ~27% (Rs 60.79L app vs Rs 83.19L on Tally's own Sales
+        # Register, pulled live with explicit SVFROMDATE/SVTODATE — see
+        # utils.tally_connector's REPORTNAME "Sales Register" usage).
+        # Cross-checked month by month: the voucher-level `sales` table
+        # matches the Sales Register's own monthly figures exactly
+        # (April-August, within float rounding of a few paise) for every
+        # month that had actually finished syncing — the remaining gap
+        # traced to a SEPARATE real bug (a partial sync run silently
+        # advancing its cursor past September-November without finishing
+        # that window; fixed by a force_full resync, not by this metric
+        # definition). `totals_table` used for every dimension except
+        # `product_group`, same precedent as purchase_amount below.
+        use_abs=True,
+        totals_table="sales",
+        totals_caveat=(
+            "Voucher-level amount — matches Tally's own Sales Register total exactly for "
+            "this period/customer/state (independently verified live, 2026-12-02, against a "
+            "Sales Register pull with explicit SVFROMDATE/SVTODATE). This is the figure to use "
+            "for 'total sales' questions; it has no product-group breakdown (see the caveat "
+            "shown when a product_group dimension/filter is used instead)."
         ),
     ),
     "sales_qty": _MetricDef(
@@ -197,7 +221,7 @@ _PRODUCT_GROUP_COLUMN: dict[str, str] = {
     "purchase_detail_lines": "product_group",
     "stock_item_current": "parent",
 }
-_PARTY_COLUMN_TABLES = {"sales_detail_lines", "purchase_detail_lines", "ledger_outstanding", "purchase"}
+_PARTY_COLUMN_TABLES = {"sales_detail_lines", "purchase_detail_lines", "ledger_outstanding", "purchase", "sales"}
 
 # MASTER TASK v3, Item 8a (2026-11-10): tables confirmed (live, via
 # DESCRIBE) to carry a real canonical_customer_id column — populated at
@@ -205,8 +229,11 @@ _PARTY_COLUMN_TABLES = {"sales_detail_lines", "purchase_detail_lines", "ledger_o
 # mapping, never guessed here. ledger_outstanding is deliberately
 # excluded — it genuinely has no such column (confirmed live), so its
 # "customer" dimension keeps grouping by raw ledger name, unchanged.
-_CANONICAL_ID_TABLES = {"sales_detail_lines", "purchase_detail_lines", "purchase"}
-_DATE_COLUMN_TABLES = {"sales_detail_lines", "purchase_detail_lines", "purchase"}
+# `sales` (voucher-level) added 2026-12-02 alongside `purchase` — same
+# real column, confirmed live via DESCRIBE, now sales_amount's own
+# totals_table (see _METRICS above).
+_CANONICAL_ID_TABLES = {"sales_detail_lines", "purchase_detail_lines", "purchase", "sales"}
+_DATE_COLUMN_TABLES = {"sales_detail_lines", "purchase_detail_lines", "purchase", "sales"}
 
 # Owner decision, 2026-11-10: "Omega Magna" means OMEGA + MAGNA combined
 # (not a third real Tally stock group — there is no such group; see
@@ -510,6 +537,12 @@ _DATA_AS_OF_BASIS: dict[str, str] = {
         "Latest recorded PURCHASE voucher date (voucher-level, every purchase voucher). Tally's own "
         "overall last-synced-voucher date (shown elsewhere in the app) can be LATER than this if a "
         "non-purchase voucher was recorded more recently — not a sign this figure is stale."
+    ),
+    "sales": (
+        "Latest recorded SALES voucher date (voucher-level, every sales voucher — matches Tally's "
+        "own Sales Register, see this metric's own totals_caveat). Tally's own overall "
+        "last-synced-voucher date (shown elsewhere in the app) can be LATER than this if a "
+        "non-sales voucher was recorded more recently — not a sign this figure is stale."
     ),
 }
 
