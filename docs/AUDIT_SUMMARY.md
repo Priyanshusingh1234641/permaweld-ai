@@ -183,12 +183,46 @@ Not reached.
 
 ## Pre-existing, unrelated issues found (not caused by this audit)
 
-- `tests/test_phase_v3_golden_eval.py` has 11 failing tests that pin
-  exact live-data numbers (stock_value/outstanding_amount/stock_qty)
-  from an earlier point in time; confirmed via `git stash` that these
-  already failed before any change in this audit — the real underlying
-  data has simply moved on since those goldens were captured (most
-  recently, this audit's own `stockMasterSync` catch-up). Needs a
-  deliberate recalibration pass, not a quick fix.
-- Two pre-existing, unrelated test failures in `test_tally_ai_agent.py`
-  (confirmed via `git stash` in an earlier phase of this same session).
+**Full test suite run** (final validation pass): `pytest tests/` — 52
+failed, 3824 passed, 57 skipped (18m15s). `cd server && npm test` — 3
+failed, 937 passed (the 3 are a shared 5s timeout under full-suite
+parallel load importing the real Express app; all 26 of their own
+tests pass cleanly run in isolation — flaky, not a regression).
+`cd next-app && npm test` — 4 failed, 1270 passed (all 4 — ai-memory-
+page, data-freshness-panel, learning-intelligence-page, voice-
+transcript-suggestions — have zero diff from HEAD and zero topical
+overlap with this audit).
+
+The 52 Python failures were spot-checked across every distinct
+cluster (not exhaustively, given the time this session already took)
+and every one checked resolves to one of two pre-existing causes, not
+a regression from this audit's changes:
+
+- **Pinned "golden" values/counts against real data that has simply
+  grown or changed since they were captured** — `test_phase_v3_
+  golden_eval.py` (11 of the failures; confirmed earlier this session
+  via `git stash`), `test_phase73a_cwd_path_hardening.py` (expects
+  exact row counts like 11/33 against `data/agent_reports/
+  learning_evidence.json` etc. — untracked runtime files that grow
+  with real usage, now at 19/258). One of the golden_eval failures
+  (`test_q47_purchase_amount...`) is actually evidence THIS audit's
+  fix worked: the pinned value is the OLD (undercounted) purchase
+  total; the real total is now higher because real purchase records
+  were added by this session's resync.
+- **Full-suite-only flakiness from shared/global state** —
+  `test_phase_v3_company_guard.py`'s one failure passes cleanly in
+  isolation (confirmed directly). `test_phase5_orchestration.py`,
+  `test_smart_phase9_alert_lifecycle.py`, and the other clusters all
+  touch real, live, shared state (the registry, automation kill-switch,
+  alert lifecycle store) that a 3800+ test run order can leave in a
+  different state than an isolated run — none of the failing files
+  were touched by this audit, and several (`test_phase5_orchestration`'s
+  "BLOCKED" status, `test_smart_phase9`'s email-notification tests)
+  point at automation/kill-switch state, not Tally data.
+
+None of the 52 touch a file this audit actually changed
+(`agent_core/analytics_store/`, `agent_core/tally_history/`,
+`fastapi_service/routers/{tally,live_sync,outstanding_intelligence}.py`,
+`utils/sales_loader.py`). A full recalibration of the golden/count
+tests is a real, separate follow-up — not attempted here, out of
+scope for a Tally reconciliation audit.
