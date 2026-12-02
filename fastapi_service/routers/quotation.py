@@ -784,12 +784,23 @@ def delete(quote_no: str, role: str = Query(default="")):
         raise HTTPException(status_code=404, detail="Quote not found")
     _require_ownership(entry, role)
 
-    fpath = os.path.join(QUOTE_DIR, entry.get("file", ""))
-    if os.path.exists(fpath):
-        os.remove(fpath)
+    # A draft has file == "", and os.path.join(QUOTE_DIR, "") is QUOTE_DIR
+    # ITSELF — the unguarded version of this called os.remove() on the whole
+    # quotations directory, so deleting any draft quotation was a hard 500
+    # (WinError 5). Only ever remove a real, named file.
+    fname = (entry.get("file") or "").strip()
+    if fname:
+        fpath = os.path.join(QUOTE_DIR, fname)
+        if os.path.isfile(fpath):
+            os.remove(fpath)
 
     log = [q for q in log if q.get("quote_no") != quote_no]
     _save_log(log)
+
+    # Numbers only, never customer data — same rule as _audit.
+    from agent_core.integrations.audit_log import record_decision
+
+    record_decision("quotation", quote_no, "deleted", role or "unknown", extra={"had_pdf": bool(fname)})
     return {"status": "ok"}
 
 

@@ -288,6 +288,46 @@ describe("quote_no / quote_date pass-through", () => {
   });
 });
 
+// Found live during PART 0 verification, 2026-12-03: FastAPI only returns
+// JSON for its own HTTPExceptions — an unhandled exception there comes back
+// as the plain text "Internal Server Error". The unguarded JSON.parse in
+// unwrapPyError threw INSIDE the catch block, so next() was never reached,
+// no response was ever sent, and the caller hung until it timed out.
+describe("a non-JSON error body from FastAPI still gets a response, never a hang", () => {
+  it("DELETE forwards a plain-text 500 as JSON instead of hanging", async () => {
+    pyDelete.mockRejectedValue({ response: { status: 500, data: Buffer.from("Internal Server Error") } });
+    const app = await makeApp();
+    const res = await request(app)
+      .delete("/api/quotation/Q-170%2F11%2F2026")
+      .set("Authorization", `Bearer ${tokenFor("md")}`);
+    expect(res.status).toBe(500);
+    expect(res.body.detail).toBe("Internal Server Error");
+  });
+
+  it("the PDF path does the same for a plain-text error body", async () => {
+    pyPostBinary.mockRejectedValue({ response: { status: 502, data: Buffer.from("Bad Gateway") } });
+    const app = await makeApp();
+    const res = await request(app)
+      .post("/api/quotation/generate")
+      .set("Authorization", `Bearer ${tokenFor("md")}`)
+      .send(VALID_BODY);
+    expect(res.status).toBe(502);
+    expect(res.body.detail).toBe("Bad Gateway");
+  });
+
+  it("an empty error body still produces a usable message", async () => {
+    pyPost.mockRejectedValue({ response: { status: 500, data: "" } });
+    const app = await makeApp();
+    const res = await request(app)
+      .post("/api/quotation/save")
+      .set("Authorization", `Bearer ${tokenFor("md")}`)
+      .send(VALID_BODY);
+    // An empty string is falsy, so this falls through to next(err) and the
+    // shared error handler — the one thing that must never happen is a hang.
+    expect(res.status).toBeGreaterThanOrEqual(500);
+  });
+});
+
 describe("GET /quotation/history — filtered per the real session role, cached per role", () => {
   it("passes the real role through to FastAPI, never a client-suppliable value", async () => {
     pyGet.mockResolvedValue({ quotes: [{ quote_no: "Q-1" }] });

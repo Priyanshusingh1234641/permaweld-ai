@@ -604,6 +604,66 @@ class TestRenumberPermissions(unittest.TestCase):
         self.assertEqual(result["quote_no"], "Q-181/11/2026")
 
 
+class TestDeletingADraftQuotation(unittest.TestCase):
+    """Found live during PART 0 verification, 2026-12-03: deleting a DRAFT
+    quotation was a hard 500. A draft has file == "", and
+    os.path.join(QUOTE_DIR, "") is QUOTE_DIR itself, so the delete path
+    called os.remove() on the whole quotations directory
+    (PermissionError: [WinError 5]). Mani could not delete a draft at all."""
+
+    def test_deleting_a_draft_never_touches_the_quotations_directory(self):
+        from routers import quotation
+
+        with patch.object(quotation, "_load_log", return_value=[dict(EXISTING_DRAFT_ENTRY)]), \
+             patch.object(quotation, "_save_log") as mock_save, \
+             patch("os.remove") as mock_remove, \
+             patch("agent_core.integrations.audit_log.record_decision"):
+            result = quotation.delete("Q-180/11/2026", role="desk1")
+
+        self.assertEqual(result["status"], "ok")
+        mock_remove.assert_not_called()  # there was no PDF to remove
+        self.assertEqual(mock_save.call_args[0][0], [])  # entry really is gone
+
+    def test_deleting_a_final_quotation_still_removes_its_pdf(self):
+        from routers import quotation
+
+        with patch.object(quotation, "_load_log", return_value=[dict(EXISTING_FINAL_ENTRY)]), \
+             patch.object(quotation, "_save_log"), \
+             patch("os.path.isfile", return_value=True), \
+             patch("os.remove") as mock_remove, \
+             patch("agent_core.integrations.audit_log.record_decision"):
+            quotation.delete("Q-170/11/2026", role="desk1")
+
+        mock_remove.assert_called_once()
+        self.assertTrue(mock_remove.call_args[0][0].endswith("Quotation_Q-170_11_2026_Old_Client.pdf"))
+
+    def test_a_delete_is_audited_without_customer_data(self):
+        from routers import quotation
+
+        with patch.object(quotation, "_load_log", return_value=[dict(EXISTING_DRAFT_ENTRY)]), \
+             patch.object(quotation, "_save_log"), \
+             patch("agent_core.integrations.audit_log.record_decision") as mock_record:
+            quotation.delete("Q-180/11/2026", role="md")
+
+        source_type, item_id, decision, actor = mock_record.call_args[0]
+        self.assertEqual((source_type, item_id, decision, actor), ("quotation", "Q-180/11/2026", "deleted", "md"))
+        blob = repr(mock_record.call_args).lower()
+        for leaked in ("old client", "karnataka"):
+            self.assertNotIn(leaked, blob)
+
+    def test_a_desk_still_cannot_delete_another_desks_draft(self):
+        from fastapi import HTTPException
+
+        from routers import quotation
+
+        with patch.object(quotation, "_load_log", return_value=[dict(EXISTING_DRAFT_ENTRY)]), \
+             patch("os.remove") as mock_remove:
+            with self.assertRaises(HTTPException) as ctx:
+                quotation.delete("Q-180/11/2026", role="desk2")
+        self.assertEqual(ctx.exception.status_code, 403)
+        mock_remove.assert_not_called()
+
+
 class TestNextNumberEndpoint(unittest.TestCase):
     def test_it_returns_the_peek_the_pattern_hint_and_today(self):
         from routers import quotation

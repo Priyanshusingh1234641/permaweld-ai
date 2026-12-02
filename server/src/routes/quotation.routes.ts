@@ -113,7 +113,19 @@ function forwardQuotationHeaders(response: { headers: Record<string, any> }, res
 function unwrapPyError(err: any, res: Response, next: NextFunction) {
   if (err.response?.data) {
     const raw = Buffer.isBuffer(err.response.data) ? Buffer.from(err.response.data).toString() : err.response.data;
-    const detail = typeof raw === "string" ? JSON.parse(raw) : raw;
+    // FastAPI only returns JSON for its own HTTPExceptions. An unhandled
+    // exception there comes back as the plain text "Internal Server Error",
+    // and the unguarded JSON.parse this used to do threw INSIDE the catch
+    // block — so next() was never reached, no response was ever sent, and
+    // the caller just hung until it timed out. Always answer with something.
+    let detail: unknown = raw;
+    if (typeof raw === "string") {
+      try {
+        detail = JSON.parse(raw);
+      } catch {
+        detail = { detail: raw || "The server rejected this request." };
+      }
+    }
     return res.status(err.response.status).json(detail);
   }
   next(err);
