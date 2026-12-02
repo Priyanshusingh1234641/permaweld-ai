@@ -13,7 +13,7 @@ function makeSummary(overrides: Partial<QuotationIntelligenceSummary> = {}): Quo
   return {
     total_quotations: 28,
     recent_quotations: [{ quote_no: "QP-03", client: "Demo Customer 33", date: "2026-04-10", grand_total: 22066 }],
-    draft_quotations: { status: "DATA_NOT_AVAILABLE", reason: "This system has no draft-save step — a quotation is only logged after its PDF is generated." },
+    draft_quotations: { count: 0 },
     possible_duplicates: { count: 0, groups: [] },
     data_source: "quote_log.json",
     ...overrides,
@@ -33,11 +33,12 @@ describe("QuotationIntelligenceTab", () => {
     expect(await screen.findByText(/Could not load quotation intelligence/)).toBeInTheDocument();
   });
 
-  it("shows Data Not Available for Draft Quotations rather than a fabricated count", async () => {
-    vi.spyOn(quotationApi, "getQuotationIntelligenceSummary").mockResolvedValue(makeSummary());
+  it("shows a real Draft Quotations count now that a genuine draft-save step exists", async () => {
+    vi.spyOn(quotationApi, "getQuotationIntelligenceSummary").mockResolvedValue(makeSummary({ draft_quotations: { count: 3 } }));
     renderWithQueryClient(<QuotationIntelligenceTab />);
     await screen.findByText("Total Quotations");
-    expect(screen.getByText("Data Not Available")).toBeInTheDocument();
+    expect(screen.getByText("Draft Quotations")).toBeInTheDocument();
+    expect(screen.getByText("3")).toBeInTheDocument();
   });
 
   it("shows an honest empty state with zero possible duplicates", async () => {

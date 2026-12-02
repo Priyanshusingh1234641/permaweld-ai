@@ -14,6 +14,7 @@ import { calcQuotationTotals } from "@/lib/domain/quotation";
 import { downloadBlob } from "@/lib/utils/download";
 import { formatInr } from "@/lib/utils/format";
 import { describeError } from "@/lib/utils/error";
+import type { GenerateQuotationPayload } from "@/lib/api/quotation";
 import {
   autoHsn,
   EMPTY_QUOTATION_CLIENT,
@@ -24,8 +25,17 @@ import {
 } from "@/types/quotation";
 
 // Port of web/src/pages/Quotation.tsx's NewQuotationTab — same
-// Product/Service branching, same HSN auto-fill, same P&F 2% checkbox,
-// same PDF generate/download round-trip via POST /api/quotation/generate.
+// Product/Service branching, same HSN auto-fill, same P&F 2% checkbox.
+//
+// Two separate actions, both available on a brand-new quotation AND an
+// opened-for-edit one:
+//   - "Save Quotation"/"Save Changes": no PDF, status "draft". The
+//     FIRST save on a new quotation allocates the real quote number
+//     (same counter Generate PDF uses) and binds this session to it —
+//     every save/generate after that updates that SAME entry, never a
+//     new one.
+//   - "Generate PDF": saves (same content rules) AND renders the PDF;
+//     status becomes "final".
 //
 // editQuote pre-fill: rather than an effect that writes several pieces of
 // state when the prop changes (flagged by react-hooks/set-state-in-effect,
@@ -34,14 +44,31 @@ import {
 // editQuote?.quote_no so React remounts it with fresh lazy-initial state
 // whenever a different quote is opened for editing — the state itself is
 // computed once, directly from props, with no effect at all.
-export function NewQuotationTab({ defaultCategory, editQuote }: { defaultCategory: "Product" | "Service"; editQuote: EditQuote | null }) {
+export function NewQuotationTab({
+  defaultCategory,
+  editQuote,
+  onDirtyChange,
+}: {
+  defaultCategory: "Product" | "Service";
+  editQuote: EditQuote | null;
+  // Lets the parent page warn before switching away from this tab while
+  // there are unsaved edits (see quotations/page.tsx's tab-change guard).
+  onDirtyChange?: (dirty: boolean) => void;
+}) {
   const { meta } = useDataEntryMeta();
   const products = useStockProducts();
   const nextNumber = useNextQuoteNumber();
-  const { generate } = useQuotationMutations();
+  const { generate, update, saveNew, saveExisting } = useQuotationMutations();
 
-  // Never user-editable — derived directly from the query.
-  const quoteNo = nextNumber.data?.quote_no ?? "";
+  // Once a quote_no is bound (either opened via Past Quotations, or
+  // allocated by this session's own first Save/Generate), every
+  // subsequent Save/Generate click in this component updates THAT exact
+  // entry — never allocates another new one.
+  const [boundQuoteNo, setBoundQuoteNo] = React.useState<string | null>(editQuote?.quote_no ?? null);
+  // Before anything is bound, show the next-number peek (a
+  // non-committing preview) so the user still sees what number they'll
+  // get.
+  const quoteNo = boundQuoteNo ?? nextNumber.data?.quote_no ?? "";
 
   const [category, setCategory] = React.useState<"Product" | "Service">(() => (editQuote?.category as "Product" | "Service") || defaultCategory);
   const [client, setClient] = React.useState(() =>
@@ -70,6 +97,36 @@ export function NewQuotationTab({ defaultCategory, editQuote }: { defaultCategor
   const isIgst = client.state.trim().toLowerCase() !== "karnataka";
   const { subtotal, subFinal } = calcQuotationTotals({ category, items, svc, addPf });
 
+  // Unsaved-changes tracking — flips true the first time ANY tracked
+  // field changes after mount, and resets to false right after a
+  // successful save/generate. Deliberately one effect over every
+  // tracked value instead of instrumenting each individual onChange —
+  // same amount of real tracking, far less surface area to keep in sync.
+  const [dirty, setDirty] = React.useState(false);
+  const mountedRef = React.useRef(false);
+  React.useEffect(() => {
+    if (!mountedRef.current) {
+      mountedRef.current = true;
+      return;
+    }
+    setDirty(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [category, client, items, svc, addPf, termsOverride, scope]);
+
+  React.useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+
+  React.useEffect(() => {
+    if (!dirty) return;
+    function handler(e: BeforeUnloadEvent) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+    window.addEventListener("beforeunload", handler);
+    return () => window.removeEventListener("beforeunload", handler);
+  }, [dirty]);
+
   function updateItem(idx: number, patch: Partial<QuotationItem>) {
     setItems((its) => its.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
   }
@@ -78,40 +135,80 @@ export function NewQuotationTab({ defaultCategory, editQuote }: { defaultCategor
     updateItem(idx, { product, hsn: autoHsn(product) });
   }
 
-  async function handleGenerate() {
-    if (!client.name) return setStatus({ type: "error", text: "Client name is required" });
-    if (subtotal <= 0) {
-      return setStatus({ type: "error", text: category === "Service" ? "Enter service quantity and rate" : "Add at least one item with price" });
-    }
-
+  function buildPayload(): GenerateQuotationPayload {
     const outItems: QuotationItem[] =
       category === "Service" ? [{ sn_no: "", product: svc.type, description: svc.type, qty: svc.qty, uom: "Service", hsn: "9987", rate: svc.rate }] : items;
+    return {
+      category,
+      client,
+      items: outItems,
+      add_pf: addPf,
+      terms: terms.split("\n").filter((t) => t.trim()),
+      scope,
+    };
+  }
+
+  async function handleSave() {
+    if (!client.name) return setStatus({ type: "error", text: "Client name is required" });
 
     setStatus(null);
     try {
-      const { blob } = await generate.mutateAsync({
-        category,
-        client,
-        items: outItems,
-        add_pf: addPf,
-        terms: terms.split("\n").filter((t) => t.trim()),
-        scope,
-      });
-      downloadBlob(blob, `Quotation_${quoteNo.replace(/\//g, "_")}.pdf`);
-      setStatus({ type: "success", text: `Quotation ${quoteNo} generated and downloaded!` });
-      setClient(EMPTY_QUOTATION_CLIENT);
-      setItems([{ ...EMPTY_QUOTATION_ITEM }]);
-      setSvc({ type: "", qty: 1, rate: 0 });
+      if (boundQuoteNo) {
+        await saveExisting.mutateAsync({ quoteNo: boundQuoteNo, payload: buildPayload() });
+      } else {
+        const result = await saveNew.mutateAsync(buildPayload());
+        setBoundQuoteNo(result.quote_no);
+      }
+      setDirty(false);
+      setStatus({ type: "success", text: "Quotation saved" });
     } catch (err) {
       setStatus({ type: "error", text: describeError(err).description });
     }
   }
 
+  async function handleGeneratePdf() {
+    if (!client.name) return setStatus({ type: "error", text: "Client name is required" });
+    if (subtotal <= 0) {
+      return setStatus({ type: "error", text: category === "Service" ? "Enter service quantity and rate" : "Add at least one item with price" });
+    }
+
+    const payload = buildPayload();
+    const wasBrandNew = !boundQuoteNo;
+
+    setStatus(null);
+    try {
+      if (boundQuoteNo) {
+        const { blob } = await update.mutateAsync({ quoteNo: boundQuoteNo, payload });
+        downloadBlob(blob, `Quotation_${boundQuoteNo.replace(/\//g, "_")}.pdf`);
+      } else {
+        const { blob, quoteNo: newQuoteNo } = await generate.mutateAsync(payload);
+        if (newQuoteNo) setBoundQuoteNo(newQuoteNo);
+        downloadBlob(blob, `Quotation_${(newQuoteNo ?? quoteNo).replace(/\//g, "_")}.pdf`);
+      }
+      setDirty(false);
+      setStatus({ type: "success", text: "PDF generated" });
+      // A brand-new quotation that's just been issued resets to a clean
+      // slate for the next one — but an edit (bound before this call)
+      // never clears the screen out from under the user.
+      if (wasBrandNew) {
+        setClient(EMPTY_QUOTATION_CLIENT);
+        setItems([{ ...EMPTY_QUOTATION_ITEM }]);
+        setSvc({ type: "", qty: 1, rate: 0 });
+        setBoundQuoteNo(null);
+      }
+    } catch (err) {
+      setStatus({ type: "error", text: describeError(err).description });
+    }
+  }
+
+  const saving = saveNew.isPending || saveExisting.isPending;
+  const generating = generate.isPending || update.isPending;
+
   return (
     <div>
       <div className="mb-4 flex items-center gap-4">
         <div className="rounded-[var(--radius-control)] border border-accent/20 bg-accent-soft px-4 py-2 text-sm text-success">
-          Quotation No: <b>{quoteNo}</b>
+          {editQuote ? "Editing Quotation No:" : "Quotation No:"} <b>{quoteNo}</b>
         </div>
         <div>
           <Field label="Category">
@@ -258,9 +355,14 @@ export function NewQuotationTab({ defaultCategory, editQuote }: { defaultCategor
       <h3 className="font-display mb-2 mt-4 text-sm font-semibold text-foreground">Scope of Work / Notes</h3>
       <textarea className={`${nativeSelectClass} h-auto`} rows={3} value={scope} onChange={(e) => setScope(e.target.value)} />
 
-      <Button onClick={handleGenerate} disabled={generate.isPending} className="mt-6 w-full max-w-md">
-        {generate.isPending ? "Generating…" : "Generate PDF Quotation"}
-      </Button>
+      <div className="mt-6 flex max-w-md gap-3">
+        <Button onClick={handleSave} disabled={saving || generating} variant="outline" className="flex-1">
+          {saving ? "Saving…" : boundQuoteNo ? "Save Changes" : "Save Quotation"}
+        </Button>
+        <Button onClick={handleGeneratePdf} disabled={saving || generating} className="flex-1">
+          {generating ? "Generating…" : "Generate PDF"}
+        </Button>
+      </div>
       <FormStatus status={status} />
     </div>
   );

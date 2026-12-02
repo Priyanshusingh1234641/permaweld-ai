@@ -52,7 +52,7 @@ function makeStockIntelligence(alerts: StockIntelligenceCurrent["alerts"] = []):
 }
 
 function makeQuotationSummary(): QuotationIntelligenceSummary {
-  return { total_quotations: 10, recent_quotations: [], draft_quotations: { status: "DATA_NOT_AVAILABLE", reason: "not tracked" }, possible_duplicates: { count: 0, groups: [] }, data_source: "test" };
+  return { total_quotations: 10, recent_quotations: [], draft_quotations: { count: 0 }, possible_duplicates: { count: 0, groups: [] }, data_source: "test" };
 }
 
 function makeAutomationStatus(): AutomationStatus {

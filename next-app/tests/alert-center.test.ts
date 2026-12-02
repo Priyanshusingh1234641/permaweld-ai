@@ -53,7 +53,7 @@ function makeQuotationSummary(overrides: Partial<QuotationIntelligenceSummary> =
   return {
     total_quotations: 10,
     recent_quotations: [],
-    draft_quotations: { status: "DATA_NOT_AVAILABLE", reason: "not tracked" },
+    draft_quotations: { count: 0 },
     possible_duplicates: { count: 0, groups: [] },
     data_source: "quotation log",
     ...overrides,

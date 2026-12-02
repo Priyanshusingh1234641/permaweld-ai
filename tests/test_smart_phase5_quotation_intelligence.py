@@ -112,12 +112,26 @@ class TestQuotationIntelligenceSummary(unittest.TestCase):
             self.assertEqual(result["total_quotations"], 3)
             self.assertEqual(result["recent_quotations"][0]["quote_no"], "Q-102/02/2026")  # most recent created_at
 
-    def test_draft_quotations_is_honestly_unavailable(self):
+    def test_draft_quotations_count_is_real_now_that_drafts_exist(self):
+        """This phase adds a genuine draft-save step (POST /save, PUT
+        /{quote_no}/save) — the old "DATA_NOT_AVAILABLE" honesty claim
+        would now be a lie, since a real status field exists. SAMPLE_LOG
+        predates that field entirely, so every entry here counts as 0
+        drafts (not a draft, not fabricated either)."""
         from routers.quotation import intelligence_summary
 
         with patch("routers.quotation._load_log", return_value=SAMPLE_LOG):
             result = intelligence_summary()
-            self.assertEqual(result["draft_quotations"]["status"], "DATA_NOT_AVAILABLE")
+            self.assertEqual(result["draft_quotations"]["count"], 0)
+
+    def test_draft_quotations_count_reflects_real_draft_status(self):
+        from routers.quotation import intelligence_summary
+
+        log_with_a_draft = [dict(e) for e in SAMPLE_LOG]
+        log_with_a_draft[0]["status"] = "draft"
+        with patch("routers.quotation._load_log", return_value=log_with_a_draft):
+            result = intelligence_summary()
+            self.assertEqual(result["draft_quotations"]["count"], 1)
 
     def test_possible_duplicate_groups_detected(self):
         from routers.quotation import intelligence_summary

@@ -73,12 +73,18 @@ export interface EditQuote {
   scope?: string;
 }
 
+export type QuotationStatus = "draft" | "final";
+
 export interface QuotationHistoryEntry {
   quote_no: string;
   client: string;
   grand_total: number;
   date: string;
   saved_by?: string;
+  status?: QuotationStatus;
+  last_edited_by?: string;
+  updated_at?: string;
+  created_at?: string;
   [key: string]: unknown;
 }
 
@@ -86,7 +92,7 @@ export interface QuotationHistoryEntry {
 export interface QuotationIntelligenceSummary {
   total_quotations: number;
   recent_quotations: { quote_no: string; client: string; date: string; grand_total: number }[];
-  draft_quotations: { status: "DATA_NOT_AVAILABLE"; reason: string };
+  draft_quotations: { count: number };
   possible_duplicates: {
     count: number;
     groups: { client: string; date: string; quote_nos: string[]; count: number }[];

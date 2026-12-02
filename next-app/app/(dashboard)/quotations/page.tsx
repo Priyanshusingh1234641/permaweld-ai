@@ -27,15 +27,32 @@ function QuotationContent() {
   const initialQuote = searchParams.get("quote") ?? undefined;
   const [tab, setTab] = React.useState(() => (initialQuote ? "past" : "new"));
   const [editQuote, setEditQuote] = React.useState<EditQuote | null>(null);
+  // Mirrors new-quotation-tab.tsx's own "unsaved edits" tracking so this
+  // page can warn before switching away from the New Quotation tab —
+  // the beforeunload listener inside that component only covers leaving
+  // the page/tab entirely, not switching to Past Quotations/RFQ/
+  // Intelligence within this same page.
+  const [newTabDirty, setNewTabDirty] = React.useState(false);
 
   // Category is a free dropdown for every desk — just pick a sensible
   // starting value per role (Sales Team quotes Product most often, Tender
   // Team quotes Service most often) so the field isn't blank on load.
   const defaultCategory: "Product" | "Service" = role === "desk2" ? "Service" : "Product";
 
+  // Phase 72's own OPEN_QUOTATION key already relies on this: the real
+  // quote_no is kept as-is (never suffixed) so the New Quotation tab's
+  // "Save Changes" path (new-quotation-tab.tsx) edits that exact past
+  // quotation in place instead of generating a brand-new one.
   function handleEdit(q: EditQuote) {
-    setEditQuote({ ...q, quote_no: `${q.quote_no}-edit-${Date.now()}` });
+    setEditQuote(q);
     setTab("new");
+  }
+
+  function handleTabChange(next: string) {
+    if (tab === "new" && next !== "new" && newTabDirty) {
+      if (!window.confirm("You have unsaved changes on this quotation. Leave without saving?")) return;
+    }
+    setTab(next);
   }
 
   return (
@@ -52,7 +69,7 @@ function QuotationContent() {
           floating on the grey canvas. */}
       <Card>
         <CardContent className="p-5 sm:p-6">
-          <Tabs value={tab} onValueChange={setTab}>
+          <Tabs value={tab} onValueChange={handleTabChange}>
             <TabsList>
               <TabsTrigger value="new">New Quotation</TabsTrigger>
               <TabsTrigger value="rfq">RFQ Draft</TabsTrigger>
@@ -60,7 +77,7 @@ function QuotationContent() {
               <TabsTrigger value="intelligence">Intelligence Summary</TabsTrigger>
             </TabsList>
             <TabsContent value="new">
-              <NewQuotationTab key={editQuote?.quote_no ?? "new"} defaultCategory={defaultCategory} editQuote={editQuote} />
+              <NewQuotationTab key={editQuote?.quote_no ?? "new"} defaultCategory={defaultCategory} editQuote={editQuote} onDirtyChange={setNewTabDirty} />
             </TabsContent>
             <TabsContent value="rfq">
               <RfqDraftTab />

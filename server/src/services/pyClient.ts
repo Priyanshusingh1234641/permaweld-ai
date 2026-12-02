@@ -34,10 +34,14 @@ export const pyClient = {
   // so any future caller with a similarly long real job can use it too.
   post: <T = any>(url: string, body?: unknown, timeoutMs?: number) =>
     withRetry(() => client.post<T>(url, body, timeoutMs ? { timeout: timeoutMs } : undefined).then((r) => r.data)),
+  put: <T = any>(url: string, body?: unknown) =>
+    withRetry(() => client.put<T>(url, body).then((r) => r.data)),
   getBinary: (url: string, params?: Record<string, unknown>) =>
     withRetry(() => client.get(url, { params, responseType: "arraybuffer" })),
   postBinary: (url: string, body?: unknown) =>
     withRetry(() => client.post(url, body, { responseType: "arraybuffer" })),
+  putBinary: (url: string, body?: unknown) =>
+    withRetry(() => client.put(url, body, { responseType: "arraybuffer" })),
   // Voice Phase 2 (streaming) — same client/baseURL/timeout/shared-secret
   // header as every other pyClient call, just with axios's "stream"
   // responseType so the caller gets the raw Node.js Readable the moment

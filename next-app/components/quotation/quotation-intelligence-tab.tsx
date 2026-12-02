@@ -10,8 +10,8 @@ import { formatInr } from "@/lib/utils/format";
 // Smart Features Phase 5 — Feature 7 (Quotation Intelligence Summary).
 // Every figure is a direct reflection of quote_log.json (the same data the
 // Past Quotations tab already shows) — no invented statuses. "Draft
-// Quotations" is honestly DATA_NOT_AVAILABLE: this system has no
-// draft-save step, so a draft count would be fabricated.
+// Quotations" is a real count since the 2026-12-02 save/edit rework added
+// a genuine draft-save step (POST /save, PUT /{quote_no}/save).
 export function QuotationIntelligenceTab() {
   const { data, isLoading, isError, refetch } = useQuotationIntelligenceSummary();
 
@@ -24,7 +24,7 @@ export function QuotationIntelligenceTab() {
     <div className="space-y-6">
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <MetricCard label="Total Quotations" value={data.total_quotations} />
-        <MetricCard label="Draft Quotations" value={undefined} hint="Data Not Available — no draft-save step exists" />
+        <MetricCard label="Draft Quotations" value={data.draft_quotations.count} />
         <MetricCard
           label="Possible Duplicates"
           value={data.possible_duplicates.count}
@@ -64,8 +64,6 @@ export function QuotationIntelligenceTab() {
           )}
         </CardContent>
       </Card>
-
-      <p className="text-xs italic text-muted-foreground">{data.draft_quotations.reason}</p>
     </div>
   );
 }

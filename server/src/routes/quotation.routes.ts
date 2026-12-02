@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { NextFunction, Request, Response, Router } from "express";
 import { z } from "zod";
 import { requireAuth, requireRole } from "../middleware/auth";
 import { validate } from "../middleware/validate";
@@ -17,9 +17,14 @@ router.get("/next-number", async (_req, res, next) => {
   }
 });
 
-router.get("/history", async (_req, res, next) => {
+router.get("/history", async (req, res, next) => {
   try {
-    const { value, hit } = await getOrSet("quotation:history", 30 * 1000, () => pyClient.get("/quotation/history"));
+    // Cache key is per-role: FastAPI's own GET /history filters by this
+    // same real session role (never client-supplied) — a shared cache
+    // key would otherwise serve desk1's filtered view to desk2 or vice
+    // versa, whichever happened to populate the cache first.
+    const role = req.user!.role;
+    const { value, hit } = await getOrSet(`quotation:history:${role}`, 30 * 1000, () => pyClient.get("/quotation/history", { role }));
     res.set("X-Cache", hit ? "HIT" : "MISS").json(value);
   } catch (err) {
     next(err);
@@ -65,40 +70,126 @@ const generateSchema = z.object({
   saved_by: z.string().optional(),
 });
 
+// "Save Quotation" (no PDF) is deliberately more lenient than "Generate
+// PDF": a draft is a work-in-progress save, so it must be saveable with
+// zero or incomplete items — only generateSchema's own Generate-PDF path
+// needs a real priced item to issue an actual document.
+const saveSchema = generateSchema.extend({ items: z.array(itemSchema) });
+
+// Both the real authenticated identity for the audit trail (actor) and
+// for the ownership check every mutating FastAPI endpoint now enforces
+// (acting_role) — never trusted from the original HTTP client, same
+// rule saved_by already follows below.
+function describeActor(req: Request): string {
+  const u = req.user!;
+  return u.name && u.name !== u.username ? `${u.username} (${u.role}) - ${u.name}` : `${u.username} (${u.role})`;
+}
+
+function unwrapPyError(err: any, res: Response, next: NextFunction) {
+  if (err.response?.data) {
+    const raw = Buffer.isBuffer(err.response.data) ? Buffer.from(err.response.data).toString() : err.response.data;
+    const detail = typeof raw === "string" ? JSON.parse(raw) : raw;
+    return res.status(err.response.status).json(detail);
+  }
+  next(err);
+}
+
 router.post("/generate", validate(generateSchema), async (req, res, next) => {
   try {
-    const response = await pyClient.postBinary("/quotation/generate", req.body);
+    // saved_by is always the real server-side identity (req.user.role) —
+    // never a client-supplied value — so Past Quotations' own "each desk
+    // sees only what it saved" filter actually has something real to
+    // filter on, same as rfq/draft's created_by.
+    const response = await pyClient.postBinary("/quotation/generate", {
+      ...req.body,
+      saved_by: req.user!.role,
+      acting_role: req.user!.role,
+      actor: describeActor(req),
+    });
     invalidate("quotation:");
     res.set("Content-Type", "application/pdf");
     res.set("Content-Disposition", response.headers["content-disposition"]);
+    if (response.headers["x-quote-no"]) res.set("X-Quote-No", response.headers["x-quote-no"]);
     res.send(Buffer.from(response.data));
   } catch (err: any) {
-    if (err.response?.data) {
-      const detail = JSON.parse(Buffer.from(err.response.data).toString());
-      return res.status(err.response.status).json(detail);
-    }
-    next(err);
+    unwrapPyError(err, res, next);
+  }
+});
+
+// "Save Quotation" on the New Quotation screen — allocates the real
+// quote number (same counter POST /generate uses) but never generates a
+// PDF; status stays "draft" until Generate PDF is used.
+router.post("/save", validate(saveSchema), async (req, res, next) => {
+  try {
+    const data = await pyClient.post("/quotation/save", {
+      ...req.body,
+      saved_by: req.user!.role,
+      acting_role: req.user!.role,
+      actor: describeActor(req),
+    });
+    invalidate("quotation:");
+    res.json(data);
+  } catch (err: any) {
+    unwrapPyError(err, res, next);
+  }
+});
+
+// "Save Changes" on the Edit screen — same quote_no, no PDF touched,
+// status becomes/stays "draft". Registered BEFORE PUT /:quoteNo below so
+// Express tries this more specific path first.
+router.put("/:quoteNo/save", validate(saveSchema), async (req, res, next) => {
+  try {
+    const data = await pyClient.put(`/quotation/${encodeURIComponent(req.params.quoteNo)}/save`, {
+      ...req.body,
+      acting_role: req.user!.role,
+      actor: describeActor(req),
+    });
+    invalidate("quotation:");
+    res.json(data);
+  } catch (err: any) {
+    unwrapPyError(err, res, next);
+  }
+});
+
+// "Generate PDF" on the Edit screen — same quote_no, no new history
+// entry, status becomes "final". POST /generate above always allocates
+// the next quote number, which is exactly why "Edit" used to create a
+// brand-new quotation instead of saving over the one being edited.
+router.put("/:quoteNo", validate(generateSchema), async (req, res, next) => {
+  try {
+    const response = await pyClient.putBinary(`/quotation/${encodeURIComponent(req.params.quoteNo)}`, {
+      ...req.body,
+      acting_role: req.user!.role,
+      actor: describeActor(req),
+    });
+    invalidate("quotation:");
+    res.set("Content-Type", "application/pdf");
+    res.set("Content-Disposition", response.headers["content-disposition"]);
+    if (response.headers["x-quote-no"]) res.set("X-Quote-No", response.headers["x-quote-no"]);
+    res.send(Buffer.from(response.data));
+  } catch (err: any) {
+    unwrapPyError(err, res, next);
   }
 });
 
 router.get("/download/:quoteNo", async (req, res, next) => {
   try {
-    const response = await pyClient.getBinary(`/quotation/download/${encodeURIComponent(req.params.quoteNo)}`);
+    const response = await pyClient.getBinary(`/quotation/download/${encodeURIComponent(req.params.quoteNo)}`, { role: req.user!.role });
     res.set("Content-Type", "application/pdf");
     res.set("Content-Disposition", response.headers["content-disposition"]);
     res.send(Buffer.from(response.data));
-  } catch (err) {
-    next(err);
+  } catch (err: any) {
+    unwrapPyError(err, res, next);
   }
 });
 
 router.delete("/:quoteNo", async (req, res, next) => {
   try {
-    await pyClient.delete(`/quotation/${encodeURIComponent(req.params.quoteNo)}`);
+    await pyClient.delete(`/quotation/${encodeURIComponent(req.params.quoteNo)}?role=${encodeURIComponent(req.user!.role)}`);
     invalidate("quotation:");
     res.json({ status: "ok" });
-  } catch (err) {
-    next(err);
+  } catch (err: any) {
+    unwrapPyError(err, res, next);
   }
 });
 

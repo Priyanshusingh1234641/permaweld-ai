@@ -147,12 +147,22 @@ function filenameFromContentDisposition(header: string | null): string | null {
 
 // For binary responses (PDF generation/download) — mirrors
 // web/src/pages/Quotation.tsx's own res.blob()/Content-Disposition handling,
-// never re-implemented as a separate PDF pipeline.
-export async function apiPostBlob(path: string, body: unknown): Promise<{ blob: Blob; filename: string | null }> {
+// never re-implemented as a separate PDF pipeline. quoteNo surfaces the
+// X-Quote-No response header — needed by Generate PDF on a brand-new
+// quotation, which only learns the real allocated number from this
+// response (the pre-save "next number" is just a non-committing peek).
+export async function apiPostBlob(path: string, body: unknown): Promise<{ blob: Blob; filename: string | null; quoteNo: string | null }> {
   const res = await apiFetch(path, { method: "POST", body: JSON.stringify(body) });
   if (!res.ok) throw new ApiError(res.status, await parseErrorBody(res));
   const blob = await res.blob();
-  return { blob, filename: filenameFromContentDisposition(res.headers.get("Content-Disposition")) };
+  return { blob, filename: filenameFromContentDisposition(res.headers.get("Content-Disposition")), quoteNo: res.headers.get("X-Quote-No") };
+}
+
+export async function apiPutBlob(path: string, body: unknown): Promise<{ blob: Blob; filename: string | null; quoteNo: string | null }> {
+  const res = await apiFetch(path, { method: "PUT", body: JSON.stringify(body) });
+  if (!res.ok) throw new ApiError(res.status, await parseErrorBody(res));
+  const blob = await res.blob();
+  return { blob, filename: filenameFromContentDisposition(res.headers.get("Content-Disposition")), quoteNo: res.headers.get("X-Quote-No") };
 }
 
 export async function apiGetBlob(path: string): Promise<{ blob: Blob; filename: string | null }> {
