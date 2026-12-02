@@ -101,12 +101,15 @@ router.get("/meta", awardedReaders, async (_req, res, next) => {
   }
 });
 
-router.get("/saved", tenderDeskOnly, async (_req, res, next) => {
+router.get("/saved", tenderDeskOnly, async (req, res, next) => {
   try {
-    const { value, hit } = await getOrSet("tender:saved", 30 * 1000, () => pyClient.get("/tender/saved"));
+    const role = req.user!.role;
+    const { value, hit } = await getOrSet(`tender:saved:${role}`, 30 * 1000, () =>
+      pyClient.get("/tender/saved", { role })
+    );
     res.set("X-Cache", hit ? "HIT" : "MISS").json(value);
-  } catch (err) {
-    next(err);
+  } catch (err: any) {
+    unwrapPyError(err, res, next);
   }
 });
 
@@ -138,25 +141,44 @@ const savedTenderEntry = z.object({
   service_type: z.string().optional(),
   audit_type: z.string().optional(),
   no_audits: z.string().optional(),
+  // Mani's 21 May email asked for these; none were stored before.
+  city: z.string().optional(),
+  pincode: z.string().optional(),
+  state_code: z.string().optional(),
+  client_gstin: z.string().optional(),
+  contact_person: z.string().optional(),
+  phone: z.string().optional(),
+  email: z.string().optional(),
+  status_date: z.string().optional(),
+  other_details: z.string().optional(),
+  // Explicit create-vs-update, so saving a NEW entry can never silently
+  // overwrite an existing one sharing its offer number (the bug this
+  // replaces). The client says which it means; the server enforces it.
+  is_update: z.boolean().optional(),
 });
 
 router.post("/saved", tenderDeskOnly, validate(savedTenderEntry), async (req, res, next) => {
   try {
-    const data = await pyClient.post("/tender/saved", req.body);
+    const data = await pyClient.post("/tender/saved", {
+      ...req.body,
+      acting_role: req.user!.role,
+      actor: actorOf(req),
+    });
     invalidate("tender:");
     res.json(data);
-  } catch (err) {
-    next(err);
+  } catch (err: any) {
+    unwrapPyError(err, res, next);
   }
 });
 
 router.delete("/saved/:offerNo", tenderDeskOnly, async (req, res, next) => {
   try {
-    const data = await pyClient.delete(`/tender/saved/${encodeURIComponent(req.params.offerNo)}`);
+    const qs = new URLSearchParams({ role: req.user!.role, actor: actorOf(req) });
+    const data = await pyClient.delete(`/tender/saved/${encodeURIComponent(req.params.offerNo)}?${qs.toString()}`);
     invalidate("tender:");
     res.json(data);
-  } catch (err) {
-    next(err);
+  } catch (err: any) {
+    unwrapPyError(err, res, next);
   }
 });
 

@@ -38,6 +38,22 @@ class SavedTenderEntry(BaseModel):
     service_type: str | None = None
     audit_type: str | None = None
     no_audits: str | None = None
+    # Mani's 21 May email asked for these; none were stored before.
+    city: str | None = None
+    pincode: str | None = None
+    state_code: str | None = None
+    client_gstin: str | None = None
+    contact_person: str | None = None
+    phone: str | None = None
+    email: str | None = None
+    status_date: str | None = None
+    other_details: str | None = None
+    # Express stamps these from the real session — never client-supplied.
+    acting_role: str = ""
+    actor: str = ""
+    # Explicit, so saving a NEW entry can never silently overwrite an
+    # existing one that happens to share its offer number.
+    is_update: bool = False
 
 
 class AwardedTenderEntry(BaseModel):
@@ -149,21 +165,43 @@ def meta():
 
 
 @router.get("/saved")
-def saved_tenders():
-    from modules_data import get_tender_df
+def saved_tenders(role: str = "desk2"):
+    from agent_core.portal.config import normalise_status
 
-    df = get_tender_df()
-    return {"rows": df.fillna("").to_dict(orient="records") if not df.empty else []}
+    try:
+        rows = _tender_store().all_records(role)
+    except Exception as exc:
+        raise _as_http_error(exc) from exc
+    for row in rows:
+        row["status"] = normalise_status(row.get("status"))
+    return {"rows": rows}
 
 
 @router.post("/saved")
 def save_tender_entry(entry: SavedTenderEntry):
-    from modules_data import save_tender
+    """Create or update a tender/quotation tracker entry.
 
+    Reworked onto agent_core.portal (2026-12-03). The old version called
+    modules_data.save_tender(), which matched on offer_no and OVERWROTE
+    the existing record without a word — the same silent-data-loss bug the
+    quotation number had. An explicit `is_update` now decides, so entering
+    a number that already exists is refused instead of destroying the
+    record behind it. Ownership and audit come free from the store.
+    """
     body = entry.model_dump(exclude_none=True)
-    body["created_at"] = datetime.now().strftime("%Y-%m-%d %H:%M")
-    if not save_tender(body):
-        raise HTTPException(status_code=500, detail="Failed to save tender")
+    for server_only in ("acting_role", "actor", "is_update"):
+        body.pop(server_only, None)
+
+    offer_no = (entry.offer_no or "").strip()
+    store = _tender_store()
+
+    try:
+        if entry.is_update:
+            saved = store.update(offer_no, body, role=entry.acting_role, actor=entry.actor)
+        else:
+            saved = store.create(body, role=entry.acting_role, actor=entry.actor)
+    except Exception as exc:
+        raise _as_http_error(exc) from exc
 
     # Cross-desk notification, matching login_dashboard.py's add_cross_notif calls
     # on Won/Lost — written to the same JSON inbox so the Streamlit app and any
@@ -173,14 +211,15 @@ def save_tender_entry(entry: SavedTenderEntry):
         _add_cross_notif(body, status)
 
     invalidate("tender:")
-    return {"status": "ok"}
+    return {"status": "ok", "offer_no": saved.get("offer_no"), "updated": bool(entry.is_update)}
 
 
-@router.delete("/saved/{offer_no}")
-def delete_tender_entry(offer_no: str):
-    from modules_data import delete_tender
-
-    delete_tender(offer_no)
+@router.delete("/saved/{offer_no:path}")
+def delete_tender_entry(offer_no: str, role: str = "desk2", actor: str = ""):
+    try:
+        _tender_store().delete(offer_no, role=role, actor=actor)
+    except Exception as exc:
+        raise _as_http_error(exc) from exc
     invalidate("tender:")
     return {"status": "ok"}
 
@@ -195,6 +234,15 @@ def delete_tender_entry(offer_no: str):
 # showed "Awarded" in Past Quotations, which is the half Mani actually
 # asked for.
 # ---------------------------------------------------------------------------
+
+def _tender_store():
+    from agent_core.portal import MODULE_QUOTATION, PortalStore
+    from agent_core.portal.config import DEFAULT_PATHS
+
+    return PortalStore(
+        str(DEFAULT_PATHS.tenders), module=MODULE_QUOTATION, key_field="offer_no", label="Offer number"
+    )
+
 
 def _awarded_store():
     from agent_core.portal import MODULE_AWARDED, PortalStore

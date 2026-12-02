@@ -74,7 +74,15 @@ def approve_draft(draft_id: str, role: str, username: str, entry: dict[str, Any]
     if record["status"] != "draft":
         raise ValueError(f"draft {draft_id!r} was already decided ({record['status']!r})")
 
-    body = SavedTenderEntry(**entry)
+    # save_tender_entry enforces the desk permission matrix and stamps
+    # ownership from these two fields (2026-12-03 rework). This call site
+    # has already validated `role` via _require_allowed above, so the
+    # approving reviewer is the right owner for the entry being created —
+    # without them this path got a 403 from its own save.
+    # Override rather than **-splat alongside: `entry` is the request body,
+    # which now carries acting_role/actor of its own, and passing both ways
+    # is a duplicate-keyword TypeError.
+    body = SavedTenderEntry(**{**entry, "acting_role": role, "actor": username})
     _save_tender_entry(body)
 
     decided = store.decide(draft_id, "approved", decided_by=username, saved_offer_no=body.offer_no)

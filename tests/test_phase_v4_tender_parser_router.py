@@ -39,10 +39,16 @@ TENDER_EXTRACTION = {
 
 @pytest.fixture(autouse=True)
 def _isolated_stores(tmp_path):
+    """Patching modules_data.TENDER_FILE alone stopped being enough on
+    2026-12-03, when save_tender_entry() moved onto agent_core.portal's
+    PortalStore — it reads its path from portal.config.DEFAULT_PATHS, so
+    the write slipped out from under this fixture and a fake "Indian
+    Railways" tender landed in the REAL data/tenders.json."""
     import modules_data
+    from agent_core.portal.config import PortalPaths
 
     with patch.object(tender_draft_store, "_STORE", tender_draft_store.TenderDraftStore(store_dir=tmp_path / "drafts")), \
-         patch.object(modules_data, "TENDER_FILE", str(tmp_path / "tenders.json")):
+         patch.object(modules_data, "TENDER_FILE", str(tmp_path / "tenders.json")),          patch("agent_core.portal.config.DEFAULT_PATHS", PortalPaths.under(tmp_path)),          patch("agent_core.portal.linking.DEFAULT_PATHS", PortalPaths.under(tmp_path)):
         yield
 
 

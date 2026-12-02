@@ -39,9 +39,18 @@ def _isolated_store(tmp_path):
 
 @pytest.fixture(autouse=True)
 def _isolated_tender_file(tmp_path):
-    import modules_data
+    """Keep the real data/tenders.json out of this suite.
 
-    with patch.object(modules_data, "TENDER_FILE", str(tmp_path / "tenders.json")):
+    Patching modules_data.TENDER_FILE alone stopped being enough on
+    2026-12-03, when save_tender_entry() moved onto agent_core.portal's
+    PortalStore — that reads its path from portal.config.DEFAULT_PATHS, so
+    the write slipped out from under this fixture and a fake "Indian
+    Railways" tender landed in the REAL store. Both paths are isolated now.
+    """
+    import modules_data
+    from agent_core.portal.config import PortalPaths
+
+    with patch.object(modules_data, "TENDER_FILE", str(tmp_path / "tenders.json")),          patch("agent_core.portal.config.DEFAULT_PATHS", PortalPaths.under(tmp_path)),          patch("agent_core.portal.linking.DEFAULT_PATHS", PortalPaths.under(tmp_path)):
         yield
 
 

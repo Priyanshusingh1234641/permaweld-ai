@@ -69,41 +69,125 @@ class TestSavedTenderEntryValidation(unittest.TestCase):
         )
         self.assertEqual(entry.tender_value, 50000)
 
-    def test_route_handler_rejects_extra_garbage_but_keeps_real_fields(self):
-        """model_dump(exclude_none=True) — fields never set stay absent
-        from what's persisted, matching the old dict-based behavior for
-        omitted optional fields (never writes an explicit null)."""
+    def test_optional_fields_never_set_stay_absent_from_what_is_persisted(self):
+        """model_dump(exclude_none=True) — an omitted optional field is
+        never written as an explicit null. acting_role/actor/is_update DO
+        appear: they have non-None defaults because the server always
+        stamps them (2026-12-03 ownership rework)."""
         from routers.tender import SavedTenderEntry
 
         entry = SavedTenderEntry(offer_no="OFFER-003", client_name="Acme Corp")
-        dumped = entry.model_dump(exclude_none=True)
-        self.assertEqual(dumped, {"offer_no": "OFFER-003", "client_name": "Acme Corp"})
+        self.assertEqual(
+            entry.model_dump(exclude_none=True),
+            {"offer_no": "OFFER-003", "client_name": "Acme Corp",
+             "acting_role": "", "actor": "", "is_update": False},
+        )
+
+    def _tender_env(self):
+        """A throwaway tenders.json + patched audit log."""
+        import tempfile
+        from pathlib import Path
+
+        from agent_core.portal.config import PortalPaths
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        paths = PortalPaths.under(Path(tmp.name))
+        for target in ("agent_core.portal.config.DEFAULT_PATHS", "agent_core.portal.linking.DEFAULT_PATHS"):
+            patcher = patch(target, paths)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for target in ("agent_core.integrations.audit_log.record_decision", "routers.tender.invalidate"):
+            patcher = patch(target)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return paths
 
     def test_route_handler_saves_and_cross_notifies_on_status_change(self):
+        import json
+
         from routers.tender import SavedTenderEntry, save_tender_entry
 
-        entry = SavedTenderEntry(offer_no="OFFER-004", client_name="Acme Corp", status="Won")
-        with patch("modules_data.save_tender", return_value=True) as mock_save, patch(
-            "routers.tender._add_cross_notif"
-        ) as mock_notify, patch("routers.tender.invalidate"):
+        paths = self._tender_env()
+        entry = SavedTenderEntry(
+            offer_no="OFFER-004", client_name="Acme Corp", status="Won",
+            acting_role="desk2", actor="mani (desk2)",
+        )
+        with patch("routers.tender._add_cross_notif") as mock_notify:
             result = save_tender_entry(entry)
-        self.assertEqual(result, {"status": "ok"})
-        mock_save.assert_called_once()
-        saved_body = mock_save.call_args[0][0]
-        self.assertEqual(saved_body["offer_no"], "OFFER-004")
-        self.assertIn("created_at", saved_body)
+
+        self.assertEqual(result["status"], "ok")
+        self.assertFalse(result["updated"])
         mock_notify.assert_called_once()
 
-    def test_route_handler_failure_to_save_returns_500_not_a_silent_success(self):
+        stored = json.loads(paths.tenders.read_text(encoding="utf-8"))
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(stored[0]["offer_no"], "OFFER-004")
+        self.assertIn("created_at", stored[0])
+        # Ownership, which this store never recorded before.
+        self.assertEqual(stored[0]["created_by"], "mani (desk2)")
+        self.assertEqual(stored[0]["created_by_role"], "desk2")
+
+    def test_saving_a_NEW_entry_on_a_taken_offer_no_is_refused_not_overwritten(self):
+        """The real bug this replaces: modules_data.save_tender() matched
+        on offer_no and overwrote the existing record without a word."""
+        import json
+
         from fastapi import HTTPException
 
         from routers.tender import SavedTenderEntry, save_tender_entry
 
-        entry = SavedTenderEntry(offer_no="OFFER-005", client_name="Acme Corp")
-        with patch("modules_data.save_tender", return_value=False), patch("routers.tender.invalidate"):
-            with self.assertRaises(HTTPException) as ctx:
-                save_tender_entry(entry)
-        self.assertEqual(ctx.exception.status_code, 500)
+        paths = self._tender_env()
+        save_tender_entry(SavedTenderEntry(
+            offer_no="OFFER-005", client_name="First Co", tender_value=100,
+            acting_role="desk2", actor="mani",
+        ))
+        with self.assertRaises(HTTPException) as ctx:
+            save_tender_entry(SavedTenderEntry(
+                offer_no="OFFER-005", client_name="Second Co", tender_value=999,
+                acting_role="desk2", actor="mani",
+            ))
+
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertEqual(ctx.exception.detail, "Offer number OFFER-005 already exists")
+        stored = json.loads(paths.tenders.read_text(encoding="utf-8"))
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(stored[0]["client_name"], "First Co")  # original survived
+        self.assertEqual(stored[0]["tender_value"], 100)
+
+    def test_an_explicit_update_edits_the_existing_entry_in_place(self):
+        import json
+
+        from routers.tender import SavedTenderEntry, save_tender_entry
+
+        paths = self._tender_env()
+        save_tender_entry(SavedTenderEntry(
+            offer_no="OFFER-006", client_name="Acme Corp", tender_value=100,
+            acting_role="desk2", actor="mani",
+        ))
+        result = save_tender_entry(SavedTenderEntry(
+            offer_no="OFFER-006", client_name="Acme Corp Renamed", tender_value=250,
+            acting_role="desk2", actor="mani", is_update=True,
+        ))
+
+        self.assertTrue(result["updated"])
+        stored = json.loads(paths.tenders.read_text(encoding="utf-8"))
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(stored[0]["tender_value"], 250)
+        self.assertEqual(stored[0]["created_by"], "mani")  # ownership never transfers
+
+    def test_a_desk_without_write_access_cannot_save_a_tender(self):
+        from fastapi import HTTPException
+
+        from routers.tender import SavedTenderEntry, save_tender_entry
+
+        self._tender_env()
+        with self.assertRaises(HTTPException) as ctx:
+            save_tender_entry(SavedTenderEntry(
+                offer_no="OFFER-007", client_name="Acme Corp",
+                acting_role="desk1", actor="lijo (desk1)",
+            ))
+        self.assertEqual(ctx.exception.status_code, 403)
 
 
 class TestAwardedTenderEntryValidation(unittest.TestCase):

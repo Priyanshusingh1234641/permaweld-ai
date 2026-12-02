@@ -56,7 +56,19 @@ export function NewTenderTab() {
     }
     setStatus(null);
     try {
-      await save.mutateAsync({ ...form, offer_no: offerNo, subtotal, gst_type: gstType, gst_amount: gstAmount, grand_total: grandTotal });
+      await save.mutateAsync({
+        ...form,
+        offer_no: offerNo,
+        subtotal,
+        gst_type: gstType,
+        gst_amount: gstAmount,
+        grand_total: grandTotal,
+        // Explicit, so a NEW entry can never silently overwrite an
+        // existing one that happens to share its offer number — the
+        // backend refuses a duplicate on create. "New" in the dropdown
+        // means create; anything else means update that exact record.
+        is_update: selected !== "New",
+      });
       setStatus({ type: "success", text: `Saved: ${offerNo}` });
       setSelected("New");
       setForm(emptyTender(""));
