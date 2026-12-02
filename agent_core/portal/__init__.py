@@ -12,10 +12,27 @@ the live series. Nothing in this package reads or writes `data/`.
   money.py   — invoice-correct 2dp rounding, Indian amount-in-words
   gst.py     — the single GST split / totals calculation
   gstin.py   — optional-but-format-checked GSTIN
+  permissions.py — which desk may read/write which module
+  store.py   — the shared JSON store: ownership, uniqueness, audit,
+               atomic writes (path injected, so tests stay hermetic)
 """
 from .gst import DEFAULT_GST_RATE, GST_RATES, InvalidGstRateError, compute_totals, line_total
 from .gstin import InvalidGstinError, normalise_gstin, validate_gstin
 from .money import amount_in_words, money2, number_to_indian_words
+from .permissions import (
+    MODULE_AWARDED,
+    MODULE_QUOTATION,
+    MODULE_SALES,
+    MODULES,
+    OWNING_DESK,
+    PortalPermissionError,
+    can_read,
+    can_write,
+    require_read,
+    require_write,
+    sales_visible_to,
+)
+from .store import DuplicateKeyError, PortalStore, RecordNotFoundError
 from .states import (
     GST_STATE_CODES,
     HOME_STATE,
@@ -30,6 +47,10 @@ __all__ = [
     "DEFAULT_GST_RATE", "GST_RATES", "InvalidGstRateError", "compute_totals", "line_total",
     "InvalidGstinError", "normalise_gstin", "validate_gstin",
     "amount_in_words", "money2", "number_to_indian_words",
+    "MODULE_AWARDED", "MODULE_QUOTATION", "MODULE_SALES", "MODULES", "OWNING_DESK",
+    "PortalPermissionError", "can_read", "can_write", "require_read", "require_write",
+    "sales_visible_to",
+    "DuplicateKeyError", "PortalStore", "RecordNotFoundError",
     "GST_STATE_CODES", "HOME_STATE", "HOME_STATE_CODE", "INDIAN_STATES",
     "canonical_state", "is_home_state", "state_code_for",
 ]
