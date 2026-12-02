@@ -47,3 +47,32 @@ def comparison(role: str):
     from agent_core.outstanding_intelligence.outstanding_comparison import get_outstanding_comparison_with_direction
 
     return get_outstanding_comparison_with_direction()
+
+
+@router.get("/payables")
+def payables(role: str):
+    """MD-priority reconciliation pass (2026-12-02) — "outstanding
+    (receivables + payables)": receivables already has the mature
+    outstanding_intelligence system above (/current, /comparison);
+    payables (Sundry Creditors) had no real endpoint anywhere in this
+    app. Reuses the real, Tally-synced ledger-level builder (same group-
+    hierarchy resolution /current's own receivables figure is built on
+    — agent_core.tally_history.outstanding_rollup), parent="Sundry
+    Creditors" instead of "Sundry Debtors". Per-bill ageing is honestly
+    omitted — this company's historical store only ingests Bills
+    Receivable (no "Bills Payable" entity exists to age from); a
+    per-vendor CURRENT balance is the real figure available."""
+    _require_accounts_role(role)
+    from agent_core.tally_history.data_as_of import get_tally_data_as_of_date
+    from agent_core.tally_history.outstanding_rollup import build_ledger_level_outstanding_from_store
+
+    rows = build_ledger_level_outstanding_from_store(parent="Sundry Creditors")
+    rows_sorted = sorted(rows, key=lambda r: r["closing_balance"], reverse=True)
+    return {
+        "total_payables": sum(r["closing_balance"] for r in rows) if rows else None,
+        "total_vendors": len(rows) if rows else None,
+        "top_payables": [{"vendor": r["ledger_name"], "amount": r["closing_balance"]} for r in rows_sorted[:10]],
+        "rows": rows_sorted,
+        "ageing_available": False,
+        "as_of": get_tally_data_as_of_date(),
+    }

@@ -63,3 +63,23 @@ export interface OutstandingComparisonResponse {
   comparison: OutstandingComparisonWithDirection;
   alert: OutstandingAlert | null;
 }
+
+// Payables (Sundry Creditors) — MD-priority reconciliation pass
+// (2026-12-02). Ledger-level, CURRENT balance only; ageing is honestly
+// unavailable (no "Bills Payable" entity is ingested from Tally, unlike
+// receivables' own per-bill "outstanding" entity).
+export interface PayablesRow {
+  ledger_name: string;
+  closing_balance: number;
+  gstin: string | null;
+  state: string | null;
+}
+
+export interface Payables {
+  total_payables: number | null;
+  total_vendors: number | null;
+  top_payables: { vendor: string; amount: number }[];
+  rows: PayablesRow[];
+  ageing_available: false;
+  as_of: string | null;
+}

@@ -20,7 +20,7 @@ import { PaymentChaserCard } from "@/components/outstanding/payment-chaser-card"
 import { RiskBadge, SourceBadge, Badge } from "@/components/ui/badge";
 import { ACCOUNTS_ROLES } from "@/lib/domain/roles";
 import { useOutstanding } from "@/hooks/use-accounts";
-import { useOutstandingComparison, useOutstandingIntelligence } from "@/hooks/use-outstanding-intelligence";
+import { useOutstandingComparison, useOutstandingIntelligence, usePayables } from "@/hooks/use-outstanding-intelligence";
 import {
   useCollectionDashboard,
   useCollectionTasks,
@@ -129,6 +129,7 @@ export function OutstandingContent() {
   const role = useAuthStore((s) => s.user?.role);
   const intelligence = useOutstandingIntelligence();
   const comparison = useOutstandingComparison(role === "md");
+  const payables = usePayables();
   const collectionDashboard = useCollectionDashboard();
   const collectionTasks = useCollectionTasks();
   const sweep = useRunCollectionSweepNow();
@@ -446,6 +447,36 @@ export function OutstandingContent() {
           )}
         </CardContent>
       </Card>
+
+      {/* MD-priority reconciliation pass (2026-12-02) — payables
+          (Sundry Creditors), the counterpart to the receivables table
+          above. Ledger-level, current balance only; no ageing exists
+          for payables (see types/outstanding-intelligence.ts's own
+          Payables comment for why). */}
+      {isMd && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Payables (Sundry Creditors)</CardTitle>
+            <CardDescription>What this business owes its vendors, right now — current balance per vendor (no ageing exists for payables).</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {payables.isLoading && <CardSkeleton />}
+            {payables.isError && <ErrorState description="Could not load payables." onRetry={() => payables.refetch()} />}
+            {payables.data && (
+              <>
+                <div className="mb-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <MetricCard label="Total Payables" value={payables.data.total_payables != null ? formatCompactInr(payables.data.total_payables) : null} tone="warning" />
+                  <MetricCard label="Vendors" value={payables.data.total_vendors} />
+                </div>
+                <DataTable
+                  rows={payables.data.top_payables.map((r) => ({ Vendor: r.vendor, Amount: formatInr(r.amount) }))}
+                  emptyLabel="No payables found."
+                />
+              </>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {/* Phase 59 — Payment Collection Intelligence & Cash Flow Monitoring */}
       <Card>

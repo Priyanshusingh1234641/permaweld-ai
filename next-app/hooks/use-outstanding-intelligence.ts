@@ -1,6 +1,6 @@
 "use client";
 import { useQuery } from "@tanstack/react-query";
-import { getOutstandingComparison, getOutstandingIntelligence } from "@/lib/api/outstanding-intelligence";
+import { getOutstandingComparison, getOutstandingIntelligence, getPayables } from "@/lib/api/outstanding-intelligence";
 
 // Smart Features Phase 3. 5-minute staleTime matches Phase 1/2's own
 // composed-endpoint caching convention.
@@ -19,4 +19,10 @@ export function useOutstandingComparison(enabled: boolean) {
     staleTime: 5 * 60_000,
     enabled,
   });
+}
+
+// Payables (Sundry Creditors) — same role gate as useOutstandingIntelligence
+// above (md/desk3), no separate `enabled` needed.
+export function usePayables() {
+  return useQuery({ queryKey: ["outstanding-payables"], queryFn: getPayables, staleTime: 5 * 60_000 });
 }

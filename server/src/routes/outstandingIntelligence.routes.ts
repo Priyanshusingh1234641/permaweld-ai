@@ -43,4 +43,16 @@ router.get("/comparison", requireRole("md"), async (req, res, next) => {
   }
 });
 
+// /payables: same requireRole("md", "desk3") gate as /current — MD-priority
+// reconciliation pass (2026-12-02), see fastapi_service/routers/
+// outstanding_intelligence.py's own docstring for what this covers.
+router.get("/payables", requireRole("md", "desk3"), async (req, res, next) => {
+  try {
+    const data = await pyClient.get("/outstanding-intelligence/payables", { role: req.user!.role });
+    res.json(data);
+  } catch (err) {
+    forwardFastApiError(err, res, next);
+  }
+});
+
 export default router;

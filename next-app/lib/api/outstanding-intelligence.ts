@@ -1,5 +1,5 @@
 import { apiGet } from "./client";
-import type { OutstandingComparisonResponse, OutstandingIntelligenceCurrent } from "@/types/outstanding-intelligence";
+import type { OutstandingComparisonResponse, OutstandingIntelligenceCurrent, Payables } from "@/types/outstanding-intelligence";
 
 // Smart Features Phase 3 — Outstanding Intelligence. Role comes from the
 // authenticated JWT on the Express side. /current is md/desk3 (mirrors
@@ -11,4 +11,10 @@ export function getOutstandingIntelligence() {
 
 export function getOutstandingComparison() {
   return apiGet<OutstandingComparisonResponse>("/api/outstanding-intelligence/comparison");
+}
+
+// Payables (Sundry Creditors) — MD-priority reconciliation pass
+// (2026-12-02), md/desk3 same as /current.
+export function getPayables() {
+  return apiGet<Payables>("/api/outstanding-intelligence/payables");
 }
