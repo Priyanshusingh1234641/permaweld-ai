@@ -85,13 +85,50 @@ both per CLAUDE.md.
 
 ## 3. Stock — quick report-based approach
 
-Status: IN PROGRESS at time of writing. Testing whether Tally's Stock
-Summary report genuinely exposes Opening/Inward/Outward columns for a
-single-month range (the owner's explicit claim) — the session's own
-prior investigation (this same day) found only a closing-balance
-column in that report's current XML shape; this needs a direct,
-one-off live check before concluding either way, not an assumption
-carried over from an earlier, narrower probe.
+**Factual finding: the premise doesn't hold.** Tested live, directly:
+Tally's "Stock Summary" report (REPORTNAME export, explicit single-
+month SVFROMDATE/SVTODATE, EXPLODEFLAG=Yes — confirmed item-level, not
+just group-level) returns ONLY a closing qty/rate/value per row
+(`<DSPSTKCL><DSPCLQTY>/<DSPCLRATE>/<DSPCLAMTA>`) — no opening, inward,
+or outward tag exists anywhere in the real XML, for any variant of
+this request tried. This matches the session's own earlier, narrower
+finding, now confirmed directly rather than assumed. Tally's UI likely
+shows those columns only via an F12-configured columnar/periodic view
+that would need its own TDL request shape this connector doesn't send
+today — not attempted, to avoid guessing at undocumented TDL just to
+burn more throttled Tally calls.
+
+Since the literal "read Inward/Outward from the report" approach isn't
+available, fell back to the existing, already-built
+`build_monthly_reconciliation()` engine (opening/closing from the
+Stock Summary report at each period boundary — proven correct;
+inward/outward computed from real Purchase/Sales/Credit Note/Debit
+Note/Stock Journal vouchers) and ran it for the full current FY,
+per the owner's own "list remaining mismatches and move on" instruction
+rather than continuing per-item forensics:
+
+| Month | Mismatches |
+|---|---|
+| Apr 2026 | 48 |
+| May 2026 | 49 |
+| Jun 2026 | 46 |
+| Jul 2026 | 47 |
+| Aug 2026 | 15 |
+| Sep 2026 | 34 |
+| Oct 2026 | 31 |
+| Nov 2026 | 16 |
+| Dec 2026 (provisional, partial month) | 0 |
+| **Total** | **286** |
+
+Essentially unchanged from the count found earlier in this same
+session (288), despite the FY-start opening-balance fix, the full
+resync, and the cross-company dedup fix — none of which were stock-
+specific. **Root cause for the remaining 286 is still not identified**
+— per-item forensics on a sample this session (the 4 originally
+flagged items) ruled out voucher-exclusion flags and found only the
+already-documented recent-date report-precision limit, which doesn't
+explain gaps in already-settled months like April. This remains a
+real, open gap — reported honestly rather than closed out.
 
 ## 4. Global period/FY selector — NOT STARTED
 
