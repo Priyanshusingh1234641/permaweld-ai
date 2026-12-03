@@ -5,6 +5,7 @@ import { startSnapshotScheduler } from "./services/snapshotScheduler";
 import { startAlertObservationScheduler } from "./services/alertObservationScheduler";
 import { catchUpTallyIngestionIfNeeded, startTallyIngestionScheduler } from "./services/tallyIngestionScheduler";
 import { catchUpStockMasterSyncIfNeeded, startStockMasterSyncScheduler } from "./services/stockMasterSyncScheduler";
+import { catchUpMasterDataSyncIfNeeded, startMasterDataSyncScheduler } from "./services/masterDataSyncScheduler";
 import { startDataIngestionScheduler } from "./services/dataIngestionScheduler";
 import { startDailyReportScheduler } from "./services/dailyReportScheduler";
 import { startQuotationFollowupScheduler } from "./services/quotationFollowupScheduler";
@@ -37,6 +38,7 @@ const server = app.listen(env.serverPort, env.serverBindHost, () => {
     startAlertObservationScheduler();
     startTallyIngestionScheduler();
     startStockMasterSyncScheduler();
+    startMasterDataSyncScheduler();
     startDataIngestionScheduler();
     startDailyReportScheduler();
     startQuotationFollowupScheduler();
@@ -58,8 +60,12 @@ const server = app.listen(env.serverPort, env.serverBindHost, () => {
     // possible if one run genuinely takes longer than that; that case is
     // handled separately by retryUntilLockFree() inside each job itself
     // (queue-and-retry, not a race).
+    //
+    // masterDataSync (added 2026-12-04) shares the SAME lock — sequenced
+    // between the other two's catch-ups, same reasoning.
     void (async () => {
       await catchUpStockMasterSyncIfNeeded();
+      await catchUpMasterDataSyncIfNeeded();
       await catchUpTallyIngestionIfNeeded();
     })();
   } else {

@@ -108,9 +108,10 @@ def status():
 def sync():
     import time
 
-    from agent_core.tally_history.master_sync import run_stock_and_outstanding_sync
+    from agent_core.tally_history.master_sync import run_master_sync, run_stock_and_outstanding_sync
     from agent_core.tally_history.sync_run_status import (
         STATUS_RUNNING,
+        JOB_MASTER_DATA_SYNC,
         JOB_STOCK_MASTER_SYNC,
         JOB_TALLY_INGESTION,
         get_sync_run_status_store,
@@ -134,6 +135,13 @@ def sync():
 
     ingestion_result = _run_and_wait(JOB_TALLY_INGESTION, lambda: run_scheduled_ingestion(force_full=False))
     stock_result = _run_and_wait(JOB_STOCK_MASTER_SYNC, lambda: run_stock_and_outstanding_sync(override_existing=True))
+    # Added 2026-12-04 (TASK BATCH item 1 follow-up) — run_master_sync()
+    # refreshes ledger_master/groups/stock item masters/etc.; without this
+    # call a manual "Run Sync Now" click never refreshes ledger_master
+    # either (only the scheduled masterDataSyncScheduler.ts tick did),
+    # which is exactly how it went stale since 2026-10-15 in the first
+    # place despite stockMasterSync running daily the whole time.
+    master_data_result = _run_and_wait(JOB_MASTER_DATA_SYNC, lambda: run_master_sync(override_existing=True))
 
     try:
         from agent_core.analytics_store.build import rebuild_analytics_store
@@ -145,12 +153,14 @@ def sync():
     overall_status = "success" if (
         ingestion_result.get("status") in ("OK", "already_running")
         and stock_result.get("status") in ("OK", "already_running")
+        and master_data_result.get("status") in ("OK", "already_running")
     ) else "error"
 
     return {
         "status": overall_status,
         "tally_ingestion": ingestion_result,
         "stock_master_sync": stock_result,
+        "master_data_sync": master_data_result,
         "analytics_rebuild": rebuild_result,
     }
 

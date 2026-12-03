@@ -54,6 +54,11 @@ KNOWN_JOB_KEYS: tuple[str, ...] = (
     # run_stock_and_outstanding_sync(), newly scheduled daily (see
     # server/src/services/stockMasterSyncScheduler.ts).
     "stockMasterSync",
+    # Added 2026-12-04 (TASK BATCH item 1 follow-up) —
+    # agent_core.tally_history.master_sync.run_master_sync() (ledgers/
+    # groups/stock items/etc.), newly scheduled daily — see
+    # server/src/services/masterDataSyncScheduler.ts.
+    "masterDataSync",
     "alertObservation",
     "dataIngestion",
     "dailyReport",

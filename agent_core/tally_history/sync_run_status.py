@@ -62,6 +62,13 @@ STATUS_ERROR = "error"
 
 JOB_TALLY_INGESTION = "tally_ingestion"
 JOB_STOCK_MASTER_SYNC = "stock_master_sync"
+# Added 2026-12-04 (TASK BATCH item 1 follow-up) — run_master_sync()
+# (ledgers/groups/stock items/etc.) was never on any schedule at all —
+# only run_stock_and_outstanding_sync() was, and that function never
+# writes to the ledger_master entity type, which is why it sat stale
+# since 2026-10-15 with no job ever refreshing it. Shares this module's
+# ONE cross-process lock with the other two job types, same as them.
+JOB_MASTER_DATA_SYNC = "master_data_sync"
 
 
 def _now() -> str:

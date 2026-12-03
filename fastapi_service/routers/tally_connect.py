@@ -183,6 +183,26 @@ def stock_master_sync_background():
     return _background_start_response(JOB_STOCK_MASTER_SYNC, started)
 
 
+@router.post("/master-data-sync/background")
+def master_data_sync_background():
+    """Added 2026-12-04 (TASK BATCH item 1 follow-up) — run_master_sync()
+    (ledgers/groups/voucher types/stock item masters/etc., including the
+    ledger_master entity type the non-customer-ledger exclusion rule
+    depends on) was never called by any scheduler — only run_stock_and_
+    outstanding_sync() above was, and that function never writes to
+    ledger_master at all, which is why it sat stale since 2026-10-15
+    with nothing ever refreshing it. Same shared-lock background-job
+    pattern as the two routes above."""
+    from agent_core.tally_history.master_sync import run_master_sync
+    from agent_core.tally_history.sync_run_status import JOB_MASTER_DATA_SYNC, try_start_run
+
+    # override_existing=True — same reasoning as stock_master_sync_background
+    # above: this sync's whole point is refreshing an otherwise-stale
+    # snapshot with the live company's current data.
+    started = try_start_run(JOB_MASTER_DATA_SYNC, lambda: run_master_sync(override_existing=True))
+    return _background_start_response(JOB_MASTER_DATA_SYNC, started)
+
+
 def _background_start_response(job_type: str, started: bool) -> dict:
     from agent_core.tally_history.sync_run_status import STATUS_RUNNING, get_sync_run_status_store
 

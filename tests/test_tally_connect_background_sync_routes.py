@@ -118,6 +118,57 @@ class TestStockMasterSyncBackground:
         assert captured["job_type"] == JOB_STOCK_MASTER_SYNC
 
 
+class TestMasterDataSyncBackground:
+    """Added 2026-12-04 (TASK BATCH item 1 follow-up) — run_master_sync()
+    (ledgers/groups/stock items/etc.) was never on any schedule at all,
+    unlike run_stock_and_outstanding_sync() above. Same route contract,
+    same shared lock, same override_existing=True reasoning."""
+
+    def test_returns_started_when_the_lock_is_free(self, client):
+        with patch("agent_core.tally_history.sync_run_status.try_start_run", return_value=True), \
+             patch("agent_core.tally_history.master_sync.run_master_sync"):
+            resp = client.post("/master-data-sync/background")
+        assert resp.status_code == 200
+        assert resp.json() == {"status": "started"}
+
+    def test_uses_override_existing_true(self):
+        captured = {}
+
+        def fake_try_start_run(job_type, work_fn):
+            captured["job_type"] = job_type
+            work_fn()
+            return True
+
+        app = FastAPI()
+        app.include_router(tally_connect_module.router)
+        client = TestClient(app)
+
+        with patch("agent_core.tally_history.sync_run_status.try_start_run", side_effect=fake_try_start_run), \
+             patch("agent_core.tally_history.master_sync.run_master_sync") as sync_fn:
+            client.post("/master-data-sync/background")
+
+        sync_fn.assert_called_once_with(override_existing=True)
+        from agent_core.tally_history.sync_run_status import JOB_MASTER_DATA_SYNC
+
+        assert captured["job_type"] == JOB_MASTER_DATA_SYNC
+
+    def test_already_running_reports_the_job_type_actually_holding_the_lock(self, client):
+        with patch("agent_core.tally_history.sync_run_status.try_start_run", return_value=False), \
+             patch("agent_core.tally_history.master_sync.run_master_sync"), \
+             patch("agent_core.tally_history.sync_run_status.get_sync_run_status_store") as get_store:
+            get_store.return_value.get_all.return_value = {
+                "stock_master_sync": {"status": "running", "started_at": "2026-12-04T05:05:00+00:00"},
+                "master_data_sync": {"status": "idle"},
+            }
+            resp = client.post("/master-data-sync/background")
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] == "already_running"
+        assert body["running_job_type"] == "stock_master_sync"
+        assert body["started_at"] == "2026-12-04T05:05:00+00:00"
+
+
 class TestSyncStatus:
     def test_reports_both_job_types(self, client):
         fake_status = {

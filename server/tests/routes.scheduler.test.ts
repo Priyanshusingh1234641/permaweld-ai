@@ -26,6 +26,7 @@ vi.mock("../src/services/scheduler", () => ({
 const getSnapshotSchedulerStatus = vi.fn();
 const getTallyIngestionSchedulerStatus = vi.fn();
 const getStockMasterSyncSchedulerStatus = vi.fn();
+const getMasterDataSyncSchedulerStatus = vi.fn();
 const getAlertObservationSchedulerStatus = vi.fn();
 const getDataIngestionSchedulerStatus = vi.fn();
 const getDailyReportSchedulerStatus = vi.fn();
@@ -42,6 +43,7 @@ const getBusinessReportDigestSchedulerStatus = vi.fn();
 const runSnapshotJobNow = vi.fn();
 const runTallyIngestionJobNow = vi.fn();
 const runStockMasterSyncJobNow = vi.fn();
+const runMasterDataSyncJobNow = vi.fn();
 const runObservationJobNow = vi.fn();
 const runDataIngestionJobNow = vi.fn();
 const runDailyReportTickNow = vi.fn();
@@ -63,6 +65,10 @@ vi.mock("../src/services/tallyIngestionScheduler", () => ({
 vi.mock("../src/services/stockMasterSyncScheduler", () => ({
   getStockMasterSyncSchedulerStatus: (...a: unknown[]) => getStockMasterSyncSchedulerStatus(...a),
   runStockMasterSyncJobNow: (...a: unknown[]) => runStockMasterSyncJobNow(...a),
+}));
+vi.mock("../src/services/masterDataSyncScheduler", () => ({
+  getMasterDataSyncSchedulerStatus: (...a: unknown[]) => getMasterDataSyncSchedulerStatus(...a),
+  runMasterDataSyncJobNow: (...a: unknown[]) => runMasterDataSyncJobNow(...a),
 }));
 vi.mock("../src/services/alertObservationScheduler", () => ({
   getAlertObservationSchedulerStatus: (...a: unknown[]) => getAlertObservationSchedulerStatus(...a),
@@ -184,7 +190,7 @@ describe("scheduler routes — md-only, with real error handling (Phase R1 fix)"
 // function that no route ever imported — real status, invisible to the
 // Automation Center. This endpoint is purely additive aggregation; no new
 // scheduler, no new store.
-describe("GET /api/scheduler/status/all — all 12 schedulers, md-only", () => {
+describe("GET /api/scheduler/status/all — all 13 schedulers, md-only", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -213,6 +219,7 @@ describe("GET /api/scheduler/status/all — all 12 schedulers, md-only", () => {
     getSnapshotSchedulerStatus.mockReturnValue({ schedule: "0 7 * * *", status: { lastRun: null, lastResult: null } });
     getTallyIngestionSchedulerStatus.mockReturnValue({ schedule: "*/30 * * * *", status: { lastRun: null, lastResult: null } });
     getStockMasterSyncSchedulerStatus.mockReturnValue({ schedule: "0 6 * * *", status: { lastRun: null, lastResult: null } });
+    getMasterDataSyncSchedulerStatus.mockReturnValue({ schedule: "35 10 * * *", status: { lastRun: null, lastResult: null } });
     getAlertObservationSchedulerStatus.mockReturnValue({ schedule: "0 * * * *", status: { lastRun: "2026-10-01T10:00:00.000Z", lastResult: "success", lastSummary: { new: [], reactivated: [], resolved: [], total_active: 0, total_observed: 0, critical_notification_sent: false } } });
     getDataIngestionSchedulerStatus.mockReturnValue({ schedule: "*/15 * * * *", status: { lastRun: null, lastResult: null } });
     getDailyReportSchedulerStatus.mockReturnValue({ schedule: "0 7 * * *", status: { lastRun: null, lastResult: null } });
@@ -235,6 +242,7 @@ describe("GET /api/scheduler/status/all — all 12 schedulers, md-only", () => {
       "snapshot",
       "tallyIngestion",
       "stockMasterSync",
+      "masterDataSync",
       "alertObservation",
       "dataIngestion",
       "dailyReport",
@@ -245,7 +253,7 @@ describe("GET /api/scheduler/status/all — all 12 schedulers, md-only", () => {
       "stockManagerEmailFetch",
       "tenderDeadlineReminder",
     ]);
-    expect(res.body.jobs).toHaveLength(15); // 3 flattened core jobs + 12 single-job schedulers
+    expect(res.body.jobs).toHaveLength(16); // 3 flattened core jobs + 13 single-job schedulers
 
     const core1 = res.body.jobs.find((j: { key: string }) => j.key === "core.dailyAlertCheck");
     expect(core1.schedule).toBe("0 9 * * *");
@@ -258,7 +266,7 @@ describe("GET /api/scheduler/status/all — all 12 schedulers, md-only", () => {
 
 // Phase 64 — POST /run-job/:key, md-only, covering all 8 jobs (not just
 // the 3 the pre-existing /run/:job already handled).
-describe("POST /api/scheduler/run-job/:key — manual run for all 12 schedulers, md-only", () => {
+describe("POST /api/scheduler/run-job/:key — manual run for all 13 schedulers, md-only", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -290,6 +298,7 @@ describe("POST /api/scheduler/run-job/:key — manual run for all 12 schedulers,
     ["snapshot", () => runSnapshotJobNow],
     ["tallyIngestion", () => runTallyIngestionJobNow],
     ["stockMasterSync", () => runStockMasterSyncJobNow],
+    ["masterDataSync", () => runMasterDataSyncJobNow],
     ["alertObservation", () => runObservationJobNow],
     ["dataIngestion", () => runDataIngestionJobNow],
     ["dailyReport", () => runDailyReportTickNow],

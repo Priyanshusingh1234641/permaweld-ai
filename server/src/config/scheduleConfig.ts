@@ -55,6 +55,14 @@ export const DEFAULT_SCHEDULES: Record<string, string> = {
   // request, 2026-11-26 — moved from 6:00 AM to 10:30 AM, same "laptop
   // reliably on by then" reasoning as tallyIngestion above.
   stockMasterSync: "30 10 * * *",
+  // Added 2026-12-04 (TASK BATCH item 1 follow-up) — run_master_sync()
+  // (ledgers/groups/stock items/etc., including the ledger_master entity
+  // type the non-customer-ledger exclusion rule depends on) was never on
+  // any schedule — only stockMasterSync was, and that job never writes
+  // to ledger_master. Between stockMasterSync's 10:30 slot and
+  // tallyIngestion's 10:45 slot — all three share one Tally-connection
+  // lock, see masterDataSyncScheduler.ts's own comment.
+  masterDataSync: "35 10 * * *",
   alertObservation: "0 * * * *",
   quotationFollowup: "0 * * * *",
   collectionFollowup: "15 * * * *",

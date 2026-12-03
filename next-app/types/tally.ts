@@ -186,6 +186,10 @@ export interface LiveSyncResult {
   status: "success" | "error";
   tally_ingestion?: Record<string, unknown>;
   stock_master_sync?: Record<string, unknown>;
+  // Added 2026-12-04 (TASK BATCH item 1 follow-up) — run_master_sync()
+  // (ledgers/groups/stock items/etc.) now also runs as part of "Run Sync
+  // Now", not just on its own daily schedule.
+  master_data_sync?: Record<string, unknown>;
   analytics_rebuild?: Record<string, unknown>;
   error?: string;
 }

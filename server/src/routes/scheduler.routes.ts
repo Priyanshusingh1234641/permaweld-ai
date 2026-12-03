@@ -7,6 +7,7 @@ import { getSchedulerStatus, runJobNow } from "../services/scheduler";
 import { getSnapshotSchedulerStatus, runSnapshotJobNow } from "../services/snapshotScheduler";
 import { getTallyIngestionSchedulerStatus, runTallyIngestionJobNow } from "../services/tallyIngestionScheduler";
 import { getStockMasterSyncSchedulerStatus, runStockMasterSyncJobNow } from "../services/stockMasterSyncScheduler";
+import { getMasterDataSyncSchedulerStatus, runMasterDataSyncJobNow } from "../services/masterDataSyncScheduler";
 import { getAlertObservationSchedulerStatus, runObservationJobNow } from "../services/alertObservationScheduler";
 import { getDataIngestionSchedulerStatus, runDataIngestionJobNow } from "../services/dataIngestionScheduler";
 import { getDailyReportSchedulerStatus, runDailyReportTickNow } from "../services/dailyReportScheduler";
@@ -63,6 +64,7 @@ router.get("/status/all", requireMd, (_req, res) => {
       { key: "snapshot", label: "Daily Snapshot", ...getSnapshotSchedulerStatus() },
       { key: "tallyIngestion", label: "Tally Ingestion", ...getTallyIngestionSchedulerStatus() },
       { key: "stockMasterSync", label: "Stock Master Sync", ...getStockMasterSyncSchedulerStatus() },
+      { key: "masterDataSync", label: "Master Data Sync (ledgers/groups/stock items)", ...getMasterDataSyncSchedulerStatus() },
       { key: "alertObservation", label: "Alert Observation (Phase 9/61 critical alerts)", ...getAlertObservationSchedulerStatus() },
       { key: "dataIngestion", label: "Data Ingestion", ...getDataIngestionSchedulerStatus() },
       { key: "dailyReport", label: "Daily Business Report (Phase 57)", ...getDailyReportSchedulerStatus() },
@@ -114,6 +116,7 @@ const RUN_NOW_BY_KEY: Record<string, () => Promise<void>> = {
   snapshot: runSnapshotJobNow,
   tallyIngestion: runTallyIngestionJobNow,
   stockMasterSync: runStockMasterSyncJobNow,
+  masterDataSync: runMasterDataSyncJobNow,
   alertObservation: runObservationJobNow,
   dataIngestion: runDataIngestionJobNow,
   dailyReport: runDailyReportTickNow,

@@ -100,8 +100,12 @@ class TestTodaySummaryEndpoint(unittest.TestCase):
 
 
 class TestSyncEndpoint(unittest.TestCase):
-    def test_sync_runs_both_jobs_and_rebuilds_analytics(self):
-        results = {"tally_ingestion": "running", "stock_master_sync": "running"}
+    def test_sync_runs_all_three_jobs_and_rebuilds_analytics(self):
+        """Added 2026-12-04 (TASK BATCH item 1 follow-up) — a manual "Run
+        Sync Now" must also refresh ledger_master via run_master_sync(),
+        not just tally_ingestion/stock_master_sync, or the manual path
+        reintroduces the exact staleness gap the scheduled job fixes."""
+        results = {"tally_ingestion": "running", "stock_master_sync": "running", "master_data_sync": "running"}
 
         def fake_get_all():
             return {k: {"status": v, "result": {"status": "OK"}} for k, v in results.items()}
@@ -109,24 +113,28 @@ class TestSyncEndpoint(unittest.TestCase):
         with patch("agent_core.tally_history.sync_run_status.try_start_run", side_effect=lambda job, fn: results.update({job: "success"}) or True) as mock_start, \
              patch("agent_core.tally_history.sync_run_status.get_sync_run_status_store") as mock_store, \
              patch("agent_core.tally_history.master_sync.run_stock_and_outstanding_sync"), \
+             patch("agent_core.tally_history.master_sync.run_master_sync"), \
              patch("agent_core.tally_history.voucher_detail_ingestion.run_scheduled_ingestion"), \
              patch("agent_core.analytics_store.build.rebuild_analytics_store", return_value={"status": "OK"}), \
              patch("time.sleep"):
             mock_store.return_value.get_all.side_effect = fake_get_all
             result = live_sync.sync()
-        self.assertEqual(mock_start.call_count, 2)
+        self.assertEqual(mock_start.call_count, 3)
         self.assertEqual(result["status"], "success")
+        self.assertIn("master_data_sync", result)
         self.assertEqual(result["analytics_rebuild"]["status"], "OK")
 
     def test_already_running_job_is_not_a_failure(self):
         with patch("agent_core.tally_history.sync_run_status.try_start_run", return_value=False), \
              patch("agent_core.tally_history.sync_run_status.get_sync_run_status_store") as mock_store, \
              patch("agent_core.tally_history.master_sync.run_stock_and_outstanding_sync"), \
+             patch("agent_core.tally_history.master_sync.run_master_sync"), \
              patch("agent_core.tally_history.voucher_detail_ingestion.run_scheduled_ingestion"), \
              patch("agent_core.analytics_store.build.rebuild_analytics_store", return_value={"status": "OK"}):
             mock_store.return_value.get_all.return_value = {}
             result = live_sync.sync()
         self.assertEqual(result["tally_ingestion"]["status"], "already_running")
+        self.assertEqual(result["master_data_sync"]["status"], "already_running")
         self.assertEqual(result["status"], "success")
 
 
