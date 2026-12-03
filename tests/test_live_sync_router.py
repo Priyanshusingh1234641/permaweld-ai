@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sys
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -84,7 +85,12 @@ class TestTodaySummaryEndpoint(unittest.TestCase):
         self.assertEqual(result["recent_sales"], [])
 
     def test_usd_inr_always_none_no_fabricated_fx_rate(self):
-        df = pd.DataFrame([{"date": "2026-12-02", "client_name": "Acme", "gross_total": 1000.0}])
+        # The date must be TODAY's, computed — today_summary() filters on
+        # today, so a hardcoded literal (this said "2026-12-02") passes on
+        # the day it is written and then fails from the next midnight
+        # onwards, with today_revenue coming back 0.0 instead of 1000.0.
+        today = datetime.now().strftime("%Y-%m-%d")
+        df = pd.DataFrame([{"date": today, "client_name": "Acme", "gross_total": 1000.0}])
         with patch("utils.sales_loader.load_all_years", return_value=df), \
              patch("utils.outstanding_loader.get_outstanding_summary", return_value={"total_outstanding": 5000.0}):
             result = live_sync.today_summary()
