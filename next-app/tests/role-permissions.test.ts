@@ -14,6 +14,7 @@ import {
   STOCK_ROLES,
   TALLY_ROLES,
   TENDER_ROLES,
+  TENDER_WRITE_ROLES,
 } from "@/lib/domain/roles";
 
 // Guards Batch 2's role gates against silent drift from the backend's own
@@ -25,8 +26,14 @@ describe("role-permissions — frontend allow-lists match backend requireRole()"
     expect(DATA_ENTRY_ROLES.sort()).toEqual(["desk1", "desk2", "desk3", "desk4", "md"]);
   });
 
-  it("Tender: requireRole(\"md\",\"desk2\") on tender.routes.ts", () => {
-    expect(TENDER_ROLES.sort()).toEqual(["desk2", "md"]);
+  // Widened 2026-12-03 (Bug 2, urgent fix): desk1 (Lijo) can now READ the
+  // /tender page — the sidebar's own "Awarded" link already allowed
+  // desk1, but this page-level gate did not, so clicking it landed on
+  // /unavailable. `deskReaders` on tender.routes.ts is md/desk2/desk1;
+  // writes stay desk2+md via TENDER_WRITE_ROLES.
+  it("Tender: deskReaders on tender.routes.ts is md/desk2/desk1 (read); writes stay md/desk2", () => {
+    expect([...TENDER_ROLES].sort()).toEqual(["desk1", "desk2", "md"]);
+    expect([...TENDER_WRITE_ROLES].sort()).toEqual(["desk2", "md"]);
   });
 
   it("Sales: requireRole(\"md\",\"desk1\") on sales.routes.ts", () => {
@@ -46,8 +53,12 @@ describe("role-permissions — frontend allow-lists match backend requireRole()"
     expect([...INVOICES_ROLES].sort()).toEqual(["desk1", "desk2", "desk3", "md"]);
   });
 
-  it("Sales Invoices writes stay md/desk1", () => {
-    expect([...INVOICES_WRITE_ROLES].sort()).toEqual(["desk1", "md"]);
+  // Widened 2026-12-03 (Bug 1, urgent fix): desk2 (Mani) now writes Sales
+  // Invoices too — `salesWriters` on invoices.routes.ts is
+  // md/desk1/desk2. Previously md/desk1 only, which is why Mani's own
+  // "Save Invoice" 403'd.
+  it("Sales Invoices writes are md/desk1/desk2", () => {
+    expect([...INVOICES_WRITE_ROLES].sort()).toEqual(["desk1", "desk2", "md"]);
   });
 
   // Awarded is read by both desks on purpose: Lijo must open Mani's

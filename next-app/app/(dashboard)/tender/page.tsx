@@ -4,7 +4,9 @@ import { RequireRole } from "@/components/shared/auth-guard";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { AttentionList, sortByUrgency, type AttentionItem } from "@/components/dashboard/attention-list";
-import { TENDER_ROLES } from "@/lib/domain/roles";
+import { TENDER_ROLES, TENDER_WRITE_ROLES } from "@/lib/domain/roles";
+import { useAuthStore } from "@/stores/auth-store";
+import type { Role } from "@/types/auth";
 import { TenderOverviewTab } from "@/components/tender/tender-overview-tab";
 import { TenderDataTab } from "@/components/tender/tender-data-tab";
 import { NewTenderTab } from "@/components/tender/new-tender-tab";
@@ -21,11 +23,23 @@ import { Target, TrendingUp, FileCheck } from "lucide-react";
 import { formatCompactInr, formatNumber } from "@/lib/utils/format";
 import { fullNameTitleCase } from "@/components/dashboard/desk-page-header";
 
-// Port of web/src/pages/Tender.tsx — Desk2's primary domain page. Backend
-// gate is requireRole("md","desk2") on every /api/tender/* route
-// (server/src/routes/tender.routes.ts); TENDER_ROLES here matches it
-// exactly (see lib/domain/roles.ts / tests/role-permissions.test.ts).
+// Port of web/src/pages/Tender.tsx — Desk2's primary domain page, now
+// also readable (not writable) by desk1 per the final access matrix,
+// urgent fix 2026-12-03 (Bug 2: desk1's sidebar "Awarded" link used to
+// land on /unavailable because this page's own RequireRole did not
+// include desk1 even though the sidebar's own role list did). Backend
+// read gate is `deskReaders` (md,desk2,desk1) on tender.routes.ts;
+// TENDER_ROLES here matches it exactly (see lib/domain/roles.ts /
+// tests/role-permissions.test.ts / tests/role-permissions-contract.test.ts).
 function TenderContent() {
+  // Read-only users (desk1/Lijo per the final matrix) get the whole page
+  // minus every write-only surface: creating/editing a tender entry,
+  // the PDF parser, and GeM leads/keywords all have no desk1 UI path at
+  // all — hiding the TAB, not just a button inside it, since there is
+  // nothing read-only to show on any of those four.
+  const role = useAuthStore((s) => s.user?.role);
+  const canWrite = TENDER_WRITE_ROLES.includes(role as Role);
+
   // MASTER TASK v2, Part A.3 — TopBar now renders the real greeting +
   // role + AI search + bell + avatar header row itself (greeting=true);
   // this page no longer renders its own duplicate DeskPageHeader.
@@ -156,10 +170,10 @@ function TenderContent() {
         <TabsList>
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="data">Data</TabsTrigger>
-          <TabsTrigger value="new">New Tender</TabsTrigger>
-          <TabsTrigger value="parser">Parse Tender PDF</TabsTrigger>
-          <TabsTrigger value="gem-leads">GeM Leads</TabsTrigger>
-          <TabsTrigger value="gem-keywords">GeM Keywords</TabsTrigger>
+          {canWrite && <TabsTrigger value="new">New Tender</TabsTrigger>}
+          {canWrite && <TabsTrigger value="parser">Parse Tender PDF</TabsTrigger>}
+          {canWrite && <TabsTrigger value="gem-leads">GeM Leads</TabsTrigger>}
+          {canWrite && <TabsTrigger value="gem-keywords">GeM Keywords</TabsTrigger>}
           <TabsTrigger value="saved">Saved Tenders</TabsTrigger>
           <TabsTrigger value="awarded">Awarded</TabsTrigger>
         </TabsList>
@@ -169,20 +183,33 @@ function TenderContent() {
         <TabsContent value="data">
           <TenderDataTab />
         </TabsContent>
-        <TabsContent value="new">
-          <NewTenderTab />
-        </TabsContent>
+        {/* These four are write-only surfaces with no read-only view of
+            their own (there is nothing to "look at" in a parser upload or
+            a new-tender form) — hidden entirely for a read-only role
+            rather than rendered disabled, same as the sidebar/tab pattern
+            Awarded already used for its own "Add Awarded" sub-tab. */}
+        {canWrite && (
+          <TabsContent value="new">
+            <NewTenderTab />
+          </TabsContent>
+        )}
         {/* MASTER TASK v4, Phase 4 — Tender Parser */}
-        <TabsContent value="parser">
-          <TenderParserTab />
-        </TabsContent>
+        {canWrite && (
+          <TabsContent value="parser">
+            <TenderParserTab />
+          </TabsContent>
+        )}
         {/* MASTER TASK v4, Phase 5 — GeM Chrome Extension */}
-        <TabsContent value="gem-leads">
-          <GemLeadsTab />
-        </TabsContent>
-        <TabsContent value="gem-keywords">
-          <GemKeywordsTab />
-        </TabsContent>
+        {canWrite && (
+          <TabsContent value="gem-leads">
+            <GemLeadsTab />
+          </TabsContent>
+        )}
+        {canWrite && (
+          <TabsContent value="gem-keywords">
+            <GemKeywordsTab />
+          </TabsContent>
+        )}
         <TabsContent value="saved">
           <SavedTendersTab />
         </TabsContent>

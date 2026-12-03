@@ -11,8 +11,18 @@ import { useLogout } from "@/hooks/use-logout";
 // lib/domain/roles.ts). As of Batch 2 every desk role has real content
 // somewhere in this app (Data Entry for all; Sales/Tender/Quotations/
 // Invoices per desk) — this screen means "not this particular page," not
-// "nothing works for your role." The legacy Vite app remains available as
-// a fallback for anything not yet migrated.
+// "nothing works for your role."
+//
+// Urgent fix, 2026-12-03: dropped the "use the legacy application" line.
+// It pointed users at a fallback the desks were never actually told to
+// use for this, and reaching THIS page was, in both reported incidents
+// (Mani blocked from saving an invoice; Lijo's sidebar "Awarded" link
+// landing here), a real bug in the role gate itself rather than content
+// that genuinely only exists in the old app — telling someone to go use
+// a different application instead of flagging the gate as broken is the
+// wrong message. The copy below just says the page isn't available and
+// to ask Priyanshu, which is also correct in the one case where this
+// really is "no page here for your role" rather than a bug.
 export default function UnavailablePage() {
   const user = useAuthStore((s) => s.user);
   const handleLogout = useLogout();
@@ -23,8 +33,7 @@ export default function UnavailablePage() {
       <div>
         <h1 className="font-display text-lg font-semibold text-foreground">Not available for your role</h1>
         <p className="mt-2 max-w-md text-sm text-muted-foreground">
-          This page isn&apos;t available for your role{user ? ` (${user.role})` : ""}. Try your own dashboard from the
-          sidebar, or use the legacy application for anything not yet migrated here.
+          This page isn&apos;t available for your login{user ? ` (${user.role})` : ""}. Please contact Priyanshu.
         </p>
       </div>
       <Button variant="outline" onClick={handleLogout}>

@@ -7,18 +7,50 @@ import type { Role } from "@/types/auth";
 // drifts from backend authorization, which remains the real enforcement
 // point regardless of what this array says.
 export const DATA_ENTRY_ROLES: Role[] = ["md", "desk1", "desk2", "desk3", "desk4"];
-export const TENDER_ROLES: Role[] = ["md", "desk2"];
 export const SALES_ROLES: Role[] = ["md", "desk1"];
 export const QUOTATION_ROLES: Role[] = ["md", "desk1", "desk2"];
-// desk1 writes; desk2 (Tender) and desk3 (Accounts) are read-only — see
-// invoices.routes.ts and agent_core/portal/permissions.py. This list only
-// decides what the sidebar renders; the backend is the real gate.
+
+// --- THE FINAL ACCESS MATRIX (owner, urgent fix 2026-12-03) ---------------
+//
+// This is the one real source of truth for the frontend side of the
+// matrix in agent_core/portal/permissions.py (mirrored at
+// docs/permissions_matrix.json). Checked against both by
+// tests/test_portal_permissions_contract.py (Python) and
+// next-app/tests/role-permissions-contract.test.ts (here) — a change to
+// either side without the other fails a test instead of shipping
+// silently.
+//
+// Bug 1 (Mani blocked from saving an invoice) and Bug 2 (Lijo's sidebar
+// "Awarded" link landing on /unavailable) were BOTH caused by the same
+// root problem: a WRITE list and a READ/page-access list for the same
+// feature were maintained as two separately-edited arrays that
+// (predictably) drifted apart. The fix below is structural, not just a
+// value change: AWARDED_ROLES and AWARDED_WRITE_ROLES are now literal
+// ALIASES of TENDER_ROLES/TENDER_WRITE_ROLES (same array reference) —
+// they cannot diverge again because editing one edits both.
+//
+// desk1 (Lijo) writes; desk2 (Mani) ALSO writes now — Bug 1's fix. desk3
+// (Accounts) stays read-only.
 export const INVOICES_ROLES: Role[] = ["md", "desk1", "desk2", "desk3"];
-export const INVOICES_WRITE_ROLES: Role[] = ["md", "desk1"];
-// Awarded is read by both desks on purpose: Lijo must open Mani's Awarded
-// entry to raise the invoice from it.
-export const AWARDED_ROLES: Role[] = ["md", "desk2", "desk1"];
-export const AWARDED_WRITE_ROLES: Role[] = ["md", "desk2"];
+export const INVOICES_WRITE_ROLES: Role[] = ["md", "desk1", "desk2"];
+
+// The /tender page hosts BOTH tender tracking (New Tender, Saved
+// Tenders, Parser, GeM tabs) and the Awarded tab. desk1 gets READ on the
+// whole page — Bug 2's fix: the sidebar's "Awarded" link already used a
+// desk1-inclusive list, but the PAGE's own RequireRole did not, so
+// clicking it always landed on /unavailable regardless of what the
+// sidebar showed.
+export const TENDER_ROLES: Role[] = ["md", "desk2", "desk1"];
+// Only desk2/md may create/edit a tender entry, run the PDF parser, or
+// manage GeM leads/keywords — these tabs are hidden entirely for desk1
+// (no add/edit controls to hide piecemeal; the whole surface is a write
+// feature with no desk1 UI path into it).
+export const TENDER_WRITE_ROLES: Role[] = ["md", "desk2"];
+// Same page, same access — an alias, not a second list, so this can
+// never again drift from TENDER_ROLES/TENDER_WRITE_ROLES the way it did
+// before Bug 2.
+export const AWARDED_ROLES: Role[] = TENDER_ROLES;
+export const AWARDED_WRITE_ROLES: Role[] = TENDER_WRITE_ROLES;
 export const ACCOUNTS_ROLES: Role[] = ["md", "desk3"];
 // Backend: no requireRole on /api/stock/* beyond requireAuth (open to
 // every desk) — this frontend allow-list instead mirrors

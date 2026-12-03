@@ -3,17 +3,20 @@ import express from "express";
 import request from "supertest";
 import { signAccessToken } from "../src/auth/jwt";
 
-// Desk ownership for Sales Invoices (owner's 2026-12-03 clarification):
-//   desk1 Sales (Lijo) — create and edit
-//   desk2 Tender (Mani) — read only, scoped by FastAPI to invoices that
-//                         chain back to their own quotations
+// Desk ownership for Sales Invoices — THE FINAL ACCESS MATRIX, urgent
+// fix 2026-12-03 (supersedes the narrower same-day version below, which
+// is Bug 1: Mani's own "Save Invoice" 403'd because this module gave
+// desk2 read-only access):
+//   desk1 Sales  (Lijo) — create and edit
+//   desk2 Tender (Mani) — ALSO create and edit now
 //   desk3 Accounts      — read only, all invoices
 //   desk4 Stock         — no access
 //
-// The router was requireRole("md","desk1"), so desk2 and desk3 had no
-// access at all. FastAPI enforces the same matrix again via
-// agent_core.portal.permissions (covered by
-// tests/test_portal_sales_invoices.py).
+// FastAPI enforces the same matrix again via agent_core.portal.
+// permissions (covered by tests/test_portal_sales_invoices.py) and both
+// are checked against docs/permissions_matrix.json by
+// tests/test_portal_permissions_contract.py and next-app/tests/
+// role-permissions-contract.test.ts.
 
 const pyGet = vi.fn();
 const pyPost = vi.fn();
@@ -121,18 +124,22 @@ describe("invoice reads — desk2 and desk3 can look, desk4 cannot", () => {
   });
 });
 
-describe("invoice writes — desk1 (Lijo) and md only", () => {
-  it("desk1 can create an invoice", async () => {
+describe("invoice writes — desk1 (Lijo) and desk2 (Mani) and md", () => {
+  it.each(["desk1", "desk2"])("%s can create an invoice", async (role) => {
     pyPost.mockResolvedValue({ invoice_no: "PWL/INV/2026/001", grand_total: 2360 });
     const app = await makeApp();
     const res = await request(app)
       .post("/api/invoices")
-      .set("Authorization", `Bearer ${tokenFor("desk1", "lijo")}`)
+      .set("Authorization", `Bearer ${tokenFor(role, "lijo")}`)
       .send(VALID_INVOICE);
     expect(res.status).toBe(200);
   });
 
-  it.each(["desk2", "desk3", "desk4"])("%s cannot create an invoice", async (role) => {
+  // Bug 1, urgent fix 2026-12-03: this used to be md/desk1 only, so
+  // Mani's (desk2) own "Save Invoice" 403'd — and the frontend's
+  // describeError() then mislabelled that 403 as a VIEW permission
+  // failure on top (see next-app/tests/describe-error.test.ts).
+  it.each(["desk3", "desk4"])("%s cannot create an invoice", async (role) => {
     const app = await makeApp();
     const res = await request(app)
       .post("/api/invoices")
@@ -234,7 +241,19 @@ describe("payment status — its own route, writers only", () => {
     );
   });
 
-  it.each(["desk2", "desk3", "desk4"])("%s cannot update a payment status", async (role) => {
+  // Bug 1, urgent fix 2026-12-03: desk2 (Mani) now writes Sales Invoices
+  // too, same as desk1 — this includes updating a payment status.
+  it("desk2 can also update a payment status now", async () => {
+    pyPut.mockResolvedValue({ invoice_no: "PWL/INV/2026/001", payment_status: "Paid" });
+    const app = await makeApp();
+    const res = await request(app)
+      .put("/api/invoices/PWL%2FINV%2F2026%2F001/payment")
+      .set("Authorization", `Bearer ${tokenFor("desk2")}`)
+      .send({ payment_status: "Paid" });
+    expect(res.status).toBe(200);
+  });
+
+  it.each(["desk3", "desk4"])("%s cannot update a payment status", async (role) => {
     const app = await makeApp();
     const res = await request(app)
       .put("/api/invoices/PWL%2FINV%2F2026%2F001/payment")

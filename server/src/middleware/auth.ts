@@ -92,10 +92,33 @@ export function requireAuth(req: Request, res: Response, next: NextFunction) {
 
 // Restricts a route group to specific desks (mirrors the old app's per-desk
 // sidebar/page access — e.g. desk4 (Stock) was never able to reach Accounts).
+//
+// Urgent fix, 2026-12-03: this used to return the same flat "Not permitted
+// for your desk" no matter what the request was DOING — a blocked POST
+// (save/create) and a blocked GET (view) read identically, and the
+// frontend's describeError() then hard-coded "...permission to view this"
+// on top, so a desk blocked from SAVING an invoice was told they couldn't
+// VIEW it. The message is now built from the HTTP method, so a save/edit/
+// delete refusal names itself correctly without needing a resource name
+// here (describeError on the frontend adds the specific resource, e.g.
+// "sales invoices", when it has one).
+function verbFor(method: string): string {
+  switch (method) {
+    case "GET":
+      return "view";
+    case "DELETE":
+      return "delete";
+    case "POST":
+      return "create";
+    default:
+      return "edit"; // PUT/PATCH
+  }
+}
+
 export function requireRole(...roles: string[]) {
   return (req: Request, res: Response, next: NextFunction) => {
     if (!req.user || !roles.includes(req.user.role)) {
-      return res.status(403).json({ error: "Not permitted for your desk" });
+      return res.status(403).json({ error: `Your role does not have permission to ${verbFor(req.method)} this.` });
     }
     next();
   };

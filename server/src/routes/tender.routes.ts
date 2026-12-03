@@ -12,19 +12,27 @@ import { pyClient } from "../services/pyClient";
 const router = Router();
 router.use(requireAuth);
 
-// Desk ownership (owner's 2026-12-03 clarification). The whole router used
-// to be requireRole("md","desk2"), which blocked desk1 from EVERYTHING
-// here — so Lijo could not reach the Awarded list at all, and the "pick an
-// Awarded entry to raise the invoice from" flow was impossible.
+// Desk ownership — THE FINAL ACCESS MATRIX, urgent fix 2026-12-03
+// (supersedes the earlier same-day version, which left Lijo clicking
+// "Awarded" in the sidebar and landing on /unavailable — Bug 2 below).
 //
-// Tender/Quotation tracking stays desk2 + md. The three Awarded READ
-// endpoints below additionally allow desk1, because Awarded records are
-// owned by the DESK, not the individual, and Lijo needs to read Mani's.
-// Writes stay desk2 + md and are enforced AGAIN in FastAPI via
-// agent_core.portal.permissions — this is defense in depth, not the only
-// gate (see server/tests/routes.tender.permissions.test.ts).
+//   desk2 Tender (Mani) — write on both tender tracking and Awarded.
+//   desk1 Sales  (Lijo) — READ on both (list + view, no add/edit): can
+//                         open the /tender page at all now, and can read
+//                         the Awarded list to pick an entry for an
+//                         invoice.
+//   md                  — everything.
+//
+// `deskReaders` covers every tender-tracking AND Awarded GET — it is one
+// name for one role set (md, desk2, desk1) precisely because Bug 2's
+// real cause was TWO independently-named role lists (one gating this
+// page's own GETs, a different one gating the sidebar link and the
+// Awarded sub-tabs) that were edited separately and drifted apart.
+// Writes stay desk2 + md, enforced AGAIN in FastAPI via
+// agent_core.portal.permissions — defense in depth, not the only gate
+// (see server/tests/routes.tender.permissions.test.ts).
 const tenderDeskOnly = requireRole("md", "desk2");
-const awardedReaders = requireRole("md", "desk2", "desk1");
+const deskReaders = requireRole("md", "desk2", "desk1");
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
 
@@ -58,7 +66,7 @@ function unwrapPyError(err: any, res: Response, next: NextFunction) {
   next(err);
 }
 
-router.get("/years", tenderDeskOnly, async (_req, res, next) => {
+router.get("/years", deskReaders, async (_req, res, next) => {
   try {
     const { value, hit } = await getOrSet("tender:years", 5 * 60 * 1000, () => pyClient.get("/tender/years"));
     res.set("X-Cache", hit ? "HIT" : "MISS").json(value);
@@ -69,7 +77,7 @@ router.get("/years", tenderDeskOnly, async (_req, res, next) => {
 
 const yearQuery = z.object({ year: z.string().optional() });
 
-router.get("/overview", tenderDeskOnly, validate(yearQuery, "query"), async (req, res, next) => {
+router.get("/overview", deskReaders, validate(yearQuery, "query"), async (req, res, next) => {
   try {
     const { year } = req.query as unknown as z.infer<typeof yearQuery>;
     const { value, hit } = await getOrSet(`tender:overview:${year ?? "all"}`, 5 * 60 * 1000, () =>
@@ -81,7 +89,7 @@ router.get("/overview", tenderDeskOnly, validate(yearQuery, "query"), async (req
   }
 });
 
-router.get("/data", tenderDeskOnly, validate(yearQuery, "query"), async (req, res, next) => {
+router.get("/data", deskReaders, validate(yearQuery, "query"), async (req, res, next) => {
   try {
     const { year } = req.query as unknown as z.infer<typeof yearQuery>;
     const { value, hit } = await getOrSet(`tender:data:${year ?? "all"}`, 5 * 60 * 1000, () =>
@@ -93,7 +101,7 @@ router.get("/data", tenderDeskOnly, validate(yearQuery, "query"), async (req, re
   }
 });
 
-router.get("/meta", awardedReaders, async (_req, res, next) => {
+router.get("/meta", deskReaders, async (_req, res, next) => {
   try {
     res.json(await pyClient.get("/tender/meta"));
   } catch (err) {
@@ -101,7 +109,7 @@ router.get("/meta", awardedReaders, async (_req, res, next) => {
   }
 });
 
-router.get("/saved", tenderDeskOnly, async (req, res, next) => {
+router.get("/saved", deskReaders, async (req, res, next) => {
   try {
     const role = req.user!.role;
     const { value, hit } = await getOrSet(`tender:saved:${role}`, 30 * 1000, () =>
@@ -185,7 +193,7 @@ router.delete("/saved/:offerNo", tenderDeskOnly, async (req, res, next) => {
 // The searchable Offer No. dropdown for the Awarded screen — number,
 // client, date, value, plus already_awarded so the UI can warn BEFORE a
 // duplicate award rather than after.
-router.get("/offer-options", awardedReaders, async (req, res, next) => {
+router.get("/offer-options", deskReaders, async (req, res, next) => {
   try {
     const role = req.user!.role;
     const { value, hit } = await getOrSet(`tender:offer-options:${role}`, 30 * 1000, () =>
@@ -198,7 +206,7 @@ router.get("/offer-options", awardedReaders, async (req, res, next) => {
 });
 
 // Linked-records panel: Quotation <-> Awarded <-> Sales for one number.
-router.get("/chain/:offerNo", awardedReaders, async (req, res, next) => {
+router.get("/chain/:offerNo", deskReaders, async (req, res, next) => {
   try {
     res.json(await pyClient.get(`/tender/chain/${encodeURIComponent(req.params.offerNo)}`, { role: req.user!.role }));
   } catch (err: any) {
@@ -206,7 +214,7 @@ router.get("/chain/:offerNo", awardedReaders, async (req, res, next) => {
   }
 });
 
-router.get("/awarded", awardedReaders, async (req, res, next) => {
+router.get("/awarded", deskReaders, async (req, res, next) => {
   try {
     // Cache key is per-role: FastAPI filters on this same real session
     // role, so a shared key would serve one desk's view to another —

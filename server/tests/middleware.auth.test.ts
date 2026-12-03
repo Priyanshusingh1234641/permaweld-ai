@@ -186,14 +186,32 @@ describe("requireAuth — per-request revocation check (Fix 3)", () => {
 });
 
 describe("requireRole", () => {
-  it("returns 403 when req.user is missing entirely", () => {
-    const req = {} as Request;
+  // Urgent fix, 2026-12-03: the message used to be one flat string
+  // ("Not permitted for your desk") regardless of what the blocked
+  // request was doing. A desk blocked from SAVING an invoice (POST) must
+  // never be told they can't "view" it — the message is now built from
+  // the HTTP method.
+  it("returns 403 when req.user is missing entirely, with a method-aware message", () => {
+    const req = { method: "GET" } as Request;
     const res = mockRes();
     const next = vi.fn();
     requireRole("md")(req, res, next);
     expect(res.status).toHaveBeenCalledWith(403);
-    expect(res.json).toHaveBeenCalledWith({ error: "Not permitted for your desk" });
+    expect(res.json).toHaveBeenCalledWith({ error: "Your role does not have permission to view this." });
     expect(next).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["GET", "view"],
+    ["POST", "create"],
+    ["PUT", "edit"],
+    ["PATCH", "edit"],
+    ["DELETE", "delete"],
+  ] as const)("a blocked %s request says '%s', never 'view' for a non-GET", (method, verb) => {
+    const req = { method, user: { username: "u", role: "desk4", name: "U" } } as Request;
+    const res = mockRes();
+    requireRole("md")(req, res, vi.fn());
+    expect(res.json).toHaveBeenCalledWith({ error: `Your role does not have permission to ${verb} this.` });
   });
 
   it("returns 403 when the user's role is not in the allowed list", () => {

@@ -155,13 +155,17 @@ describe("Phase B — RBAC for the 34 newly added navigation intents", () => {
     }
   });
 
-  it("Tender: md and desk2 allowed (TENDER_ROLES), desk1/desk3/desk4 denied", () => {
+  // Widened 2026-12-03 (Bug 2, urgent fix): desk1 (Lijo) can now open the
+  // /tender page too (read-only — the sidebar's "Awarded" link routes
+  // there). Only desk3/desk4 are denied.
+  it("Tender: md/desk2/desk1 allowed (TENDER_ROLES), desk3/desk4 denied", () => {
     const intent = findIntent("tender");
-    expect(checkVoicePermission(intent, "md").allowed).toBe(true);
-    expect(checkVoicePermission(intent, "desk2").allowed).toBe(true);
-    for (const role of ["desk1", "desk3", "desk4"] as Role[]) {
+    for (const role of ["md", "desk2", "desk1"] as Role[]) {
+      expect(checkVoicePermission(intent, role).allowed, role).toBe(true);
+    }
+    for (const role of ["desk3", "desk4"] as Role[]) {
       const result = checkVoicePermission(intent, role);
-      expect(result.allowed).toBe(false);
+      expect(result.allowed, role).toBe(false);
       expect(result.deniedMessage).toBe("You don't have permission to access Tender.");
     }
   });

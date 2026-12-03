@@ -10,9 +10,19 @@ Reworked 2026-12-03 onto agent_core.portal. What this replaces:
     no payment status.
   - No owner on the record and no audit entry at all.
 
-Stock deduction behaviour is deliberately unchanged: a first save deducts,
-a confirmed overwrite never re-deducts (MASTER TASK v3 Part 7 — the same
-physical dispatch must not be counted twice).
+Stock deduction is OFF by default as of the same-day urgent fix below —
+see agent_core.portal.stock_deduction_gate. Tally is the real source of
+truth for stock, and these same invoices are also entered in Tally, so
+deducting here as well double-counts every real dispatch. Checked on
+inspection: the feature had never actually fired on a real invoice (0
+entries in data/stock_transactions.json are marked `auto_deducted`,
+confirmed independently by agent_core/data_accuracy/service.py's own
+`check_dispatch_invoice_risk()` audit) — so there was no real data to
+reverse, but the live code path would have double-counted the next real
+save, hence disabling it now rather than waiting for that to happen.
+Flipping PORTAL_STOCK_DEDUCTION_ENABLED=true restores the old behaviour;
+the duplicate-overwrite guard below is unchanged either way (a confirmed
+overwrite never re-deducts, regardless of the flag).
 """
 import json
 import os
@@ -103,16 +113,12 @@ def _as_http_error(exc: Exception) -> HTTPException:
 
 
 def _visible(rows: list[dict], role: str) -> list[dict]:
-    """desk2 (Tender) sees only invoices that chain back to one of their own
-    quotations/tenders — the owner's wording: "read-only view of Sales
-    Invoices linked to their quotations"."""
-    from agent_core.portal import sales_visible_to
-    from agent_core.portal.config import DEFAULT_PATHS
-    from agent_core.portal.linking import offer_nos_owned_by
-
-    if role != "desk2":
-        return rows
-    return sales_visible_to(role, rows, offer_nos_owned_by(role, DEFAULT_PATHS))
+    """Retired scoping for desk2 as of the 2026-12-03 final matrix — desk2
+    now has full WRITE on Sales (same as desk1), so every role that can
+    read this module sees the whole list. Kept as a named passthrough
+    (rather than inlining `rows` at each call site) so a future narrower
+    role can be scoped here again without touching every caller."""
+    return rows
 
 
 @router.get("/meta")
@@ -190,12 +196,9 @@ def list_invoices(role: str = Query(default="desk1")):
 @router.get("/{invoice_no:path}")
 def get_invoice(invoice_no: str, role: str = Query(default="desk1")):
     try:
-        record = _store().get(invoice_no, role)
+        return _store().get(invoice_no, role)
     except Exception as exc:
         raise _as_http_error(exc) from exc
-    if not _visible([record], role):
-        raise HTTPException(status_code=403, detail="This invoice is not linked to your desk's quotations")
-    return record
 
 
 def _deduct_stock(items: list[InvoiceItem], invoice_no: str, invoice_date: str, client_name: str):
@@ -319,15 +322,26 @@ def create_invoice(body: InvoiceRequest):
 
     # A confirmed overwrite of a real duplicate never re-deducts stock —
     # the original invoice's deduction already stands, and re-running it
-    # would double-count the same physical dispatch.
+    # would double-count the same physical dispatch. This guard applies
+    # regardless of the feature flag below.
     stock_deduction_skipped = existing is not None
+    stock_deduction_applied = False
     if not stock_deduction_skipped:
-        _deduct_stock(body.items, invoice_no, body.invoice_date, body.client_name)
+        from agent_core.portal.stock_deduction_gate import is_stock_deduction_enabled
+
+        # OFF by default (urgent fix, 2026-12-03) — Tally is the real
+        # source of truth for stock, and these invoices are also entered
+        # in Tally, so deducting here as well would double-count every
+        # real dispatch. See the module docstring above.
+        if is_stock_deduction_enabled():
+            _deduct_stock(body.items, invoice_no, body.invoice_date, body.client_name)
+            stock_deduction_applied = True
     invalidate("stock:")
     invalidate("overview:")
     invalidate("invoices:")
 
     result = dict(saved)
+    result["stock_deduction_applied"] = stock_deduction_applied
     if gstin_warning:
         result["gstin_warning"] = gstin_warning
     if stock_deduction_skipped:

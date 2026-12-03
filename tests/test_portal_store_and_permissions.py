@@ -219,9 +219,12 @@ class TestDeskPermissionMatrix(unittest.TestCase):
         for module in (MODULE_QUOTATION, MODULE_AWARDED):
             self.assertTrue(can_write(module, "desk2"), module)
 
-    def test_desk2_can_read_but_not_write_sales(self):
+    def test_desk2_can_read_and_write_sales(self):
+        """Widened 2026-12-03 (urgent fix, Bug 1): Mani (desk2) saving an
+        invoice used to 403, because this module gave desk2 read-only
+        access. desk2 now has full write, same as desk1."""
         self.assertTrue(can_read(MODULE_SALES, "desk2"))
-        self.assertFalse(can_write(MODULE_SALES, "desk2"))
+        self.assertTrue(can_write(MODULE_SALES, "desk2"))
 
     def test_desk1_sales_owns_invoices_and_also_writes_quotations(self):
         """Owner decision, 2026-12-03: "KEEP desk1 in QUOTATION_ROLES, Lijo

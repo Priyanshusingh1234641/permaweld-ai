@@ -271,24 +271,66 @@ class TestUniqueInvoiceNumber(InvoiceCase):
         self.assertEqual(len(self.stored()), 1)
         self.assertEqual(self.stored()[0]["client_name"], "JA Engineering")
 
-    def test_a_confirmed_overwrite_replaces_it_and_never_re_deducts_stock(self):
+    def test_a_confirmed_overwrite_never_re_deducts_stock_even_with_the_flag_on(self):
+        from unittest.mock import patch
+
         from routers.invoices import create_invoice
 
-        create_invoice(self.body())
-        self._deduct_stock_calls = self.deduct_stock.call_count
-        result = create_invoice(self.body(client_name="Corrected Name", confirm_duplicate=True))
+        with patch("agent_core.portal.stock_deduction_gate.is_stock_deduction_enabled", return_value=True):
+            create_invoice(self.body())
+            result = create_invoice(self.body(client_name="Corrected Name", confirm_duplicate=True))
 
         self.assertEqual(len(self.stored()), 1)
         self.assertEqual(self.stored()[0]["client_name"], "Corrected Name")
         self.assertTrue(result["stock_deduction_skipped"])
-        # Deducted once for the original, never again for the overwrite.
-        self.assertEqual(self.deduct_stock.call_count, 1)
+        # Deducted once for the original, never again for the overwrite —
+        # this guard is independent of the enable flag.
+        self.deduct_stock.assert_called_once()
 
-    def test_a_first_save_does_deduct_stock(self):
+    def test_stock_is_not_deducted_by_default(self):
+        """Urgent fix, 2026-12-03: Tally is the real source of truth for
+        stock, and these invoices are also entered in Tally, so deducting
+        here too would double-count. Checked on inspection: this had
+        never fired on a real invoice (0 entries in
+        data/stock_transactions.json are marked auto_deducted) — disabled
+        here before it could, rather than after."""
         from routers.invoices import create_invoice
 
-        create_invoice(self.body())
+        result = create_invoice(self.body())
+        self.deduct_stock.assert_not_called()
+        self.assertFalse(result["stock_deduction_applied"])
+
+    def test_stock_is_deducted_when_the_flag_is_explicitly_enabled(self):
+        from unittest.mock import patch
+
+        from routers.invoices import create_invoice
+
+        with patch("agent_core.portal.stock_deduction_gate.is_stock_deduction_enabled", return_value=True):
+            result = create_invoice(self.body())
+
         self.deduct_stock.assert_called_once()
+        self.assertTrue(result["stock_deduction_applied"])
+
+    def test_the_flag_defaults_off_when_the_env_var_is_unset(self):
+        import os
+        from unittest.mock import patch
+
+        from agent_core.portal.stock_deduction_gate import is_stock_deduction_enabled
+
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PORTAL_STOCK_DEDUCTION_ENABLED", None)
+            self.assertFalse(is_stock_deduction_enabled())
+
+    def test_the_flag_requires_the_exact_string_true(self):
+        import os
+        from unittest.mock import patch
+
+        from agent_core.portal.stock_deduction_gate import is_stock_deduction_enabled
+
+        for value, expected in (("true", True), ("TRUE", True), ("  True  ".strip(), True),
+                                 ("false", False), ("1", False), ("yes", False), ("", False)):
+            with patch.dict(os.environ, {"PORTAL_STOCK_DEDUCTION_ENABLED": value}):
+                self.assertEqual(is_stock_deduction_enabled(), expected, value)
 
     def test_a_blank_number_falls_back_to_the_auto_one(self):
         from routers.invoices import create_invoice
@@ -353,15 +395,15 @@ class TestInvoicePermissions(InvoiceCase):
 
         self.assertEqual(create_invoice(self.body(acting_role="md", actor="md"))["invoice_no"], "PWL/INV/2026/001")
 
-    def test_desk2_tender_cannot_create_an_invoice(self):
-        from fastapi import HTTPException
-
+    def test_desk2_tender_CAN_create_an_invoice(self):
+        """Bug 1, urgent fix 2026-12-03: Mani (desk2) saving an invoice
+        used to 403 here — desk2 now has full write on Sales, same as
+        desk1."""
         from routers.invoices import create_invoice
 
-        with self.assertRaises(HTTPException) as ctx:
-            create_invoice(self.body(acting_role="desk2", actor="mani (desk2)"))
-        self.assertEqual(ctx.exception.status_code, 403)
-        self.assertFalse(Path(self.paths.sales_invoices).exists())
+        result = create_invoice(self.body(acting_role="desk2", actor="mani (desk2)"))
+        self.assertEqual(result["invoice_no"], "PWL/INV/2026/001")
+        self.assertEqual(self.stored()[0]["created_by"], "mani (desk2)")
 
     def test_desk3_accounts_cannot_create_an_invoice(self):
         from fastapi import HTTPException
@@ -387,9 +429,13 @@ class TestInvoicePermissions(InvoiceCase):
         create_invoice(self.body())
         self.assertEqual(len(list_invoices(role="desk3")["invoices"]), 1)
 
-    def test_desk2_sees_only_invoices_linked_to_their_own_quotations(self):
-        """The owner's wording: "read-only view of Sales Invoices linked to
-        their quotations"."""
+    def test_desk2_sees_every_invoice_now_not_just_their_own_chain(self):
+        """Retired scoping, urgent fix 2026-12-03: desk2 has full write on
+        Sales now (same as desk1), so there is no more "own chain only"
+        view — a write role sees the whole list like every other write
+        role. (The old scoped-read behaviour, when desk2 was read-only,
+        is still unit-tested directly on agent_core.portal.permissions.
+        sales_visible_to() — it is simply no longer invoked here.)"""
         from routers.invoices import create_invoice, list_invoices
 
         self.write(self.paths.quote_log, [QUOTE])  # saved_by desk2
@@ -397,33 +443,22 @@ class TestInvoicePermissions(InvoiceCase):
         create_invoice(self.body(invoice_no="INV-OTHER", offer_no="Q-111/01/2026"))
         create_invoice(self.body(invoice_no="INV-UNLINKED"))
 
-        visible = [i["invoice_no"] for i in list_invoices(role="desk2")["invoices"]]
-        self.assertEqual(visible, ["INV-OWNED"])
+        for role in ("desk2", "desk1", "md"):
+            self.assertEqual(len(list_invoices(role=role)["invoices"]), 3, role)
 
-        # desk1 and md still see all three.
-        self.assertEqual(len(list_invoices(role="desk1")["invoices"]), 3)
-        self.assertEqual(len(list_invoices(role="md")["invoices"]), 3)
-
-    def test_desk2_cannot_open_an_invoice_outside_their_chain(self):
-        from fastapi import HTTPException
-
+    def test_desk2_CAN_open_any_invoice_now(self):
         from routers.invoices import create_invoice, get_invoice
 
         self.write(self.paths.quote_log, [QUOTE])
         create_invoice(self.body(invoice_no="INV-OTHER", offer_no="Q-111/01/2026"))
-        with self.assertRaises(HTTPException) as ctx:
-            get_invoice("INV-OTHER", role="desk2")
-        self.assertEqual(ctx.exception.status_code, 403)
+        self.assertEqual(get_invoice("INV-OTHER", role="desk2")["invoice_no"], "INV-OTHER")
 
-    def test_desk2_cannot_change_a_payment_status(self):
-        from fastapi import HTTPException
-
+    def test_desk2_CAN_change_a_payment_status_now(self):
         from routers.invoices import PaymentUpdate, create_invoice, update_payment
 
         create_invoice(self.body())
-        with self.assertRaises(HTTPException) as ctx:
-            update_payment("PWL/INV/2026/001", PaymentUpdate(payment_status="Paid", acting_role="desk2", actor="mani"))
-        self.assertEqual(ctx.exception.status_code, 403)
+        updated = update_payment("PWL/INV/2026/001", PaymentUpdate(payment_status="Paid", acting_role="desk2", actor="mani (desk2)"))
+        self.assertEqual(updated["payment_status"], "Paid")
 
 
 class TestAwardedPickerData(InvoiceCase):

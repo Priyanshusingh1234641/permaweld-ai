@@ -83,8 +83,16 @@ class TestInvoiceDuplicateGuard(unittest.TestCase):
     def _run(self, body):
         from routers.invoices import create_invoice
 
+        # Stock deduction is OFF by default as of the 2026-12-03 urgent
+        # fix (Tally is the real source of truth; see
+        # agent_core/portal/stock_deduction_gate.py and
+        # tests/test_portal_sales_invoices.py for that behaviour). This
+        # file's own real subject — the duplicate-invoice guard never
+        # double-deducting — is independent of that flag, so it is forced
+        # ON here to keep testing exactly what it always tested.
         with patch("utils.stock_loader.update_stock_dispatch") as mock_deduct, \
              patch("routers.invoices.STOCK_TRANSACTIONS_FILE", self._stock_file), \
+             patch("agent_core.portal.stock_deduction_gate.is_stock_deduction_enabled", return_value=True), \
              patch("routers.invoices.invalidate"):
             return create_invoice(body), mock_deduct
 

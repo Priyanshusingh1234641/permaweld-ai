@@ -63,14 +63,23 @@ export interface CreateInvoiceResult extends InvoiceRecord {
   // different state than the one billed — legitimate for a branch, so it
   // warns rather than refusing.
   gstin_warning?: string;
-  // Present only when a confirmed duplicate overwrite skipped the
-  // auto-deduction to avoid double-counting the same dispatch.
+  // True only when stock was ACTUALLY deducted for this save. Urgent fix,
+  // 2026-12-03: deduction is OFF by default (Tally is the real source of
+  // truth for stock, and these invoices are also entered in Tally, so
+  // deducting here too would double-count) — the frontend must build its
+  // success message from this flag, never assume deduction happened.
+  stock_deduction_applied: boolean;
+  // Present only when a confirmed duplicate overwrite skipped deduction
+  // to avoid double-counting the same dispatch — a different case from
+  // stock_deduction_applied being false by default.
   stock_deduction_skipped?: boolean;
   stock_deduction_note?: string;
 }
 
-// Auto-deducts stock server-side — the frontend never touches stock
-// quantities directly (Part 5: no duplicated backend business logic).
+// Stock deduction is gated server-side and OFF by default — see
+// stock_deduction_applied above. The frontend never touches stock
+// quantities directly either way (Part 5: no duplicated backend
+// business logic).
 export function createInvoice(payload: CreateInvoicePayload) {
   return apiPost<CreateInvoiceResult>("/api/invoices", payload);
 }

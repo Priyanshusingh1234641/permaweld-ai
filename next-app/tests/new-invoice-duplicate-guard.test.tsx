@@ -27,6 +27,9 @@ export function invoiceResult(over: Partial<invoicesApi.CreateInvoiceResult> = {
     items: [],
     grand_total: 590,
     grand_total_in_words: "Rupees Five Hundred Ninety Only",
+    // Deduction is OFF by default (urgent fix, 2026-12-03) — fixtures
+    // default to that, same as the real backend.
+    stock_deduction_applied: false,
     ...over,
   };
 }

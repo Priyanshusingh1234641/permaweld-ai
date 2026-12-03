@@ -1,0 +1,11 @@
+{
+  "_comment": "THE FINAL ACCESS MATRIX, owner-approved 2026-12-03 urgent fix. One plain mirror of agent_core/portal/permissions.py's _MATRIX (with md treated as write-everything, which permissions.py special-cases rather than storing per-module). Checked against the Python side by tests/test_portal_permissions_contract.py and against the frontend side (next-app/lib/domain/roles.ts) by next-app/tests/role-permissions-contract.test.ts. A change to this file, permissions.py, or roles.ts without updating the other two fails a test instead of shipping silently -- this is what Bug 1 (Mani blocked from saving an invoice) and Bug 2 (Lijo's sidebar Awarded link landing on /unavailable) both were: two independently-edited role lists for the same feature that drifted apart.",
+  "modules": ["quotation", "tender", "awarded", "sales"],
+  "access": {
+    "md":    { "quotation": "write", "tender": "write", "awarded": "write", "sales": "write" },
+    "desk2": { "quotation": "write", "tender": "write", "awarded": "write", "sales": "write" },
+    "desk1": { "quotation": "write", "tender": "read",  "awarded": "read",  "sales": "write" },
+    "desk3": { "quotation": "none",  "tender": "none",  "awarded": "none",  "sales": "read" },
+    "desk4": { "quotation": "none",  "tender": "none",  "awarded": "none",  "sales": "none" }
+  }
+}

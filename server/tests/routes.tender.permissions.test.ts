@@ -3,15 +3,21 @@ import express from "express";
 import request from "supertest";
 import { signAccessToken } from "../src/auth/jwt";
 
-// Desk ownership for the Tender/Awarded module (owner's 2026-12-03
-// clarification). The whole router used to be requireRole("md","desk2"),
-// which blocked desk1 from EVERYTHING here — so Lijo could not reach the
-// Awarded list at all and the "pick an Awarded entry to raise the invoice
-// from" flow was impossible.
+// Desk ownership for the Tender/Awarded module — THE FINAL ACCESS
+// MATRIX, urgent fix 2026-12-03. The whole router used to be
+// requireRole("md","desk2"), which blocked desk1 from EVERYTHING here —
+// so Lijo could not reach the Awarded list at all. A later same-day
+// revision fixed the three Awarded reads but NOT the tender-tracking
+// reads, which is Bug 2: the sidebar's own "Awarded" link already used a
+// desk1-inclusive role list, but the /tender PAGE's own RequireRole did
+// not, so clicking it still landed on /unavailable. `deskReaders`
+// (md,desk2,desk1) now covers every tender-tracking AND Awarded GET.
 //
 // This file asserts the Express half per desk. FastAPI enforces the same
-// matrix again via agent_core.portal.permissions (defense in depth) and is
-// covered by tests/test_portal_store_and_permissions.py.
+// matrix again via agent_core.portal.permissions (defense in depth) and
+// both are checked against docs/permissions_matrix.json by
+// tests/test_portal_permissions_contract.py and next-app/tests/
+// role-permissions-contract.test.ts.
 
 const pyGet = vi.fn();
 const pyPost = vi.fn();
@@ -216,13 +222,19 @@ describe("Awarded writes — desk2 (Mani) and md only", () => {
   });
 });
 
-describe("Tender tracking stays desk2 + md", () => {
+describe("Tender tracking: reads widened to desk1 (Bug 2 fix, 2026-12-03); writes stay desk2 + md", () => {
+  // Bug 2: Lijo's sidebar "Awarded" link landed on /unavailable because
+  // the PAGE's own RequireRole (TENDER_ROLES) did not include desk1 even
+  // though the sidebar's own role list did. The real fix is desk1 can now
+  // open the whole /tender page, including these tender-TRACKING reads,
+  // not just the Awarded sub-tab.
   it.each(["/api/tender/saved", "/api/tender/overview", "/api/tender/data", "/api/tender/years"])(
-    "desk1 is refused on %s",
+    "desk1 can now READ %s",
     async (path) => {
+      pyGet.mockResolvedValue({ rows: [], years: [] });
       const app = await makeApp();
       const res = await request(app).get(path).set("Authorization", `Bearer ${tokenFor("desk1")}`);
-      expect(res.status).toBe(403);
+      expect(res.status).toBe(200);
     }
   );
 

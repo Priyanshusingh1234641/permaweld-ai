@@ -174,7 +174,18 @@ export function NewInvoiceTab() {
       setDuplicateConfirm(null);
       setDirty(false);
       const base = `Invoice ${res.invoice_no} saved. Grand Total ${formatInr(res.grand_total)} (${res.grand_total_in_words ?? ""}).`;
-      const note = res.stock_deduction_skipped ? ` ${res.stock_deduction_note}` : " Stock was deducted automatically.";
+      // Urgent fix, 2026-12-03: this used to unconditionally say "Stock
+      // was deducted automatically" — a lie once deduction is disabled by
+      // default (Tally is the real source of truth; see
+      // stock_deduction_gate.py). Build the note from what the backend
+      // actually reports, and say nothing about stock at all when
+      // deduction is off — that is the intended, quiet behaviour, not a
+      // problem to flag.
+      const note = res.stock_deduction_skipped
+        ? ` ${res.stock_deduction_note}`
+        : res.stock_deduction_applied
+        ? " Stock was deducted automatically."
+        : "";
       setStatus({
         type: res.gstin_warning || res.stock_deduction_skipped ? "warning" : "success",
         text: res.gstin_warning ? `${base}${note} ${res.gstin_warning}` : `${base}${note}`,

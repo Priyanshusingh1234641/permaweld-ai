@@ -8,21 +8,29 @@ import { pyClient } from "../services/pyClient";
 const router = Router();
 router.use(requireAuth);
 
-// Desk ownership for Sales Invoices (owner's 2026-12-03 clarification):
+// Desk ownership for Sales Invoices — THE FINAL ACCESS MATRIX, urgent fix
+// 2026-12-03 (supersedes the narrower one from earlier the same day that
+// left Mani blocked):
 //
-//   desk1 Sales (Lijo) — create and edit. This is their module.
-//   desk2 Tender (Mani) — READ ONLY, and only the invoices that chain back
-//                         to one of their own quotations (FastAPI scopes
-//                         that by offer_no; Express cannot, since it does
-//                         not read the stores).
+//   desk1 Sales  (Lijo) — create and edit.
+//   desk2 Tender (Mani) — ALSO create and edit (Bug 1: the previous
+//                         revision made this READ-ONLY, so Mani's own
+//                         "Save Invoice" hit a 403 that the frontend then
+//                         mislabelled as a VIEW permission failure).
 //   desk3 Accounts      — READ ONLY, all invoices.
 //   desk4 Stock         — no access.
 //
-// The router used to be requireRole("md","desk1"), so desk2 and desk3 had
-// no access at all. Writes stay desk1 + md and are enforced AGAIN in
-// FastAPI via agent_core.portal.permissions — defense in depth, not the
-// only gate (see server/tests/routes.invoices.permissions.test.ts).
-const salesWriters = requireRole("md", "desk1");
+// These two constants, and the matching ones in tender.routes.ts and
+// next-app/lib/domain/roles.ts, are checked against the single real
+// source of truth — agent_core.portal.permissions, mirrored at
+// docs/permissions_matrix.json — by
+// tests/test_portal_permissions_contract.py and
+// next-app/tests/role-permissions-contract.test.ts. There is no
+// equivalent automated check against THIS file's own role arrays today
+// (Express has no portal-permissions import), so a change here must be
+// paired by hand with permissions.py's MODULE_SALES row — that pairing
+// is exactly what drifted apart and caused Bug 1.
+const salesWriters = requireRole("md", "desk1", "desk2");
 const salesReaders = requireRole("md", "desk1", "desk2", "desk3");
 
 // Always the real session identity — never a client-supplied value, the
