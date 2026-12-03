@@ -2,16 +2,15 @@ import type { QuotationClient, QuotationItem } from "@/types/quotation";
 
 // Pure port of the subtotal/P&F math inside web/src/pages/Quotation.tsx's
 // NewQuotationTab — kept separate for unit testing (see
-// tests/quotation-calculations.test.ts). Service category uses a flat
-// qty*rate; Product sums every line item; P&F (Packing & Forwarding) is a
-// flat 2% surcharge, added only for Product quotations with the checkbox on.
-export function calcQuotationTotals(input: {
-  category: "Product" | "Service";
-  items: QuotationItem[];
-  svc: { qty: number; rate: number };
-  addPf: boolean;
-}) {
-  const subtotal = input.category === "Service" ? input.svc.qty * input.svc.rate : input.items.reduce((s, i) => s + i.qty * i.rate, 0);
+// tests/quotation-calculations.test.ts). Both categories sum every line
+// item the same way (2026-12-03: Service quotations moved onto the same
+// multi-line items array Product already used, replacing the old flat
+// single qty*rate — see reference/ for the "multiple service lines"
+// feature). P&F (Packing & Forwarding) is a flat 2% surcharge, added only
+// for Product quotations with the checkbox on — Service never shows that
+// checkbox at all.
+export function calcQuotationTotals(input: { category: "Product" | "Service"; items: QuotationItem[]; addPf: boolean }) {
+  const subtotal = input.items.reduce((s, i) => s + i.qty * i.rate, 0);
   const pfAmt = input.category === "Product" && input.addPf ? subtotal * 0.02 : 0;
   return { subtotal, pfAmt, subFinal: subtotal + pfAmt };
 }
@@ -62,7 +61,6 @@ export function validateQuotationInputs(input: {
   category: "Product" | "Service";
   client: QuotationClient;
   items: QuotationItem[];
-  svc: { qty: number; rate: number };
 }): QuotationWarning[] {
   const warnings: QuotationWarning[] = [];
 
@@ -70,26 +68,24 @@ export function validateQuotationInputs(input: {
     warnings.push({ field: "client", message: "Missing Customer — enter a company name before generating." });
   }
 
-  if (input.category === "Service") {
-    if (!Number.isFinite(input.svc.qty) || input.svc.qty <= 0) {
-      warnings.push({ field: "svc.qty", message: "Invalid Quantity — service quantity must be a positive number." });
+  const noun = input.category === "Service" ? "service line" : "item";
+  input.items.forEach((item, idx) => {
+    if (!Number.isFinite(item.qty) || item.qty <= 0) {
+      warnings.push({ field: `items.${idx}.qty`, message: `Invalid Quantity on line ${idx + 1} (${item.product || `unnamed ${noun}`}).` });
     }
-    if (!Number.isFinite(input.svc.rate) || input.svc.rate < 0) {
-      warnings.push({ field: "svc.rate", message: "Invalid Rate — service rate cannot be negative." });
+    if (!Number.isFinite(item.rate) || item.rate < 0) {
+      warnings.push({ field: `items.${idx}.rate`, message: `Invalid Rate on line ${idx + 1} (${item.product || `unnamed ${noun}`}).` });
     }
-  } else {
-    input.items.forEach((item, idx) => {
-      if (!Number.isFinite(item.qty) || item.qty <= 0) {
-        warnings.push({ field: `items.${idx}.qty`, message: `Invalid Quantity on line ${idx + 1} (${item.product || "unnamed item"}).` });
-      }
-      if (!Number.isFinite(item.rate) || item.rate < 0) {
-        warnings.push({ field: `items.${idx}.rate`, message: `Invalid Rate on line ${idx + 1} (${item.product || "unnamed item"}).` });
-      }
+  });
+  const hasValidLine = input.items.some((i) => i.qty > 0 && i.rate > 0);
+  if (!hasValidLine) {
+    warnings.push({
+      field: "items",
+      message:
+        input.category === "Service"
+          ? "Missing Service — add at least one service line with a valid quantity and rate."
+          : "Missing Product — add at least one item with a valid quantity and rate.",
     });
-    const hasValidLine = input.items.some((i) => i.qty > 0 && i.rate > 0);
-    if (!hasValidLine) {
-      warnings.push({ field: "items", message: "Missing Product — add at least one item with a valid quantity and rate." });
-    }
   }
 
   return warnings;

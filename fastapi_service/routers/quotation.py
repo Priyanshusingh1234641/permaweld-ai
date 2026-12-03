@@ -32,6 +32,23 @@ QUOTE_TERMS_DEFAULT = [
     "Our Tin No. 29900405656 & GST No. 29AADCP6488R1Z9",
 ]
 
+# Service quotations, 2026-12-03 (multiple-service-lines feature): the
+# Product defaults above don't make sense for a service line — no
+# packing/forwarding, and "HSN Code: 34031900" is a product tax code, not
+# a service one. The real SAC code hasn't been confirmed by the owner, so
+# this is a literal placeholder rather than a guess — never auto-filled
+# into anything that affects a calculation, only the editable terms text.
+QUOTE_TERMS_SERVICE_DEFAULT = [
+    "Price: FOR To Your Works",
+    "Tax: GST Extra @18% & SAC Code: <to be confirmed>",
+    "Completion: Within the agreed timeline.",
+    "Payment Terms: 100% payment within 30 Days",
+    "Discount: Not Applicable",
+    "Insurance to our account.",
+    "Prices are valid for 30 days.",
+    "Our Tin No. 29900405656 & GST No. 29AADCP6488R1Z9",
+]
+
 
 # ---------------------------------------------------------------------------
 # Quotation number: auto-allocated, but editable (2026-12-02, tender desk)
@@ -313,7 +330,7 @@ def next_number():
         "quote_no": _peek_quote_no(),
         "pattern_hint": CANONICAL_PATTERN_HINT,
         "today": datetime.now().strftime("%Y-%m-%d"),
-        "defaults": {"terms": QUOTE_TERMS_DEFAULT},
+        "defaults": {"terms": QUOTE_TERMS_DEFAULT, "terms_service": QUOTE_TERMS_SERVICE_DEFAULT},
     }
 
 

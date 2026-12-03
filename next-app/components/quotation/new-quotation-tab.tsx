@@ -10,7 +10,8 @@ import { Button } from "@/components/ui/button";
 import { useDataEntryMeta } from "@/hooks/use-data-entry-meta";
 import { useStockProducts } from "@/hooks/use-stock";
 import { useNextQuoteNumber, useQuotationMutations } from "@/hooks/use-quotation";
-import { calcQuotationTotals } from "@/lib/domain/quotation";
+import { calcGst, calcQuotationTotals } from "@/lib/domain/quotation";
+import { amountInWords } from "@/lib/domain/portal-totals";
 import { downloadBlob } from "@/lib/utils/download";
 import { formatInr } from "@/lib/utils/format";
 import { describeError } from "@/lib/utils/error";
@@ -19,10 +20,15 @@ import {
   autoHsn,
   EMPTY_QUOTATION_CLIENT,
   EMPTY_QUOTATION_ITEM,
+  EMPTY_SERVICE_ITEM,
+  SERVICE_UOM_OPTIONS,
   UOM_OPTIONS,
   type EditQuote,
   type QuotationItem,
 } from "@/types/quotation";
+// Reuses the Awarded module's own "editable list" of service types
+// (Mani's email, see types/tender.ts) rather than inventing a second one.
+import { AUDIT_TYPE_OPTIONS } from "@/types/tender";
 
 // Port of web/src/pages/Quotation.tsx's NewQuotationTab — same
 // Product/Service branching, same HSN auto-fill, same P&F 2% checkbox.
@@ -97,18 +103,31 @@ export function NewQuotationTab({
         }
       : EMPTY_QUOTATION_CLIENT
   );
-  const [items, setItems] = React.useState<QuotationItem[]>(() => (editQuote?.items && editQuote.items.length > 0 ? editQuote.items : [{ ...EMPTY_QUOTATION_ITEM }]));
-  const [svc, setSvc] = React.useState({ type: "", qty: 1, rate: 0 });
+  // Service quotations (2026-12-03) moved onto this SAME items array
+  // Product already used — an old single-line service quotation's one
+  // stored item opens here unchanged, just now in an editable list that
+  // can grow. Which empty template a brand-new line starts from depends
+  // only on the category at mount time; switching category afterwards
+  // never rewrites existing rows.
+  const [items, setItems] = React.useState<QuotationItem[]>(() => {
+    if (editQuote?.items && editQuote.items.length > 0) return editQuote.items;
+    return [{ ...(category === "Service" ? EMPTY_SERVICE_ITEM : EMPTY_QUOTATION_ITEM) }];
+  });
   const [addPf, setAddPf] = React.useState(false);
   // null = not yet touched by the user — falls back to the fetched
   // default terms (or editQuote's terms) below, without an effect.
   const [termsOverride, setTermsOverride] = React.useState<string | null>(() => (editQuote?.terms ? editQuote.terms.join("\n") : null));
-  const terms = termsOverride ?? nextNumber.data?.defaults.terms.join("\n") ?? "";
+  // Untouched (null) follows whichever default matches the CURRENT
+  // category, so switching Product <-> Service before typing anything
+  // into the box swaps the pre-fill; once the user types, it's theirs.
+  const categoryTermsDefault = category === "Service" ? nextNumber.data?.defaults.terms_service : nextNumber.data?.defaults.terms;
+  const terms = termsOverride ?? categoryTermsDefault?.join("\n") ?? "";
   const [scope, setScope] = React.useState(editQuote?.scope ?? "");
   const [status, setStatus] = React.useState<SaveStatus>(null);
 
   const isIgst = client.state.trim().toLowerCase() !== "karnataka";
-  const { subtotal, subFinal } = calcQuotationTotals({ category, items, svc, addPf });
+  const { subtotal, subFinal } = calcQuotationTotals({ category, items, addPf });
+  const { grandTotal } = calcGst(subFinal, client.state);
 
   // Unsaved-changes tracking — flips true the first time ANY tracked
   // field changes after mount, and resets to false right after a
@@ -123,8 +142,7 @@ export function NewQuotationTab({
       return;
     }
     setDirty(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [category, client, items, svc, addPf, termsOverride, scope, quoteNoOverride, quoteDateOverride]);
+  }, [category, client, items, addPf, termsOverride, scope, quoteNoOverride, quoteDateOverride]);
 
   React.useEffect(() => {
     onDirtyChange?.(dirty);
@@ -149,12 +167,10 @@ export function NewQuotationTab({
   }
 
   function buildPayload(): GenerateQuotationPayload {
-    const outItems: QuotationItem[] =
-      category === "Service" ? [{ sn_no: "", product: svc.type, description: svc.type, qty: svc.qty, uom: "Service", hsn: "9987", rate: svc.rate }] : items;
     return {
       category,
       client,
-      items: outItems,
+      items,
       add_pf: addPf,
       terms: terms.split("\n").filter((t) => t.trim()),
       scope,
@@ -202,7 +218,7 @@ export function NewQuotationTab({
     if (!client.name) return setStatus({ type: "error", text: "Client name is required" });
     if (quoteNoOverride !== null && !quoteNo.trim()) return setStatus({ type: "error", text: "Quotation number is required" });
     if (subtotal <= 0) {
-      return setStatus({ type: "error", text: category === "Service" ? "Enter service quantity and rate" : "Add at least one item with price" });
+      return setStatus({ type: "error", text: category === "Service" ? "Add at least one service line with quantity and rate" : "Add at least one item with price" });
     }
 
     const payload = buildPayload();
@@ -229,8 +245,7 @@ export function NewQuotationTab({
       // never clears the screen out from under the user.
       if (wasBrandNew) {
         setClient(EMPTY_QUOTATION_CLIENT);
-        setItems([{ ...EMPTY_QUOTATION_ITEM }]);
-        setSvc({ type: "", qty: 1, rate: 0 });
+        setItems([{ ...(category === "Service" ? EMPTY_SERVICE_ITEM : EMPTY_QUOTATION_ITEM) }]);
         setBoundQuoteNo(null);
         // Back to "untouched", so both fields follow the refreshed
         // next-number peek instead of holding the number just issued.
@@ -315,19 +330,92 @@ export function NewQuotationTab({
 
       {category === "Service" ? (
         <>
-          <h3 className="font-display mb-2 mt-6 text-sm font-semibold text-foreground">Service Details</h3>
-          <div className="grid max-w-3xl grid-cols-3 gap-4">
-            <Field label="Service Type">
-              <Input placeholder="Energy Audit / AMC" value={svc.type} onChange={(e) => setSvc({ ...svc, type: e.target.value })} />
-            </Field>
-            <Field label="Quantity">
-              <Input type="number" value={svc.qty} onChange={(e) => setSvc({ ...svc, qty: Number(e.target.value) })} />
-            </Field>
-            <Field label="Rate (Rs)">
-              <Input type="number" value={svc.rate} onChange={(e) => setSvc({ ...svc, rate: Number(e.target.value) })} />
-            </Field>
+          {/* Multiple service lines (2026-12-03) — same Add Item / remove
+              pattern as Product, over the same `items` array, just with
+              service-shaped fields: no Part No, no stock product picker,
+              a "Service Type" editable list (datalist, reused from the
+              Awarded module) instead, and a service unit vocabulary
+              instead of KG/LITRE/etc. */}
+          <h3 className="font-display mb-2 mt-6 text-sm font-semibold text-foreground">Service Lines</h3>
+          <div className="space-y-3">
+            {items.map((item, idx) => (
+              <div key={idx} className="grid grid-cols-12 gap-2 rounded-[var(--radius-control)] border border-border p-3">
+                <Input
+                  className="col-span-3"
+                  list="quote-service-types"
+                  placeholder="Energy Audit / AMC"
+                  value={item.product}
+                  onChange={(e) => updateItem(idx, { product: e.target.value })}
+                  aria-label={`Service type, line ${idx + 1}`}
+                />
+                <Input
+                  className="col-span-4"
+                  placeholder="Description"
+                  value={item.description}
+                  onChange={(e) => updateItem(idx, { description: e.target.value })}
+                  aria-label={`Description, line ${idx + 1}`}
+                />
+                <Input
+                  type="number"
+                  className="col-span-1"
+                  placeholder="Qty"
+                  value={item.qty}
+                  onChange={(e) => updateItem(idx, { qty: Number(e.target.value) })}
+                  aria-label={`Quantity, line ${idx + 1}`}
+                />
+                <select
+                  className={`${nativeSelectClass} col-span-2`}
+                  value={item.uom}
+                  onChange={(e) => updateItem(idx, { uom: e.target.value })}
+                  aria-label={`Unit, line ${idx + 1}`}
+                >
+                  {SERVICE_UOM_OPTIONS.map((u) => (
+                    <option key={u}>{u}</option>
+                  ))}
+                </select>
+                <Input
+                  type="number"
+                  className="col-span-2"
+                  placeholder="Rate"
+                  value={item.rate}
+                  onChange={(e) => updateItem(idx, { rate: Number(e.target.value) })}
+                  aria-label={`Rate, line ${idx + 1}`}
+                />
+                <div className="col-span-12 flex items-center justify-between">
+                  <span className="text-xs text-muted-foreground">Amount: {formatInr(item.qty * item.rate)}</span>
+                  <button
+                    onClick={() => setItems((its) => its.filter((_, i) => i !== idx))}
+                    className="flex items-center justify-center rounded-[var(--radius-control)] px-2 py-1 text-danger hover:bg-danger-soft"
+                    type="button"
+                    aria-label={`Remove line ${idx + 1}`}
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                </div>
+              </div>
+            ))}
           </div>
-          <p className="mt-2 text-xs text-muted-foreground">Service Amount: {formatInr(svc.qty * svc.rate)}</p>
+          <datalist id="quote-service-types">
+            {AUDIT_TYPE_OPTIONS.map((a) => (
+              <option key={a} value={a} />
+            ))}
+          </datalist>
+          <div className="mt-2">
+            <button
+              type="button"
+              onClick={() => setItems((its) => [...its, { ...EMPTY_SERVICE_ITEM }])}
+              className="flex items-center gap-1 rounded-[var(--radius-control)] border border-accent/30 px-3 py-1.5 text-xs font-medium text-success hover:bg-accent-soft"
+            >
+              <Plus size={14} /> Add Item
+            </button>
+          </div>
+          {subFinal > 0 && (
+            <p className="mt-3 max-w-3xl text-xs text-muted-foreground">
+              Subtotal: {formatInr(subtotal)} · Grand Total: <span className="font-medium text-foreground">{formatInr(grandTotal)}</span>
+              <br />
+              Amount in words: <span className="font-medium text-foreground">{amountInWords(grandTotal)}</span>
+            </p>
+          )}
         </>
       ) : (
         <>
@@ -396,13 +484,7 @@ export function NewQuotationTab({
       <GstBreakdown value={subFinal} state={client.state} gstPct={18} />
 
       <div className="mt-4 max-w-3xl">
-        <SmartQuotationPanel
-          category={category}
-          client={client}
-          items={category === "Service" ? [] : items}
-          svc={svc}
-          addPf={addPf}
-        />
+        <SmartQuotationPanel category={category} client={client} items={items} addPf={addPf} />
       </div>
 
       <h3 className="font-display mb-2 mt-6 text-sm font-semibold text-foreground">Terms &amp; Conditions</h3>

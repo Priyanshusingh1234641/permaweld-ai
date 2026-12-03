@@ -13,6 +13,14 @@ export const EMPTY_QUOTATION_ITEM: QuotationItem = { sn_no: "", product: "", des
 
 export const UOM_OPTIONS = ["KG", "LITRE", "NOS", "SET", "PACK", "MTR"];
 
+// Service quotations (2026-12-03, multiple-service-lines feature): the
+// same QuotationItem shape as Product, just a different unit vocabulary
+// and a fixed default SAC-ish code (9987) instead of a product HSN — this
+// is the exact code the old single-line Service flow already hardcoded,
+// unchanged here, just no longer buried in a throwaway literal.
+export const SERVICE_UOM_OPTIONS = ["Per Valve", "Per Point", "Per Day", "Lump Sum"];
+export const EMPTY_SERVICE_ITEM: QuotationItem = { sn_no: "", product: "", description: "", qty: 1, uom: "Lump Sum", hsn: "9987", rate: 0 };
+
 // Auto-fills HSN/SAC when a known product name is picked — mirrors
 // login_dashboard.py's show_quotation() HSN_CODES_MAP verbatim.
 const HSN_CODES_MAP: Record<string, string> = {

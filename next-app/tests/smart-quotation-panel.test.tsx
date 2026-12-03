@@ -14,7 +14,7 @@ describe("SmartQuotationPanel", () => {
   it("shows a validation warning for a missing customer name and never calls the duplicate check", () => {
     const spy = vi.spyOn(dataEntryApi, "checkDuplicate");
     renderWithQueryClient(
-      <SmartQuotationPanel category="Product" client={EMPTY_QUOTATION_CLIENT} items={[EMPTY_QUOTATION_ITEM]} svc={{ qty: 0, rate: 0 }} addPf={false} />
+      <SmartQuotationPanel category="Product" client={EMPTY_QUOTATION_CLIENT} items={[EMPTY_QUOTATION_ITEM]} addPf={false} />
     );
     expect(screen.getByText(/Missing Customer/)).toBeInTheDocument();
     expect(spy).not.toHaveBeenCalled(); // disabled while no customer name / zero subtotal
@@ -26,7 +26,6 @@ describe("SmartQuotationPanel", () => {
         category="Product"
         client={{ ...EMPTY_QUOTATION_CLIENT, name: "Acme Ltd" }}
         items={[{ ...EMPTY_QUOTATION_ITEM, product: "Omega 22", qty: 2, rate: 500 }]}
-        svc={{ qty: 0, rate: 0 }}
         addPf={false}
       />
     );
@@ -42,7 +41,6 @@ describe("SmartQuotationPanel", () => {
         category="Product"
         client={{ ...EMPTY_QUOTATION_CLIENT, name: "Acme Ltd" }}
         items={[{ ...EMPTY_QUOTATION_ITEM, product: "Omega 22", qty: 2, rate: 500 }]}
-        svc={{ qty: 0, rate: 0 }}
         addPf={false}
       />
     );
@@ -60,7 +58,6 @@ describe("SmartQuotationPanel", () => {
         category="Product"
         client={{ ...EMPTY_QUOTATION_CLIENT, name: "Acme Ltd" }}
         items={[{ ...EMPTY_QUOTATION_ITEM, product: "Omega 22", qty: 2, rate: 500 }]}
-        svc={{ qty: 0, rate: 0 }}
         addPf={false}
       />
     );

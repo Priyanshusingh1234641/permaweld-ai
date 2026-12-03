@@ -12,7 +12,7 @@ export interface NextQuoteNumber {
   // field rather than hard-coded in the UI.
   pattern_hint: string;
   today: string;
-  defaults: { terms: string[] };
+  defaults: { terms: string[]; terms_service: string[] };
 }
 
 export function getNextQuoteNumber() {

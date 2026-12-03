@@ -27,7 +27,7 @@ function mockNextNumber(quoteNo: string) {
     quote_no: quoteNo,
     pattern_hint: "Q-<number>/MM/YYYY",
     today: "2026-12-02",
-    defaults: { terms: [] },
+    defaults: { terms: [], terms_service: [] },
   });
 }
 
@@ -300,5 +300,133 @@ describe("NewQuotationTab — editable quotation date", () => {
     await user.click(screen.getByRole("button", { name: "Save Quotation" }));
 
     expect(saveSpy.mock.calls[0][0].quote_date).toBe("2026-05-08");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Multiple service lines (2026-12-03) — new capability, not a regression.
+// Role-reachability of this component (md/desk1/desk2 only) is unchanged
+// and already covered by role-permissions-contract.test.ts / nav-config —
+// this component itself has no role branching at all, so these tests
+// exercise the behavior once rather than three times for no real coverage.
+// ---------------------------------------------------------------------------
+
+async function fillServiceLine(user: ReturnType<typeof userEvent.setup>, line: number, values: { type?: string; qty?: number; rate?: number }) {
+  if (values.type !== undefined) await user.type(screen.getByLabelText(`Service type, line ${line}`), values.type);
+  if (values.qty !== undefined) {
+    const qtyField = screen.getByLabelText(`Quantity, line ${line}`);
+    await user.clear(qtyField);
+    await user.type(qtyField, String(values.qty));
+  }
+  if (values.rate !== undefined) {
+    const rateField = screen.getByLabelText(`Rate, line ${line}`);
+    await user.clear(rateField);
+    await user.type(rateField, String(values.rate));
+  }
+}
+
+describe("NewQuotationTab — Service quotations with multiple lines", () => {
+  it("shows '+ Add Item' for a brand-new Service quotation, same as Product", async () => {
+    mockMeta();
+    mockNextNumber("Q-400/12/2026");
+
+    renderWithQueryClient(<NewQuotationTab defaultCategory="Service" editQuote={null} />);
+
+    expect(await screen.findByRole("button", { name: /Add Item/ })).toBeInTheDocument();
+    expect(screen.getByLabelText("Service type, line 1")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Service type, line 2")).not.toBeInTheDocument();
+  });
+
+  it("Add Item grows the list and the remove button shrinks it, keeping the other lines", async () => {
+    mockMeta();
+    mockNextNumber("Q-401/12/2026");
+    const user = userEvent.setup();
+
+    renderWithQueryClient(<NewQuotationTab defaultCategory="Service" editQuote={null} />);
+    await fillServiceLine(user, 1, { type: "Energy Audit" });
+
+    await user.click(screen.getByRole("button", { name: /Add Item/ }));
+    await user.click(screen.getByRole("button", { name: /Add Item/ }));
+    expect(screen.getByLabelText("Service type, line 3")).toBeInTheDocument();
+
+    await user.click(screen.getByLabelText("Remove line 2"));
+    expect(screen.queryByLabelText("Service type, line 3")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Service type, line 1")).toHaveValue("Energy Audit");
+  });
+
+  it("saving a 3-line service quotation sends all 3 lines, category Service, no P&F", async () => {
+    mockMeta();
+    mockNextNumber("Q-402/12/2026");
+    const saveSpy = vi.spyOn(quotationApi, "saveNewQuotation").mockResolvedValue(saveResult("Q-402/12/2026"));
+    const user = userEvent.setup();
+
+    const { container } = renderWithQueryClient(<NewQuotationTab defaultCategory="Service" editQuote={null} />);
+    await fillClientName(container, "Three Line Services Co");
+
+    await fillServiceLine(user, 1, { type: "Energy Audit", qty: 2, rate: 5000 });
+    await user.click(screen.getByRole("button", { name: /Add Item/ }));
+    await fillServiceLine(user, 2, { type: "Safety Audit", qty: 1, rate: 8000 });
+    await user.click(screen.getByRole("button", { name: /Add Item/ }));
+    await fillServiceLine(user, 3, { type: "AMC", qty: 4, rate: 1500 });
+
+    await user.click(screen.getByRole("button", { name: "Save Quotation" }));
+
+    expect(await screen.findByText("Quotation saved")).toBeInTheDocument();
+    const payload = saveSpy.mock.calls[0][0];
+    expect(payload.category).toBe("Service");
+    expect(payload.items).toHaveLength(3);
+    expect(payload.items.map((i) => i.product)).toEqual(["Energy Audit", "Safety Audit", "AMC"]);
+    expect(payload.items.map((i) => i.qty)).toEqual([2, 1, 4]);
+    expect(payload.items.map((i) => i.rate)).toEqual([5000, 8000, 1500]);
+    expect(payload.add_pf).toBe(false);
+  });
+
+  it("reopening an old single-line service quotation shows exactly that one line, unchanged", async () => {
+    mockMeta();
+    mockNextNumber("Q-999/12/2026");
+    vi.spyOn(quotationApi, "saveExistingQuotation").mockResolvedValue(saveResult("Q-300/11/2026"));
+
+    renderWithQueryClient(
+      <NewQuotationTab
+        defaultCategory="Service"
+        editQuote={{
+          quote_no: "Q-300/11/2026",
+          date: "2026-11-10",
+          client_name: "Old AMC Client",
+          category: "Service",
+          items: [{ sn_no: "", product: "AMC", description: "AMC", qty: 1, uom: "Service", hsn: "9987", rate: 24000 }],
+        }}
+      />
+    );
+
+    expect(screen.getByLabelText("Service type, line 1")).toHaveValue("AMC");
+    expect(screen.queryByLabelText("Service type, line 2")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save Changes" })).toBeInTheDocument();
+  });
+
+  it("Generate PDF succeeds with multiple service lines and downloads the file", async () => {
+    mockMeta();
+    mockNextNumber("Q-403/12/2026");
+    if (!("createObjectURL" in URL)) (URL as unknown as { createObjectURL: unknown }).createObjectURL = () => "blob:fake-url";
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:fake-url");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const generateSpy = vi.spyOn(quotationApi, "generateQuotation").mockResolvedValue({
+      blob: new Blob(["pdf"], { type: "application/pdf" }),
+      filename: "Quotation_Q-403_12_2026.pdf",
+      quoteNo: "Q-403/12/2026",
+      numberWarning: null,
+    });
+    const user = userEvent.setup();
+
+    const { container } = renderWithQueryClient(<NewQuotationTab defaultCategory="Service" editQuote={null} />);
+    await fillClientName(container, "PDF Services Co");
+    await fillServiceLine(user, 1, { type: "Energy Audit", qty: 1, rate: 10000 });
+    await user.click(screen.getByRole("button", { name: /Add Item/ }));
+    await fillServiceLine(user, 2, { type: "AMC", qty: 1, rate: 24000 });
+
+    await user.click(screen.getByRole("button", { name: "Generate PDF" }));
+
+    expect(await screen.findByText("PDF generated")).toBeInTheDocument();
+    expect(generateSpy.mock.calls[0][0].items).toHaveLength(2);
   });
 });

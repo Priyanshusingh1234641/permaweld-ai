@@ -14,17 +14,15 @@ export function SmartQuotationPanel({
   category,
   client,
   items,
-  svc,
   addPf,
 }: {
   category: "Product" | "Service";
   client: QuotationClient;
   items: QuotationItem[];
-  svc: { qty: number; rate: number };
   addPf: boolean;
 }) {
-  const warnings = validateQuotationInputs({ category, client, items, svc });
-  const { subFinal } = calcQuotationTotals({ category, items, svc, addPf });
+  const warnings = validateQuotationInputs({ category, client, items });
+  const { subFinal } = calcQuotationTotals({ category, items, addPf });
   const { grandTotal } = calcGst(subFinal, client.state);
 
   const duplicateEnabled = client.name.trim().length > 0 && subFinal > 0;

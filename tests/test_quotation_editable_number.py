@@ -677,6 +677,28 @@ class TestNextNumberEndpoint(unittest.TestCase):
         self.assertEqual(payload["today"], quotation.datetime.now().strftime("%Y-%m-%d"))
         self.assertIn("terms", payload["defaults"])
 
+    def test_service_defaults_have_no_packing_and_forwarding_and_a_placeholder_sac_code(self):
+        """Multiple-service-lines feature (2026-12-03): Service quotations
+        get their own default terms, separate from Product's — no P&F
+        line (services aren't packed/forwarded), and an explicit
+        "<to be confirmed>" SAC placeholder rather than a guessed code or
+        Product's HSN code."""
+        from routers import quotation
+
+        with patch.object(quotation, "_load_log", return_value=[]), \
+             patch.object(quotation, "_counter_last_num", return_value=0):
+            payload = quotation.next_number()
+
+        service_terms = payload["defaults"]["terms_service"]
+        self.assertTrue(any("SAC Code" in t and "to be confirmed" in t for t in service_terms))
+        self.assertFalse(any("Packing" in t or "Forwarding" in t for t in service_terms))
+        self.assertFalse(any("HSN Code" in t for t in service_terms))
+
+        # Product's own defaults are untouched by adding the Service ones.
+        product_terms = payload["defaults"]["terms"]
+        self.assertTrue(any("Packing & Forwarding" in t for t in product_terms))
+        self.assertTrue(any("HSN Code: 34031900" in t for t in product_terms))
+
 
 class TestCreateWithAnExplicitNumber(unittest.TestCase):
     def test_save_stores_the_typed_number_not_the_auto_one(self):
