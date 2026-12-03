@@ -466,6 +466,8 @@ describe("auth routes — LOGIN_EMAIL_CODE_MODE=every_login", () => {
 // Multi-person accounts — "Who are you?" when an account has more than
 // one person, auto-resolve when it has exactly one.
 describe("auth routes — multi-person accounts (chooseIdentity)", () => {
+  const ORIGINAL_ENV = { ...process.env };
+
   beforeEach(() => {
     vi.clearAllMocks();
     vi.resetModules();
@@ -473,6 +475,7 @@ describe("auth routes — multi-person accounts (chooseIdentity)", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    process.env = { ...ORIGINAL_ENV };
   });
 
   it(
@@ -489,11 +492,86 @@ describe("auth routes — multi-person accounts (chooseIdentity)", () => {
       expect(res.status).toBe(200);
       expect(res.body.chooseIdentity).toBe(true);
       expect(typeof res.body.accountToken).toBe("string");
-      expect(res.body.people).toEqual([
-        { id: "p1", name: "Demo Person 02", available: false },
-        { id: "p2", name: "Priyanshu", available: false },
-      ]);
       expect(JSON.stringify(res.body)).not.toContain("permaweld.com");
+    },
+    15000
+  );
+
+  // Urgent fix, 2026-12-03: `available` used to be `canReceiveLoginCode(p.email)`
+  // alone — the SEND allowlist, not whether a code is even required. With
+  // LOGIN_EMAIL_CODE_MODE off (no code ever required for anyone), every
+  // person not on LIVE_SEND_ALLOWED_RECIPIENTS still showed greyed out —
+  // on this real app, that meant only Priyanshu could ever pick himself on
+  // any desk, since he was the only allowlisted address. The two tests
+  // below pin canReceiveLoginCode to always-false (nobody could ever
+  // receive a code), to prove availability no longer depends on it except
+  // for a person OTP is actually enforced for.
+  it(
+    "OTP mode off: every person is selectable regardless of the send allowlist",
+    async () => {
+      process.env.LOGIN_EMAIL_CODE_MODE = "off";
+      canReceiveLoginCode.mockReturnValue(false);
+      getUser.mockReturnValue({
+        password: bcryptHashFor("correctpw"), role: "desk1", name: "Sales Team", desk: "Sales", hashAlg: "bcrypt",
+        people: [{ id: "p1", name: "Lijo", email: "lijo@permaweld.com" }, { id: "p2", name: "Priyanshu", email: "priyanshu@permaweld.com" }],
+      });
+      const { default: app } = await import("../src/app");
+
+      const res = await request(app).post("/api/auth/login").send({ username: "desk1", password: "correctpw" });
+
+      expect(res.body.people).toEqual([
+        { id: "p1", name: "Lijo", available: true },
+        { id: "p2", name: "Priyanshu", available: true },
+      ]);
+    },
+    15000
+  );
+
+  it(
+    "OTP enforced for one person's email only: the allowlist rule applies to them alone, everyone else stays selectable",
+    async () => {
+      process.env.LOGIN_EMAIL_CODE_MODE = "every_login";
+      process.env.LOGIN_EMAIL_CODE_ENFORCED_EMAILS = "mani@permaweld.com";
+      // Nobody can actually receive a code right now (mirrors a real send
+      // allowlist with only an unrelated address on it) — Mani is enforced
+      // and therefore correctly blocked; Lijo is not enforced and must stay
+      // selectable even though the same "nobody can receive a code" is true
+      // for him too.
+      canReceiveLoginCode.mockReturnValue(false);
+      getUser.mockReturnValue({
+        password: bcryptHashFor("correctpw"), role: "desk2", name: "Tender Team", desk: "Tender", hashAlg: "bcrypt",
+        people: [{ id: "p1", name: "Mani", email: "mani@permaweld.com" }, { id: "p2", name: "Lijo", email: "lijo@permaweld.com" }],
+      });
+      const { default: app } = await import("../src/app");
+
+      const res = await request(app).post("/api/auth/login").send({ username: "desk2", password: "correctpw" });
+
+      expect(res.body.people).toEqual([
+        { id: "p1", name: "Mani", available: false },
+        { id: "p2", name: "Lijo", available: true },
+      ]);
+    },
+    15000
+  );
+
+  it(
+    "OTP enforced for one person whose email IS allowlisted: that person stays selectable too",
+    async () => {
+      process.env.LOGIN_EMAIL_CODE_MODE = "every_login";
+      process.env.LOGIN_EMAIL_CODE_ENFORCED_EMAILS = "mani@permaweld.com";
+      canReceiveLoginCode.mockImplementation((email: string) => email === "mani@permaweld.com");
+      getUser.mockReturnValue({
+        password: bcryptHashFor("correctpw"), role: "desk2", name: "Tender Team", desk: "Tender", hashAlg: "bcrypt",
+        people: [{ id: "p1", name: "Mani", email: "mani@permaweld.com" }, { id: "p2", name: "Lijo", email: "lijo@permaweld.com" }],
+      });
+      const { default: app } = await import("../src/app");
+
+      const res = await request(app).post("/api/auth/login").send({ username: "desk2", password: "correctpw" });
+
+      expect(res.body.people).toEqual([
+        { id: "p1", name: "Mani", available: true },
+        { id: "p2", name: "Lijo", available: true },
+      ]);
     },
     15000
   );

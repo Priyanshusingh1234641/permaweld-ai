@@ -96,6 +96,22 @@ async function blockForUndeliverableCode(
   );
 }
 
+// Per-person OTP enforcement (owner request, 2026-11-27) — the mode check
+// decides WHETHER a code is ever required at all; LOGIN_EMAIL_CODE_ENFORCED_EMAILS
+// decides WHO it actually applies to. A person not on that list logs in with
+// password only, exactly like today, regardless of mode. Shared by
+// `proceedWithPerson` (the real gate, once a person is settled) AND the
+// "Who are you?" picker below (deciding who looks selectable BEFORE any
+// person is chosen) — they must use the exact same rule, never two
+// independently-maintained copies of it.
+function personNeedsLoginCode(req: import("express").Request, username: string, person: PersonRecord | null): boolean {
+  return (
+    isLoginEmailCodeEnforced(person?.email) &&
+    (env.loginEmailCodeMode === "every_login" ||
+      (env.loginEmailCodeMode === "new_device" && !isTrustedDevice(username, person?.id ?? null, req.cookies?.[DEVICE_COOKIE])))
+  );
+}
+
 // Shared by /login's single-person-or-none auto path and /choose-person's
 // explicit-selection path — everything AFTER a person (or the lack of
 // one, for a 0-person account) is settled: decide whether a code is
@@ -108,15 +124,7 @@ async function proceedWithPerson(
   username: string,
   person: PersonRecord | null
 ) {
-  // Per-person OTP enforcement (owner request, 2026-11-27) — the mode
-  // check above decides WHETHER a code is ever required at all; this
-  // decides WHO it actually applies to. A person not on
-  // LOGIN_EMAIL_CODE_ENFORCED_EMAILS logs in with password only, exactly
-  // like today, regardless of mode.
-  const needsCode =
-    isLoginEmailCodeEnforced(person?.email) &&
-    (env.loginEmailCodeMode === "every_login" ||
-      (env.loginEmailCodeMode === "new_device" && !isTrustedDevice(username, person?.id ?? null, req.cookies?.[DEVICE_COOKIE])));
+  const needsCode = personNeedsLoginCode(req, username, person);
 
   const displayName = person?.name ?? user.name;
 
@@ -205,7 +213,20 @@ router.post("/login", validate(loginSchema), async (req, res) => {
       // Never the emails — people sharing a login shouldn't see each
       // other's addresses. `available` drives the frontend's greyed-out
       // state (server still enforces the same block if picked anyway).
-      people: people.map((p) => ({ id: p.id, name: p.name, available: canReceiveLoginCode(p.email) })),
+      //
+      // Urgent fix, 2026-12-03: this used to be `canReceiveLoginCode(p.email)`
+      // alone — the SEND allowlist (who may ever receive an emailed code),
+      // not whether a code is even required. With LOGIN_EMAIL_CODE_MODE
+      // off (the real setting today) nobody needs a code at all, but every
+      // person not on the allowlist still greyed out — only Priyanshu
+      // (the one allowlisted address) could ever pick himself on any
+      // desk. The allowlist must only gate deliverability of a code that's
+      // actually going to be sent, never login itself.
+      people: people.map((p) => ({
+        id: p.id,
+        name: p.name,
+        available: !personNeedsLoginCode(req, username, p) || canReceiveLoginCode(p.email),
+      })),
     });
   }
 
