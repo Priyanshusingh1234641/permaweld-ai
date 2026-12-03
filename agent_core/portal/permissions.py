@@ -6,13 +6,13 @@ not by an individual, because Mani and Lijo work on each other's records
 by design — Lijo must be able to open Mani's Awarded entry to raise the
 invoice for it.
 
-                      | quotation | awarded | sales
-  --------------------+-----------+---------+-------
-  md                  | write     | write   | write
-  desk2 Tender (Mani) | write     | write   | read
-  desk1 Sales  (Lijo) | write     | read    | write
-  desk3 Accounts      | -         | -       | read
-  desk4 Stock         | -         | -       | -
+                      | quotation | tender | awarded | sales
+  --------------------+-----------+--------+---------+-------
+  md                  | write     | write  | write   | write
+  desk2 Tender (Mani) | write     | write  | write   | read
+  desk1 Sales  (Lijo) | write     | read   | read    | write
+  desk3 Accounts      | -         | -      | -       | read
+  desk4 Stock         | -         | -      | -       | -
 
 desk1 writes QUOTATIONS as well — owner decision, 2026-12-03: "KEEP desk1
 in QUOTATION_ROLES, Lijo (Sales desk) also creates quotations." Within
@@ -35,9 +35,15 @@ next-app/lib/domain/roles.ts only decide what to render.
 from __future__ import annotations
 
 MODULE_QUOTATION = "quotation"
+# The tender TRACKER (tenders.json) is a separate module from quotation
+# documents (quote_log.json). They were briefly the same, which made the
+# owner's "desk1 also creates quotations" decision leak into tender
+# tracking — desk2's own work — and left FastAPI disagreeing with the
+# Express gate, which had always been desk2+md there.
+MODULE_TENDER = "tender"
 MODULE_AWARDED = "awarded"
 MODULE_SALES = "sales"
-MODULES = (MODULE_QUOTATION, MODULE_AWARDED, MODULE_SALES)
+MODULES = (MODULE_QUOTATION, MODULE_TENDER, MODULE_AWARDED, MODULE_SALES)
 
 READ = "read"
 WRITE = "write"
@@ -46,8 +52,8 @@ WRITE = "write"
 # no access at all. md is handled separately so a new module can never
 # accidentally be invisible to the owner.
 _MATRIX: dict[str, dict[str, str]] = {
-    "desk2": {MODULE_QUOTATION: WRITE, MODULE_AWARDED: WRITE, MODULE_SALES: READ},
-    "desk1": {MODULE_QUOTATION: WRITE, MODULE_AWARDED: READ, MODULE_SALES: WRITE},
+    "desk2": {MODULE_QUOTATION: WRITE, MODULE_TENDER: WRITE, MODULE_AWARDED: WRITE, MODULE_SALES: READ},
+    "desk1": {MODULE_QUOTATION: WRITE, MODULE_TENDER: READ, MODULE_AWARDED: READ, MODULE_SALES: WRITE},
     "desk3": {MODULE_SALES: READ},
     "desk4": {},
 }
@@ -58,6 +64,7 @@ MD_ROLE = "md"
 # desk and to decide whose records a desk may edit.
 OWNING_DESK: dict[str, str] = {
     MODULE_QUOTATION: "desk2",
+    MODULE_TENDER: "desk2",
     MODULE_AWARDED: "desk2",
     MODULE_SALES: "desk1",
 }
@@ -89,6 +96,7 @@ def can_write(module: str, role: str) -> bool:
 
 _LABELS = {
     MODULE_QUOTATION: "quotations",
+    MODULE_TENDER: "tender entries",
     MODULE_AWARDED: "awarded entries",
     MODULE_SALES: "sales invoices",
 }

@@ -231,6 +231,21 @@ class TestDeskPermissionMatrix(unittest.TestCase):
         self.assertTrue(can_write(MODULE_SALES, "desk1"))
         self.assertTrue(can_write(MODULE_QUOTATION, "desk1"))
 
+    def test_the_tender_tracker_is_desk2s_even_though_desk1_writes_quotations(self):
+        """Quotation documents (quote_log.json) and the tender TRACKER
+        (tenders.json) are separate modules. Sharing one made the owner's
+        "desk1 also creates quotations" decision leak into tender tracking,
+        and left this layer disagreeing with Express, which had always
+        gated /tender/saved to desk2+md."""
+        from agent_core.portal import MODULE_TENDER
+
+        self.assertTrue(can_write(MODULE_TENDER, "desk2"))
+        self.assertTrue(can_read(MODULE_TENDER, "desk1"))
+        self.assertFalse(can_write(MODULE_TENDER, "desk1"))
+        self.assertFalse(can_read(MODULE_TENDER, "desk3"))
+        self.assertFalse(can_read(MODULE_TENDER, "desk4"))
+        self.assertTrue(can_write(MODULE_TENDER, "md"))
+
     def test_desk1_can_read_but_not_write_awarded(self):
         """The whole point of the owner's carve-out: Lijo must open Mani's
         Awarded entry to raise the invoice from it, but not change it."""

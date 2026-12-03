@@ -2,24 +2,24 @@
 
 Simple, step-by-step. Written for the desk users.
 
-This guide covers **what is working in the portal today (3 December
-2026)**. Anything still being built is listed at the end under
-"Coming soon" so you are never looking for a button that does not exist
-yet.
-
 **Who does what**
 
 | You are | You can create and edit | You can only look at |
 |---|---|---|
 | **Mani** — Tender desk (`desk2`) | Quotations, Tenders, Awarded entries | Sales invoices raised against your own quotations |
-| **Lijo** — Sales desk (`desk1`) | Sales invoices | Awarded entries and the quotation behind them |
+| **Lijo** — Sales desk (`desk1`) | Quotations, Sales invoices | Awarded entries, and the quotation behind them |
 | **Accounts** (`desk3`) | — | Sales invoices |
 | **MD** | Everything | Everything |
 
+In the left menu, everything in this guide sits under one group:
+**Tenders & Sales** → *Quotations*, *Awarded*, *Sales Invoices*. Mani sees
+Quotations and Awarded; Lijo sees all three (Awarded read-only); MD sees
+everything.
+
 If you try to change something that belongs to another desk, the portal
-tells you so in plain words — for example *"You can view awarded entries
-but not change them — that is the desk2 desk's work."* That is not a
-fault; it is the rule working.
+says so in plain words — for example *"You can view awarded entries but
+not change them — that is the desk2 desk's work."* That is not a fault;
+it is the rule working.
 
 ---
 
@@ -27,100 +27,94 @@ fault; it is the rule working.
 
 ## 1.1 Make a new quotation
 
-1. Sign in and open **Quotations** in the left menu.
-2. You land on the **New Quotation** tab.
-3. **Quotation No.** is filled in for you with the next free number
-   (for example `Q-361/12/2026`). **You can type over it.**
+1. Open **Quotations**. You land on the **New Quotation** tab.
+2. **Quotation No.** is filled in with the next free number (for example
+   `Q-361/12/2026`). **You can type over it.**
    - Entering an old quotation? Type its real number.
-   - If that number is already used, you get:
+   - If that number is already used you get:
      *"Quotation number Q-360/12/2026 already exists"*. Nothing is saved
      and nothing is overwritten — pick another number.
-   - An unusual number is still accepted. You will see a note:
-     *"This number does not match the usual pattern (Q-\<number\>/MM/YYYY)
-     - it has been saved as entered."* That is only a reminder, not an
-     error. Your quotation **is** saved.
-4. **Quotation Date** is today by default. **Change it** to the real date
-   when you are entering an old quotation.
-5. Pick **Category** — *Product* or *Service*. The fields below change to
+   - An unusual number is still accepted, with a note that it does not
+     match the usual pattern. That is a reminder, not an error. Your
+     quotation **is** saved.
+3. **Quotation Date** is today by default. Change it to the real date when
+   entering an old quotation.
+4. Pick **Category** — *Product* or *Service*. The fields below change to
    match.
-6. Fill in the customer: Company Name, Address, City, **State**, Pincode,
+5. Fill in the customer: Company Name, Address, City, **State**, Pincode,
    GSTIN.
-   - The State you pick decides the tax: **Karnataka → CGST + SGST**, any
-     other state → **IGST**. The portal shows which one it is using, so
-     you can check at a glance.
-7. Add your items (Part No, Product, Description, Qty, Unit, HSN, Rate).
-   The amount per line and the GST are worked out as you type.
-8. Two buttons:
-   - **Save Quotation** — saves without making a PDF. Status stays
-     *Draft*. Use this when you are not finished.
-   - **Generate PDF** — saves **and** makes the PDF. Status becomes
-     *Final*.
+   - The State decides the tax: **Karnataka → CGST + SGST**, any other
+     state → **IGST**. The portal shows which one it is using.
+6. Add your items (Part No, Product, Description, Qty, Unit, HSN, Rate).
+   Amounts and GST update as you type.
+7. Two buttons:
+   - **Save Quotation** — saves without a PDF. Status stays *Draft*.
+   - **Generate PDF** — saves **and** makes the PDF. Status becomes *Final*.
 
-> _[Screenshot placeholder: New Quotation screen, with Quotation No. and
-> Quotation Date circled]_
+> _[Screenshot placeholder: New Quotation screen, Quotation No. and Date circled]_
 
-## 1.2 Edit or renumber an existing quotation
+## 1.2 Make a new tender entry
+
+**Quotations** is for documents you send out. **Awarded → Tender** tracking
+(the *Tender* page's New Tender tab) is for tracking an offer end to end.
+It now has every field Mani asked for: Offer No. (unique — a repeat is
+refused, it no longer overwrites), Date, Client Name (with autocomplete),
+Address, **City**, **Pincode**, State, **State Code** (fills in by itself),
+**Client GSTIN**, **Contact Person**, **Phone**, **Email**, Value, Status,
+Validity, Remarks and **Other details**.
+
+**Status** is Draft → Final → Awarded / Lost / Cancelled, and the portal
+records the date you changed it.
+
+## 1.3 Edit or renumber an existing quotation
 
 1. **Quotations → Past Quotations**.
-2. Find the quotation (use the search box) and press **Edit**.
-3. The screen opens with everything filled in. The **Quotation No.** and
-   **Quotation Date** are both editable.
-4. To renumber it, type the new number and press **Save Changes** or
+2. Find it (search, or use the filters) and **click the row**. A panel
+   opens underneath with **Edit**, **Download PDF** and **Delete**.
+3. Press **Edit**. The **Quotation No.** and **Quotation Date** are both
+   editable.
+4. To renumber, type the new number and press **Save Changes** or
    **Generate PDF**.
-   - The PDF is renamed to the new number, **and so are all the older
-     versions** (`_v1`, `_v2`, …). Nothing is left behind under the old
-     number.
-   - The change is recorded in the audit log: old number, new number, who
-     did it, when.
-5. You can only edit your own desk's quotations. MD can edit any.
+   - The PDF is renamed, **and so are all its earlier versions**
+     (`_v1`, `_v2`, …). Nothing is left under the old number.
+   - The change is recorded: old number, new number, who, when.
 
-> _[Screenshot placeholder: Edit screen showing a changed quotation
-> number and the "Change this to renumber the quotation" hint]_
+> _[Screenshot placeholder: Past Quotations with a row selected and the actions panel open]_
 
-## 1.3 Mark a quotation as Awarded
+## 1.4 Mark a quotation as Awarded
 
 This is the step that tells the Sales desk there is an order to invoice.
 
-1. Open **Tender** in the left menu, then the **Awarded** tab, then
-   **Add Awarded**.
+1. Open **Awarded**, then **Add Awarded**.
 2. **Step 1 — pick the quotation or tender.** Type any part of the number,
-   the client name or the date into the search box. The list shows, for
-   each one: **number, client, date, value**, and a tag saying whether it
-   came from a *quotation* or a *tender*.
-   - If it already has an awarded entry, it is tagged
-     **"Already awarded"**.
-3. Press the one you want. The portal fills in **Client Name, Address,
-   State** and **Category** for you, and the **State Code** fills itself
-   in from the State. You can change any of them.
-4. A **View quotation** link appears so you can check the original before
-   you save.
-5. **Step 2 — award details.** Offer No., Awarded Value, P.O. No.,
+   client or date in the search box. Each row shows **number, client, date,
+   value**, whether it came from a *quotation* or a *tender*, and a tag if
+   it is **already awarded**.
+3. Press the one you want. Client Name, Address, State and Category fill
+   in, and **State Code** fills itself in from the State. A **View
+   quotation** link appears so you can check the original.
+4. **Step 2 — award details.** Offer No., Awarded Value, P.O. No.,
    **Award / P.O. Date**.
-6. **Step 3** changes with the Category:
+5. **Step 3** changes with the Category:
    - **Product** — Type of Product, Quantity, Unit, Delivery Date.
    - **Service** — Type of Audit (pick from the list or type your own),
      No. of Audits, Frequency, **Validity From** and **Validity To**.
-7. **Step 4** — Scope of Work, Location, and any other details.
-8. Press **Save Awarded Entry**.
+6. **Step 4** — Scope of Work, Location, other details.
+7. Press **Save Awarded Entry**.
 
 **What happens when you save**
 
-- The quotation's status becomes **Awarded**, and you will see that in
-  **Past Quotations**.
-- The portal tells you exactly what it did, for example:
-  *"Awarded entry saved. The linked quotation is now marked Awarded."*
-- If the number did not match any quotation or tender, it says so instead
-  of pretending it linked something:
-  *"Note: no matching quotation or tender was found for this number, so no
-  status was changed."*
+- The quotation's status becomes **Awarded**, visible in Past Quotations.
+- The portal says exactly what it did: *"Awarded entry saved. The linked
+  quotation is now marked Awarded."*
+- If the number matched no quotation or tender it says so, instead of
+  pretending it linked something.
 
-**One award per quotation.** If that offer already has an awarded entry,
-the save is refused with the existing P.O. number and value shown. Only
-**MD** can replace it — MD gets an extra **Replace existing entry**
-button.
+**One award per quotation.** A second award on the same offer is refused,
+showing the existing P.O. number and value. Only **MD** can replace it,
+using the extra **Replace existing entry** button.
 
-> _[Screenshot placeholder: Add Awarded, Step 1 search list with an
-> "Already awarded" tag visible]_
+> _[Screenshot placeholder: Add Awarded Step 1 with an "Already awarded" tag]_
 
 ---
 
@@ -128,89 +122,102 @@ button.
 
 ## 2.1 See what has been awarded
 
-1. Open **Tender → Awarded**. You can **read** this list even though it
-   belongs to the Tender desk — that is deliberate, so you can see what
-   needs invoicing.
-2. The list shows Offer No., Category, Client, State, P.O. No., Value,
-   P.O. Date and who created it.
-3. You cannot change anything here. If you need a correction, ask Mani.
+1. Open **Awarded**. You can **read** this list even though it belongs to
+   the Tender desk — deliberately, so you can see what needs invoicing.
+2. Columns: Offer No., P.O. Date, Client, Category, State, P.O. No.,
+   Awarded Value, Created By. Search, filter, sort and export all work.
+3. You cannot change anything here. For a correction, ask Mani.
 
-> _[Screenshot placeholder: Awarded list as seen by the Sales desk]_
+> _[Screenshot placeholder: Awarded list as the Sales desk sees it]_
 
 ## 2.2 Raise the sales invoice
 
-1. Open **Invoices** in the left menu.
-2. Pick the awarded entry you are invoicing. The client details come
-   across automatically.
-3. Fill in **Invoice No.** and **Invoice Date**.
-   - A repeated invoice number is refused with a clear message naming the
-     existing invoice, its client and its total. This stops the same
-     dispatch being billed — and stock being deducted — twice.
-4. Add your line items: Description, Quantity, Unit, Per Unit Price. The
-   line total and the invoice total are worked out as you type.
-5. Check the tax. **Karnataka → CGST + SGST. Any other state → IGST.** It
-   switches by itself when you change the State.
-6. Check **Subtotal**, **GST**, and **Grand Total** before you save.
+1. Open **Sales Invoices** → **New Invoice**.
+2. **Step 1 — pick the awarded order.** Search by offer number, client or
+   P.O. Each row shows the client, the P.O., the awarded value, and how
+   many invoices have **already** been raised against it — so you can see
+   before you start whether you are about to bill it twice.
+   - Awards with no P.O. number yet are listed too. (They used to be
+     hidden, which meant they could never be invoiced.)
+   - Picking one fills in Client, Address, City, State, GSTIN, P.O. No.,
+     P.O. Date and Type of Supply.
+3. **Step 2 — invoice details.** **Invoice No.** is pre-filled with the
+   next number and **you can type over it**. A repeat is refused, naming
+   the existing invoice, its client and its total — this is what stops the
+   same dispatch being billed, and stock deducted, twice. **Invoice Date**
+   is editable. **State Code** fills itself in from the State and cannot
+   be typed over. GSTIN is optional but checked — if it belongs to a
+   different state you get a warning, not a refusal, because a branch in
+   another state is legitimate.
+4. **Step 3 — items.** Description, **HSN/SAC** (optional), Qty, Unit,
+   Per Unit Price. Each line shows its own total. **Add Item** for more
+   rows.
+5. **Step 4 — GST.**
+   - **Apply GST** is on by default. Turn it off and no tax is charged.
+   - **Rate** is 0 / 5 / 12 / 18 / 28 %, default 18.
+   - **Karnataka → CGST + SGST. Any other state → IGST.** It switches by
+     itself when you change the State.
+   - The box shows **Subtotal**, the tax lines, **GST Amount**, **Grand
+     Total**, and the grand total **in words** ("Rupees One Lakh … Only").
+6. **Step 5 — payment.** Unpaid / Partly paid / Paid, with amount and date.
+7. Press **Save Invoice**. Stock is deducted automatically.
 
-> _[Screenshot placeholder: New Invoice screen with the GST breakdown]_
+> _[Screenshot placeholder: New Invoice with the GST box and amount in words]_
+
+## 2.3 Update a payment later
+
+**Sales Invoices → All Invoices**, click the row, change the status in the
+**Update payment** box and press **Save payment**. The invoice's own
+figures are untouched.
 
 ---
 
-# Part 3 — Finding and checking things
+# Part 3 — Finding, checking and exporting
 
-## 3.1 Find a record
+## 3.1 The list pages
 
-- **Quotations → Past Quotations** — search box, then Edit, Download or
-  Delete.
-- **Tender → Saved Tenders** — your desk's tender entries.
-- **Tender → Awarded** — all awarded entries.
-- **Invoices** — the invoice list.
+Quotations, Awarded and Sales Invoices all work the same way:
 
-## 3.2 See the whole chain for one offer
+- **Search** — types anywhere, matches any column on screen.
+- **Filters** — category, status, state, client, and a **date range**
+  (From / To). They combine, so "Product + Karnataka + this month" works.
+  The dropdowns are built from your own data.
+- **Sort** — click any column heading; click again to reverse. Money sorts
+  as numbers, so ₹9 comes before ₹100.
+- **Pages** — 25 at a time, with Previous / Next.
+- **Clear** appears once anything is filtered.
 
-Every record is tied together by its **offer number**. The portal can
-show you Quotation → Awarded → Sales for any offer number, including the
-invoice count and total. Today this is available to the system (and used
-by the Awarded screen's "Already awarded" tag); the on-screen panel is
-listed under "Coming soon" below.
+## 3.2 Export to Excel
 
-## 3.3 Who changed what
+Press **Export to Excel**. You get exactly the rows you are looking at —
+**filtered and sorted**, not the whole list and not just the visible page.
+The file is named with the date (for example `quotations_2026-12-03.csv`)
+and opens straight in Excel.
+
+## 3.3 See the whole chain for one record
+
+Click any row in any of the three lists. The **Linked records** panel shows
+**Quotation → Awarded → Sales Invoices** for that offer number, with an
+**Open** link on each stage. A stage that has not happened says so — *"Not
+awarded yet"*, *"No invoice raised yet"* — so you can see exactly where
+things stand.
+
+> _[Screenshot placeholder: Linked records panel showing all three stages]_
+
+## 3.4 Who changed what
 
 Every create, edit, delete and status change is written to a tamper-proof
 audit log with **who, when, which record and which fields changed**.
 
 Customer names, addresses, GSTINs, phone numbers and e-mail addresses are
 **deliberately never written to that log** — only the field *names*, and
-the before/after totals. If you need to know what a value used to be, the
-record itself is the place to look, not the log.
+the before/after totals. To see what a value used to be, look at the
+record, not the log.
 
----
+## 3.5 On a phone
 
-# Coming soon (not built yet — do not look for these)
-
-Being honest about this so you are not hunting for buttons:
-
-- **Sales module upgrade** — "Apply GST" on/off switch, the
-  0 / 5 / 12 / 18 / 28 % rate dropdown, HSN/SAC per line, invoice
-  Address, P.O. Date, Type of Supply, GSTIN, and the **Grand Total in
-  words** ("Rupees One Lakh … Only"). The calculations behind all of
-  these are built and tested; the invoice screen has not been connected
-  to them yet.
-- **New Tender/Quotation fields on screen** — City, Pincode, State Code,
-  Client GSTIN, Contact person, Phone, Email. The portal already accepts
-  and stores them; the boxes are not on the form yet.
-- **List upgrades** — filters (category, date range, state, client,
-  status), sorting, paging, and **Excel export**.
-- **Linked records panel** — the Quotation ↔ Awarded ↔ Sales view
-  on-screen with clickable links.
-- **One "Tenders & Sales" menu group** holding Quotations, Awarded and
-  Sales Invoices together. Today they sit under **Operations** as
-  *Quotations*, *Tender* and *Invoices*.
-- **Payment status** on an invoice (Unpaid / Partly paid / Paid).
-- **Accounts desk read-only access** to Sales invoices.
-
-See `docs/PORTAL_UPGRADATION_STATUS.md` for the full requirement-by-
-requirement position.
+All three pages work at 360px. Forms become single-column; wide tables
+scroll sideways inside their own box, so the page itself never does.
 
 ---
 
@@ -222,8 +229,11 @@ requirement position.
   another desk. Ask them, or ask MD.
 - **"Your role does not have access to …"** — your desk is not set up for
   that screen. Ask MD if you think it should be.
-- **A note in orange** — the action *worked*; the note is a reminder
-  (an unusual number, or nothing to link to). Red is a real failure.
+- **A note in orange** — the action *worked*; the note is a reminder (an
+  unusual number, a GSTIN from another state, or nothing to link to). Red
+  is a real failure.
+- **"No records match these filters."** — the list is filtered, not empty.
+  Press **Clear**.
 - Anything else: tell Priyanshu the **record number**, the **time**, and
   what you were pressing. The audit log and the server log together will
   show what happened.

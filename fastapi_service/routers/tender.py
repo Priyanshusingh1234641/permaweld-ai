@@ -236,11 +236,15 @@ def delete_tender_entry(offer_no: str, role: str = "desk2", actor: str = ""):
 # ---------------------------------------------------------------------------
 
 def _tender_store():
-    from agent_core.portal import MODULE_QUOTATION, PortalStore
+    from agent_core.portal import MODULE_TENDER, PortalStore
     from agent_core.portal.config import DEFAULT_PATHS
 
+    # MODULE_TENDER, not MODULE_QUOTATION: the tender tracker is desk2's
+    # work. Sharing the quotation module made the owner's "desk1 also
+    # creates quotations" decision leak into tender tracking and left this
+    # layer disagreeing with the Express gate.
     return PortalStore(
-        str(DEFAULT_PATHS.tenders), module=MODULE_QUOTATION, key_field="offer_no", label="Offer number"
+        str(DEFAULT_PATHS.tenders), module=MODULE_TENDER, key_field="offer_no", label="Offer number"
     )
 
 
