@@ -152,6 +152,16 @@ class CustomerIdentityStore:
         self._load()
         return list(self._canonical.values())
 
+    def list_customers(self) -> list[CanonicalCustomerRecord]:
+        """Added 2026-12-04 (TASK BATCH item 1) — every consumer that
+        should never see our own bank/cash/internal ledgers (customer
+        lists, sales, outstanding, top-customer answers, PermaBot,
+        reports) should call this instead of list_all_canonical(), which
+        deliberately still returns every record (including internal ones)
+        for lower-level matching/dedup code that needs to see them."""
+        self._load()
+        return [r for r in self._canonical.values() if r.record_type != "internal"]
+
     def save_canonical(self, record: CanonicalCustomerRecord) -> None:
         self._load()
         record.history = record.history[-MAX_HISTORY_KEPT:]

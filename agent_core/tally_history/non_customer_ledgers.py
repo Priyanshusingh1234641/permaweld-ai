@@ -40,6 +40,11 @@ NON_CUSTOMER_LEDGER_GROUPS: frozenset[str] = frozenset({
     "Bank OD A/c",
     "Cash-in-hand",
     "FD Axis Bank",
+    # Added 2026-12-04 — "Permaweld Mumbai A/c" (our own branch bank
+    # ledger) was found misclassified as a customer; confirmed via a
+    # live ledger_master refresh to roll up to this real Tally group,
+    # not a guess. Branch/divisional ledgers are internal, never customers.
+    "Branch / Divisions",
 })
 
 

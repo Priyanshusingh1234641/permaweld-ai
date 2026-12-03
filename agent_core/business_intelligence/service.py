@@ -546,7 +546,7 @@ def _identity_data_quality_insights() -> tuple[list[dict[str, Any]], str, dict[s
     from agent_core.customer_identity.store import get_customer_identity_store
 
     store = get_customer_identity_store()
-    verified_count = len(store.list_all_canonical())
+    verified_count = len(store.list_customers())
     pending = store.list_pending_reviews()
     pending_count = len(pending)
 

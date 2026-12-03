@@ -259,7 +259,7 @@ def customer_activity_concentration(store: CustomerIdentityStore | None = None) 
     matching uses (agent_core.customer_history.keys.compute_customer_key),
     never a second identity/matching system."""
     store = store or get_customer_identity_store()
-    canonical = store.list_all_canonical()
+    canonical = store.list_customers()
     if not canonical:
         return build_pattern_record(
             pattern_type="BUSINESS_CUSTOMER_ACTIVITY_CONCENTRATION", scope=SCOPE, canonical_customer_id=None,

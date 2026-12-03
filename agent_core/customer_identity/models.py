@@ -49,6 +49,13 @@ class CanonicalCustomerRecord:
     match_method: str = "NEW"  # "NEW" | "EXACT" | "ALIAS"
     match_confidence: float = 1.0
     history: list[dict[str, Any]] = field(default_factory=list)  # audit trail, append-only
+    # Added 2026-12-04 (TASK BATCH item 1) — distinguishes a real customer
+    # from our own bank/cash/internal ledger that was previously resolved
+    # into this store before the non_customer_ledgers exclusion covered its
+    # Tally group. Default "customer" is backward-compatible: every
+    # existing record (and every dict missing this key) reads as a real
+    # customer, exactly as before this field existed.
+    record_type: str = "customer"  # "customer" | "internal"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -62,6 +69,7 @@ class CanonicalCustomerRecord:
             "match_method": self.match_method,
             "match_confidence": self.match_confidence,
             "history": self.history,
+            "record_type": self.record_type,
         }
 
     @staticmethod
@@ -77,6 +85,7 @@ class CanonicalCustomerRecord:
             match_method=raw.get("match_method", "NEW"),
             match_confidence=float(raw.get("match_confidence", 1.0)),
             history=list(raw.get("history", [])),
+            record_type=raw.get("record_type", "customer"),
         )
 
 

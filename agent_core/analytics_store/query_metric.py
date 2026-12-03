@@ -281,23 +281,57 @@ def _effective_table(metric: Metric, dimension: Dimension, filters: dict[str, st
     return m.table
 
 
-def _dimension_sql(table: str, dimension: Dimension) -> tuple[str, str, str]:
-    """Returns (select_expr, group_by_expr, display_label) for the given
-    (already-resolved — see _effective_table) table. Raises
+_INTERNAL_LEDGER_LABEL = "(Internal ledger — excluded)"
+
+
+def _customer_dimension_expr(base_expr: str, party_col: str) -> tuple[str, list[str]]:
+    """Added 2026-12-04 (TASK BATCH item 1) — wraps a "customer" dimension's
+    base expression so a row whose raw party/name is one of OUR OWN
+    bank/cash/internal ledgers (agent_core.tally_history.non_customer_
+    ledgers — real, confirmed Tally groups, never a keyword guess) is
+    relabeled to one shared, unambiguous bucket instead of appearing as
+    if it were a real customer in a by-customer breakdown (sales/
+    outstanding/top-customer answers/reports). The row's amount still
+    counts toward the query's `total` (df["value"].sum() over the
+    returned rows) — this only changes the LABEL, never silently drops
+    real revenue/outstanding from the total.
+
+    Returns (expr, extra_params) — extra_params must be passed to the
+    query BEFORE the WHERE clause's own params, since they bind to `?`
+    placeholders that appear earlier in the SQL text (the SELECT
+    clause). Never string-interpolated: every ledger name is a bound
+    parameter, per this module's own no-raw-SQL-from-variable-input rule."""
+    from agent_core.tally_history.non_customer_ledgers import load_non_customer_ledger_names_from_store
+
+    names = sorted(load_non_customer_ledger_names_from_store())
+    if not names:
+        return base_expr, []
+    placeholders = ", ".join("?" for _ in names)
+    expr = f"CASE WHEN t.{party_col} IN ({placeholders}) THEN '{_INTERNAL_LEDGER_LABEL}' ELSE {base_expr} END"
+    return expr, names
+
+
+def _dimension_sql(table: str, dimension: Dimension) -> tuple[str, str, str, list[str]]:
+    """Returns (select_expr, group_by_expr, display_label, extra_select_params)
+    for the given (already-resolved — see _effective_table) table. Raises
     UnsupportedDimensionError if this table has no real column for the
-    requested dimension."""
+    requested dimension. extra_select_params is always [] except for the
+    "customer" dimension, which may bind ledger-name parameters into the
+    SELECT clause (see _customer_dimension_expr) — the caller must
+    prepend these to its own WHERE-clause params in that case."""
     if dimension == "none":
-        return "'all'", "'all'", "total"
+        return "'all'", "'all'", "total", []
 
     if dimension == "product_group":
         if table not in _PRODUCT_GROUP_COLUMN:
             raise UnsupportedDimensionError(f"{table} has no product-group column")
         expr = f"COALESCE(t.{_PRODUCT_GROUP_COLUMN[table]}, 'Unclassified')"
-        return expr, expr, "product_group"
+        return expr, expr, "product_group", []
 
     if dimension == "customer":
         if table not in _PARTY_COLUMN_TABLES:
             raise UnsupportedDimensionError(f"{table} has no party/customer column")
+        party_col = "name" if table == "ledger_outstanding" else "party"
         if table in _CANONICAL_ID_TABLES:
             # Group by the real normalization mapping's canonical ID, not
             # the raw party-name string, so two different spellings of the
@@ -305,21 +339,23 @@ def _dimension_sql(table: str, dimension: Dimension) -> tuple[str, str, str]:
             # resolved canonical ID (not yet matched) falls back to its
             # OWN raw name, never merged into a shared "unresolved"
             # bucket with a different customer's unresolved rows.
-            expr = "COALESCE(t.canonical_customer_id, t.party)"
-            return expr, expr, "customer"
-        expr = "t.party" if table != "ledger_outstanding" else "t.name"
-        return expr, expr, "customer"
+            base_expr = "COALESCE(t.canonical_customer_id, t.party)"
+        else:
+            base_expr = f"t.{party_col}"
+        expr, extra_params = _customer_dimension_expr(base_expr, party_col)
+        group_by_expr = "1" if extra_params else expr
+        return expr, group_by_expr, "customer", extra_params
 
     if dimension == "state":
         if table not in _PARTY_COLUMN_TABLES:
             raise UnsupportedDimensionError(f"{table} has no party/customer column to join against ledger_master.state")
-        return "lm.state", "lm.state", "state"
+        return "lm.state", "lm.state", "state", []
 
     if dimension == "month":
         if table not in _DATE_COLUMN_TABLES:
             raise UnsupportedDimensionError(f"{table} is a current-only snapshot with no date column — 'month' is not meaningful")
         expr = "SUBSTR(t.date, 1, 7)"
-        return expr, expr, "month"
+        return expr, expr, "month", []
 
     if dimension == "fiscal_year":
         if table not in _DATE_COLUMN_TABLES:
@@ -329,7 +365,7 @@ def _dimension_sql(table: str, dimension: Dimension) -> tuple[str, str, str]:
             "THEN CAST(SUBSTR(t.date, 1, 4) AS INTEGER) || '-' || LPAD(CAST((CAST(SUBSTR(t.date, 1, 4) AS INTEGER) + 1) % 100 AS VARCHAR), 2, '0') "
             "ELSE CAST(SUBSTR(t.date, 1, 4) AS INTEGER) - 1 || '-' || LPAD(CAST(CAST(SUBSTR(t.date, 1, 4) AS INTEGER) % 100 AS VARCHAR), 2, '0') END"
         )
-        return expr, expr, "fiscal_year"
+        return expr, expr, "fiscal_year", []
 
     raise UnsupportedDimensionError(f"unknown dimension {dimension!r}")
 
@@ -397,7 +433,7 @@ def query_metric(
     m = _METRICS[metric]
     table = _effective_table(metric, dimension, filters)
     try:
-        select_expr, group_by_expr, label = _dimension_sql(table, dimension)
+        select_expr, group_by_expr, label, extra_select_params = _dimension_sql(table, dimension)
     except UnsupportedDimensionError as e:
         return {"status": "error", "message": str(e)}
 
@@ -465,7 +501,7 @@ def query_metric(
     else:
         sql = f'SELECT {select_expr} AS {label}, {agg_expr} AS value FROM {from_sql} {where_sql} GROUP BY {group_by_expr} ORDER BY value DESC'
         con = get_connection()
-        df = con.execute(sql, params).fetchdf()
+        df = con.execute(sql, extra_select_params + params).fetchdf()
         rows = df.to_dict("records")
         total = float(df["value"].sum()) if not df.empty else 0.0
         if dimension == "customer" and table in _CANONICAL_ID_TABLES:

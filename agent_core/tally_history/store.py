@@ -268,6 +268,47 @@ class TallyHistoricalStore:
             ) from e
         return removed
 
+    def correct_canonical_customer_id(self, corrections: dict[str, str]) -> int:
+        """Deliberate, narrow exception to this store's append-only
+        contract — same posture as remove_records() above, added
+        2026-12-04 (TASK BATCH item 1). Nulls out canonical_customer_id
+        (and records an identity_excluded_reason) on voucher records that
+        were already ingested BEFORE a bank/cash/internal ledger's real
+        Tally group was covered by non_customer_ledgers.py, so an
+        already-stored record stops misattributing a real transaction to
+        a fabricated "customer". Every other field of the record is left
+        untouched. Only ever called by a one-off, backed-up correction
+        script — never by ordinary ingestion.
+
+        `corrections`: {stable_record_key: reason}. A key not present, or
+        whose canonical_customer_id is already None, is silently skipped.
+        Returns how many records were actually corrected. Same
+        cross-process file lock + fresh-reread discipline as
+        append_records()/remove_records()."""
+        self._store_dir.mkdir(parents=True, exist_ok=True)
+        lock = FileLock(str(self._lock_path), timeout=APPEND_LOCK_TIMEOUT_SECONDS)
+        try:
+            with lock:
+                self._force_reload()
+                corrected = 0
+                for key, reason in corrections.items():
+                    record = self._records.get(key)
+                    if record is None:
+                        continue
+                    data = record.get("data", {})
+                    if data.get("canonical_customer_id") is None:
+                        continue
+                    data["canonical_customer_id"] = None
+                    data["identity_excluded_reason"] = reason
+                    corrected += 1
+                self._persist()
+        except FileLockTimeout as e:
+            raise TimeoutError(
+                f"Could not acquire {self._lock_path} within {APPEND_LOCK_TIMEOUT_SECONDS}s — "
+                "another process is likely mid-write. Never proceeded unprotected."
+            ) from e
+        return corrected
+
     def get_record(self, stable_key: str) -> dict[str, Any] | None:
         self._load()
         return self._records.get(stable_key)

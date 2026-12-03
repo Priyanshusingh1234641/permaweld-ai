@@ -159,9 +159,24 @@ def collect_source_names(source_systems: list[str] | None = None) -> dict[str, l
     return {s: SOURCE_LOADERS[s]() for s in sources if s in SOURCE_LOADERS}
 
 
-def _unique_by_normalized(raw_names: list[str]) -> dict[str, str]:
+def _unique_by_normalized(raw_names: list[str], non_customer_ledger_names: set[str] | None = None) -> dict[str, str]:
+    """Added 2026-12-04 (TASK BATCH item 1) — this module's own pathway
+    into resolve_or_create_canonical_customer() never consulted
+    agent_core.tally_history.non_customer_ledgers at all, a second,
+    independent way (besides the Tally ingestion pathway already fixed)
+    for our own bank/cash/internal ledgers to end up as "customers" if a
+    desk sheet or quote log happens to record one by its real ledger
+    name. Same exact-string match against the live ledger_master-derived
+    set as ingestion.py's _attach_canonical_identity() uses, for the same
+    reason — never a keyword guess on the name text."""
+    if non_customer_ledger_names is None:
+        from agent_core.tally_history.non_customer_ledgers import load_non_customer_ledger_names_from_store
+
+        non_customer_ledger_names = load_non_customer_ledger_names_from_store()
     unique: dict[str, str] = {}
     for raw in raw_names:
+        if raw in non_customer_ledger_names:
+            continue
         norm = normalize_customer_name(raw)
         if norm and norm not in unique:
             unique[norm] = raw
@@ -176,12 +191,16 @@ def preview_population(source_systems: list[str] | None = None, store: CustomerI
     store = store or get_customer_identity_store()
     by_source = collect_source_names(source_systems)
 
+    from agent_core.tally_history.non_customer_ledgers import load_non_customer_ledger_names_from_store
+
+    non_customer_ledger_names = load_non_customer_ledger_names_from_store()
+
     combined_counts: Counter[str] = Counter()
     combined_unique_names: set[str] = set()
     per_source: dict[str, dict[str, Any]] = {}
 
     for source, raw_names in by_source.items():
-        unique = _unique_by_normalized(raw_names)
+        unique = _unique_by_normalized(raw_names, non_customer_ledger_names)
         source_counts: Counter[str] = Counter()
         for norm, raw in unique.items():
             combined_unique_names.add(norm)
@@ -231,12 +250,16 @@ def run_population(source_systems: list[str] | None = None, store: CustomerIdent
     store = store or get_customer_identity_store()
     by_source = collect_source_names(source_systems)
 
+    from agent_core.tally_history.non_customer_ledgers import load_non_customer_ledger_names_from_store
+
+    non_customer_ledger_names = load_non_customer_ledger_names_from_store()
+
     combined_counts: Counter[str] = Counter()
     newly_created_total = 0
     per_source: dict[str, dict[str, Any]] = {}
 
     for source, raw_names in by_source.items():
-        unique = _unique_by_normalized(raw_names)
+        unique = _unique_by_normalized(raw_names, non_customer_ledger_names)
         source_counts: Counter[str] = Counter()
         source_new = 0
         for raw in unique.values():

@@ -290,7 +290,7 @@ class CustomerCandidate:
 
 def _load_customer_candidates(store: Any) -> list[CustomerCandidate]:
     candidates: list[CustomerCandidate] = []
-    for record in store.list_all_canonical():
+    for record in store.list_customers():
         # False-match fix, 2026-11-26 — never load OUR OWN company as a
         # maskable "customer", regardless of which of its words a real
         # record happens to carry (see _OWN_COMPANY_WORDS).
@@ -833,7 +833,7 @@ def collect_known_sensitive_names(store: Any = None, known_person_names: set[str
         known_person_names = load_known_person_names()
     names = {
         record.display_name.lower()
-        for record in store.list_all_canonical()
+        for record in store.list_customers()
         if record.display_name and not _is_own_company_text(record.display_name)
     }
     names |= {name.lower() for name in known_person_names if name}
