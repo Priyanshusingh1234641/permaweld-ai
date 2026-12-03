@@ -19,11 +19,22 @@ export interface TenderRecord {
   category: string;
   client_name: string;
   address: string;
+  // Mani's 21 May email asked for these; the API already stores them,
+  // this adds them to the screen.
+  city: string;
+  pincode: string;
   state: string;
+  state_code: string;
+  client_gstin: string;
+  contact_person: string;
+  phone: string;
+  email: string;
   tender_value: number;
   status: string;
+  status_date: string;
   validity: string;
   remarks: string;
+  other_details: string;
   product_type?: string;
   quantity?: string;
   unit?: string;
@@ -39,11 +50,20 @@ export function emptyTender(offerNo: string): TenderRecord {
     category: "Product",
     client_name: "",
     address: "",
+    city: "",
+    pincode: "",
     state: "Karnataka",
+    state_code: "29",
+    client_gstin: "",
+    contact_person: "",
+    phone: "",
+    email: "",
     tender_value: 0,
-    status: "Pending",
+    status: "Draft",
+    status_date: "",
     validity: "30",
     remarks: "",
+    other_details: "",
     product_type: "",
     quantity: "",
     unit: "KG",
@@ -98,6 +118,11 @@ export const AUDIT_TYPE_OPTIONS = [
 ];
 
 export const AWARDED_UNIT_OPTIONS = ["KG", "LITRE", "NOS", "SET", "PACK", "MTR"];
+
+// Mani's email: Draft -> Final -> Awarded / Lost / Cancelled. The backend
+// maps the older stored values (Pending -> Draft, Won -> Awarded) on read,
+// so no existing record had to be rewritten.
+export const TENDER_STATUS_OPTIONS = ["Draft", "Final", "Awarded", "Lost", "Cancelled"];
 
 export const EMPTY_AWARDED: AwardedRecord = {
   offer_no: "",

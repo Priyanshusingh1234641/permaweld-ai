@@ -6,7 +6,9 @@ import { Button } from "@/components/ui/button";
 import { MetricCard } from "@/components/dashboard/metric-card";
 import { formatInr } from "@/lib/utils/format";
 import { calcTenderTotals } from "@/lib/domain/tender";
-import { emptyTender, type TenderRecord } from "@/types/tender";
+import { ClientCombobox } from "@/components/shared/client-combobox";
+import { useDataEntryMeta } from "@/hooks/use-data-entry-meta";
+import { TENDER_STATUS_OPTIONS, emptyTender, type TenderRecord } from "@/types/tender";
 import { useSavedTenders, useTenderMeta, useTenderMutations } from "@/hooks/use-tender";
 import { useStockProductDetail, useStockProducts } from "@/hooks/use-stock";
 import { describeError } from "@/lib/utils/error";
@@ -17,6 +19,7 @@ import { describeError } from "@/lib/utils/error";
 // Save/Delete against /api/tender/saved.
 export function NewTenderTab() {
   const meta = useTenderMeta();
+  const { meta: entryMeta } = useDataEntryMeta();
   const saved = useSavedTenders();
   const products = useStockProducts();
   const { save, remove } = useTenderMutations();
@@ -41,6 +44,10 @@ export function NewTenderTab() {
     if (existing) setForm({ ...emptyTender(value), ...existing });
   }
 
+  // State Code is derived from the chosen state (Mani's 21 May email),
+  // so it is rendered read-only and can never drift from it.
+  const stateCode = meta.data?.state_codes?.[form.state] ?? form.state_code ?? "";
+
   const productStock = useStockProductDetail(form.category === "Product" && form.product_type ? form.product_type : undefined);
 
   const qtyNum = Number(form.quantity) || 0;
@@ -59,6 +66,7 @@ export function NewTenderTab() {
       await save.mutateAsync({
         ...form,
         offer_no: offerNo,
+        state_code: stateCode,
         subtotal,
         gst_type: gstType,
         gst_amount: gstAmount,
@@ -99,45 +107,109 @@ export function NewTenderTab() {
 
       <div className="mt-4 grid grid-cols-3 gap-4">
         <Field label="Offer No">
-          <Input value={offerNo} onChange={(e) => setForm({ ...form, offer_no: e.target.value })} />
+          <Input value={offerNo} onChange={(e) => setForm({ ...form, offer_no: e.target.value })} aria-label="Offer number" />
         </Field>
         <Field label="Category">
-          <select className={nativeSelectClass} value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
+          <select
+            className={nativeSelectClass}
+            value={form.category}
+            onChange={(e) => setForm({ ...form, category: e.target.value })}
+            aria-label="Category"
+          >
             <option>Product</option>
             <option>Service</option>
           </select>
         </Field>
         <Field label="Date">
-          <Input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} />
+          <Input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} aria-label="Tender date" />
         </Field>
       </div>
 
       <div className="mt-4 grid grid-cols-2 gap-4">
         <Field label="Client Name *">
-          <Input value={form.client_name} onChange={(e) => setForm({ ...form, client_name: e.target.value })} />
+          <ClientCombobox
+            id="tender-clients"
+            clients={entryMeta.clients}
+            value={form.client_name}
+            onChange={(v) => setForm({ ...form, client_name: v })}
+          />
         </Field>
         <Field label="Address">
-          <Input value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} />
+          <Input value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} aria-label="Address" />
         </Field>
       </div>
 
-      <div className="mt-4 grid grid-cols-3 gap-4">
+      {/* The fields Mani asked for that the API already stored but the
+          form never showed. */}
+      <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <Field label="City">
+          <Input value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} aria-label="City" />
+        </Field>
+        <Field label="Pincode">
+          <Input value={form.pincode} onChange={(e) => setForm({ ...form, pincode: e.target.value })} aria-label="Pincode" />
+        </Field>
+        <Field label="Client GSTIN">
+          <Input
+            value={form.client_gstin}
+            onChange={(e) => setForm({ ...form, client_gstin: e.target.value })}
+            placeholder="29AADCP6488R1Z9"
+            aria-label="Client GSTIN"
+          />
+        </Field>
+      </div>
+
+      <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <Field label="Contact Person">
+          <Input
+            value={form.contact_person}
+            onChange={(e) => setForm({ ...form, contact_person: e.target.value })}
+            aria-label="Contact person"
+          />
+        </Field>
+        <Field label="Phone">
+          <Input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} aria-label="Phone" />
+        </Field>
+        <Field label="Email">
+          <Input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} aria-label="Email" />
+        </Field>
+      </div>
+
+      <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-4">
         <Field label="State">
-          <select className={nativeSelectClass} value={form.state} onChange={(e) => setForm({ ...form, state: e.target.value })}>
+          <select
+            className={nativeSelectClass}
+            value={form.state}
+            onChange={(e) => setForm({ ...form, state: e.target.value, state_code: meta.data?.state_codes?.[e.target.value] ?? "" })}
+            aria-label="State"
+          >
             {(meta.data?.states ?? ["Karnataka"]).map((s) => (
               <option key={s}>{s}</option>
             ))}
           </select>
         </Field>
+        <Field label="State Code">
+          {/* Derived - read-only so it cannot disagree with the state. */}
+          <Input value={stateCode} readOnly aria-label="State code" className="bg-surface-muted" />
+        </Field>
         <Field label="Value (Rs) *">
-          <Input type="number" step={1000} value={form.tender_value} onChange={(e) => setForm({ ...form, tender_value: Number(e.target.value) })} />
+          <Input
+            type="number"
+            step={1000}
+            value={form.tender_value}
+            onChange={(e) => setForm({ ...form, tender_value: Number(e.target.value) })}
+            aria-label="Tender value"
+          />
         </Field>
         <Field label="Status">
-          <select className={nativeSelectClass} value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>
-            <option>Pending</option>
-            <option>Won</option>
-            <option>Lost</option>
-            <option>Cancelled</option>
+          <select
+            className={nativeSelectClass}
+            value={form.status}
+            onChange={(e) => setForm({ ...form, status: e.target.value, status_date: new Date().toISOString().slice(0, 10) })}
+            aria-label="Status"
+          >
+            {TENDER_STATUS_OPTIONS.map((s) => (
+              <option key={s}>{s}</option>
+            ))}
           </select>
         </Field>
       </div>
@@ -192,12 +264,24 @@ export function NewTenderTab() {
         <span className="text-right font-semibold text-accent">{formatInr(grandTotal)}</span>
       </div>
 
-      <div className="mt-4 grid grid-cols-2 gap-4">
+      <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
         <Field label="Validity (days)">
-          <Input value={form.validity} onChange={(e) => setForm({ ...form, validity: e.target.value })} />
+          <Input value={form.validity} onChange={(e) => setForm({ ...form, validity: e.target.value })} aria-label="Validity in days" />
         </Field>
         <Field label="Remarks">
-          <Input value={form.remarks} onChange={(e) => setForm({ ...form, remarks: e.target.value })} />
+          <Input value={form.remarks} onChange={(e) => setForm({ ...form, remarks: e.target.value })} aria-label="Remarks" />
+        </Field>
+      </div>
+
+      <div className="mt-4">
+        <Field label="Other details">
+          <textarea
+            className={nativeSelectClass + " h-auto"}
+            rows={3}
+            value={form.other_details}
+            onChange={(e) => setForm({ ...form, other_details: e.target.value })}
+            aria-label="Other details"
+          />
         </Field>
       </div>
 
