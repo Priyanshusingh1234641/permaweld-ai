@@ -15,7 +15,7 @@ describe("nav-config", () => {
 
   it("includes every real feature the migration audit found, not just the original target tree", () => {
     const labels = ALL_NAV_ITEMS.map((i) => i.label);
-    for (const required of ["Tender", "Data Entry", "Analytics", "Quarter Validation", "Predictions", "Presentation Maker", "Doc Reader", "Gmail", "Reports", "Visits", "Customer Lookup", "Working Capital", "Historical Intelligence", "Stock Intelligence"]) {
+    for (const required of ["Awarded", "Data Entry", "Analytics", "Quarter Validation", "Predictions", "Presentation Maker", "Doc Reader", "Gmail", "Reports", "Visits", "Customer Lookup", "Working Capital", "Historical Intelligence", "Stock Intelligence"]) {
       expect(labels).toContain(required);
     }
   });
@@ -104,6 +104,9 @@ describe("nav-config", () => {
     expect(groupLabels).toEqual([
       "Overview",
       "Operations",
+      // Mani's 21 May email asks for Quotations / Awarded / Sales
+      // Invoices under one group instead of scattered through Operations.
+      "Tenders & Sales",
       "Accounts",
       "Inventory",
       "Tally",

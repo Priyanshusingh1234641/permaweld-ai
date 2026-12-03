@@ -5,6 +5,9 @@ import {
   DATA_ENTRY_ROLES,
   INTELLIGENCE_ROLES,
   INVOICES_ROLES,
+  INVOICES_WRITE_ROLES,
+  AWARDED_ROLES,
+  AWARDED_WRITE_ROLES,
   QUOTATION_ROLES,
   RAG_SEARCH_ROLES,
   SALES_ROLES,
@@ -34,8 +37,24 @@ describe("role-permissions — frontend allow-lists match backend requireRole()"
     expect(QUOTATION_ROLES.sort()).toEqual(["desk1", "desk2", "md"]);
   });
 
-  it("Invoices: requireRole(\"md\",\"desk1\") on invoices.routes.ts", () => {
-    expect(INVOICES_ROLES.sort()).toEqual(["desk1", "md"]);
+  // Widened 2026-12-03 (owner's desk clarification): desk2 (Tender) and
+  // desk3 (Accounts) can now READ invoices — desk2 scoped by FastAPI to
+  // the ones chaining back to their own quotations. Writes stay desk1+md,
+  // which is what INVOICES_WRITE_ROLES is for. See
+  // server/tests/routes.invoices.permissions.test.ts.
+  it("Sales Invoices: salesReaders on invoices.routes.ts is md/desk1/desk2/desk3", () => {
+    expect([...INVOICES_ROLES].sort()).toEqual(["desk1", "desk2", "desk3", "md"]);
+  });
+
+  it("Sales Invoices writes stay md/desk1", () => {
+    expect([...INVOICES_WRITE_ROLES].sort()).toEqual(["desk1", "md"]);
+  });
+
+  // Awarded is read by both desks on purpose: Lijo must open Mani's
+  // Awarded entry to raise the invoice from it.
+  it("Awarded: awardedReaders on tender.routes.ts is md/desk1/desk2, writes md/desk2", () => {
+    expect([...AWARDED_ROLES].sort()).toEqual(["desk1", "desk2", "md"]);
+    expect([...AWARDED_WRITE_ROLES].sort()).toEqual(["desk2", "md"]);
   });
 
   it("Accounts (P&L, Cash Flow, GST, Outstanding, Salary): requireRole(\"md\",\"desk3\") on accounts.routes.ts", () => {

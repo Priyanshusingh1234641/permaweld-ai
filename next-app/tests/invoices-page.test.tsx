@@ -17,6 +17,19 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams("invoice=INV-1042"),
 }));
 
+/** The client name appears in a table cell AND in the filter dropdown, so
+ *  row assertions are scoped to the table body. */
+function bodyText(): string {
+  return document.querySelector("tbody")?.textContent ?? "";
+}
+
+function mockMeta() {
+  vi.spyOn(invoicesApi, "getInvoiceMeta").mockResolvedValue({
+    states: ["Karnataka"], state_codes: { Karnataka: "29" }, gst_rates: [0, 5, 12, 18, 28],
+    default_gst_rate: 18, payment_statuses: ["Unpaid", "Partly paid", "Paid"], today: "2026-12-03",
+  });
+}
+
 function makeInvoices(): InvoiceRecord[] {
   return [{ invoice_no: "INV-1042", invoice_date: "2026-06-11", client_name: "Demo Customer 20", items: [], grand_total: 21240, gst_amount: 1240 }];
 }
@@ -27,11 +40,13 @@ afterEach(() => {
 
 describe("InvoicesContent — Phase 83A OPEN_INVOICE fix", () => {
   it("switches to the All Invoices tab and pre-filters to the exact invoice when ?invoice= is present", async () => {
+    mockMeta();
     vi.spyOn(invoicesApi, "getInvoices").mockResolvedValue({ invoices: makeInvoices() });
 
     renderWithQueryClient(<InvoicesContent />);
 
-    expect(await screen.findByText(/Demo Customer 20/)).toBeInTheDocument();
-    expect(screen.getByPlaceholderText("Search invoice number…")).toHaveValue("INV-1042");
+    await screen.findByText("INV-1042");
+    expect(bodyText()).toContain("Demo Customer 20");
+    expect(screen.getByLabelText("Search sales_invoices")).toHaveValue("INV-1042");
   });
 });

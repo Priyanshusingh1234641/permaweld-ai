@@ -166,13 +166,17 @@ describe("Phase B — RBAC for the 34 newly added navigation intents", () => {
     }
   });
 
-  it("Invoices: md and desk1 allowed (INVOICES_ROLES), desk2/desk3/desk4 denied", () => {
+  // Widened 2026-12-03 (owner's desk clarification): desk2 (Tender) and
+  // desk3 (Accounts) can now open the Sales Invoices page read-only —
+  // desk2's list is scoped by FastAPI to the invoices that chain back to
+  // their own quotations. Only desk4 (Stock) has no access. Writes remain
+  // desk1+md and are enforced on the backend, not by this navigation gate.
+  it("Invoices: md/desk1/desk2/desk3 may open the page, desk4 denied", () => {
     const intent = findIntent("invoices");
-    expect(checkVoicePermission(intent, "md").allowed).toBe(true);
-    expect(checkVoicePermission(intent, "desk1").allowed).toBe(true);
-    for (const role of ["desk2", "desk3", "desk4"] as Role[]) {
-      expect(checkVoicePermission(intent, role).allowed).toBe(false);
+    for (const role of ["md", "desk1", "desk2", "desk3"] as Role[]) {
+      expect(checkVoicePermission(intent, role).allowed, role).toBe(true);
     }
+    expect(checkVoicePermission(intent, "desk4" as Role).allowed).toBe(false);
   });
 
   it("RAG Search / Doc Reader / Gmail: md, desk1, desk2, desk3 allowed (RAG_SEARCH_ROLES), desk4 denied — unauthorized access never slips through for Stock & Inventory's own desk", () => {

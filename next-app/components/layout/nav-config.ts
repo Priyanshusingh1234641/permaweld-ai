@@ -6,6 +6,7 @@ import {
   SALES_ROLES,
   QUOTATION_ROLES,
   INVOICES_ROLES,
+  AWARDED_ROLES,
   ACCOUNTS_ROLES,
   STOCK_ROLES,
   TALLY_ROLES,
@@ -21,6 +22,7 @@ import {
   FileText,
   Receipt,
   ClipboardList,
+  Award,
   MapPin,
   Wallet,
   Landmark,
@@ -121,10 +123,19 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: "Data Entry", href: "/data-entry", icon: FileSpreadsheet, roles: DATA_ENTRY_ROLES },
       { label: "Sales", href: "/sales", icon: TrendingUp, roles: SALES_ROLES },
       { label: "Sales Intelligence", href: "/sales-intelligence", icon: LineChart, roles: SALES_ROLES },
-      { label: "Quotations", href: "/quotations", icon: FileText, roles: QUOTATION_ROLES },
-      { label: "Invoices", href: "/invoices", icon: Receipt, roles: INVOICES_ROLES },
-      { label: "Tender", href: "/tender", icon: ClipboardList, roles: TENDER_ROLES },
       { label: "Visits", href: "/visits", icon: MapPin, roles: SALES_ROLES },
+    ],
+  },
+  {
+    // Mani's 21 May email asks for these three under one group instead of
+    // scattered through Operations. "Awarded" and "Sales Invoices" live on
+    // the /tender and /invoices pages respectively; the labels are what the
+    // desks actually call them.
+    label: "Tenders & Sales",
+    items: [
+      { label: "Quotations", href: "/quotations", icon: FileText, roles: QUOTATION_ROLES },
+      { label: "Awarded", href: "/tender", icon: Award, roles: AWARDED_ROLES },
+      { label: "Sales Invoices", href: "/invoices", icon: Receipt, roles: INVOICES_ROLES },
     ],
   },
   {

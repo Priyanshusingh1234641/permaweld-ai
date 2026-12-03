@@ -1,0 +1,118 @@
+.wrap {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  z-index: 0;
+  background: var(--background);
+}
+
+.blob {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(60px);
+  opacity: 0.55;
+  will-change: transform, opacity;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+
+.blobOne {
+  width: 46vmax;
+  height: 46vmax;
+  top: -12vmax;
+  left: -10vmax;
+  background: radial-gradient(circle at 30% 30%, var(--login-aurora-b), transparent 70%);
+  animation-name: driftOne;
+  animation-duration: 22s;
+}
+
+.blobTwo {
+  width: 52vmax;
+  height: 52vmax;
+  bottom: -18vmax;
+  right: -14vmax;
+  background: radial-gradient(circle at 70% 70%, var(--login-aurora-a), transparent 70%);
+  animation-name: driftTwo;
+  animation-duration: 28s;
+}
+
+.blobThree {
+  width: 34vmax;
+  height: 34vmax;
+  top: 30%;
+  left: 50%;
+  background: radial-gradient(circle, var(--login-aurora-c), transparent 72%);
+  animation-name: driftThree;
+  animation-duration: 34s;
+  opacity: 0.4;
+}
+
+.streak {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(120deg, transparent 40%, rgba(46, 168, 255, 0.07) 50%, transparent 60%);
+  animation: sheen 16s ease-in-out infinite;
+}
+
+.vignette {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 42%, transparent 0%, rgba(5, 7, 13, 0.55) 72%, rgba(5, 7, 13, 0.94) 100%);
+}
+
+@keyframes driftOne {
+  0%,
+  100% {
+    transform: translate(0, 0) scale(1);
+  }
+  50% {
+    transform: translate(6vmax, 5vmax) scale(1.08);
+  }
+}
+
+@keyframes driftTwo {
+  0%,
+  100% {
+    transform: translate(0, 0) scale(1);
+  }
+  50% {
+    transform: translate(-5vmax, -6vmax) scale(1.05);
+  }
+}
+
+@keyframes driftThree {
+  0%,
+  100% {
+    transform: translate(-50%, 0) scale(1);
+    opacity: 0.4;
+  }
+  50% {
+    transform: translate(-50%, 4vmax) scale(1.15);
+    opacity: 0.55;
+  }
+}
+
+@keyframes sheen {
+  0%,
+  100% {
+    opacity: 0.5;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.paused .blob,
+.paused .streak {
+  animation-play-state: paused;
+}
+
+/* Respect prefers-reduced-motion — a static background, no JS
+ * feature-detection needed for this part (animated-background.tsx only
+ * handles the tab-visibility pause separately). */
+@media (prefers-reduced-motion: reduce) {
+  .blob,
+  .streak {
+    animation: none !important;
+  }
+}

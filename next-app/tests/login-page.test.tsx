@@ -61,7 +61,11 @@ describe("LoginPage — email-code verification step", () => {
     renderWithQueryClient(<LoginPage />);
     await submit();
 
-    expect(await screen.findByLabelText("Login code")).toBeInTheDocument();
+    // Timeout bumped from the default ~1000ms: the glassy redesign's
+    // branded step transition (app/login/use-card-morph.ts) deliberately
+    // takes ~1.3s end to end before the next step's content is in the
+    // DOM — a real, intentional UI delay, not test flakiness.
+    expect(await screen.findByLabelText("Login code", undefined, { timeout: 2000 })).toBeInTheDocument();
     expect(screen.queryByLabelText("Username")).not.toBeInTheDocument();
   });
 
@@ -71,7 +75,7 @@ describe("LoginPage — email-code verification step", () => {
     vi.spyOn(authApi, "verifyCode").mockResolvedValue({ accessToken: "tok-1", user: { username: "desk1", role: "desk1", name: "Desk One" } });
     renderWithQueryClient(<LoginPage />);
     await submit();
-    await screen.findByLabelText("Login code");
+    await screen.findByLabelText("Login code", undefined, { timeout: 2000 });
 
     await user.type(screen.getByLabelText("Login code"), "123456");
     await user.click(screen.getByRole("button", { name: /verify & continue/i }));
@@ -85,7 +89,7 @@ describe("LoginPage — email-code verification step", () => {
     vi.spyOn(authApi, "verifyCode").mockRejectedValue(new ApiError(401, { error: "Incorrect code." }));
     renderWithQueryClient(<LoginPage />);
     await submit();
-    await screen.findByLabelText("Login code");
+    await screen.findByLabelText("Login code", undefined, { timeout: 2000 });
 
     await user.type(screen.getByLabelText("Login code"), "000000");
     await user.click(screen.getByRole("button", { name: /verify & continue/i }));
@@ -100,7 +104,7 @@ describe("LoginPage — email-code verification step", () => {
     vi.spyOn(authApi, "resendCode").mockResolvedValue({ status: "ok" });
     renderWithQueryClient(<LoginPage />);
     await submit();
-    await screen.findByLabelText("Login code");
+    await screen.findByLabelText("Login code", undefined, { timeout: 2000 });
 
     await user.click(screen.getByRole("button", { name: /resend code/i }));
 
@@ -114,7 +118,7 @@ describe("LoginPage — email-code verification step", () => {
     vi.spyOn(authApi, "resendCode").mockRejectedValue(new ApiError(429, { error: "Please wait 42s before requesting another code." }));
     renderWithQueryClient(<LoginPage />);
     await submit();
-    await screen.findByLabelText("Login code");
+    await screen.findByLabelText("Login code", undefined, { timeout: 2000 });
 
     await user.click(screen.getByRole("button", { name: /resend code/i }));
 
@@ -135,7 +139,7 @@ describe("LoginPage — multi-person 'Who are you?' step", () => {
     renderWithQueryClient(<LoginPage />);
     await submit();
 
-    expect(await screen.findByText("Who are you?")).toBeInTheDocument();
+    expect(await screen.findByText("Who are you?", undefined, { timeout: 2000 })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Demo Person 02" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Priyanshu" })).toBeInTheDocument();
     expect(screen.queryByLabelText("Username")).not.toBeInTheDocument();
@@ -149,7 +153,7 @@ describe("LoginPage — multi-person 'Who are you?' step", () => {
     });
     renderWithQueryClient(<LoginPage />);
     await submit();
-    await screen.findByText("Who are you?");
+    await screen.findByText("Who are you?", undefined, { timeout: 2000 });
 
     expect(screen.getByRole("button", { name: "Demo Person 02" })).not.toBeDisabled();
     const unavailable = screen.getByRole("button", { name: "No Email Yet" });
@@ -167,12 +171,16 @@ describe("LoginPage — multi-person 'Who are you?' step", () => {
     vi.spyOn(authApi, "choosePerson").mockResolvedValue({ pendingTwoFactor: true, loginToken: "a-login-token" });
     renderWithQueryClient(<LoginPage />);
     await submit();
-    await screen.findByText("Who are you?");
+    await screen.findByText("Who are you?", undefined, { timeout: 2000 });
 
     await user.click(screen.getByRole("button", { name: "Demo Person 02" }));
 
     await waitFor(() => expect(authApi.choosePerson).toHaveBeenCalledWith("an-account-token", "p1"));
-    expect(await screen.findByLabelText("Login code")).toBeInTheDocument();
+    // Timeout bumped from the default ~1000ms: the glassy redesign's
+    // branded step transition (app/login/use-card-morph.ts) deliberately
+    // takes ~1.3s end to end before the next step's content is in the
+    // DOM — a real, intentional UI delay, not test flakiness.
+    expect(await screen.findByLabelText("Login code", undefined, { timeout: 2000 })).toBeInTheDocument();
   });
 
   it("choosing a person that needs no code (mode off / trusted device) completes the session directly", async () => {
@@ -185,7 +193,7 @@ describe("LoginPage — multi-person 'Who are you?' step", () => {
     vi.spyOn(authApi, "choosePerson").mockResolvedValue({ accessToken: "tok-1", user: { username: "md", role: "md", name: "Demo Person 02" } });
     renderWithQueryClient(<LoginPage />);
     await submit();
-    await screen.findByText("Who are you?");
+    await screen.findByText("Who are you?", undefined, { timeout: 2000 });
 
     await user.click(screen.getByRole("button", { name: "Demo Person 02" }));
 
@@ -202,12 +210,81 @@ describe("LoginPage — multi-person 'Who are you?' step", () => {
     vi.spyOn(authApi, "choosePerson").mockRejectedValue(new ApiError(400, { error: "Invalid selection — please log in again." }));
     renderWithQueryClient(<LoginPage />);
     await submit();
-    await screen.findByText("Who are you?");
+    await screen.findByText("Who are you?", undefined, { timeout: 2000 });
 
     await user.click(screen.getByRole("button", { name: "Demo Person 02" }));
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toMatch(/invalid selection/i);
     expect(screen.getByLabelText("Username")).toBeInTheDocument();
+  });
+});
+
+// Locks in the one hard constraint this whole redesign had to respect:
+// every auth call still goes out with the exact same arguments as
+// before — the visual rewrite never touched request shapes.
+describe("LoginPage — auth request payloads are unchanged by the redesign", () => {
+  it("login() is called with exactly (username, password)", async () => {
+    const loginSpy = vi.spyOn(authApi, "login").mockResolvedValue({
+      accessToken: "t",
+      user: { username: "someuser", role: "desk1", name: "Someuser" },
+    });
+    renderWithQueryClient(<LoginPage />);
+    await submit();
+
+    expect(loginSpy).toHaveBeenCalledWith("someuser", "somepassword");
+    expect(loginSpy.mock.calls[0]).toHaveLength(2);
+  });
+
+  it("verifyCode() is called with exactly (loginToken, code)", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(authApi, "login").mockResolvedValue({ pendingTwoFactor: true, loginToken: "a-login-token" });
+    const verifySpy = vi.spyOn(authApi, "verifyCode").mockResolvedValue({
+      accessToken: "t",
+      user: { username: "desk1", role: "desk1", name: "Desk One" },
+    });
+    renderWithQueryClient(<LoginPage />);
+    await submit();
+    await screen.findByLabelText("Login code", undefined, { timeout: 2000 });
+
+    await user.type(screen.getByLabelText("Login code"), "123456");
+    await user.click(screen.getByRole("button", { name: /verify & continue/i }));
+
+    await vi.waitFor(() => expect(verifySpy).toHaveBeenCalled());
+    expect(verifySpy).toHaveBeenCalledWith("a-login-token", "123456");
+    expect(verifySpy.mock.calls[0]).toHaveLength(2);
+  });
+
+  it("resendCode() is called with exactly (loginToken)", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(authApi, "login").mockResolvedValue({ pendingTwoFactor: true, loginToken: "a-login-token" });
+    const resendSpy = vi.spyOn(authApi, "resendCode").mockResolvedValue({ status: "ok" });
+    renderWithQueryClient(<LoginPage />);
+    await submit();
+    await screen.findByLabelText("Login code", undefined, { timeout: 2000 });
+
+    await user.click(screen.getByRole("button", { name: /resend code/i }));
+
+    expect(resendSpy).toHaveBeenCalledWith("a-login-token");
+    expect(resendSpy.mock.calls[0]).toHaveLength(1);
+  });
+
+  it("choosePerson() is called with exactly (accountToken, personId)", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(authApi, "login").mockResolvedValue({
+      chooseIdentity: true,
+      accountToken: "an-account-token",
+      people: [{ id: "p1", name: "Demo Person 02", available: true }],
+    });
+    const chooseSpy = vi.spyOn(authApi, "choosePerson").mockResolvedValue({ pendingTwoFactor: true, loginToken: "a-login-token" });
+    renderWithQueryClient(<LoginPage />);
+    await submit();
+    await screen.findByText("Who are you?", undefined, { timeout: 2000 });
+
+    await user.click(screen.getByRole("button", { name: "Demo Person 02" }));
+
+    await waitFor(() => expect(chooseSpy).toHaveBeenCalled());
+    expect(chooseSpy).toHaveBeenCalledWith("an-account-token", "p1");
+    expect(chooseSpy.mock.calls[0]).toHaveLength(2);
   });
 });
