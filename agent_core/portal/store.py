@@ -16,7 +16,13 @@ per module:
     totals only — never a customer name, address or GSTIN.
   - **Atomic writes.** The old helpers wrote with a bare `open(..., "w")`,
     so an interrupted write truncated the whole store. Writes now go to a
-    temp file and are replaced into place.
+    temp file, fsynced, then replaced into place (agent_core/portal/
+    atomic_io.py).
+  - **Locking (2026-12-03).** The full read-check-write cycle of every
+    write method is now held under one process-wide lock per store path
+    (same module) — two near-simultaneous saves can no longer both pass
+    the uniqueness check against the same stale snapshot and have the
+    second one silently discard the first's new record.
 
 The store path is injected, never module-level, so tests are hermetic.
 """
@@ -24,10 +30,10 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 from datetime import datetime
 from typing import Any, Callable
 
+from .atomic_io import atomic_write_json, lock_for
 from .permissions import OWNING_DESK, require_read, require_write
 
 # Field names that must never reach the audit log, because the log is a
@@ -82,18 +88,10 @@ class PortalStore:
             raise
 
     def _write(self, records: list[dict[str, Any]]) -> None:
-        directory = os.path.dirname(self._path) or "."
-        os.makedirs(directory, exist_ok=True)
-        # Atomic: an interrupted write used to truncate the whole store.
-        fd, tmp = tempfile.mkstemp(dir=directory, suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(records, f, indent=2, default=str)
-            os.replace(tmp, self._path)
-        except BaseException:
-            if os.path.exists(tmp):
-                os.remove(tmp)
-            raise
+        # Atomic + fsynced (agent_core/portal/atomic_io.py) — an
+        # interrupted write or a power loss mid-write can never truncate
+        # or corrupt the real store.
+        atomic_write_json(self._path, records)
 
     # ------------------------------------------------------------- audit
     def _audit(self, action: str, key: str, actor: str, *, changed: list[str], before: dict | None, after: dict | None) -> None:
@@ -157,56 +155,63 @@ class PortalStore:
         if not key:
             raise ValueError(f"{self.label} is required")
 
-        records = self._read()
-        if any(self.key_of(r) == key for r in records):
-            # The bug this replaces: the old helpers overwrote instead.
-            raise DuplicateKeyError(f"{self.label} {key} already exists")
+        # Urgent fix, 2026-12-03: the whole read-check-write cycle must be
+        # one critical section, or two near-simultaneous creates for the
+        # same key can both pass the uniqueness check against the same
+        # stale snapshot and the second write silently discards the
+        # first's new record.
+        with lock_for(self._path):
+            records = self._read()
+            if any(self.key_of(r) == key for r in records):
+                # The bug this replaces: the old helpers overwrote instead.
+                raise DuplicateKeyError(f"{self.label} {key} already exists")
 
-        stamped = {
-            **record,
-            # Store the stripped key, so what is saved is exactly what
-            # key_of() will match on later.
-            self.key_field: key,
-            "created_by": actor,
-            "created_by_role": role,
-            "owning_desk": OWNING_DESK[self.module],
-            "created_at": self._now().strftime("%Y-%m-%d %H:%M"),
-            "last_edited_by": actor,
-        }
-        records.append(stamped)
-        self._write(records)
-        self._audit("created", key, actor, changed=[], before=None, after=stamped)
+            stamped = {
+                **record,
+                # Store the stripped key, so what is saved is exactly what
+                # key_of() will match on later.
+                self.key_field: key,
+                "created_by": actor,
+                "created_by_role": role,
+                "owning_desk": OWNING_DESK[self.module],
+                "created_at": self._now().strftime("%Y-%m-%d %H:%M"),
+                "last_edited_by": actor,
+            }
+            records.append(stamped)
+            self._write(records)
+            self._audit("created", key, actor, changed=[], before=None, after=stamped)
         return stamped
 
     def update(self, key: str, record: dict, *, role: str, actor: str, new_key: str | None = None) -> dict[str, Any]:
         require_write(self.module, role)
-        records = self._read()
-        idx = next((i for i, r in enumerate(records) if self.key_of(r) == key), None)
-        if idx is None:
-            raise RecordNotFoundError(f"{self.label} {key} was not found")
-        existing = records[idx]
+        with lock_for(self._path):
+            records = self._read()
+            idx = next((i for i, r in enumerate(records) if self.key_of(r) == key), None)
+            if idx is None:
+                raise RecordNotFoundError(f"{self.label} {key} was not found")
+            existing = records[idx]
 
-        target_key = (new_key or key).strip()
-        if target_key != key and any(self.key_of(r) == target_key for i, r in enumerate(records) if i != idx):
-            raise DuplicateKeyError(f"{self.label} {target_key} already exists")
+            target_key = (new_key or key).strip()
+            if target_key != key and any(self.key_of(r) == target_key for i, r in enumerate(records) if i != idx):
+                raise DuplicateKeyError(f"{self.label} {target_key} already exists")
 
-        merged = {
-            **existing,
-            **record,
-            self.key_field: target_key,
-            # Ownership never transfers on an edit — only who last touched
-            # it changes. Same rule the quotation path follows.
-            "created_by": existing.get("created_by", ""),
-            "created_by_role": existing.get("created_by_role", ""),
-            "owning_desk": existing.get("owning_desk", OWNING_DESK[self.module]),
-            "created_at": existing.get("created_at", ""),
-            "last_edited_by": actor,
-            "updated_at": self._now().strftime("%Y-%m-%d %H:%M"),
-        }
-        changed = self._changed_fields(existing, merged)
-        records[idx] = merged
-        self._write(records)
-        self._audit("updated", target_key, actor, changed=changed, before=existing, after=merged)
+            merged = {
+                **existing,
+                **record,
+                self.key_field: target_key,
+                # Ownership never transfers on an edit — only who last touched
+                # it changes. Same rule the quotation path follows.
+                "created_by": existing.get("created_by", ""),
+                "created_by_role": existing.get("created_by_role", ""),
+                "owning_desk": existing.get("owning_desk", OWNING_DESK[self.module]),
+                "created_at": existing.get("created_at", ""),
+                "last_edited_by": actor,
+                "updated_at": self._now().strftime("%Y-%m-%d %H:%M"),
+            }
+            changed = self._changed_fields(existing, merged)
+            records[idx] = merged
+            self._write(records)
+            self._audit("updated", target_key, actor, changed=changed, before=existing, after=merged)
         return merged
 
     def set_status(self, key: str, status: str, *, role: str, actor: str, status_date: str | None = None) -> dict[str, Any]:
@@ -214,28 +219,30 @@ class PortalStore:
         Draft -> Final -> Awarded / Lost / Cancelled is the thing the desk
         actually reports on."""
         require_write(self.module, role)
-        records = self._read()
-        idx = next((i for i, r in enumerate(records) if self.key_of(r) == key), None)
-        if idx is None:
-            raise RecordNotFoundError(f"{self.label} {key} was not found")
-        existing = records[idx]
-        updated = {
-            **existing,
-            "status": status,
-            "status_date": status_date or self._now().strftime("%Y-%m-%d"),
-            "last_edited_by": actor,
-            "updated_at": self._now().strftime("%Y-%m-%d %H:%M"),
-        }
-        records[idx] = updated
-        self._write(records)
-        self._audit("status_changed", key, actor, changed=["status"], before=existing, after=updated)
+        with lock_for(self._path):
+            records = self._read()
+            idx = next((i for i, r in enumerate(records) if self.key_of(r) == key), None)
+            if idx is None:
+                raise RecordNotFoundError(f"{self.label} {key} was not found")
+            existing = records[idx]
+            updated = {
+                **existing,
+                "status": status,
+                "status_date": status_date or self._now().strftime("%Y-%m-%d"),
+                "last_edited_by": actor,
+                "updated_at": self._now().strftime("%Y-%m-%d %H:%M"),
+            }
+            records[idx] = updated
+            self._write(records)
+            self._audit("status_changed", key, actor, changed=["status"], before=existing, after=updated)
         return updated
 
     def delete(self, key: str, *, role: str, actor: str) -> None:
         require_write(self.module, role)
-        records = self._read()
-        remaining = [r for r in records if self.key_of(r) != key]
-        if len(remaining) == len(records):
-            raise RecordNotFoundError(f"{self.label} {key} was not found")
-        self._write(remaining)
-        self._audit("deleted", key, actor, changed=[], before=None, after=None)
+        with lock_for(self._path):
+            records = self._read()
+            remaining = [r for r in records if self.key_of(r) != key]
+            if len(remaining) == len(records):
+                raise RecordNotFoundError(f"{self.label} {key} was not found")
+            self._write(remaining)
+            self._audit("deleted", key, actor, changed=[], before=None, after=None)

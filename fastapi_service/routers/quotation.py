@@ -10,12 +10,23 @@ from pydantic import BaseModel
 
 from core import config  # noqa: F401 — sets sys.path to C:\Users\rajpu\Desktop\permaweld_ai
 from services.quotation_pdf import generate_quotation_pdf
+from agent_core.portal.atomic_io import atomic_write_json, lock_for
 
 router = APIRouter()
 
 QUOTE_DIR = r"C:\Users\rajpu\Desktop\permaweld_ai\data\quotations"
 COUNTER_FILE = r"C:\Users\rajpu\Desktop\permaweld_ai\data\quote_counter.json"
 QUOTE_LOG = os.path.join(QUOTE_DIR, "quote_log.json")
+
+# Urgent fix, 2026-12-03: quote_log.json and quote_counter.json are always
+# read/modified/written together (allocating a number touches the counter;
+# saving touches the log) — ONE lock covers that whole pair, keyed off
+# QUOTE_LOG, same shared primitive agent_core/portal/store.py now uses.
+# Every route below that mutates either file holds this for its entire
+# read-check-write body, so two near-simultaneous saves can no longer both
+# pass the uniqueness check against the same stale snapshot and have the
+# second one silently discard the first's new entry.
+_STORE_LOCK = lock_for(QUOTE_LOG)
 
 STATUS_DRAFT = "draft"
 STATUS_FINAL = "final"
@@ -140,9 +151,11 @@ def _counter_last_num() -> int:
 
 def _write_counter(num: int) -> None:
     try:
-        os.makedirs(os.path.dirname(COUNTER_FILE), exist_ok=True)
-        with open(COUNTER_FILE, "w", encoding="utf-8") as f:
-            json.dump({"last_num": num}, f)
+        # Atomic + fsynced (agent_core/portal/atomic_io.py) — a bare
+        # open(..., "w") could leave this file truncated to zero bytes on
+        # a crash mid-write, which _counter_last_num() would then read
+        # back as 0, re-handing out every number from 1.
+        atomic_write_json(COUNTER_FILE, {"last_num": num})
     except Exception:
         pass
 
@@ -314,9 +327,9 @@ def _load_log() -> list:
 
 
 def _save_log(log: list):
-    os.makedirs(QUOTE_DIR, exist_ok=True)
-    with open(QUOTE_LOG, "w", encoding="utf-8") as f:
-        json.dump(log, f, indent=2)
+    # Atomic + fsynced — see _write_counter's comment above; same risk,
+    # same fix.
+    atomic_write_json(QUOTE_LOG, log)
 
 
 @router.get("/next-number")
@@ -548,37 +561,40 @@ def generate(body: QuotationActionRequest):
     if not body.items or all(i.qty * i.rate <= 0 for i in body.items):
         raise HTTPException(status_code=400, detail="Add at least one item with price")
 
-    log = _load_log()
-    # Date BEFORE number, always: _resolve_new_number advances the real
-    # counter, so allocating first would permanently burn a quotation
-    # number every time a request failed validation afterwards — leaving
-    # gaps in the series the desk can never fill.
-    quote_date = _parse_quote_date(body.quote_date)
-    quote_no, number_warning = _resolve_new_number(log, body.quote_no)
+    # Urgent fix, 2026-12-03: the whole number-allocation + PDF-write +
+    # log-append cycle is one critical section — see _STORE_LOCK's comment.
+    with _STORE_LOCK:
+        log = _load_log()
+        # Date BEFORE number, always: _resolve_new_number advances the real
+        # counter, so allocating first would permanently burn a quotation
+        # number every time a request failed validation afterwards — leaving
+        # gaps in the series the desk can never fill.
+        quote_date = _parse_quote_date(body.quote_date)
+        quote_no, number_warning = _resolve_new_number(log, body.quote_no)
 
-    pdf_bytes, final_items, is_igst, gst_amt, grand, sub_final = _calc_and_render(quote_no, quote_date, body)
+        pdf_bytes, final_items, is_igst, gst_amt, grand, sub_final = _calc_and_render(quote_no, quote_date, body)
 
-    os.makedirs(QUOTE_DIR, exist_ok=True)
-    fname = _pdf_filename(quote_no, body.client.name)
-    fpath = os.path.join(QUOTE_DIR, fname)
-    with open(fpath, "wb") as f:
-        f.write(pdf_bytes)
+        os.makedirs(QUOTE_DIR, exist_ok=True)
+        fname = _pdf_filename(quote_no, body.client.name)
+        fpath = os.path.join(QUOTE_DIR, fname)
+        with open(fpath, "wb") as f:
+            f.write(pdf_bytes)
 
-    content = _content_fields(body, final_items, is_igst, gst_amt, grand, sub_final)
-    log.append({
-        "quote_no": quote_no,
-        "date": quote_date.strftime("%Y-%m-%d"),
-        **content,
-        "status": STATUS_FINAL,
-        "file": fname,
-        "pdf_version": 1,
-        "created_at": quote_date.strftime("%Y-%m-%d %H:%M"),
-        "saved_by": body.saved_by,
-        "last_edited_by": body.actor or body.saved_by,
-    })
-    _save_log(log)
+        content = _content_fields(body, final_items, is_igst, gst_amt, grand, sub_final)
+        log.append({
+            "quote_no": quote_no,
+            "date": quote_date.strftime("%Y-%m-%d"),
+            **content,
+            "status": STATUS_FINAL,
+            "file": fname,
+            "pdf_version": 1,
+            "created_at": quote_date.strftime("%Y-%m-%d %H:%M"),
+            "saved_by": body.saved_by,
+            "last_edited_by": body.actor or body.saved_by,
+        })
+        _save_log(log)
 
-    _audit("pdf_generated", quote_no, body.actor, status=STATUS_FINAL, pdf_version=1, changed_fields=[], old_grand_total=None, new_grand_total=int(grand))
+        _audit("pdf_generated", quote_no, body.actor, status=STATUS_FINAL, pdf_version=1, changed_fields=[], old_grand_total=None, new_grand_total=int(grand))
 
     headers = {
         "Content-Disposition": f'attachment; filename="{fname}"',
@@ -600,29 +616,30 @@ def save_new(body: QuotationActionRequest):
     if not body.client.name:
         raise HTTPException(status_code=400, detail="Client name is required")
 
-    log = _load_log()
-    # Date before number — see the same note in generate() above: an
-    # allocated number is gone for good, so nothing may be allocated until
-    # every input has passed validation.
-    quote_date = _parse_quote_date(body.quote_date)
-    quote_no, number_warning = _resolve_new_number(log, body.quote_no)
-    final_items, is_igst, gst_amt, grand, sub_final = _calc_totals(body)
-    content = _content_fields(body, final_items, is_igst, gst_amt, grand, sub_final)
+    with _STORE_LOCK:
+        log = _load_log()
+        # Date before number — see the same note in generate() above: an
+        # allocated number is gone for good, so nothing may be allocated until
+        # every input has passed validation.
+        quote_date = _parse_quote_date(body.quote_date)
+        quote_no, number_warning = _resolve_new_number(log, body.quote_no)
+        final_items, is_igst, gst_amt, grand, sub_final = _calc_totals(body)
+        content = _content_fields(body, final_items, is_igst, gst_amt, grand, sub_final)
 
-    log.append({
-        "quote_no": quote_no,
-        "date": quote_date.strftime("%Y-%m-%d"),
-        **content,
-        "status": STATUS_DRAFT,
-        "file": "",
-        "pdf_version": 0,
-        "created_at": quote_date.strftime("%Y-%m-%d %H:%M"),
-        "saved_by": body.saved_by,
-        "last_edited_by": body.actor or body.saved_by,
-    })
-    _save_log(log)
+        log.append({
+            "quote_no": quote_no,
+            "date": quote_date.strftime("%Y-%m-%d"),
+            **content,
+            "status": STATUS_DRAFT,
+            "file": "",
+            "pdf_version": 0,
+            "created_at": quote_date.strftime("%Y-%m-%d %H:%M"),
+            "saved_by": body.saved_by,
+            "last_edited_by": body.actor or body.saved_by,
+        })
+        _save_log(log)
 
-    _audit("created", quote_no, body.actor, status=STATUS_DRAFT, pdf_version=0, changed_fields=[], old_grand_total=None, new_grand_total=int(grand))
+        _audit("created", quote_no, body.actor, status=STATUS_DRAFT, pdf_version=0, changed_fields=[], old_grand_total=None, new_grand_total=int(grand))
 
     return {
         "quote_no": quote_no,
@@ -643,38 +660,39 @@ def save_existing(quote_no: str, body: QuotationActionRequest):
     if not body.client.name:
         raise HTTPException(status_code=400, detail="Client name is required")
 
-    log = _load_log()
-    idx = next((i for i, q in enumerate(log) if q.get("quote_no") == quote_no), None)
-    if idx is None:
-        raise HTTPException(status_code=404, detail="Quote not found")
-    existing = log[idx]
-    _require_ownership(existing, body.acting_role)
+    with _STORE_LOCK:
+        log = _load_log()
+        idx = next((i for i, q in enumerate(log) if q.get("quote_no") == quote_no), None)
+        if idx is None:
+            raise HTTPException(status_code=404, detail="Quote not found")
+        existing = log[idx]
+        _require_ownership(existing, body.acting_role)
 
-    final_items, is_igst, gst_amt, grand, sub_final = _calc_totals(body)
-    content = _content_fields(body, final_items, is_igst, gst_amt, grand, sub_final)
-    changed = _changed_field_names(existing, content)
+        final_items, is_igst, gst_amt, grand, sub_final = _calc_totals(body)
+        content = _content_fields(body, final_items, is_igst, gst_amt, grand, sub_final)
+        changed = _changed_field_names(existing, content)
 
-    new_no, new_date, new_file, number_warning, renumber_changes = _resolve_edit_identity(log, idx, body)
-    changed.extend(renumber_changes)
+        new_no, new_date, new_file, number_warning, renumber_changes = _resolve_edit_identity(log, idx, body)
+        changed.extend(renumber_changes)
 
-    log[idx] = {
-        **existing,
-        **content,
-        "quote_no": new_no,
-        "date": new_date,
-        "file": new_file,
-        # A content save without a fresh PDF never claims "final" — the
-        # on-disk PDF (if any) no longer reflects this saved content.
-        "status": STATUS_DRAFT,
-        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
-        # Ownership never changes on an edit — only who most recently
-        # touched it does.
-        "saved_by": existing.get("saved_by", ""),
-        "last_edited_by": body.actor or existing.get("last_edited_by", ""),
-    }
-    _save_log(log)
+        log[idx] = {
+            **existing,
+            **content,
+            "quote_no": new_no,
+            "date": new_date,
+            "file": new_file,
+            # A content save without a fresh PDF never claims "final" — the
+            # on-disk PDF (if any) no longer reflects this saved content.
+            "status": STATUS_DRAFT,
+            "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            # Ownership never changes on an edit — only who most recently
+            # touched it does.
+            "saved_by": existing.get("saved_by", ""),
+            "last_edited_by": body.actor or existing.get("last_edited_by", ""),
+        }
+        _save_log(log)
 
-    _audit("saved", new_no, body.actor, status=STATUS_DRAFT, pdf_version=int(existing.get("pdf_version", 0)), changed_fields=changed, old_grand_total=existing.get("grand_total"), new_grand_total=int(grand))
+        _audit("saved", new_no, body.actor, status=STATUS_DRAFT, pdf_version=int(existing.get("pdf_version", 0)), changed_fields=changed, old_grand_total=existing.get("grand_total"), new_grand_total=int(grand))
 
     return {
         "quote_no": new_no,
@@ -727,60 +745,61 @@ def update(quote_no: str, body: QuotationActionRequest):
     if not body.items or all(i.qty * i.rate <= 0 for i in body.items):
         raise HTTPException(status_code=400, detail="Add at least one item with price")
 
-    log = _load_log()
-    idx = next((i for i, q in enumerate(log) if q.get("quote_no") == quote_no), None)
-    if idx is None:
-        raise HTTPException(status_code=404, detail="Quote not found")
-    existing = log[idx]
-    _require_ownership(existing, body.acting_role)
+    with _STORE_LOCK:
+        log = _load_log()
+        idx = next((i for i, q in enumerate(log) if q.get("quote_no") == quote_no), None)
+        if idx is None:
+            raise HTTPException(status_code=404, detail="Quote not found")
+        existing = log[idx]
+        _require_ownership(existing, body.acting_role)
 
-    # Number and date are both editable (2026-12-02): renaming happens
-    # FIRST, so the version-backup block below operates on already-
-    # renumbered files and never leaves a _v1 backup carrying the old
-    # number. The date only moves if the desk actually changed it —
-    # editing a quote otherwise fixes its content without re-issuing it on
-    # today's date.
-    new_quote_no, quote_date_str, renamed_live_file, number_warning, renumber_changes = _resolve_edit_identity(log, idx, body)
-    quote_date = datetime.strptime(quote_date_str, "%Y-%m-%d")
-    pdf_bytes, final_items, is_igst, gst_amt, grand, sub_final = _calc_and_render(new_quote_no, quote_date, body)
-    content = _content_fields(body, final_items, is_igst, gst_amt, grand, sub_final)
-    changed = _changed_field_names(existing, content)
-    changed.extend(renumber_changes)
+        # Number and date are both editable (2026-12-02): renaming happens
+        # FIRST, so the version-backup block below operates on already-
+        # renumbered files and never leaves a _v1 backup carrying the old
+        # number. The date only moves if the desk actually changed it —
+        # editing a quote otherwise fixes its content without re-issuing it on
+        # today's date.
+        new_quote_no, quote_date_str, renamed_live_file, number_warning, renumber_changes = _resolve_edit_identity(log, idx, body)
+        quote_date = datetime.strptime(quote_date_str, "%Y-%m-%d")
+        pdf_bytes, final_items, is_igst, gst_amt, grand, sub_final = _calc_and_render(new_quote_no, quote_date, body)
+        content = _content_fields(body, final_items, is_igst, gst_amt, grand, sub_final)
+        changed = _changed_field_names(existing, content)
+        changed.extend(renumber_changes)
 
-    os.makedirs(QUOTE_DIR, exist_ok=True)
-    fname = _pdf_filename(new_quote_no, body.client.name)
-    old_file = renamed_live_file
-    old_version = int(existing.get("pdf_version", 0))
-    if old_file:
-        old_fpath = os.path.join(QUOTE_DIR, old_file)
-        if os.path.exists(old_fpath):
-            # Keep the file being superseded forever, labeled with the
-            # version it WAS (v0 for a pre-versioning legacy file) — the
-            # log entry's own "file" always points at the new live copy.
-            backup_name = re.sub(r"\.pdf$", f"_v{old_version}.pdf", old_file, flags=re.IGNORECASE)
-            shutil.copy2(old_fpath, os.path.join(QUOTE_DIR, backup_name))
-            if fname != old_file:
-                os.remove(old_fpath)
-    fpath = os.path.join(QUOTE_DIR, fname)
-    with open(fpath, "wb") as f:
-        f.write(pdf_bytes)
-    new_version = old_version + 1
+        os.makedirs(QUOTE_DIR, exist_ok=True)
+        fname = _pdf_filename(new_quote_no, body.client.name)
+        old_file = renamed_live_file
+        old_version = int(existing.get("pdf_version", 0))
+        if old_file:
+            old_fpath = os.path.join(QUOTE_DIR, old_file)
+            if os.path.exists(old_fpath):
+                # Keep the file being superseded forever, labeled with the
+                # version it WAS (v0 for a pre-versioning legacy file) — the
+                # log entry's own "file" always points at the new live copy.
+                backup_name = re.sub(r"\.pdf$", f"_v{old_version}.pdf", old_file, flags=re.IGNORECASE)
+                shutil.copy2(old_fpath, os.path.join(QUOTE_DIR, backup_name))
+                if fname != old_file:
+                    os.remove(old_fpath)
+        fpath = os.path.join(QUOTE_DIR, fname)
+        with open(fpath, "wb") as f:
+            f.write(pdf_bytes)
+        new_version = old_version + 1
 
-    log[idx] = {
-        **existing,
-        **content,
-        "quote_no": new_quote_no,
-        "date": quote_date_str,
-        "status": STATUS_FINAL,
-        "file": fname,
-        "pdf_version": new_version,
-        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
-        "saved_by": existing.get("saved_by", ""),
-        "last_edited_by": body.actor or existing.get("last_edited_by", ""),
-    }
-    _save_log(log)
+        log[idx] = {
+            **existing,
+            **content,
+            "quote_no": new_quote_no,
+            "date": quote_date_str,
+            "status": STATUS_FINAL,
+            "file": fname,
+            "pdf_version": new_version,
+            "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "saved_by": existing.get("saved_by", ""),
+            "last_edited_by": body.actor or existing.get("last_edited_by", ""),
+        }
+        _save_log(log)
 
-    _audit("updated", new_quote_no, body.actor, status=STATUS_FINAL, pdf_version=new_version, changed_fields=changed, old_grand_total=existing.get("grand_total"), new_grand_total=int(grand))
+        _audit("updated", new_quote_no, body.actor, status=STATUS_FINAL, pdf_version=new_version, changed_fields=changed, old_grand_total=existing.get("grand_total"), new_grand_total=int(grand))
 
     headers = {
         "Content-Disposition": f'attachment; filename="{fname}"',
@@ -795,29 +814,30 @@ def update(quote_no: str, body: QuotationActionRequest):
 
 @router.delete("/{quote_no:path}")
 def delete(quote_no: str, role: str = Query(default="")):
-    log = _load_log()
-    entry = next((q for q in log if q.get("quote_no") == quote_no), None)
-    if not entry:
-        raise HTTPException(status_code=404, detail="Quote not found")
-    _require_ownership(entry, role)
+    with _STORE_LOCK:
+        log = _load_log()
+        entry = next((q for q in log if q.get("quote_no") == quote_no), None)
+        if not entry:
+            raise HTTPException(status_code=404, detail="Quote not found")
+        _require_ownership(entry, role)
 
-    # A draft has file == "", and os.path.join(QUOTE_DIR, "") is QUOTE_DIR
-    # ITSELF — the unguarded version of this called os.remove() on the whole
-    # quotations directory, so deleting any draft quotation was a hard 500
-    # (WinError 5). Only ever remove a real, named file.
-    fname = (entry.get("file") or "").strip()
-    if fname:
-        fpath = os.path.join(QUOTE_DIR, fname)
-        if os.path.isfile(fpath):
-            os.remove(fpath)
+        # A draft has file == "", and os.path.join(QUOTE_DIR, "") is QUOTE_DIR
+        # ITSELF — the unguarded version of this called os.remove() on the whole
+        # quotations directory, so deleting any draft quotation was a hard 500
+        # (WinError 5). Only ever remove a real, named file.
+        fname = (entry.get("file") or "").strip()
+        if fname:
+            fpath = os.path.join(QUOTE_DIR, fname)
+            if os.path.isfile(fpath):
+                os.remove(fpath)
 
-    log = [q for q in log if q.get("quote_no") != quote_no]
-    _save_log(log)
+        log = [q for q in log if q.get("quote_no") != quote_no]
+        _save_log(log)
 
-    # Numbers only, never customer data — same rule as _audit.
-    from agent_core.integrations.audit_log import record_decision
+        # Numbers only, never customer data — same rule as _audit.
+        from agent_core.integrations.audit_log import record_decision
 
-    record_decision("quotation", quote_no, "deleted", role or "unknown", extra={"had_pdf": bool(fname)})
+        record_decision("quotation", quote_no, "deleted", role or "unknown", extra={"had_pdf": bool(fname)})
     return {"status": "ok"}
 
 
