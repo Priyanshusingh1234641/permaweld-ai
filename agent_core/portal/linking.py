@@ -105,6 +105,12 @@ def find_offer(offer_no: str, paths: PortalPaths = DEFAULT_PATHS) -> dict[str, A
     return next((m for m in matches if m["source"] == SOURCE_QUOTATION), matches[0])
 
 
+def all_awarded(paths: PortalPaths = DEFAULT_PATHS) -> list[dict[str, Any]]:
+    """Every awarded entry, unfiltered. Callers apply their own permission
+    and visibility rules."""
+    return _read_list(paths.awarded)
+
+
 def awarded_for_offer(offer_no: str, paths: PortalPaths = DEFAULT_PATHS) -> dict[str, Any] | None:
     wanted = (offer_no or "").strip()
     return next((a for a in _read_list(paths.awarded) if str(a.get("offer_no") or "").strip() == wanted), None)

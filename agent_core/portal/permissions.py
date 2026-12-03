@@ -10,14 +10,23 @@ invoice for it.
   --------------------+-----------+---------+-------
   md                  | write     | write   | write
   desk2 Tender (Mani) | write     | write   | read
-  desk1 Sales  (Lijo) | read      | read    | write
+  desk1 Sales  (Lijo) | write     | read    | write
   desk3 Accounts      | -         | -       | read
   desk4 Stock         | -         | -       | -
 
+desk1 writes QUOTATIONS as well — owner decision, 2026-12-03: "KEEP desk1
+in QUOTATION_ROLES, Lijo (Sales desk) also creates quotations." Within
+quotations the "own records only" rule still applies per user/desk, which
+is the quotation router's own `_require_ownership(saved_by)` check — this
+matrix is the module-level gate, not a replacement for it.
+
+AWARDED is the one place the desks deliberately read each other's work:
+Lijo must open Mani's Awarded entry to raise the invoice from it, so that
+is a whole-desk read rather than own-records-only.
+
 `read` for desk2 on sales is scoped further by the caller: Mani sees only
 the invoices that chain back to a quotation his desk owns (see
-`sales_visible_to`). Everything else is a whole-module grant, because a
-desk's records are the desk's, not the individual user's.
+`sales_visible_to`).
 
 This module is the single source of truth for both Express and FastAPI
 and is enforced on BOTH — the frontend role lists in
@@ -38,7 +47,7 @@ WRITE = "write"
 # accidentally be invisible to the owner.
 _MATRIX: dict[str, dict[str, str]] = {
     "desk2": {MODULE_QUOTATION: WRITE, MODULE_AWARDED: WRITE, MODULE_SALES: READ},
-    "desk1": {MODULE_QUOTATION: READ, MODULE_AWARDED: READ, MODULE_SALES: WRITE},
+    "desk1": {MODULE_QUOTATION: WRITE, MODULE_AWARDED: READ, MODULE_SALES: WRITE},
     "desk3": {MODULE_SALES: READ},
     "desk4": {},
 }

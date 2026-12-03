@@ -141,6 +141,15 @@ class PortalStore:
     def exists(self, key: str) -> bool:
         return any(self.key_of(r) == key for r in self._read())
 
+    def find(self, key: str) -> dict[str, Any] | None:
+        """Unchecked lookup, for a caller that is about to do its own
+        permission-checked write and only needs to know whether the key is
+        already taken (e.g. the invoice duplicate guard, which must report
+        the existing record's details in its error message). Use get() for
+        anything user-facing — that one enforces read access."""
+        wanted = (key or "").strip()
+        return next((r for r in self._read() if self.key_of(r) == wanted), None)
+
     # ------------------------------------------------------------- write
     def create(self, record: dict, *, role: str, actor: str) -> dict[str, Any]:
         require_write(self.module, role)

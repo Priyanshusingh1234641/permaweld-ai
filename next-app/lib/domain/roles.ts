@@ -10,7 +10,15 @@ export const DATA_ENTRY_ROLES: Role[] = ["md", "desk1", "desk2", "desk3", "desk4
 export const TENDER_ROLES: Role[] = ["md", "desk2"];
 export const SALES_ROLES: Role[] = ["md", "desk1"];
 export const QUOTATION_ROLES: Role[] = ["md", "desk1", "desk2"];
-export const INVOICES_ROLES: Role[] = ["md", "desk1"];
+// desk1 writes; desk2 (Tender) and desk3 (Accounts) are read-only — see
+// invoices.routes.ts and agent_core/portal/permissions.py. This list only
+// decides what the sidebar renders; the backend is the real gate.
+export const INVOICES_ROLES: Role[] = ["md", "desk1", "desk2", "desk3"];
+export const INVOICES_WRITE_ROLES: Role[] = ["md", "desk1"];
+// Awarded is read by both desks on purpose: Lijo must open Mani's Awarded
+// entry to raise the invoice from it.
+export const AWARDED_ROLES: Role[] = ["md", "desk2", "desk1"];
+export const AWARDED_WRITE_ROLES: Role[] = ["md", "desk2"];
 export const ACCOUNTS_ROLES: Role[] = ["md", "desk3"];
 // Backend: no requireRole on /api/stock/* beyond requireAuth (open to
 // every desk) — this frontend allow-list instead mirrors

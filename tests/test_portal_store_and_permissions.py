@@ -223,14 +223,19 @@ class TestDeskPermissionMatrix(unittest.TestCase):
         self.assertTrue(can_read(MODULE_SALES, "desk2"))
         self.assertFalse(can_write(MODULE_SALES, "desk2"))
 
-    def test_desk1_sales_owns_invoices_only(self):
+    def test_desk1_sales_owns_invoices_and_also_writes_quotations(self):
+        """Owner decision, 2026-12-03: "KEEP desk1 in QUOTATION_ROLES, Lijo
+        (Sales desk) also creates quotations." Within quotations the
+        own-records-only rule still applies — that is the quotation
+        router's own _require_ownership(saved_by) check, not this matrix."""
         self.assertTrue(can_write(MODULE_SALES, "desk1"))
-        self.assertFalse(can_write(MODULE_QUOTATION, "desk1"))
-        self.assertFalse(can_write(MODULE_AWARDED, "desk1"))
+        self.assertTrue(can_write(MODULE_QUOTATION, "desk1"))
 
-    def test_desk1_can_READ_awarded_so_lijo_can_pick_one_for_an_invoice(self):
-        """The whole point of the owner's carve-out."""
+    def test_desk1_can_read_but_not_write_awarded(self):
+        """The whole point of the owner's carve-out: Lijo must open Mani's
+        Awarded entry to raise the invoice from it, but not change it."""
         self.assertTrue(can_read(MODULE_AWARDED, "desk1"))
+        self.assertFalse(can_write(MODULE_AWARDED, "desk1"))
 
     def test_desk3_accounts_is_read_only_on_sales_and_nothing_else(self):
         self.assertTrue(can_read(MODULE_SALES, "desk3"))
