@@ -128,6 +128,41 @@ describe("adminSetup CLI — actor is always hardcoded", () => {
     );
   });
 
+  // Break-glass, added 2026-12-04 — the only way to issue a login-bypass
+  // code without an authenticated md session (the HTTP admin route is
+  // requireMd, so it can't rescue a session where EVERY md person is
+  // locked out). Never logs the plaintext code to the audit trail.
+  it("issue-login-bypass prints the plaintext code to the console (never to the audit log) and records the actor as 'system (Priyanshu)'", async () => {
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(usersFixture()));
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const { run } = await import("./adminSetup");
+
+    await run(["issue-login-bypass", "md", "p1"]);
+
+    const loggedOutput = logSpy.mock.calls.map((c) => c.join(" ")).join("\n");
+    expect(loggedOutput).toMatch(/\d{6}/); // the real 6-digit code appears in console output...
+    expect(recordAuditMock).toHaveBeenCalledWith(
+      "system (Priyanshu)",
+      "person.login_bypass_issued",
+      expect.objectContaining({ target_username: "md", person_id: "p1", via: "cli_break_glass" })
+    );
+    // ...but never inside the audit call's own details (code must never be persisted).
+    const auditDetails = recordAuditMock.mock.calls[0][2];
+    expect(JSON.stringify(auditDetails)).not.toMatch(/\d{6}/);
+    logSpy.mockRestore();
+  });
+
+  it("issue-login-bypass fails cleanly for an unknown person, never issuing a code or writing audit", async () => {
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(usersFixture()));
+    const { run } = await import("./adminSetup");
+
+    await run(["issue-login-bypass", "md", "nonexistent"]);
+
+    expect(recordAuditMock).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+    process.exitCode = 0;
+  });
+
   it("the generic 'audit' command accepts any action/details but always hardcodes the actor — this is the correction-entry path", async () => {
     const { run } = await import("./adminSetup");
 

@@ -98,6 +98,35 @@ function resolveLoginEmailCodeEnforcedEmails(): LoginEmailCodeEnforcement {
   return { all: false, emails: new Set(parts.map((e) => e.toLowerCase())) };
 }
 
+// Owner request, 2026-12-04 — daily OTP instead of a 30-day trusted
+// device: the FIRST login of the (IST) day should ask for a code, later
+// logins that same day on the same browser should not. LOGIN_TRUSTED_
+// DEVICE_EXPIRY controls how long a freshly-trusted device stays trusted:
+//   - unset (default): unchanged 30-day behavior — adding this var
+//     changes nothing for anyone until a real value is set, same
+//     backward-compatible posture as every other env knob here.
+//   - "end_of_day_ist": trust expires at the next 00:00 IST boundary
+//     after it was issued — a device trusted at 9am and one trusted at
+//     11pm the same day both expire at the SAME midnight, not 24h later.
+//   - a bare positive number: hours from issuance (e.g. "24").
+// Resolved once here (not recomputed per-call) so every caller — which
+// today is only trustedDevices.ts's own issueDeviceTrust() — reads the
+// exact same config; the actual "what time is it now" math happens at
+// issuance time in trustedDevices.ts, never here.
+export type TrustedDeviceExpiryConfig = { kind: "duration"; ms: number } | { kind: "end_of_day_ist" };
+
+const DEFAULT_TRUSTED_DEVICE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function resolveTrustedDeviceExpiry(): TrustedDeviceExpiryConfig {
+  const raw = (process.env.LOGIN_TRUSTED_DEVICE_EXPIRY || "").trim().toLowerCase();
+  if (!raw) return { kind: "duration", ms: DEFAULT_TRUSTED_DEVICE_TTL_MS };
+  if (raw === "end_of_day_ist") return { kind: "end_of_day_ist" };
+  const hours = Number(raw);
+  if (Number.isFinite(hours) && hours > 0) return { kind: "duration", ms: hours * 60 * 60 * 1000 };
+  console.warn(`[env] Unrecognized LOGIN_TRUSTED_DEVICE_EXPIRY "${raw}" — falling back to the 30-day default.`);
+  return { kind: "duration", ms: DEFAULT_TRUSTED_DEVICE_TTL_MS };
+}
+
 export const env = {
   jwtSecret: required("JWT_SECRET"),
   jwtRefreshSecret: required("JWT_REFRESH_SECRET"),
@@ -106,6 +135,7 @@ export const env = {
   serverPort: Number(process.env.SERVER_PORT || 4000),
   loginEmailCodeMode: resolveLoginEmailCodeMode(),
   loginEmailCodeEnforcedEmails: resolveLoginEmailCodeEnforcedEmails(),
+  loginTrustedDeviceExpiry: resolveTrustedDeviceExpiry(),
   // Production Readiness Remediation (PRODUCTION_READINESS_AUDIT.md X1,
   // HIGH) — this process previously called app.listen(port) with no host,
   // which binds to every network interface (0.0.0.0), making it reachable

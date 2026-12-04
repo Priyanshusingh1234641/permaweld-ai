@@ -1,10 +1,37 @@
 import crypto from "crypto";
+import { env } from "../config/env";
 import { getUser, updateUser, PersonRecord } from "./users";
 import { signDeviceToken, verifyDeviceToken } from "./jwt";
 
 export type TrustedDevice = NonNullable<PersonRecord["trustedDevices"]>[number];
 
-const DEVICE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+// IST is a fixed UTC+5:30 offset, no DST — safe to hardcode.
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// The next 00:00 IST instant strictly after `now` (expressed as a real
+// UTC Date) — a device trusted at any point during an IST calendar day
+// expires at that SAME day's end, not 24h after issuance. Pure function
+// of `now`, so it's trivially testable without faking the system clock's
+// own timezone.
+function nextMidnightIst(now: Date): Date {
+  const shifted = now.getTime() + IST_OFFSET_MS;
+  const startOfShiftedDay = Math.floor(shifted / DAY_MS) * DAY_MS;
+  const nextMidnightShifted = startOfShiftedDay + DAY_MS;
+  return new Date(nextMidnightShifted - IST_OFFSET_MS);
+}
+
+// Owner request, 2026-12-04 (daily OTP) — the server-side value actually
+// enforced by isTrustedDevice() below (never the cookie's own Max-Age,
+// which is client-controlled and carries no integrity guarantee). Reads
+// env.loginTrustedDeviceExpiry (config.ts's own resolution of
+// LOGIN_TRUSTED_DEVICE_EXPIRY) exactly once per call, at issuance time —
+// unset env keeps the original fixed 30-day behavior unchanged.
+export function computeTrustedDeviceExpiresAt(now: Date = new Date()): Date {
+  const cfg = env.loginTrustedDeviceExpiry;
+  if (cfg.kind === "end_of_day_ist") return nextMidnightIst(now);
+  return new Date(now.getTime() + cfg.ms);
+}
 
 function hashToken(token: string): string {
   return crypto.createHash("sha256").update(token).digest("hex");
@@ -38,7 +65,7 @@ export function issueDeviceTrust(username: string, personId: string, label: stri
     label,
     createdAt: now.toISOString(),
     lastUsedAt: now.toISOString(),
-    expiresAt: new Date(now.getTime() + DEVICE_TTL_MS).toISOString(),
+    expiresAt: computeTrustedDeviceExpiresAt(now).toISOString(),
   };
   savePersonDevices(username, personId, [...getPersonDevices(username, personId), device]);
   return token;

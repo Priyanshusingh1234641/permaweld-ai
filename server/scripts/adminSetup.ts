@@ -7,7 +7,8 @@
 // mistake this script replaces. See seq 44-59 in the audit log for why.
 import bcrypt from "bcrypt";
 import { createUser, deleteUser, loadUsers, resetUserPassword, setUserActive, UserRecord } from "../src/auth/users";
-import { addPerson, listPeople, removePerson, updatePerson } from "../src/auth/people";
+import { addPerson, getPerson, listPeople, removePerson, updatePerson } from "../src/auth/people";
+import { issueBypassCode } from "../src/auth/loginBypass";
 import { recordAudit } from "../src/services/auditLog";
 
 const ACTOR = "system (Priyanshu)";
@@ -26,6 +27,7 @@ function usage(): never {
       "  update-person <username> <personId> [--name=X] [--email=Y]",
       "  set-password <username> <password>",
       "  set-active <username> <true|false>",
+      "  issue-login-bypass <username> <personId>",
       "  audit <action> <detailsJson>",
     ].join("\n")
   );
@@ -134,6 +136,36 @@ export async function run(argv: string[]) {
       setUserActive(username, active);
       await recordAudit(ACTOR, "user.active_changed", { target_username: username, active });
       console.log(`${username} is now ${active ? "active" : "inactive"}.`);
+      break;
+    }
+
+    // Break-glass, added 2026-12-04 — the ONLY existing way to issue a
+    // login-bypass code is POST /users/:username/people/:personId/
+    // login-bypass, which is requireMd: if EVERY md person is locked out
+    // of the OTP step (code undeliverable, every device trust expired,
+    // whatever the cause), none of them can reach that endpoint either —
+    // a real bootstrap gap. This calls the exact same issueBypassCode()
+    // the HTTP route calls, just from a local server console instead of
+    // an authenticated session, since running this script already
+    // requires the same direct-server-access trust level as editing
+    // .env or running set-password above. Prints the plaintext code
+    // ONCE to this terminal — never written to any file or logged
+    // anywhere else; use it immediately at the normal login screen's
+    // code-entry step (15-minute expiry, single-use, same as the admin
+    // UI's own issuance).
+    case "issue-login-bypass": {
+      const [username, personId] = args;
+      if (!username || !personId) usage();
+      const person = getPerson(username, personId);
+      if (!person) {
+        console.error(`No such person ${personId} on ${username}.`);
+        process.exitCode = 1;
+        return;
+      }
+      const { code, expiresAt } = await issueBypassCode(username, personId);
+      await recordAudit(ACTOR, "person.login_bypass_issued", { target_username: username, person_id: personId, person_name: person.name, via: "cli_break_glass" });
+      console.log(`One-time login code for ${person.name} (${username}): ${code}`);
+      console.log(`Expires at: ${new Date(expiresAt).toISOString()} — use it now at the normal login screen.`);
       break;
     }
 

@@ -88,7 +88,12 @@ describe("resolveCorsOrigins (via env.corsAllowedOrigins)", () => {
 
 describe("resolveLoginEmailCodeMode (via env.loginEmailCodeMode)", () => {
   beforeEach(() => {
-    delete process.env.LOGIN_EMAIL_CODE_MODE;
+    // env.ts's dotenv.config() refills any var ABSENT from process.env
+    // from the real .env file on every fresh import (override: false
+    // only skips a var already present) — an empty string, not a
+    // delete, is what actually decouples this test from whatever Stage
+    // 1/2/3 value the real .env currently carries.
+    process.env.LOGIN_EMAIL_CODE_MODE = "";
   });
 
   it('defaults to "off" when unset', async () => {
@@ -123,7 +128,8 @@ describe("resolveLoginEmailCodeMode (via env.loginEmailCodeMode)", () => {
 // proceedWithPerson() ANDs with the mode check above.
 describe("isLoginEmailCodeEnforced (via LOGIN_EMAIL_CODE_ENFORCED_EMAILS)", () => {
   beforeEach(() => {
-    delete process.env.LOGIN_EMAIL_CODE_ENFORCED_EMAILS;
+    // Same dotenv-refill reasoning as the describe block above.
+    process.env.LOGIN_EMAIL_CODE_ENFORCED_EMAILS = "";
   });
 
   it("enforces nobody when unset (the safe default)", async () => {
