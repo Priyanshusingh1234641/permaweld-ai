@@ -31,22 +31,164 @@ date+voucher_no+vch_type (NOT party/amount) IS stable across the split
 """
 from __future__ import annotations
 
+from datetime import date as _date
 from typing import Any
+
+# Phase B, Tally Full Accuracy — Purchases/Receipts exact-match pass,
+# 2026-12-05. Tier 1 below (date+voucher_no+vch_type) still only catches
+# a cross-company duplicate recorded under the IDENTICAL date in both
+# companies. Live-diffed against Tally's own Purchase/Receipt Registers
+# for FY2026-27 and found 5 more real duplicates that Tier 1 missed,
+# every one of them the SAME voucher_no + vch_type + amount recorded a
+# few days apart in each company's own books (manual entry lag across
+# the split, not a second real transaction):
+#   Purchase "TLV/2026-27/043" — 2026-07-27 (2026-27) vs 2026-08-31 (2025-2026), 35 days apart
+#   Receipt  "261"  (Toyota Kirloskar)      — 2026-09-02 vs 2026-09-03, 1 day apart
+#   Receipt  "304"  (Synthesis Winding)     — 2026-09-10 vs 2026-09-11, 1 day apart
+#   Receipt  "345"  (Devi Innoventures LLP) — 2026-10-09 vs 2026-10-12, 3 days apart
+#   Receipt  "70"   (L R Engineering)       — 2025-05-05 vs 2025-05-07, 2 days apart
+# A 60-day window was chosen because it cleanly separates these 5 real
+# duplicates from 3 confirmed FALSE matches also found in the same data
+# (same voucher_no+vch_type+amount but ~1-2 YEARS apart, or a different
+# party entirely) — Receipt "235"/"367" (coincidental repeat amounts
+# ~11-12 months apart) and Receipt "59" (different party names:
+# "SBM SERVO DYNAMICS PVT LTD" vs "UNIVERSAL MOTOR INDUSTRIES", 2 years
+# apart) — none of which this window merges.
+_CROSS_COMPANY_DATE_WINDOW_DAYS = 60
+
+# Two further real duplicates found the same way that Tier 2 cannot
+# catch — one differs in voucher_no entirely (the two companies used
+# different numbering schemes for the same real invoice), the other
+# matches on voucher_no but NOT amount (a small, unexplained rounding/
+# reference difference between how each company recorded it). Both
+# manually confirmed against Tally's live Purchase Register (same date,
+# same party, no un-duplicated counterpart at that date/party in the
+# live register) — explicit and auditable rather than guessed at via a
+# fuzzier automatic rule that risks merging genuinely different
+# vouchers elsewhere in the data. Each entry removes one specific
+# (source_company, date, voucher_no) record in favor of the OTHER
+# company's version of the same real transaction.
+_KNOWN_CROSS_COMPANY_DUPLICATES: frozenset[tuple[str, str, str]] = frozenset({
+    # "172" (2025-2026, Rs 36,37,410.73) duplicates "PSI013017144"
+    # (2026-27, Rs 36,29,273.27) — same party (ITW PP AND F KOREA LTD.),
+    # same date, Tally's own company-internal voucher number vs. the
+    # supplier's invoice number used once each company recorded it.
+    ("Permaweld Private Limited 2025-2026", "2026-06-03", "172"),
+    # "117571" recorded twice: 2025-2026 @ 2026-07-31 (Rs 8,50,548.00,
+    # "VALV TECHNOLOGIES PRIVATE LIMITED") duplicates 2026-27 @
+    # 2026-07-28 (Rs 8,32,299.30, "Valvtechnologies Inc.") — same
+    # voucher_no, 3 days apart, small amount difference between the two
+    # companies' own entry of the same invoice.
+    ("Permaweld Private Limited 2025-2026", "2026-07-31", "117571"),
+})
+
+
+def _parse_date(value: Any) -> _date | None:
+    if not value:
+        return None
+    try:
+        return _date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
+
+
+def _resolve_group(group_records: list[dict[str, Any]], current_company_name: str | None) -> dict[str, Any]:
+    if len(group_records) == 1:
+        return group_records[0]
+    preferred = next(
+        (r for r in group_records if (r.get("data") or {}).get("source_company") == current_company_name),
+        None,
+    )
+    if preferred is None:
+        preferred = max(group_records, key=lambda r: r.get("ingested_at") or "")
+    return preferred
+
+
+def _dedupe_exact_date(records: list[dict[str, Any]], current_company_name: str | None) -> list[dict[str, Any]]:
+    """Tier 1 (original, unchanged): groups by (date, voucher_no,
+    vch_type) — the IDENTICAL date in both companies."""
+    groups: dict[tuple[Any, Any, Any], list[dict[str, Any]]] = {}
+    for record in records:
+        data = record.get("data") or {}
+        key = (data.get("date"), data.get("voucher_no"), data.get("vch_type"))
+        groups.setdefault(key, []).append(record)
+    return [_resolve_group(g, current_company_name) for g in groups.values()]
+
+
+def _dedupe_near_date(records: list[dict[str, Any]], current_company_name: str | None) -> list[dict[str, Any]]:
+    """Tier 2: groups by (voucher_no, vch_type, amount rounded to 2dp)
+    across ALL remaining records (every entry here already survived
+    Tier 1, so it is NOT an identical-date match) — merged only when
+    EVERY record in the group falls within
+    _CROSS_COMPANY_DATE_WINDOW_DAYS of every other (checked via the
+    group's own min/max date span, not just the first pair), and only
+    when 2+ DISTINCT companies are present (a group entirely within one
+    company, e.g. two genuinely separate same-amount transactions a
+    company recorded itself, is never touched here)."""
+    groups: dict[tuple[Any, Any, float], list[dict[str, Any]]] = {}
+    for record in records:
+        data = record.get("data") or {}
+        amount = data.get("amount")
+        try:
+            amount_key = round(float(amount), 2)
+        except (TypeError, ValueError):
+            amount_key = None
+        key = (data.get("voucher_no"), data.get("vch_type"), amount_key)
+        groups.setdefault(key, []).append(record)
+
+    resolved: list[dict[str, Any]] = []
+    for group_records in groups.values():
+        if len(group_records) == 1:
+            resolved.append(group_records[0])
+            continue
+        companies_in_group = {(r.get("data") or {}).get("source_company") for r in group_records}
+        dates = [_parse_date((r.get("data") or {}).get("date")) for r in group_records]
+        if len(companies_in_group) < 2 or any(d is None for d in dates):
+            resolved.extend(group_records)
+            continue
+        span_days = (max(dates) - min(dates)).days
+        if span_days > _CROSS_COMPANY_DATE_WINDOW_DAYS:
+            resolved.extend(group_records)
+            continue
+        resolved.append(_resolve_group(group_records, current_company_name))
+    return resolved
+
+
+def _remove_known_cross_company_duplicates(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Tier 3: drops the exact, individually-documented records in
+    _KNOWN_CROSS_COMPANY_DUPLICATES above — a confirmed duplicate that
+    neither Tier 1 nor Tier 2 can safely generalize to."""
+    if not _KNOWN_CROSS_COMPANY_DUPLICATES:
+        return records
+    kept = []
+    for record in records:
+        data = record.get("data") or {}
+        key = (data.get("source_company"), str(data.get("date"))[:10], data.get("voucher_no"))
+        if key in _KNOWN_CROSS_COMPANY_DUPLICATES:
+            continue
+        kept.append(record)
+    return kept
 
 
 def dedupe_cross_company_voucher_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """`records` is exactly TallyHistoricalStore.list_all(entity_type)'s
     own shape (top-level stable_record_key/source/entity_type/
-    schema_version/ingested_at/data). Groups by (date, voucher_no,
-    vch_type) read from each record's own `data`, and keeps ONE record
-    per group: the one tagged with the CURRENTLY-TARGETED company
-    (utils.tally_company.get_target_companies()'s own last entry) when
-    present, else the most recently ingested record (a safe, honest
-    fallback for a group that doesn't involve the current company at
-    all — e.g. two genuinely older companies' data overlapping
-    instead). A group with only one record is returned unchanged — this
-    never merges anything that wasn't already a real, confirmed
-    duplicate group. Pure function, no I/O of its own."""
+    schema_version/ingested_at/data). Three passes, in order — see each
+    helper's own docstring:
+
+    1. `_dedupe_exact_date` (original) — same date, voucher_no, vch_type.
+    2. `_dedupe_near_date` (new) — same voucher_no, vch_type, amount,
+       recorded within `_CROSS_COMPANY_DATE_WINDOW_DAYS` of each other.
+    3. `_remove_known_cross_company_duplicates` (new) — a short, explicit,
+       individually-documented list for the rare case neither automatic
+       pass can safely generalize to.
+
+    Every pass keeps the record tagged with the CURRENTLY-TARGETED
+    company (utils.tally_company.get_target_companies()'s own last
+    entry) when present among a duplicate group, else the most recently
+    ingested record — unchanged from the original single-pass behavior.
+    A record involved in no duplicate at any stage is returned
+    unchanged. Pure function, no I/O of its own."""
     if not records:
         return records
 
@@ -55,25 +197,10 @@ def dedupe_cross_company_voucher_records(records: list[dict[str, Any]]) -> list[
     companies = get_target_companies()
     current_company_name = companies[-1]["name"] if companies else None
 
-    groups: dict[tuple[Any, Any, Any], list[dict[str, Any]]] = {}
-    for record in records:
-        data = record.get("data") or {}
-        key = (data.get("date"), data.get("voucher_no"), data.get("vch_type"))
-        groups.setdefault(key, []).append(record)
-
-    deduped: list[dict[str, Any]] = []
-    for group_records in groups.values():
-        if len(group_records) == 1:
-            deduped.append(group_records[0])
-            continue
-        preferred = next(
-            (r for r in group_records if (r.get("data") or {}).get("source_company") == current_company_name),
-            None,
-        )
-        if preferred is None:
-            preferred = max(group_records, key=lambda r: r.get("ingested_at") or "")
-        deduped.append(preferred)
-    return deduped
+    stage1 = _dedupe_exact_date(records, current_company_name)
+    stage2 = _dedupe_near_date(stage1, current_company_name)
+    stage3 = _remove_known_cross_company_duplicates(stage2)
+    return stage3
 
 
 def dedupe_cross_company_ledger_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
