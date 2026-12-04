@@ -123,12 +123,16 @@ def _ingest_batch(entity_type: str, normalized: list[dict[str, Any]], source_com
     """MASTER TASK v3 — company-targeting fix. `source_company` (the
     REAL company name verify_target_company() just confirmed Tally
     answered from, not merely the configured one) is stamped onto every
-    record as purely additive metadata — same convention as
-    canonical_customer_id above, and likewise never part of
-    compute_stable_key()'s hash (keys.py's STABLE_FIELDS doesn't list
-    it), so it cannot affect dedup/append-only behavior. This is what
-    makes "every ingested row records the source company name" true at
-    the record level, not just at the sync-run level."""
+    record as additive metadata — same convention as
+    canonical_customer_id above. For every entity type EXCEPT
+    "outstanding", it is never part of compute_stable_key()'s hash
+    (keys.py's STABLE_FIELDS doesn't list it there), so it cannot affect
+    dedup/append-only behavior for those. "outstanding" is the one
+    deliberate exception (Phase B, Tally Full Accuracy, 2026-12-05) —
+    see keys.py's own comment on that entry for the real bug this fixes
+    (a still-open bill carried forward across a company split could
+    never be re-tagged to the new current company, since its stable key
+    was identical either way)."""
     for record in normalized:
         record["source_company"] = source_company
     _attach_canonical_identity(entity_type, normalized)

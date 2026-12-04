@@ -120,6 +120,21 @@ class TestNearDateCrossCompanyDedup(unittest.TestCase):
 
 
 class TestDedupeCrossCompanyBillRecords(unittest.TestCase):
+    def test_carried_forward_bill_reconfirmed_under_new_company_resolves_to_current(self):
+        """Phase B, Tally Full Accuracy (2026-12-05) — end-to-end real
+        bug: a still-open bill, after keys.py's source_company fix,
+        produces a SECOND record (new stable key) the first time it's
+        reconfirmed live under a new current company, same party/ref_no/
+        due_date/pending as the original. This dedup must still resolve
+        the pair down to exactly one, preferring the new current
+        company — confirmed live for 24 real bills this fixed."""
+        carried = _rec({"ref_no": "PMB/26-27/O-164", "due_date": "2027-01-15", "pending": "60274.00", "party": "SENAPATHY WHITELEY PVT LTD", "source_company": "Permaweld Private Limited 2025-2026"})
+        reconfirmed = _rec({"ref_no": "PMB/26-27/O-164", "due_date": "2027-01-15", "pending": "60274.00", "party": "SENAPATHY WHITELEY PVT LTD", "source_company": "Permaweld Private Limited 2026-27"})
+        with patch(MOD_COMPANIES, return_value=[{"name": "Permaweld Private Limited 2025-2026"}, {"name": "Permaweld Private Limited 2026-27"}]):
+            result = dedup.dedupe_cross_company_bill_records([carried, reconfirmed])
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["data"]["source_company"], "Permaweld Private Limited 2026-27")
+
     def test_collapses_identical_bill_state_across_companies(self):
         old = _rec({"ref_no": "R1", "due_date": "2026-06-01", "pending": "5000.00", "party": "Acme", "source_company": "Old Co"})
         new = _rec({"ref_no": "R1", "due_date": "2026-06-01", "pending": "5000.00", "party": "Acme Ltd", "source_company": "New Co"})

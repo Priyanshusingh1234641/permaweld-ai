@@ -52,6 +52,28 @@ class TestStableKeyGeneration(unittest.TestCase):
         b = {"party": "Acme Ltd", "ref_no": "R-1", "due_date": "2026-05-01", "pending": 40.0}
         self.assertNotEqual(compute_stable_key("outstanding", a), compute_stable_key("outstanding", b))
 
+    def test_outstanding_key_changes_when_source_company_changes(self):
+        """Phase B, Tally Full Accuracy (2026-12-05) — real bug: a bill
+        carried forward across a company split, re-confirmed live under
+        the NEW current company with an UNCHANGED pending amount, used
+        to hash to the identical key as the original record stored
+        under the OLD company — append_records() then silently skipped
+        it as already-seen, so the bill could never be re-tagged to the
+        current company (confirmed live: 24 of 84 real open bills stuck
+        this way). source_company is now part of this key specifically
+        so the same bill gets a fresh record per company it's
+        reconfirmed under; dedupe_cross_company_bill_records() already
+        resolves the resulting pair back to one, preferring the current
+        company (see tests/test_cross_company_dedup.py)."""
+        a = {"party": "Acme Ltd", "ref_no": "R-1", "due_date": "2026-05-01", "pending": 100.0, "source_company": "Old Co"}
+        b = {"party": "Acme Ltd", "ref_no": "R-1", "due_date": "2026-05-01", "pending": 100.0, "source_company": "New Co"}
+        self.assertNotEqual(compute_stable_key("outstanding", a), compute_stable_key("outstanding", b))
+
+    def test_outstanding_key_still_idempotent_for_the_same_company(self):
+        a = {"party": "Acme Ltd", "ref_no": "R-1", "due_date": "2026-05-01", "pending": 100.0, "source_company": "Co"}
+        b = {"party": "Acme Ltd", "ref_no": "R-1", "due_date": "2026-05-01", "pending": 100.0, "source_company": "Co"}
+        self.assertEqual(compute_stable_key("outstanding", a), compute_stable_key("outstanding", b))
+
     def test_stock_key_same_product_same_day_is_idempotent(self):
         a = {"product": "Widget A", "as_on_date": "20260907"}
         b = {"product": "Widget A", "as_on_date": "20260907"}

@@ -59,7 +59,24 @@ _MASTER_NAME_ONLY = ("name",)
 STABLE_FIELDS: dict[str, tuple[str, ...]] = {
     "sales": _VOUCHER_STABLE_FIELDS,
     "purchase": _VOUCHER_STABLE_FIELDS,
-    "outstanding": ("party", "ref_no", "due_date", "pending"),
+    # Phase B, Tally Full Accuracy (2026-12-05) — real bug found live: a
+    # bill that's genuinely still open gets carried forward across a
+    # company split and re-confirmed by a later live pull under the NEW
+    # current company, but without source_company in this key, that later
+    # observation hashes to the IDENTICAL stable key as the original
+    # (still-open, unchanged `pending`) record already stored under the
+    # OLD company — append_records() then silently skips it as an
+    # already-seen duplicate, so the bill can never be re-tagged to the
+    # current company at all. Confirmed live: 24 of 84 real open bills
+    # for "Permaweld Private Limited 2026-27" were stuck tagged
+    # "Permaweld Private Limited 2025-2026" this way, undercounting the
+    # current-company outstanding total by ~29%. source_company added so
+    # the SAME bill, re-confirmed under a new current company, gets its
+    # own fresh record — dedupe_cross_company_bill_records() (which
+    # already prefers the current company when a group has 2+ members)
+    # then correctly collapses the resulting pair back to one, exactly
+    # as it already does for every other duplicate shape it handles.
+    "outstanding": ("party", "ref_no", "due_date", "pending", "source_company"),
     "stock": ("product", "as_on_date"),
     # Tally AI Agent phase — same normalize_voucher_rows() shape and same
     # stable-field reasoning as sales/purchase above (no genuine unique id
