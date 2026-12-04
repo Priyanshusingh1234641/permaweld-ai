@@ -1,10 +1,10 @@
 # Email OTP Login — Rollout Plan
 
-Status: **Stage 1 live** (2026-12-04) — only `priyanshu@permaweld.com` is
-asked for a code, once per IST calendar day, on a new/untrusted browser.
-Everyone else logs in exactly as before. Stage 2 and Stage 3 below are
-**prepared, not enabled** — nothing here changes anything until the owner
-edits `.env` and restarts.
+Status: **Stage 2 live** (2026-12-04, Variant A) — `priyanshu@permaweld.com`,
+`lijo@permaweld.com`, `manikantan@permaweld.com`, `jagdish@permaweld.com`,
+and `manju@permaweld.com` are each asked for a code, once per IST calendar
+day, on a new/untrusted browser. Raghavendra and UP Sir remain unenforced
+(not in Variant A's list). Stage 3 below is **prepared, not enabled**.
 
 ## How enforcement works (for reference)
 
@@ -16,50 +16,97 @@ Two independent knobs, both in `.env`:
   to.
 
 A person not on the enforced list logs in with password only, regardless
-of mode. `LOGIN_TRUSTED_DEVICE_EXPIRY=end_of_day_ist` (Stage 1's own
-addition) means a trusted browser is re-asked at the next IST midnight,
-not after 30 days.
+of mode. `LOGIN_TRUSTED_DEVICE_EXPIRY=end_of_day_ist` means a trusted
+browser is re-asked at the next IST midnight, not after 30 days.
 
-The emailed code is also gated a second time, server-side, independently
-of the above: `LIVE_SEND_ENABLED` must be `true` and the person's email
-must be in `LIVE_SEND_ALLOWED_RECIPIENTS`, or the send is silently
-diverted to the test-mode outbox and the login is blocked (never a silent
-skip) with an alert to md. **Both stages below require adding every newly
-enforced person's email to `LIVE_SEND_ALLOWED_RECIPIENTS` too** — missing
-this step blocks that person's login outright rather than failing open.
+**The allowlist is now split in two** (added just before Stage 2, owner
+request — see "Why two allowlists" below):
+- `LOGIN_CODE_ALLOWED_RECIPIENTS` — gates ONLY the login-code send path
+  (checked as a union with the general list below). This is the one to
+  widen when enforcing a new person.
+- `LIVE_SEND_ALLOWED_RECIPIENTS` — gates EVERY other automated sender in
+  this app (daily report, critical alerts, manual stock report). Stays at
+  `priyanshu@permaweld.com` only, untouched by OTP rollout stages.
+
+Both are enforced server-side, independent of `LOGIN_EMAIL_CODE_MODE`:
+`LIVE_SEND_ENABLED` must be `true`, and the specific send path's allowlist
+must cover the recipient, or the send is diverted to the test-mode outbox
+and the login is blocked (never a silent skip) with an alert to md.
+**Every stage below must add each newly enforced person's email to
+`LOGIN_CODE_ALLOWED_RECIPIENTS`, never to `LIVE_SEND_ALLOWED_RECIPIENTS`.**
+
+### Why two allowlists (not just one)
+
+Before this split, widening `LIVE_SEND_ALLOWED_RECIPIENTS` to cover desk
+staff for OTP would have ALSO widened every other sender to them, since it
+was one flat gate shared by all of them. An audit done before Stage 2 (see
+git history, "Split login-code allowlist…") found that today nothing else
+targets these addresses — but the risk was real: a later, unrelated change
+to the daily report's or an alert's own recipient config would no longer
+have been caught by anything. `LOGIN_CODE_ALLOWED_RECIPIENTS` is a second,
+narrower list that ONLY the dedicated `POST /notifications/send-login-code`
+route may consult — enforced structurally (a separate route, never a
+request field any caller can set), not by convention. Every other sender
+keeps checking only `LIVE_SEND_ALLOWED_RECIPIENTS`.
 
 ## Every real person, every login (masked email), checked 2026-12-04
 
-| Login (shared account) | Person | Email (masked) | Status |
+| Login (shared account) | Person | Email (masked) | In Variant A's enforced list? |
 |---|---|---|---|
-| desk1 | Lijo | l\*\*o@permaweld.com | OK |
-| desk1 | Priyanshu | p\*\*\*\*\*\*\*u@permaweld.com | OK |
-| desk2 | Mani | m\*\*\*\*\*\*\*\*n@permaweld.com | OK |
-| desk2 | Priyanshu | p\*\*\*\*\*\*\*u@permaweld.com | OK |
-| desk3 | Jagdish | j\*\*\*\*\*h@permaweld.com | OK |
-| desk3 | Priyanshu | p\*\*\*\*\*\*\*u@permaweld.com | OK |
-| desk4 | Manju | m\*\*\*u@permaweld.com | OK |
-| desk4 | Priyanshu | p\*\*\*\*\*\*\*u@permaweld.com | OK |
-| RAGHAVENDRA (md) | Raghavendra | r\*\*\*\*\*\*\*\*\*a@permaweld.com | OK |
-| RAGHAVENDRA (md) | UP Sir | u\*@permaweld.com | OK |
-| RAGHAVENDRA (md) | Priyanshu | p\*\*\*\*\*\*\*u@permaweld.com | OK |
+| desk1 | Lijo | l\*\*o@permaweld.com | ✅ enforced |
+| desk1 | Priyanshu | p\*\*\*\*\*\*\*u@permaweld.com | ✅ enforced |
+| desk2 | Mani | m\*\*\*\*\*\*\*\*n@permaweld.com | ✅ enforced |
+| desk2 | Priyanshu | p\*\*\*\*\*\*\*u@permaweld.com | ✅ enforced |
+| desk3 | Jagdish | j\*\*\*\*\*h@permaweld.com | ✅ enforced |
+| desk3 | Priyanshu | p\*\*\*\*\*\*\*u@permaweld.com | ✅ enforced |
+| desk4 | Manju | m\*\*\*u@permaweld.com | ✅ enforced |
+| desk4 | Priyanshu | p\*\*\*\*\*\*\*u@permaweld.com | ✅ enforced |
+| RAGHAVENDRA (md) | Raghavendra | r\*\*\*\*\*\*\*\*\*a@permaweld.com | not enforced |
+| RAGHAVENDRA (md) | UP Sir | u\*@permaweld.com | not in the confirmed list at all — stays unenforced |
+| RAGHAVENDRA (md) | Priyanshu | p\*\*\*\*\*\*\*u@permaweld.com | ✅ enforced |
 
-**No missing or invalid emails found.** 7 unique real people total
-(Priyanshu is shared across 4 of the 5 logins): Lijo, Mani, Jagdish,
-Manju, Raghavendra, UP Sir, Priyanshu. Every one of them already has a
-valid-looking `@permaweld.com` address on file — Stage 2/3 have no data
-gap to fix first.
+**No missing or invalid emails, no mismatches found** (re-checked twice
+against the owner's confirmed list before enabling Stage 2).
 
-## Stage 2 — add Lijo (not enabled)
+## Stage 2 — ENABLED, Variant A (2026-12-04)
 
 ```
 LOGIN_EMAIL_CODE_MODE=new_device
-LOGIN_EMAIL_CODE_ENFORCED_EMAILS=priyanshu@permaweld.com,lijo@permaweld.com
+LOGIN_EMAIL_CODE_ENFORCED_EMAILS=priyanshu@permaweld.com,lijo@permaweld.com,manikantan@permaweld.com,jagdish@permaweld.com,manju@permaweld.com
 LOGIN_TRUSTED_DEVICE_EXPIRY=end_of_day_ist
-LIVE_SEND_ALLOWED_RECIPIENTS=priyanshu@permaweld.com,lijo@permaweld.com
+LOGIN_CODE_ALLOWED_RECIPIENTS=priyanshu@permaweld.com,lijo@permaweld.com,manikantan@permaweld.com,jagdish@permaweld.com,manju@permaweld.com
+LIVE_SEND_ALLOWED_RECIPIENTS=priyanshu@permaweld.com
 ```
 
-(`LIVE_SEND_ENABLED=true` is already set — unchanged.)
+Variant B (same, + Raghavendra) was prepared but not chosen:
+```
+LOGIN_EMAIL_CODE_ENFORCED_EMAILS=priyanshu@permaweld.com,lijo@permaweld.com,manikantan@permaweld.com,jagdish@permaweld.com,manju@permaweld.com,raghavendra@permaweld.com
+LOGIN_CODE_ALLOWED_RECIPIENTS=priyanshu@permaweld.com,lijo@permaweld.com,manikantan@permaweld.com,jagdish@permaweld.com,manju@permaweld.com,raghavendra@permaweld.com
+```
+
+**Verified before/after enabling:**
+- Deliverability: one real test email each to lijo@, manikantan@, jagdish@,
+  manju@ — all 4 confirmed sent (real SMTP `250 OK`, separate single-
+  recipient sends, never a bulk send).
+- Enforcement, read-only against the live config: all 5 enforced emails
+  return `isLoginEmailCodeEnforced() == true`; Raghavendra and UP Sir
+  return `false`.
+- Live via `test_qa` (temporary person records, never a real account's
+  password/token): Raghavendra and UP Sir log in immediately, no code;
+  Priyanshu's enforced path correctly returned `pendingTwoFactor` and sent
+  through the new dedicated `/notifications/send-login-code` route
+  (confirmed in FastAPI logs); a wrong code was correctly rejected
+  ("Incorrect code.").
+- Daily-expiry logic, admin one-time bypass, and the break-glass CLI were
+  re-confirmed via hermetic/direct-function checks (simulated clock, and
+  `issueBypassCode`/`consumeBypassCode` called directly) rather than a
+  second live email round — these mechanisms are unchanged by Stage 2
+  (only WHO is enforced changed, not HOW enforcement/bypass/expiry work).
+- The owner separately verified the real end-to-end code flow themselves
+  in the browser (correct-code login, same-browser-later-today skip) —
+  not independently re-confirmed by a relayed code in this session.
+- `test_qa` fully reverted (0 people, inactive) after every check; every
+  action audited correctly.
 
 ## Stage 3 — everyone (not enabled)
 
@@ -67,7 +114,8 @@ LIVE_SEND_ALLOWED_RECIPIENTS=priyanshu@permaweld.com,lijo@permaweld.com
 LOGIN_EMAIL_CODE_MODE=new_device
 LOGIN_EMAIL_CODE_ENFORCED_EMAILS=*
 LOGIN_TRUSTED_DEVICE_EXPIRY=end_of_day_ist
-LIVE_SEND_ALLOWED_RECIPIENTS=priyanshu@permaweld.com,lijo@permaweld.com,manikantan@permaweld.com,jagdish@permaweld.com,manju@permaweld.com,raghavendra@permaweld.com,up@permaweld.com
+LOGIN_CODE_ALLOWED_RECIPIENTS=priyanshu@permaweld.com,lijo@permaweld.com,manikantan@permaweld.com,jagdish@permaweld.com,manju@permaweld.com,raghavendra@permaweld.com,up@permaweld.com
+LIVE_SEND_ALLOWED_RECIPIENTS=priyanshu@permaweld.com
 ```
 
 `every_login` (code on every login, not just new devices) is a further,
@@ -81,18 +129,19 @@ asks for it specifically, since it's materially more disruptive than
 LOGIN_EMAIL_CODE_MODE=off
 ```
 
-Leaving `LOGIN_EMAIL_CODE_ENFORCED_EMAILS` and
-`LOGIN_TRUSTED_DEVICE_EXPIRY` in place is harmless — both are only ever
-consulted when `LOGIN_EMAIL_CODE_MODE` isn't `off`. Restart per CLAUDE.md
-after editing. No code changes needed for a rollback at any stage.
+Leaving `LOGIN_EMAIL_CODE_ENFORCED_EMAILS`, `LOGIN_TRUSTED_DEVICE_EXPIRY`,
+and `LOGIN_CODE_ALLOWED_RECIPIENTS` in place is harmless — all three are
+only ever consulted when `LOGIN_EMAIL_CODE_MODE` isn't `off`. Restart per
+CLAUDE.md after editing. No code changes needed for a rollback at any
+stage.
 
 ## Break-glass — if every md person is locked out
 
 The admin UI's own bypass-code button (`POST /users/:username/people/
 :personId/login-bypass`) is `requireMd` — useless if every md person is
-the one locked out. Built a local CLI command for exactly this case,
+the one locked out. Local CLI command for exactly this case,
 `server/scripts/adminSetup.ts issue-login-bypass <username> <personId>`
-(tested, `server/scripts/adminSetup.test.ts`):
+(tested, `server/scripts/adminSetup.test.ts`; re-confirmed live 2026-12-04):
 
 ```
 cd server && npx ts-node scripts/adminSetup.ts list-people RAGHAVENDRA
@@ -111,25 +160,17 @@ A second, even more direct option that needs no script at all: edit
 only login for everyone immediately, at the cost of turning OTP off
 entirely until re-enabled.
 
-## Deliverability check plan — **do not run until the owner approves**
+## Deliverability check — done for Stage 2's 4 new addresses (2026-12-04)
 
-Before enabling Stage 2 or 3, send ONE real test login-code email to
-each newly-enforced address (never a bulk blast, one at a time, each
-visibly confirmed delivered before moving to the next):
+One real test email each to lijo@permaweld.com, manikantan@permaweld.com,
+jagdish@permaweld.com, manju@permaweld.com — all 4 sent successfully
+(real SMTP `250 OK`, confirmed via a one-off script calling
+`report_sender.send_email_with_pdf()` directly, never a bulk send, never
+touching the real `.env`'s allowlist for the check itself).
 
-1. Owner approves the specific stage and the specific address list.
-2. For each address: temporarily add it to `LIVE_SEND_ALLOWED_RECIPIENTS`
-   (if not already), trigger one real code via the `test_qa` account
-   pattern used for Stage 1's own live verification (a temporary person
-   on `test_qa` whose email is the real staff address, never a real
-   account's password) — never a bulk send, never more than the one
-   address per approval.
-3. Confirm with that person they received it (subject/sender look right,
-   not in spam).
-4. Remove the temporary `test_qa` person immediately after each check.
-
-No emails go out from this plan until the owner says which addresses and
-when.
+For Stage 3 (Raghavendra, UP Sir), repeat the same one-at-a-time pattern
+before enabling — do not run until the owner approves the specific
+address(es).
 
 ## Message for the team (English, short)
 
