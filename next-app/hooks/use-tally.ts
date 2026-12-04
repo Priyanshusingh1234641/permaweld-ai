@@ -9,13 +9,28 @@ import {
   getTallySales,
   getTallyStock,
 } from "@/lib/api/tally";
+import type { PeriodRange } from "@/lib/period/compute-period";
 
-export function useTallyOverview() {
-  return useQuery({ queryKey: ["tally-overview"], queryFn: getTallyOverview, staleTime: 5 * 60_000 });
+// Added 2026-12-04 (global period selector) — `period` is included in
+// the queryKey so each distinct range gets its own cache entry (never
+// one period's cached response served for another's request, the same
+// bug class server/src/routes/tally.routes.ts's own cachedPeriodGet()
+// fixes server-side). Omit `period` to keep the original full-history/
+// current-FY behavior and cache key unchanged.
+export function useTallyOverview(period?: PeriodRange) {
+  return useQuery({
+    queryKey: ["tally-overview", period ?? null],
+    queryFn: () => getTallyOverview(period),
+    staleTime: 5 * 60_000,
+  });
 }
 
-export function useTallySales() {
-  return useQuery({ queryKey: ["tally-sales"], queryFn: getTallySales, staleTime: 5 * 60_000 });
+export function useTallySales(period?: PeriodRange) {
+  return useQuery({
+    queryKey: ["tally-sales", period ?? null],
+    queryFn: () => getTallySales(period),
+    staleTime: 5 * 60_000,
+  });
 }
 
 export function useTallyStock() {
@@ -26,8 +41,12 @@ export function useTallyOutstanding() {
   return useQuery({ queryKey: ["tally-outstanding"], queryFn: getTallyOutstanding, staleTime: 5 * 60_000 });
 }
 
-export function useTallyPurchases() {
-  return useQuery({ queryKey: ["tally-purchases"], queryFn: getTallyPurchases, staleTime: 5 * 60_000 });
+export function useTallyPurchases(period?: PeriodRange) {
+  return useQuery({
+    queryKey: ["tally-purchases", period ?? null],
+    queryFn: () => getTallyPurchases(period),
+    staleTime: 5 * 60_000,
+  });
 }
 
 export function useTallyAnalytics(currentRate: number, newRate: number) {

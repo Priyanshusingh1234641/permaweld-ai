@@ -8,6 +8,7 @@ import { Reveal } from "@/components/motion/stagger";
 import { TALLY_ROLES } from "@/lib/domain/roles";
 import { useLiveSyncStatus, useLiveSyncTodaySummary, useRunLiveSyncMutation } from "@/hooks/use-live-sync";
 import { formatCompactInr, formatLongDate, formatNumber } from "@/lib/utils/format";
+import { DataFreshnessBadge } from "@/components/shared/data-freshness-badge";
 
 // Port of web/src/pages/LiveSync.tsx ("Sync" in the approved nav) —
 // md-only (server/src/routes/liveSync.routes.ts). Batch 2 (2026-12-02)
@@ -24,9 +25,15 @@ function TallySyncContent() {
 
   return (
     <div className="ai-workspace">
-      <p className="mb-3 text-xs text-muted-foreground">
-        Tally data as of {status.data?.as_of ? formatLongDate(status.data.as_of) : "Not available"}
-      </p>
+      {/* Added 2026-12-04 — replaces this page's own ad hoc freshness
+          line with the shared, color-coded badge (amber/red thresholds +
+          company name) every other Tally-data page now uses. No period
+          selector here — this page is inherently "right now"
+          (today's figures, a one-shot "Run Sync Now" action), not a
+          reporting view over a range. */}
+      <div className="mb-3">
+        <DataFreshnessBadge />
+      </div>
 
       <Button onClick={() => sync.mutate()} disabled={sync.isPending} className="mb-4">
         {sync.isPending ? "Syncing…" : "Run Sync Now"}

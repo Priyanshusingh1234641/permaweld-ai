@@ -4,13 +4,15 @@ import { MetricCard } from "@/components/dashboard/metric-card";
 import { NoDataWarning } from "./no-data-warning";
 import { useTallyPurchases } from "@/hooks/use-tally";
 import { formatCompactInr } from "@/lib/utils/format";
+import { usePeriodSelection } from "@/stores/period-store";
 
 // Port of web/src/pages/Tally.tsx's PurchasesTab. Batch 2 (2026-12-02) —
 // now the real, Tally-synced voucher-level purchase figure (matches
 // Tally's own Purchase Register exactly), not the old tally_purchases.xlsx
-// export.
+// export. Added 2026-12-04 — follows the shared global period selector.
 export function TallyPurchasesTab() {
-  const { data, isLoading, isError, refetch } = useTallyPurchases();
+  const period = usePeriodSelection();
+  const { data, isLoading, isError, refetch } = useTallyPurchases(period.range);
 
   if (isLoading) return <SectionSkeleton rows={3} />;
   if (isError || !data) return <ErrorState description="Could not load Tally purchases data." onRetry={() => refetch()} />;

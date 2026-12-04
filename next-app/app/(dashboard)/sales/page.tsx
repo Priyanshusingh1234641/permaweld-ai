@@ -1,10 +1,8 @@
 "use client";
-import * as React from "react";
 import { IndianRupee, Users, Receipt } from "lucide-react";
 import { usePageHeader } from "@/hooks/use-page-header";
 import { RequireRole } from "@/components/shared/auth-guard";
 import { CardSkeleton, ErrorState } from "@/components/shared/state-views";
-import { nativeSelectClass } from "@/components/shared/form-field";
 import { SALES_ROLES } from "@/lib/domain/roles";
 import { useSalesOverview, useSalesYears } from "@/hooks/use-sales";
 import { SalesCharts } from "@/components/sales/sales-charts";
@@ -16,6 +14,9 @@ import { AttentionList, sortByUrgency, type AttentionItem } from "@/components/d
 import { MiniSparkline } from "@/components/dashboard/mini-sparkline";
 import { formatCompactInr, formatNumber } from "@/lib/utils/format";
 import { fullNameTitleCase } from "@/components/dashboard/desk-page-header";
+import { PeriodSelector } from "@/components/shared/period-selector";
+import { DataFreshnessBadge } from "@/components/shared/data-freshness-badge";
+import { usePeriodSelection } from "@/stores/period-store";
 
 // Port of web/src/pages/Sales.tsx — Desk1's primary domain page. Backend
 // gate is requireRole("md","desk1") (server/src/routes/sales.routes.ts).
@@ -25,10 +26,17 @@ function SalesContent() {
   // this page no longer renders its own duplicate DeskPageHeader.
   usePageHeader("Sales", "Revenue, clients, and product performance", true);
   const years = useSalesYears();
-  // null = user hasn't picked a year yet — defaults to the latest year
-  // once it arrives, without a setState-in-effect just to seed it once.
-  const [yearOverride, setYearOverride] = React.useState<string | null>(null);
-  const year = yearOverride ?? years.data?.years[years.data.years.length - 1] ?? "";
+  // Added 2026-12-04 (global period selector) — replaces the old local
+  // yearOverride useState with the shared period store's fiscal year, so
+  // this page's choice is remembered and consistent with every other
+  // Tally-data page. getSalesOverview(year) only ever had FY granularity
+  // (no month-level endpoint exists here) — a month/custom quick pick
+  // still resolves to its own containing FY, same documented limitation
+  // as the dashboard's own KPI tiles.
+  const period = usePeriodSelection();
+  const year = years.data?.years.includes(period.fiscalYear)
+    ? period.fiscalYear
+    : (years.data?.years[years.data.years.length - 1] ?? "");
 
   const overview = useSalesOverview(year);
   const data = overview.data;
@@ -123,16 +131,9 @@ function SalesContent() {
           </>
         )}
 
-        <div className="flex justify-end">
-          {years.data && years.data.years.length > 0 && (
-            <select className={`${nativeSelectClass} w-fit`} value={year} onChange={(e) => setYearOverride(e.target.value)}>
-              {years.data.years.map((y) => (
-                <option key={y} value={y}>
-                  {y}
-                </option>
-              ))}
-            </select>
-          )}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <PeriodSelector />
+          <DataFreshnessBadge />
         </div>
 
         {(years.isLoading || overview.isLoading) && (

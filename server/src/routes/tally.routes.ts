@@ -21,12 +21,39 @@ function cachedGet(cacheKey: string, path: string) {
 }
 
 router.get("/files-status", cachedGet("tally:files-status", "/tally/files-status"));
-router.get("/overview", cachedGet("tally:overview", "/tally/overview"));
-router.get("/sales", cachedGet("tally:sales", "/tally/sales"));
 router.get("/stock", cachedGet("tally:stock", "/tally/stock"));
 router.get("/outstanding", cachedGet("tally:outstanding", "/tally/outstanding"));
-router.get("/purchases", cachedGet("tally:purchases", "/tally/purchases"));
 router.get("/quick-questions", cachedGet("tally:quick-questions", "/tally/quick-questions"));
+
+// Added 2026-12-04 (global period selector) — /overview, /sales, /purchases
+// now accept from_date/to_date. The OLD cachedGet() helper above hardcodes
+// one shared cache key and never forwards query params at all, which would
+// have silently ignored a caller's period AND served one period's cached
+// response to every other period's request — a real, bug-shaped gap, not
+// a hypothetical one. stock/outstanding/files-status/quick-questions have
+// no period of their own (current-balance snapshots) and keep the
+// original unparameterized cachedGet() unchanged.
+const periodQuery = z.object({
+  from_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  to_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+});
+
+function cachedPeriodGet(cacheKeyPrefix: string, path: string) {
+  return async (req: import("express").Request, res: import("express").Response, next: import("express").NextFunction) => {
+    try {
+      const { from_date, to_date } = req.query as unknown as z.infer<typeof periodQuery>;
+      const cacheKey = `${cacheKeyPrefix}:${from_date ?? ""}:${to_date ?? ""}`;
+      const { value, hit } = await getOrSet(cacheKey, 5 * 60 * 1000, () => pyClient.get(path, { from_date, to_date }));
+      res.set("X-Cache", hit ? "HIT" : "MISS").json(value);
+    } catch (err) {
+      next(err);
+    }
+  };
+}
+
+router.get("/overview", validate(periodQuery, "query"), cachedPeriodGet("tally:overview", "/tally/overview"));
+router.get("/sales", validate(periodQuery, "query"), cachedPeriodGet("tally:sales", "/tally/sales"));
+router.get("/purchases", validate(periodQuery, "query"), cachedPeriodGet("tally:purchases", "/tally/purchases"));
 
 const analyticsQuery = z.object({
   current_rate: z.coerce.number().optional(),

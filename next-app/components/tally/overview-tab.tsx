@@ -3,13 +3,19 @@ import { SectionSkeleton, ErrorState } from "@/components/shared/state-views";
 import { MetricCard } from "@/components/dashboard/metric-card";
 import { useTallyOverview } from "@/hooks/use-tally";
 import { formatCompactInr, formatLongDate } from "@/lib/utils/format";
+import { usePeriodSelection } from "@/stores/period-store";
 
 // Port of web/src/pages/Tally.tsx's OverviewTab. Batch 2 (2026-12-02) —
 // every figure here now comes from the real, Tally-synced store (see
 // types/tally.ts's own header comment); a `null` value renders as "Not
-// available" via MetricCard, never a fabricated 0.
+// available" via MetricCard, never a fabricated 0. Added 2026-12-04 —
+// follows the shared global period selector for sales_summary only;
+// health/working_capital/stock_summary/outstanding_summary are current-
+// state snapshots unaffected by the selector (see fastapi_service/
+// routers/tally.py's own /overview docstring).
 export function TallyOverviewTab() {
-  const { data, isLoading, isError, refetch } = useTallyOverview();
+  const period = usePeriodSelection();
+  const { data, isLoading, isError, refetch } = useTallyOverview(period.range);
 
   if (isLoading) return <SectionSkeleton rows={4} />;
   if (isError || !data) return <ErrorState description="Could not load the Tally overview." onRetry={() => refetch()} />;

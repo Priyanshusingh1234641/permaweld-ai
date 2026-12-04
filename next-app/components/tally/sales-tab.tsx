@@ -6,10 +6,15 @@ import { MetricCard } from "@/components/dashboard/metric-card";
 import { NoDataWarning } from "./no-data-warning";
 import { useTallySales } from "@/hooks/use-tally";
 import { formatCompactInr, formatNumber } from "@/lib/utils/format";
+import { usePeriodSelection } from "@/stores/period-store";
 
-// Port of web/src/pages/Tally.tsx's SalesTab.
+// Port of web/src/pages/Tally.tsx's SalesTab. Added 2026-12-04 — follows
+// the shared global period selector (full from_date/to_date granularity,
+// unlike the dashboard/sales pages which can only resolve to a fiscal
+// year — this endpoint genuinely supports month-level/custom ranges).
 export function TallySalesTab() {
-  const { data, isLoading, isError, refetch } = useTallySales();
+  const period = usePeriodSelection();
+  const { data, isLoading, isError, refetch } = useTallySales(period.range);
 
   if (isLoading) return <SectionSkeleton rows={4} />;
   if (isError || !data) return <ErrorState description="Could not load Tally sales data." onRetry={() => refetch()} />;

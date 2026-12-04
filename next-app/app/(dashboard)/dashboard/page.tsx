@@ -25,16 +25,32 @@ import { TenderStackCard } from "@/components/dashboard/tender-stack-card";
 import { AttentionList, sortByUrgency, type AttentionItem } from "@/components/dashboard/attention-list";
 import { fullNameTitleCase } from "@/components/dashboard/desk-page-header";
 import { TallyDataAsOfBadge } from "@/components/shared/tally-data-as-of-badge";
+import { PeriodSelector } from "@/components/shared/period-selector";
+import { DataFreshnessBadge } from "@/components/shared/data-freshness-badge";
+import { usePeriodSelection } from "@/stores/period-store";
 
 export function DashboardContent() {
   const years = useOverviewYears();
-  const latestYear = years.data?.years[years.data.years.length - 1];
+  // Added 2026-12-04 (global period selector) — the KPI tiles below now
+  // follow the shared period store's fiscal year (default "This FY" =
+  // the current FY, same as the old "latest year" default), instead of
+  // always pinning to whichever year happened to sync most recently.
+  // getOverview(year) only ever had FY granularity to begin with (no
+  // month-level breakdown exists in this API) — a month/custom quick
+  // pick here still resolves to its own containing FY via
+  // getSelection().fiscalYear, so the tiles always show SOME real,
+  // period-selector-driven year rather than silently ignoring the
+  // control.
+  const period = usePeriodSelection();
+  const selectedYear = years.data?.years.includes(period.fiscalYear)
+    ? period.fiscalYear
+    : years.data?.years[years.data.years.length - 1];
   // MASTER TASK v2, Part A.3/B — TopBar (components/layout/topbar.tsx) now
   // renders the real "{greeting}, {firstName}" + role + "FY <year>" header
   // row itself (greeting=true), including the AI search + bell + avatar —
   // this page no longer renders its own duplicate copy of that row below.
-  usePageHeader("Dashboard", latestYear ? `FY ${latestYear}` : undefined, true);
-  const overview = useOverview(latestYear);
+  usePageHeader("Dashboard", selectedYear ? `FY ${selectedYear}` : undefined, true);
+  const overview = useOverview(selectedYear);
   const history = useOverviewHistory(years.data?.years ?? []);
   const automation = useAutomationStatus();
   const approvals = useApprovals("pending");
@@ -194,6 +210,13 @@ export function DashboardContent() {
     // route gets the same correct reflow, not just this one.
     <div className="dashboard-canvas ai-workspace">
       <div className="space-y-6">
+        {/* Added 2026-12-04 — global period selector + freshness badge.
+            Below the TopBar's own greeting row, above the KPI tiles. */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <PeriodSelector />
+          <DataFreshnessBadge />
+        </div>
+
         {/* Row 2 — exactly 4 KPI tiles, each with a real mini-chart where
             real history exists. */}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">

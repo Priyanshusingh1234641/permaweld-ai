@@ -11,6 +11,8 @@ import { TallyOutstandingTab } from "@/components/tally/outstanding-tab";
 import { TallyPurchasesTab } from "@/components/tally/purchases-tab";
 import { TallyAnalyticsTab } from "@/components/tally/analytics-tab";
 import { TallyAiChatTab } from "@/components/tally/ai-chat-tab";
+import { PeriodSelector } from "@/components/shared/period-selector";
+import { DataFreshnessBadge } from "@/components/shared/data-freshness-badge";
 
 // Port of web/src/pages/Tally.tsx ("Live Tally" in the approved nav) —
 // md-only (server/src/routes/tally.routes.ts). All 7 tabs migrated, all
@@ -26,6 +28,14 @@ function TallyContent() {
     // batches. Every other tab's data and the AI Chat tab's own pipeline
     // are untouched.
     <div className="ai-workspace">
+      {/* Added 2026-12-04 — global period selector + freshness badge,
+          shared by the Overview/Sales/Purchases tabs below (Stock/
+          Outstanding/Analytics/AI Chat are current-state/point-in-time
+          and unaffected by the selector). */}
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <PeriodSelector />
+        <DataFreshnessBadge />
+      </div>
       {/* MASTER TASK v2, Part A.1 — see admin/users/page.tsx's identical
           comment: a real Card now supplies the white surface TabsContent
           itself doesn't. */}

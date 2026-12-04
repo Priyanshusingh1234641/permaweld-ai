@@ -13,6 +13,7 @@ import { TALLY_ROLES } from "@/lib/domain/roles";
 import { usePurchaseHistory } from "@/hooks/use-purchase-history";
 import { formatInr, formatNumber } from "@/lib/utils/format";
 import { Clock, HelpCircle, Inbox } from "lucide-react";
+import { DataFreshnessBadge } from "@/components/shared/data-freshness-badge";
 
 // Phase 77 — read-only Purchase History page, the missing UI destination
 // Phase 76's own report flagged. Backend gate: requireRole("md") on
@@ -50,6 +51,11 @@ export function PurchaseHistoryContent() {
     // the Phase 77 OPEN_PURCHASE_HISTORY pre-fill wiring above is
     // untouched.
     <div className="ai-workspace space-y-6 rounded-[var(--radius-card)] bg-background p-4 lg:p-6">
+      {/* Added 2026-12-04 — freshness badge only: this page is a
+          party-filtered lookup, not a period report (the real
+          period-selector-driven purchases view is Live Tally's own
+          Purchases tab). */}
+      <DataFreshnessBadge />
       <Card>
         <CardHeader>
           <CardTitle>Find a party&apos;s purchase history</CardTitle>

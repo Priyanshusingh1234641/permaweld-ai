@@ -211,3 +211,63 @@ def get_sync_cursor_store() -> SyncCursorStore:
     if _STORE is None:
         _STORE = SyncCursorStore()
     return _STORE
+
+
+# Owner request, 2026-12-04 — the global period selector's "Tally data as
+# of <date/time>" freshness badge needs a real wall-clock health signal,
+# distinct from agent_core.tally_history.data_as_of.get_tally_data_as_of_
+# date() (which answers "how recent is the latest real VOUCHER business
+# date" — a data-content question that stays frozen at a backup's own
+# cutoff date regardless of how often the sync job runs). This instead
+# answers "did the daily sync job itself last run successfully, and how
+# long ago" — a sync-PROCESS health question.
+_VOUCHER_ENTITY_TYPES = ("sales", "purchase", "receipt", "payment", "journal", "contra", "sales_return", "purchase_return")
+
+AMBER_AFTER_HOURS = 24
+RED_AFTER_HOURS = 4 * 24
+
+
+def get_overall_sync_freshness(entity_types: tuple[str, ...] | None = None, store: "SyncCursorStore | None" = None) -> dict[str, Any]:
+    """The MOST RECENT successful ("success" or "partial", never "error")
+    sync attempt across `entity_types` (default: the same voucher-shaped
+    types get_tally_data_as_of_date() covers — the daily tallyIngestion
+    job's own scope). Using the most recent (not oldest) successful
+    attempt across these types answers "did today's sync run go through
+    at all" — a rarely-touched reference entity type elsewhere in the
+    store must never make this look falsely stale.
+
+    Returns {"last_successful_sync_at": iso str | None,
+             "hours_since_last_successful_sync": float | None,
+             "status": "fresh" | "amber" | "red" | "never_synced"}.
+    Thresholds match the owner's own spec: amber beyond 24h, red beyond
+    4 days (96h)."""
+    types = entity_types or _VOUCHER_ENTITY_TYPES
+    store = store or get_sync_cursor_store()
+    cursors = [c for c in store.all_cursors() if c["entity_type"] in types]
+
+    successful_timestamps = [
+        c["last_attempt_at"] for c in cursors
+        if c.get("last_attempt_at") and c.get("last_status") in ("success", "partial")
+    ]
+    if not successful_timestamps:
+        return {"last_successful_sync_at": None, "hours_since_last_successful_sync": None, "status": "never_synced"}
+
+    most_recent = max(successful_timestamps)  # ISO 8601 strings sort chronologically
+    most_recent_dt = datetime.fromisoformat(most_recent)
+    now = datetime.now(timezone.utc)
+    if most_recent_dt.tzinfo is None:
+        most_recent_dt = most_recent_dt.replace(tzinfo=timezone.utc)
+    hours_since = (now - most_recent_dt).total_seconds() / 3600
+
+    if hours_since > RED_AFTER_HOURS:
+        status = "red"
+    elif hours_since > AMBER_AFTER_HOURS:
+        status = "amber"
+    else:
+        status = "fresh"
+
+    return {
+        "last_successful_sync_at": most_recent,
+        "hours_since_last_successful_sync": round(hours_since, 1),
+        "status": status,
+    }

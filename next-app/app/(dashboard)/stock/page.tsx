@@ -14,6 +14,7 @@ import { useAuthStore } from "@/stores/auth-store";
 import { formatNumber } from "@/lib/utils/format";
 import { categoricalColor } from "@/lib/utils/chart-colors";
 import { SalesImportPanel } from "@/components/stock/sales-import-panel";
+import { DataFreshnessBadge } from "@/components/shared/data-freshness-badge";
 import { DispatchLedgerPanel } from "@/components/stock/dispatch-ledger-panel";
 import { StockManagerDispatchPanel } from "@/components/stock/stock-manager-dispatch-panel";
 import { HeroStackCard } from "@/components/dashboard/hero-stack-card";
@@ -217,6 +218,12 @@ function StockContent() {
 
   return (
     <div className="ai-workspace dashboard-canvas">
+      {/* Added 2026-12-04 — freshness badge only, no period selector:
+          stock is a current-balance snapshot (Tally's own $ClosingBalance
+          has no "as of a past date" concept). */}
+      <div className="mb-4">
+        <DataFreshnessBadge />
+      </div>
       <Tabs defaultValue="overview">
         <TabsList>
           <TabsTrigger value="overview">Overview</TabsTrigger>

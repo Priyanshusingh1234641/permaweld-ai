@@ -37,6 +37,7 @@ import { AttentionList, sortByUrgency, type AttentionItem } from "@/components/d
 import { Reveal } from "@/components/motion/stagger";
 import { AnimatedGauge } from "@/components/motion/animated-gauge";
 import { fullNameTitleCase } from "@/components/dashboard/desk-page-header";
+import { DataFreshnessBadge } from "@/components/shared/data-freshness-badge";
 
 // Phase 59 — Payment Collection Intelligence & Cash Flow Monitoring.
 function CollectionTaskRow({ task }: { task: CollectionTask }) {
@@ -188,6 +189,13 @@ export function OutstandingContent() {
     // adding a second rounded/padded wrapper read as a card nested inside
     // a bigger card.
     <div className="ai-workspace dashboard-canvas space-y-6">
+      {/* Added 2026-12-04 — freshness badge only, no period selector:
+          outstanding is a current-balance snapshot with no historical
+          per-date figure to filter to (Tally's own $ClosingBalance has
+          no "as of a past date" concept — see fastapi_service/routers/
+          tally.py's /overview docstring for the same reasoning applied
+          to working_capital). */}
+      <DataFreshnessBadge />
       {/* Live-review fix — was "The sole authoritative outstanding
           figure system-wide" (developer-facing data-provenance wording);
           the plain business meaning instead. */}

@@ -32,18 +32,20 @@ export interface TallyHealth {
 export interface TallyOverview {
   health: TallyHealth;
   working_capital: TallyWorkingCapital;
-  sales_summary: { total_revenue: number; total_transactions: number; total_clients: number | null } | null;
+  sales_summary: { total_revenue: number | null; total_transactions: number; total_clients: number | null } | null;
   stock_summary: TallyStock | null;
   outstanding_summary: { status?: string; total_outstanding: number | null; critical_clients: number | null; high_risk_clients: number | null; total_clients: number | null } | null;
   as_of: string | null;
+  period?: { from: string | null; to: string | null };
 }
 
 export interface TallySales {
-  total_revenue: number;
-  total_clients: number;
+  total_revenue: number | null;
+  total_clients: number | null;
   total_transactions: number;
   top_clients: { client: string; revenue: number }[];
   monthly: { month: string; revenue: number }[];
+  period?: { from: string | null; to: string | null };
 }
 
 export interface TallyStock {
