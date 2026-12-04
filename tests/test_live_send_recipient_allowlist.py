@@ -25,8 +25,11 @@ if str(REPO_ROOT) not in sys.path:
 
 from agent_core.notifications.live_send_gate import (
     filter_allowed_recipients,
+    filter_allowed_recipients_for_login_code,
     get_allowed_recipients,
+    get_login_code_allowed_recipients,
     is_recipient_allowed,
+    is_recipient_allowed_for_login_code,
 )
 from agent_core.notifications.test_mode_outbox import list_outbox
 
@@ -54,6 +57,83 @@ class TestAllowlistParsing(unittest.TestCase):
             allowed, blocked = filter_allowed_recipients(["desk1@example.com", "MD@example.com", "desk2@example.com"])
         self.assertEqual(allowed, ["MD@example.com"])
         self.assertEqual(blocked, ["desk1@example.com", "desk2@example.com"])
+
+
+class TestLoginCodeAllowlistUnion(unittest.TestCase):
+    """Owner request, 2026-12-04 — OTP Stage 2 prep. LOGIN_CODE_ALLOWED_
+    RECIPIENTS is a SECOND, narrower allowlist that ONLY the dedicated
+    login-code send path may consult (the union with the general
+    LIVE_SEND_ALLOWED_RECIPIENTS) — every other sender in this app must
+    keep using is_recipient_allowed()/filter_allowed_recipients() above,
+    which never looks at this second list."""
+
+    def test_unset_login_code_list_contributes_nothing(self):
+        with patch.dict("os.environ", {"LIVE_SEND_ALLOWED_RECIPIENTS": "priyanshu@permaweld.com"}, clear=False):
+            import os
+
+            os.environ.pop("LOGIN_CODE_ALLOWED_RECIPIENTS", None)
+            self.assertEqual(get_login_code_allowed_recipients(), set())
+            self.assertTrue(is_recipient_allowed_for_login_code("priyanshu@permaweld.com"))
+            self.assertFalse(is_recipient_allowed_for_login_code("lijo@permaweld.com"))
+
+    def test_an_address_only_in_the_login_code_list_passes_the_union_check(self):
+        with patch.dict("os.environ", {"LIVE_SEND_ALLOWED_RECIPIENTS": "priyanshu@permaweld.com", "LOGIN_CODE_ALLOWED_RECIPIENTS": "lijo@permaweld.com"}):
+            self.assertTrue(is_recipient_allowed_for_login_code("lijo@permaweld.com"))
+            self.assertTrue(is_recipient_allowed_for_login_code("priyanshu@permaweld.com"))  # still covered by the general list too
+            self.assertFalse(is_recipient_allowed_for_login_code("manikantan@permaweld.com"))
+
+    def test_the_general_check_never_sees_the_login_code_only_address(self):
+        """The whole point: widening LOGIN_CODE_ALLOWED_RECIPIENTS must
+        NEVER widen what is_recipient_allowed()/filter_allowed_recipients()
+        (every other sender) considers allowed."""
+        with patch.dict("os.environ", {"LIVE_SEND_ALLOWED_RECIPIENTS": "priyanshu@permaweld.com", "LOGIN_CODE_ALLOWED_RECIPIENTS": "lijo@permaweld.com"}):
+            self.assertFalse(is_recipient_allowed("lijo@permaweld.com"))
+            allowed, blocked = filter_allowed_recipients(["lijo@permaweld.com", "priyanshu@permaweld.com"])
+            self.assertEqual(allowed, ["priyanshu@permaweld.com"])
+            self.assertEqual(blocked, ["lijo@permaweld.com"])
+
+    def test_filter_allowed_recipients_for_login_code_splits_using_the_union(self):
+        with patch.dict("os.environ", {"LIVE_SEND_ALLOWED_RECIPIENTS": "priyanshu@permaweld.com", "LOGIN_CODE_ALLOWED_RECIPIENTS": "lijo@permaweld.com,manikantan@permaweld.com"}):
+            allowed, blocked = filter_allowed_recipients_for_login_code(["priyanshu@permaweld.com", "lijo@permaweld.com", "jagdish@permaweld.com"])
+        self.assertEqual(allowed, ["priyanshu@permaweld.com", "lijo@permaweld.com"])
+        self.assertEqual(blocked, ["jagdish@permaweld.com"])
+
+
+class TestReportSenderLoginCodeAllowlist(unittest.TestCase):
+    """send_email_with_pdf's allow_login_code_recipients parameter —
+    defaults False (every pre-existing caller, unchanged behavior);
+    True is passed ONLY by the dedicated /notifications/send-login-code
+    route, never settable via any other request body in this app."""
+
+    def test_default_false_blocks_a_login_code_only_address_exactly_like_before(self):
+        import report_sender
+
+        with patch.dict("os.environ", {"LIVE_SEND_ENABLED": "true", "LIVE_SEND_ALLOWED_RECIPIENTS": "priyanshu@permaweld.com", "LOGIN_CODE_ALLOWED_RECIPIENTS": "lijo@permaweld.com"}):
+            result = report_sender.send_email_with_pdf(to_emails=["lijo@permaweld.com"], subject="Daily Report", body_text="b", pdf_bytes=b"%PDF-1.4")
+        self.assertFalse(result["success"])
+        self.assertIn("not in allowlist", result["message"])
+
+    def test_true_allows_a_login_code_only_address_through(self):
+        import report_sender
+
+        with patch.dict("os.environ", {"LIVE_SEND_ENABLED": "true", "LIVE_SEND_ALLOWED_RECIPIENTS": "priyanshu@permaweld.com", "LOGIN_CODE_ALLOWED_RECIPIENTS": "lijo@permaweld.com"}), \
+             patch("smtplib.SMTP_SSL") as mock_smtp:
+            mock_server = MagicMock()
+            mock_server.mail.return_value = (250, b"OK")
+            mock_server.rcpt.return_value = (250, b"OK")
+            mock_server.data.return_value = (250, b"2.0.0 OK test - gsmtp")
+            mock_smtp.return_value.__enter__.return_value = mock_server
+            result = report_sender.send_email_with_pdf(
+                to_emails=["lijo@permaweld.com"], subject="Your Permaweld AI login code", body_text="b", pdf_bytes=b"",
+                allow_login_code_recipients=True,
+            )
+        if result["success"]:
+            self.assertEqual(result["smtp_data_reply_code"], 250)
+        else:
+            # No Gmail credentials configured locally — still proves the
+            # allowlist itself did not block (the real failure point is
+            # the credentials check, never "not in allowlist").
+            self.assertNotIn("not in allowlist", result["message"])
 
 
 class TestReportSenderEmailAllowlist(unittest.TestCase):

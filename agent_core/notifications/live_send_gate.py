@@ -77,6 +77,52 @@ def filter_allowed_recipients(recipients: list[str]) -> tuple[list[str], list[st
     return allowed, blocked
 
 
+# Owner request, 2026-12-04 — OTP Stage 2 prep. Widening
+# LIVE_SEND_ALLOWED_RECIPIENTS to cover desk staff would ALSO widen every
+# OTHER real-send path (daily report, critical alerts, manual stock
+# report) to them, since it's one flat gate shared by every sender — an
+# md later adding one of these addresses to some unrelated recipient
+# config would no longer be caught by anything. LOGIN_CODE_ALLOWED_
+# RECIPIENTS is a second, narrower allowlist that ONLY the dedicated
+# login-code send path may consult (report_sender.send_email_with_pdf's
+# `allow_login_code_recipients` parameter — never a request field any
+# HTTP caller can set; see that function's own docstring). Every other
+# sender in this app calls is_recipient_allowed()/filter_allowed_
+# recipients() above, which never looks at this second list at all.
+def get_login_code_allowed_recipients() -> set[str]:
+    """Comma-separated LOGIN_CODE_ALLOWED_RECIPIENTS, same parsing
+    convention as get_allowed_recipients() above. Unset/empty means this
+    list contributes nothing — a recipient still needs to be on the
+    general LIVE_SEND_ALLOWED_RECIPIENTS OR this one, never neither."""
+    raw = os.getenv("LOGIN_CODE_ALLOWED_RECIPIENTS", "")
+    return {r.strip().lower() for r in raw.split(",") if r.strip()}
+
+
+def is_recipient_allowed_for_login_code(recipient: str | None) -> bool:
+    """True if `recipient` is on EITHER LIVE_SEND_ALLOWED_RECIPIENTS or
+    LOGIN_CODE_ALLOWED_RECIPIENTS — the union. Used ONLY by the login-
+    code send path; every other sender must keep using
+    is_recipient_allowed() above, which never consults the second list."""
+    if not recipient:
+        return False
+    r = recipient.strip().lower()
+    return r in get_allowed_recipients() or r in get_login_code_allowed_recipients()
+
+
+def filter_allowed_recipients_for_login_code(recipients: list[str]) -> tuple[list[str], list[str]]:
+    """Same contract as filter_allowed_recipients() above, but checking
+    the login-code union gate instead of the general allowlist alone.
+    The login-code send path always calls this with exactly one
+    recipient (the person logging in) — the list shape is kept only for
+    parity with the general function, not because a login code is ever
+    multi-recipient."""
+    allowed: list[str] = []
+    blocked: list[str] = []
+    for r in recipients:
+        (allowed if is_recipient_allowed_for_login_code(r) else blocked).append(r)
+    return allowed, blocked
+
+
 class LiveSendBlockedInTestsError(RuntimeError):
     """Raised by the root conftest.py's safety-net fixture when a test
     tries to construct a real SMTP connection or reach a real send/

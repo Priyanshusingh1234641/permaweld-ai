@@ -26,6 +26,27 @@ async function sendPlainEmail(toEmail: string, subject: string, bodyText: string
   }
 }
 
+// Owner request, 2026-12-04 (OTP Stage 2 prep) — the ONE caller allowed
+// to reach the dedicated POST /notifications/send-login-code route,
+// which is the only server-side path that checks the narrower
+// LOGIN_CODE_ALLOWED_RECIPIENTS allowlist (union with the general
+// LIVE_SEND_ALLOWED_RECIPIENTS — see report_sender.send_email_with_pdf's
+// own docstring). alertMd() below, and every other sender in this app,
+// keeps calling sendPlainEmail() -> /notifications/send-email, which
+// only ever checks the general allowlist — never this one.
+async function sendLoginCodeEmail(toEmail: string, subject: string, bodyText: string, fromName?: string): Promise<SendEmailResult> {
+  try {
+    return await pyClient.post<SendEmailResult>("/notifications/send-login-code", {
+      to_email: toEmail,
+      subject,
+      body_text: bodyText,
+      ...(fromName ? { from_name: fromName } : {}),
+    });
+  } catch (err: any) {
+    return { success: false, message: err?.message ?? "send failed" };
+  }
+}
+
 // Exact copy per the spec — nothing added, nothing omitted. `code` is the
 // only variable part.
 export function loginCodeEmailBody(code: string): string {
@@ -33,14 +54,14 @@ export function loginCodeEmailBody(code: string): string {
 }
 
 // "Permaweld Security" (owner request, 2026-11-27) — distinct from the
-// "Permaweld Reports" display name every other email through this same
-// /notifications/send-email endpoint uses (report_sender.py's own
-// default, unchanged here), so a login code is visibly distinguishable
-// from a report in an inbox.
+// "Permaweld Reports" display name every other email through
+// /notifications/send-email uses (report_sender.py's own default,
+// unchanged here), so a login code is visibly distinguishable from a
+// report in an inbox.
 const LOGIN_CODE_FROM_NAME = "Permaweld Security";
 
 export function sendLoginCode(email: string, code: string): Promise<SendEmailResult> {
-  return sendPlainEmail(email, "Your Permaweld AI login code", loginCodeEmailBody(code), LOGIN_CODE_FROM_NAME);
+  return sendLoginCodeEmail(email, "Your Permaweld AI login code", loginCodeEmailBody(code), LOGIN_CODE_FROM_NAME);
 }
 
 // Best-effort — notifies every active md ACCOUNT's own PEOPLE who have an

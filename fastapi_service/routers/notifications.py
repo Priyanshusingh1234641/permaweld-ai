@@ -45,6 +45,33 @@ async def send_email(body: EmailRequest):
     )
 
 
+class LoginCodeEmailRequest(BaseModel):
+    to_email: str
+    subject: str
+    body_text: str
+    from_name: str | None = None
+
+
+# Owner request, 2026-12-04 (OTP Stage 2 prep) — the ONE dedicated send
+# path allowed to check LOGIN_CODE_ALLOWED_RECIPIENTS (union with the
+# general LIVE_SEND_ALLOWED_RECIPIENTS — see report_sender.send_email_
+# with_pdf's own docstring for allow_login_code_recipients). Deliberately
+# a SEPARATE route from /send-email above, not a shared "purpose" field
+# on EmailRequest: no request body anywhere lets a caller opt itself
+# into the wider allowlist — only server/src/services/notify.ts's
+# sendLoginCode() calls this route at all; alertMd() and every other
+# sender in this app still goes through /send-email above, which always
+# passes allow_login_code_recipients=False (the default).
+@router.post("/send-login-code")
+async def send_login_code(body: LoginCodeEmailRequest):
+    from report_sender import send_email_with_pdf
+    kwargs = {"from_name": body.from_name} if body.from_name else {}
+    return await run_in_threadpool(
+        send_email_with_pdf, [body.to_email], body.subject, body.body_text, b"", "report.pdf", "",
+        allow_login_code_recipients=True, **kwargs,
+    )
+
+
 class DailyBriefingSendRequest(BaseModel):
     to_emails: list[str]
 

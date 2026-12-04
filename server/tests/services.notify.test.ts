@@ -33,18 +33,25 @@ describe("notify — loginCodeEmailBody / sendLoginCode", () => {
     );
   });
 
-  it("sendLoginCode posts to the existing plain-text /notifications/send-email path with pdf_bytes omitted, and a distinct from_name", async () => {
+  // Owner request, 2026-12-04 (OTP Stage 2 prep) — sendLoginCode now
+  // hits a SEPARATE, dedicated route (/notifications/send-login-code),
+  // the only one the server allows to check the narrower
+  // LOGIN_CODE_ALLOWED_RECIPIENTS allowlist — never the general
+  // /notifications/send-email path every other sender (alertMd
+  // included) still uses.
+  it("sendLoginCode posts to the DEDICATED /notifications/send-login-code path (never /notifications/send-email), with a distinct from_name", async () => {
     pyClientPost.mockResolvedValue({ success: true, message: "sent" });
     const { sendLoginCode } = await import("../src/services/notify");
 
     const result = await sendLoginCode("desk1@permaweld.com", "654321");
 
-    expect(pyClientPost).toHaveBeenCalledWith("/notifications/send-email", {
-      to_emails: ["desk1@permaweld.com"],
+    expect(pyClientPost).toHaveBeenCalledWith("/notifications/send-login-code", {
+      to_email: "desk1@permaweld.com",
       subject: "Your Permaweld AI login code",
       body_text: "Your Permaweld AI login code is 654321. Valid for 10 minutes. If this wasn't you, contact Priyanshu.",
       from_name: "Permaweld Security",
     });
+    expect(pyClientPost).not.toHaveBeenCalledWith("/notifications/send-email", expect.anything());
     expect(result).toEqual({ success: true, message: "sent" });
   });
 
@@ -137,5 +144,19 @@ describe("notify — alertMd", () => {
     const { alertMd } = await import("../src/services/notify");
 
     await expect(alertMd("test")).resolves.toBeUndefined();
+  });
+
+  // Owner request, 2026-12-04 (OTP Stage 2 prep) — alertMd must keep
+  // using the general allowlist path, never the login-code-only route,
+  // or an md-blocked-login alert would start checking LOGIN_CODE_
+  // ALLOWED_RECIPIENTS too (a gate meant only for the code itself).
+  it("never posts to the dedicated login-code route", async () => {
+    loadUsers.mockReturnValue({ md1: { role: "md", active: true, people: [{ id: "p1", name: "Demo Person", email: "md1@permaweld.com" }] } });
+    pyClientPost.mockResolvedValue({ success: true, message: "sent" });
+    const { alertMd } = await import("../src/services/notify");
+
+    await alertMd("test");
+
+    expect(pyClientPost).not.toHaveBeenCalledWith("/notifications/send-login-code", expect.anything());
   });
 });

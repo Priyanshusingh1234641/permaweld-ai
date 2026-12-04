@@ -114,11 +114,26 @@ def send_email_with_pdf(
     pdf_bytes: bytes,
     pdf_filename: str = "report.pdf",
     body_html: str = "",
-    from_name: str = "Permaweld Reports"
+    from_name: str = "Permaweld Reports",
+    *,
+    allow_login_code_recipients: bool = False,
 ) -> dict:
     """
     Send email with PDF attachment via Gmail SMTP.
     Returns {"success": bool, "message": str}
+
+    `allow_login_code_recipients` (owner request, 2026-12-04, OTP Stage 2
+    prep) — keyword-only, defaults False. True checks the recipient
+    against the UNION of LIVE_SEND_ALLOWED_RECIPIENTS and the narrower
+    LOGIN_CODE_ALLOWED_RECIPIENTS; False (every existing caller, unchanged)
+    checks only the general allowlist. There is deliberately NO way to
+    set this from an HTTP request body anywhere in this app — only
+    fastapi_service/routers/notifications.py's dedicated POST
+    /send-login-code route passes True, hardcoded, never from caller
+    input. Every other sender (daily report, critical alerts, manual
+    stock report, the general POST /send-email route) always leaves this
+    False, so widening LOGIN_CODE_ALLOWED_RECIPIENTS can only ever widen
+    who receives a login code — never any other automated email.
     """
     # Real incident, 2026-11-10 — see agent_core/notifications/
     # live_send_gate.py's own docstring.
@@ -136,9 +151,10 @@ def send_email_with_pdf(
     # Owner request, 2026-11-20 — recipient allowlist. Sends only to the
     # allowed subset; the rest are recorded to the outbox instead of
     # silently dropped, never an all-or-nothing block.
-    from agent_core.notifications.live_send_gate import filter_allowed_recipients
+    from agent_core.notifications.live_send_gate import filter_allowed_recipients, filter_allowed_recipients_for_login_code
 
-    allowed_emails, blocked_emails = filter_allowed_recipients(to_emails)
+    filter_fn = filter_allowed_recipients_for_login_code if allow_login_code_recipients else filter_allowed_recipients
+    allowed_emails, blocked_emails = filter_fn(to_emails)
     if blocked_emails:
         try:
             from agent_core.notifications.test_mode_outbox import send_test_mode
