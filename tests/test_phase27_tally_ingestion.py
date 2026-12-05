@@ -278,6 +278,7 @@ class TestRunIngestion(unittest.TestCase):
             patch("utils.tally_connector.fetch_purchases_live", return_value=empty),
             patch("utils.tally_connector.fetch_stock_live", return_value=empty),
             patch("utils.tally_connector.fetch_outstanding_live", return_value=empty),
+            patch("utils.tally_connector.fetch_payables_live", return_value=empty),
             patch("utils.tally_connector.fetch_receipts_live", return_value=empty),
             patch("utils.tally_connector.fetch_payments_live", return_value=empty),
             patch("utils.tally_connector.fetch_journal_live", return_value=empty),
@@ -304,6 +305,7 @@ class TestRunIngestion(unittest.TestCase):
             patch("utils.tally_connector.fetch_purchases_live", return_value=empty),
             patch("utils.tally_connector.fetch_stock_live", return_value=empty),
             patch("utils.tally_connector.fetch_outstanding_live", return_value=empty),
+            patch("utils.tally_connector.fetch_payables_live", return_value=empty),
             patch("utils.tally_connector.fetch_receipts_live", return_value=empty),
             patch("utils.tally_connector.fetch_payments_live", return_value=empty),
             patch("utils.tally_connector.fetch_journal_live", return_value=empty),
@@ -325,6 +327,7 @@ class TestRunIngestion(unittest.TestCase):
             patch("utils.tally_connector.fetch_purchases_live", return_value=empty),
             patch("utils.tally_connector.fetch_stock_live", return_value=empty),
             patch("utils.tally_connector.fetch_outstanding_live", side_effect=RuntimeError("Tally timeout")),
+            patch("utils.tally_connector.fetch_payables_live", return_value=empty),
             patch("utils.tally_connector.fetch_receipts_live", return_value=empty),
             patch("utils.tally_connector.fetch_payments_live", return_value=empty),
             patch("utils.tally_connector.fetch_journal_live", return_value=empty),
@@ -405,6 +408,7 @@ class TestIncrementalSyncCursor(unittest.TestCase):
         not a hypothetical, a real error hit here)."""
         names = [
             "fetch_purchases_live", "fetch_stock_live", "fetch_outstanding_live",
+            "fetch_payables_live",
             "fetch_receipts_live", "fetch_payments_live", "fetch_journal_live",
             "fetch_contra_live", "fetch_sales_returns_live", "fetch_purchase_returns_live",
         ]

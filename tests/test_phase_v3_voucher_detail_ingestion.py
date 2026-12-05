@@ -338,6 +338,7 @@ class TestRunScheduledIngestion(unittest.TestCase):
             stack.enter_context(patch("utils.tally_connector.is_tally_running", return_value=True))
             for name in (
                 "fetch_sales_live", "fetch_purchases_live", "fetch_stock_live", "fetch_outstanding_live",
+                "fetch_payables_live",
                 "fetch_receipts_live", "fetch_payments_live", "fetch_journal_live", "fetch_contra_live",
                 "fetch_sales_returns_live", "fetch_purchase_returns_live",
             ):

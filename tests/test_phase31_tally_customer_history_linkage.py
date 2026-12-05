@@ -128,6 +128,7 @@ class _IsolatedStoresMixin:
             patch("utils.tally_connector.fetch_purchases_live", return_value=purchases if purchases is not None else empty),
             patch("utils.tally_connector.fetch_stock_live", return_value=stock if stock is not None else empty),
             patch("utils.tally_connector.fetch_outstanding_live", return_value=outstanding if outstanding is not None else empty),
+            patch("utils.tally_connector.fetch_payables_live", return_value=empty),
             patch("utils.tally_connector.fetch_receipts_live", return_value=empty),
             patch("utils.tally_connector.fetch_payments_live", return_value=empty),
             patch("utils.tally_connector.fetch_journal_live", return_value=empty),

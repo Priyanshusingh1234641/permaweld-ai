@@ -62,6 +62,21 @@ def load_receipt() -> tuple[list[dict], dict]:
     return rows, _entity_freshness("receipt", records)
 
 
+def load_payment() -> tuple[list[dict], dict]:
+    """Phase B, Tally Full Accuracy (2026-12-05) — "payment" vouchers
+    were already being ingested into the historical store (same
+    _VOUCHER_ENTITY_FETCHERS pipeline as receipt/journal/contra/returns)
+    but had no analytics_store loader at all, so no figure anywhere
+    could ever use them. Same pattern as load_receipt() above, same
+    shared cross-company dedup fix."""
+    from agent_core.tally_history.cross_company_dedup import dedupe_cross_company_voucher_records
+
+    store = get_tally_historical_store()
+    records = dedupe_cross_company_voucher_records(store.list_all("payment"))
+    rows = [dict(r["data"]) for r in records]
+    return rows, _entity_freshness("payment", records)
+
+
 def _flatten_voucher_detail_lines(entity_type: str) -> tuple[list[dict], dict]:
     """sales_detail / purchase_detail — one row per inventory line item.
     A voucher with no inventory_entries at all (common for non-invoice-
@@ -162,6 +177,20 @@ def load_outstanding() -> tuple[list[dict], dict]:
     records = dedupe_cross_company_bill_records(store.list_all("outstanding"))
     rows = [dict(r["data"]) for r in records]
     return rows, _entity_freshness("outstanding", records)
+
+
+def load_payable() -> tuple[list[dict], dict]:
+    """Bill-wise Bills Payable (Sundry Creditors) — Phase B, Tally Full
+    Accuracy (2026-12-05). Mirrors load_outstanding() exactly: same
+    report shape (utils.tally_connector.fetch_payables_live(), the
+    "Bills Payable" mirror of "Bills Receivable"), same cross-company
+    dedup function (generic on data shape, not entity-type-specific)."""
+    from agent_core.tally_history.cross_company_dedup import dedupe_cross_company_bill_records
+
+    store = get_tally_historical_store()
+    records = dedupe_cross_company_bill_records(store.list_all("payable"))
+    rows = [dict(r["data"]) for r in records]
+    return rows, _entity_freshness("payable", records)
 
 
 def _flatten_stock(entity_type: str, balance_field: str) -> tuple[list[dict], dict]:

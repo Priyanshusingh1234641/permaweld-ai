@@ -912,6 +912,43 @@ def fetch_outstanding_live(as_on_date: str = None) -> pd.DataFrame:
         return pd.DataFrame()
 
 
+# Phase B, Tally Full Accuracy (2026-12-05) — Tally's own "Bills Payable"
+# report (Sundry Creditors, the mirror of "Bills Receivable" above) was
+# never tried by this connector before; confirmed live it works via the
+# IDENTICAL request shape and the same _parse_outstanding() parser (228
+# real bills, Rs 88,58,383.32, ageing included) — no new TDL/F12 config
+# needed. A prior pass (2026-12-02 audit) concluded payables had "no
+# Bills Payable entity ingested from Tally at all," which was accurate
+# for what existed then, not a statement that Tally can't provide it.
+def fetch_payables_live(as_on_date: str = None) -> pd.DataFrame:
+    if as_on_date is None:
+        as_on_date = datetime.now().strftime("%Y%m%d")
+
+    xml = f"""<ENVELOPE>
+  <HEADER>
+    <TALLYREQUEST>Export Data</TALLYREQUEST>
+  </HEADER>
+  <BODY>
+    <EXPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>Bills Payable</REPORTNAME>
+        <STATICVARIABLES>
+          <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+          <SVTODATE>{as_on_date}</SVTODATE>
+        </STATICVARIABLES>
+      </REQUESTDESC>
+    </EXPORTDATA>
+  </BODY>
+</ENVELOPE>"""
+
+    try:
+        resp = _post(xml, timeout=90)
+        return _parse_outstanding(resp)
+    except Exception as e:
+        print(f"Payables fetch error: {e}")
+        return pd.DataFrame()
+
+
 # ════════════════════════════════════════════════════════════
 # RICH VOUCHER DETAIL (LIVE) — Complete TallyPrime Data Extraction phase.
 #

@@ -106,6 +106,7 @@ class _IsolatedStoresMixin:
             patch("utils.tally_connector.fetch_purchases_live", return_value=fixtures.get("purchases", empty)),
             patch("utils.tally_connector.fetch_stock_live", return_value=fixtures.get("stock", empty)),
             patch("utils.tally_connector.fetch_outstanding_live", return_value=fixtures.get("outstanding", empty)),
+            patch("utils.tally_connector.fetch_payables_live", return_value=fixtures.get("payables", empty)),
             patch("utils.tally_connector.fetch_receipts_live", return_value=fixtures.get("receipts", empty)),
             patch("utils.tally_connector.fetch_payments_live", return_value=fixtures.get("payments", empty)),
             patch("utils.tally_connector.fetch_journal_live", return_value=fixtures.get("journal", empty)),

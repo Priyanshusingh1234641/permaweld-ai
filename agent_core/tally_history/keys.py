@@ -77,6 +77,11 @@ STABLE_FIELDS: dict[str, tuple[str, ...]] = {
     # then correctly collapses the resulting pair back to one, exactly
     # as it already does for every other duplicate shape it handles.
     "outstanding": ("party", "ref_no", "due_date", "pending", "source_company"),
+    # Bills Payable (Phase B, Tally Full Accuracy, 2026-12-05) — same
+    # shape and same real carried-forward-bill risk as "outstanding"
+    # above, so source_company is included from the start here rather
+    # than needing the same fix added later.
+    "payable": ("party", "ref_no", "due_date", "pending", "source_company"),
     "stock": ("product", "as_on_date"),
     # Tally AI Agent phase — same normalize_voucher_rows() shape and same
     # stable-field reasoning as sales/purchase above (no genuine unique id

@@ -130,6 +130,36 @@ class TestLoaders(unittest.TestCase):
         self.assertEqual(rows, [])
         self.assertIsNone(freshness["updated_at"])
 
+    def test_load_payment_passes_through_fields(self):
+        """Phase B, Tally Full Accuracy (2026-12-05) — "payment" vouchers
+        were already ingested but had no analytics_store loader at all.
+        Mirrors test_load_sales_passes_through_fields above."""
+        _append(self._store, "payment", [
+            {"date": "2026-04-01", "voucher_no": "P-1", "party": "Acme", "vch_type": "Payment", "amount": 500.0, "source_company": "Co"},
+        ])
+        rows, freshness = loaders.load_payment()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["amount"], 500.0)
+        self.assertIsNotNone(freshness["updated_at"])
+
+    def test_load_payable_empty_store_returns_empty_not_an_error(self):
+        rows, freshness = loaders.load_payable()
+        self.assertEqual(rows, [])
+        self.assertIsNone(freshness["updated_at"])
+
+    def test_load_payable_passes_through_fields_and_dedupes_cross_company(self):
+        """Mirrors load_outstanding()'s own real bug/fix — same shared
+        dedupe_cross_company_bill_records(), same carried-forward-bill
+        handling (keys.py's "payable" stable key already includes
+        source_company, unlike "outstanding" before its own fix)."""
+        _append(self._store, "payable", [
+            {"party": "Acme Ltd", "ref_no": "R-1", "due_date": "2026-05-01", "pending": 100.0, "source_company": "Co"},
+        ])
+        rows, freshness = loaders.load_payable()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["pending"], 100.0)
+        self.assertIsNotNone(freshness["updated_at"])
+
     def test_load_ledger_outstanding_resolves_bucket_directly_under_sundry_debtors(self):
         """Real bug fix, 2026-11-10 (Part 3 review): the new
         debtor_creditor_bucket column, zero-hop case (no `group` records

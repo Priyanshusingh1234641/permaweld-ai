@@ -228,6 +228,7 @@ def run_ingestion(from_date: str | None = None, to_date: str | None = None, forc
     import utils.tally_connector as tally_connector
     from utils.tally_connector import (
         fetch_outstanding_live,
+        fetch_payables_live,
         fetch_purchases_live,
         fetch_sales_live,
         fetch_stock_live,
@@ -314,6 +315,11 @@ def run_ingestion(from_date: str | None = None, to_date: str | None = None, forc
     for entity_type, fetch_fn, normalize_fn in (
         ("stock", lambda: fetch_stock_live(to_date), lambda df: normalize_stock_rows(df, to_date)),
         ("outstanding", lambda: fetch_outstanding_live(to_date), normalize_outstanding_rows),
+        # Bills Payable (Phase B, Tally Full Accuracy, 2026-12-05) — same
+        # "as of" snapshot shape as outstanding above; normalize_outstanding_rows
+        # is reused as-is since fetch_payables_live() returns the IDENTICAL
+        # column shape (party, ref_no, pending, due_date, overdue_days).
+        ("payable", lambda: fetch_payables_live(to_date), normalize_outstanding_rows),
     ):
         t0 = time.monotonic()
         try:

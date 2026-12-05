@@ -19,9 +19,9 @@ Scope: 3 Tally companies / FYs on this laptop (TallyPrime EDU, localhost:9000):
 | 1. Sales | synced, not live-verified | synced, not live-verified | **EXACT** (₹8,31,91,121.63, 414 vouchers) |
 | 2. Purchases | synced, 1 missing month found | synced, not live-verified | **EXACT** (₹3,08,59,105.27, 31 vouchers) — fixed 2026-12-05 |
 | 3a. Receipts | synced, not live-verified | synced, not live-verified | **MOSTLY FIXED**, ₹88,00,000 remaining gap fully explained (7 real vouchers in the unloaded "2025-2026" company — see below) |
-| 3b. Payments | **not synced** | **not synced** | **not synced** (live total available: ₹7,64,26,456) |
+| 3b. Payments | synced, no gaps found | synced, no gaps found | **MOSTLY FIXED**, ₹36,23,997 remaining gap fully explained (same shape as Receipts) — fixed 2026-12-05 |
 | 4. Receivables | n/a (all settled) | 58 bills, not yet live-confirmed | **EXACT** (₹1,23,89,053.08, 84 bills, 51/51 parties match) — fixed 2026-12-05 |
-| 5. Payables | **not available** (no Bills Payable entity ingested from Tally, any FY) | | |
+| 5. Payables | not synced | not synced | **EXACT** (₹88,58,383.32, 228 bills, 60/60 parties match) — built 2026-12-05 |
 | 6. Stock | **not synced** (master/snapshot data) | **not synced** (master/snapshot data) | 286 open mismatches (root cause unresolved — see finding below) |
 | 7. Credit/Debit Notes, Journals | **not synced**, any FY | | |
 | 8. GST | **not available**, any FY (no output/input tax report exists anywhere) | | |
@@ -59,7 +59,11 @@ Bold mismatch/gap cells are real findings from this pass, not carried over assum
 
 ### 5. Payables — Bills Payable
 
-**Not available, any FY — unchanged from the 2026-12-02 audit.** No "Bills Payable" entity is ingested from Tally at all (only "Bills Receivable" is), so there is no per-bill ageing data for payables, current FY or otherwise. The existing Payables figure (`GET /outstanding-intelligence/payables`) is a ledger-level Sundry Creditors balance, not bill-level, and carries no ageing. Not re-tested live this pass since nothing has changed in this area since the audit.
+**Built from scratch and EXACT, party-wise (2026-12-05).** The 2026-12-02 audit's "no Bills Payable entity ingested" finding was accurate for what existed then, not a statement that Tally can't provide it — confirmed live that Tally's own `REPORTNAME>Bills Payable<` works via the IDENTICAL request shape as the already-working Bills Receivable (`utils/tally_connector.py`'s new `fetch_payables_live()`), no new TDL/F12 config needed. Added a full pipeline mirroring Receivables exactly: a new `payable` entity type (same stable key shape as `outstanding`, source_company included from the start so it never has the carried-forward-bill bug fixed in dataset 4), wired into the daily ingestion's as-of-snapshot loop, with its own `load_payable()` analytics_store loader (same cross-company dedup, same ageing/`overdue_days` fields). First ingestion run + rebuild: **228 bills, ₹88,58,383.32 — exact to the paisa against the live Bills Payable report, verified across all 60 distinct parties individually.** New hermetic tests for the loader and the stable key.
+
+### 3b. Payments — Payment Register (continued)
+
+**Fixed (2026-12-05).** Payment vouchers were already being ingested into the historical store (same pipeline as receipt/journal/contra/returns) but had no `analytics_store` loader at all — added `load_payment()`, identical pattern to `load_receipt()` (same shared cross-company dedup). Doing so also surfaced a SEPARATE real bug: Payment's sync cursor had the same silent historical gap as the documented Sales undercounting (`synced_through` had quietly advanced past a real gap without ever backfilling it) — stored FY2026-27 total was 514 vouchers, ₹5,45,31,026.27 against a live 812 vouchers, ₹7,64,26,456.15. Fixed the same way the Sales bug was fixed: a targeted `run_ingestion(from_date="20260401")` refetch (not a full-history `force_full`) — picked up exactly the live row count (812) and added the 334 genuinely-missing records. After that: **822 stored vs. 812 live** — diffed the remaining 10 rows exactly the same way as Purchases/Receipts: every one is a bank/cash/suspense-ledger "Payment" voucher (HDFC Bank, Axis Bank, Cash, SUSPENSE A/C — confirmed via `ledger_master`'s real Tally groups, same ones `non_customer_ledgers.py` already excludes elsewhere) that exists *only* in the currently-unloaded "2025-2026" company's books, same honestly-explained shape as Receipts' remaining gap. **Remaining ₹36,23,996.96 (10 rows), fully attributed, not a mismatch of unknown origin** — will resolve once "2025-2026" is loaded.
 
 ### 6. Stock — Stock Summary (Opening/Inward/Outward/Closing)
 
@@ -104,9 +108,9 @@ Bold mismatch/gap cells are real findings from this pass, not carried over assum
 | Sales | None needed for FY2026-27. Live-verify FY25-26/24-25 once companies are loaded. | Low | Low |
 | Purchases | **DONE (2026-12-05)** — exact to the paisa. Remaining: re-verify FY25-26/24-25 live once those companies are loaded; confirm the Sep 2024 gap against Tally. | Low (remaining) | Low |
 | Receipts | **DONE (2026-12-05)** for everything dedup can fix. Remaining: confirm the 7 "2025-2026"-only SUSPENSE/Bank vouchers (₹88L) once that company is loaded; re-verify FY25-26/24-25 live. | Low (remaining) | Low |
-| Payments | Wire up the already-working `fetch_payments_live` into analytics_store the same way Receipts/Sales already are; backfill history. | Medium | Low — purely additive, no existing figure to break |
+| Payments | **DONE (2026-12-05)** — loader built, historical gap fixed. Remaining: confirm the 10 "2025-2026"-only bank/suspense vouchers (₹36.2L) once that company is loaded. | Low (remaining) | Low |
 | Receivables | **DONE (2026-12-05)** — stable-key fix, exact and party-verified. Remaining: confirm the 58 "2025-2026"-tagged bills live once that company is loaded. | Low (remaining) | Low |
-| Payables | Larger: no Bills Payable entity exists in Tally's export today; would need a new ingestion path mirroring Bills Receivable. | High | Low (purely additive) |
+| Payables | **DONE (2026-12-05)** — new ingestion path built, exact and party-verified from day one. Remaining: live-verify older FYs once those companies are loaded. | Low (remaining) | Low |
 | Stock | Adopt Movement Analysis for Inward/Outward per month, keep Stock Summary for Opening/Closing; re-run `build_monthly_reconciliation()`-equivalent logic; backfill older FYs once companies are loaded. | High | Medium — this is the dataset with the most history of surprises this session |
 | Credit/Debit Notes, Journals | New ingestion + storage, mirroring the existing Sales/Purchase pattern; connector functions already exist. | Medium | Low |
 | GST | Needs real design work (per-voucher GST amount capture doesn't exist yet) before any "output vs input" figure is possible. | High | Low, but biggest unknown scope |
@@ -114,4 +118,4 @@ Bold mismatch/gap cells are real findings from this pass, not carried over assum
 
 ---
 
-**Phase A is done. Stopping here per your instruction — awaiting your review before Phase B.**
+**Phase A completed 2026-12-05, approved for Phase B on FY2026-27 same day.** Progress log: item 1 (Purchases/Receipts dedup) done; item 2 (Receivables) done; item 3 (Payables/Payments) done — all four exact or honestly-explained. Continuing to item 4 (Stock) and item 5 (Notes/Journals/GST) per the approved order.
