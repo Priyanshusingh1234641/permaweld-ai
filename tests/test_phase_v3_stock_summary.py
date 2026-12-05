@@ -7,6 +7,7 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -94,6 +95,71 @@ class TestBuildStockSummary(unittest.TestCase):
         summary = build_stock_summary(current, [])
         self.assertEqual(summary["total_items"], 1)
         self.assertFalse(summary["items"][0]["is_service_item"])
+
+
+class TestBuildStockSummaryFromLiveReport(unittest.TestCase):
+    """Phase B, Tally Full Accuracy (2026-12-05) — real bug fix:
+    build_stock_summary_from_store() reads the stored stock_item_current
+    entity, built from the StockItem object's own $ClosingBalance, which
+    agent_core/stock_intelligence/tally_stock_reconciliation.py's own
+    investigation proved stale against real data. This function instead
+    sources current_stock/value from Tally's own live Stock Summary
+    report (the same source that module already proved correct),
+    keeping classification on the stored stock_item_master entity (group
+    names are stable, never the problem)."""
+
+    def setUp(self):
+        import tempfile
+
+        from agent_core.tally_history.store import TallyHistoricalStore
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self._store = TallyHistoricalStore(store_dir=self._tmp.name)
+
+    def _append_master(self, name, parent):
+        from agent_core.tally_history.keys import compute_stable_key
+
+        data = {"name": name, "parent": parent}
+        self._store.append_records("stock_item_master", [data], [compute_stable_key("stock_item_master", data)])
+
+    def test_current_stock_comes_from_the_live_report_not_the_stored_snapshot(self):
+        from agent_core.tally_history.stock_summary import build_stock_summary_from_live_report
+
+        self._append_master("OMEGA 65 5KG", "OMEGA")
+        with patch("utils.tally_connector.fetch_stock_groups_live", return_value=[{"name": "OMEGA"}]), \
+             patch("utils.tally_connector.fetch_stock_summary_item_level_live", return_value=[
+                 {"name": "OMEGA 65 5KG", "closing_qty": 185.0, "quantity_display": "185.00 KGS", "closing_value": 552490.60},
+             ]):
+            summary = build_stock_summary_from_live_report("20261205", store=self._store)
+        self.assertEqual(summary["items"][0]["current_stock"], 185.0)
+        self.assertEqual(summary["items"][0]["value"], 552490.60)
+
+    def test_master_item_with_no_live_report_row_is_zero_not_dropped(self):
+        """An item the master knows about but the live report has no
+        row for this period (e.g. genuinely zero stock / no activity)
+        — present with a zero balance, never silently excluded."""
+        from agent_core.tally_history.stock_summary import build_stock_summary_from_live_report
+
+        self._append_master("OMEGA 71 5KG", "OMEGA")
+        with patch("utils.tally_connector.fetch_stock_groups_live", return_value=[{"name": "OMEGA"}]), \
+             patch("utils.tally_connector.fetch_stock_summary_item_level_live", return_value=[]):
+            summary = build_stock_summary_from_live_report("20261205", store=self._store)
+        self.assertEqual(summary["total_items"], 1)
+        self.assertEqual(summary["items"][0]["current_stock"], 0.0)
+
+    def test_group_header_rows_in_the_live_report_are_excluded(self):
+        from agent_core.tally_history.stock_summary import build_stock_summary_from_live_report
+
+        self._append_master("OMEGA 65 5KG", "OMEGA")
+        with patch("utils.tally_connector.fetch_stock_groups_live", return_value=[{"name": "OMEGA"}]), \
+             patch("utils.tally_connector.fetch_stock_summary_item_level_live", return_value=[
+                 {"name": "OMEGA", "closing_qty": 999.0, "quantity_display": "999.00 KGS", "closing_value": 1.0},
+                 {"name": "OMEGA 65 5KG", "closing_qty": 185.0, "quantity_display": "185.00 KGS", "closing_value": 552490.60},
+             ]):
+            summary = build_stock_summary_from_live_report("20261205", store=self._store)
+        self.assertEqual(summary["total_items"], 1)
+        self.assertEqual(summary["items"][0]["current_stock"], 185.0)
 
 
 if __name__ == "__main__":

@@ -116,3 +116,81 @@ def build_stock_summary_from_store(store: Any = None) -> dict[str, Any]:
         dedupe_cross_company_ledger_records(store.list_all("stock_item_current")),
         dedupe_cross_company_ledger_records(store.list_all("stock_item_master")),
     )
+
+
+def build_stock_summary_from_live_report(as_on_date: str | None = None, store: Any = None) -> dict[str, Any]:
+    """Phase B, Tally Full Accuracy (2026-12-05) — same output shape as
+    build_stock_summary_from_store() above, but current_stock/value come
+    from Tally's own live "Stock Summary" report
+    (utils.tally_connector.fetch_stock_summary_item_level_live()) instead
+    of the stored `stock_item_current` entity type.
+
+    Real bug this fixes: `stock_item_current` is built from
+    fetch_stock_item_current_balances_live() (the StockItem OBJECT's own
+    $ClosingBalance) — proven wrong against real data by
+    agent_core/stock_intelligence/tally_stock_reconciliation.py's own
+    investigation (returned a stale, months-old figure for "OMEGA 65
+    5KG" — 5.00 KGS — while Tally's own Stock Summary screen showed
+    185.00 KGS at the same moment). That module already uses the Stock
+    Summary report correctly for its reconciliation engine; this
+    function brings the SAME proven-correct source to
+    utils/stock_loader.py's Tally-fallback path, which was still reading
+    the disproven one. Classification (business_unit/service-item) still
+    uses the stored `stock_item_master` entity — group names don't
+    change day to day, so that part was never the problem; only the
+    quantity/value fields were."""
+    from agent_core.tally_history.cross_company_dedup import dedupe_cross_company_ledger_records
+    from utils.tally_connector import fetch_stock_groups_live, fetch_stock_summary_item_level_live
+
+    if store is None:
+        from agent_core.tally_history.store import get_tally_historical_store
+
+        store = get_tally_historical_store()
+    if as_on_date is None:
+        from datetime import datetime
+
+        as_on_date = datetime.now().strftime("%Y%m%d")
+
+    master_records = dedupe_cross_company_ledger_records(store.list_all("stock_item_master"))
+    group_index = build_stock_item_group_index(master_records)
+
+    group_names = {g["name"] for g in fetch_stock_groups_live() if g.get("name")}
+    live_rows = fetch_stock_summary_item_level_live(as_on_date, as_on_date)
+    live_by_name = {r["name"]: r for r in live_rows if r.get("name") and r["name"] not in group_names}
+
+    items = []
+    for record in master_records:
+        data = record.get("data") or {}
+        name = data.get("name")
+        if not name:
+            continue
+        classification = classify_stock_item(name, group_index)
+        business_unit = classification["business_unit"]
+        live = live_by_name.get(name)
+        qty = live["closing_qty"] if live else 0.0
+        value = live["closing_value"] if live else 0.0
+        items.append({
+            "product_name": name,
+            "business_unit": business_unit,
+            "is_service_item": business_unit == "SERVICES",
+            "current_stock": qty,
+            "current_stock_display": live["quantity_display"] if live else None,
+            "value": value,
+            "is_negative": qty < 0,
+        })
+
+    physical = [i for i in items if not i["is_service_item"]]
+    service_items = [i for i in items if i["is_service_item"]]
+    negative_items = [i for i in physical if i["is_negative"]]
+
+    return {
+        "total_items": len(items),
+        "physical_product_count": len(physical),
+        "service_item_count": len(service_items),
+        "physical_total_value": sum(i["value"] for i in physical),
+        "negative_stock_count": len(negative_items),
+        "negative_stock_items": negative_items,
+        "service_items": service_items,
+        "items": items,
+        "as_on_date": as_on_date,
+    }

@@ -22,7 +22,7 @@ Scope: 3 Tally companies / FYs on this laptop (TallyPrime EDU, localhost:9000):
 | 3b. Payments | synced, no gaps found | synced, no gaps found | **MOSTLY FIXED**, ₹36,23,997 remaining gap fully explained (same shape as Receipts) — fixed 2026-12-05 |
 | 4. Receivables | n/a (all settled) | 58 bills, not yet live-confirmed | **EXACT** (₹1,23,89,053.08, 84 bills, 51/51 parties match) — fixed 2026-12-05 |
 | 5. Payables | not synced | not synced | **EXACT** (₹88,58,383.32, 228 bills, 60/60 parties match) — built 2026-12-05 |
-| 6. Stock | **not synced** (master/snapshot data) | **not synced** (master/snapshot data) | 286 open mismatches (root cause unresolved — see finding below) |
+| 6. Stock | **not synced** (master/snapshot data) | **not synced** (master/snapshot data) | 31 open mismatches/month (investigated, not closed — see below); `/stock` page's data-source bug fixed 2026-12-05 |
 | 7. Credit/Debit Notes, Journals | **not synced**, any FY | | |
 | 8. GST | **not available**, any FY (no output/input tax report exists anywhere) | | |
 | 9. Year links | blocked (needs older companies loaded) | blocked (needs older companies loaded) | opening ledger balance **EXACT** vs. live (₹19,66,42,576.34, 4253 ledgers) |
@@ -67,8 +67,48 @@ Bold mismatch/gap cells are real findings from this pass, not carried over assum
 
 ### 6. Stock — Stock Summary (Opening/Inward/Outward/Closing)
 
-- **Known, pre-existing, unresolved gap (FY2026-27):** 286 total mismatches Apr–Nov 2026 between the app's `build_monthly_reconciliation()` (closing from Stock Summary, inward/outward computed from vouchers) and expectations, per the 2026-12-02 audit. Root cause was not identified there.
-- **New finding this pass, directly addressing your instruction to "enable those columns via config variables":** Tally's **Stock Summary** report genuinely has no Opening/Inward/Outward tags in its XML export (re-confirmed, matches the prior audit exactly — only `<DSPSTKCL>` closing qty/rate/value, with or without `EXPLODEFLAG`). But a **different** built-in report, **`REPORTNAME>Movement Analysis<`**, does expose real per-item Inward/Outward for a date range directly from Tally — confirmed live just now (Nov 2026, item-level, e.g. `<STKMIN><STKINQTY>36.00 KGS</STKINQTY>...` / `<STKMOUT><STKOUTQTY>...`). It has no Opening/Closing tags of its own (that's still Stock Summary's job, already proven exact). **Recommended Phase B fix path**: pull Stock Summary at each month's boundary (unchanged, already correct) + Movement Analysis for each month's Inward/Outward (new), instead of the current voucher-derived inward/outward computation — this likely eliminates the 286 mismatches if (as suspected but not proven) the bug is in how vouchers are being classified/summed today. Recommend spot-checking 2-3 items' Movement Analysis numbers against known-good vouchers before fully switching over, since this report hasn't been relied on anywhere in the app before.
+- **Stock Summary vs. Movement Analysis (2026-12-05):** Tally's **Stock Summary** report genuinely has no Opening/Inward/Outward tags (re-confirmed — only `<DSPSTKCL>` closing qty/rate/value, with or without `EXPLODEFLAG`). A **different** built-in report, **`REPORTNAME>Movement Analysis<`**, does expose real per-item Inward/Outward for a date range (`<STKMIN>`/`<STKMOUT>`) — added as `utils.tally_connector.fetch_stock_movement_analysis_live()`.
+- **Validated directly against October 2026 (a fully settled month) before adopting it — and it does NOT close the gap on its own.** Diffed the OLD voucher-derived inward/outward (`fetch_item_movement()`, summing Purchase/Sales/Credit Note/Debit Note/Stock Journal vouchers) against the NEW Movement-Analysis-sourced numbers, item by item: Movement Analysis genuinely finds REAL inward purchases the old method misses entirely (confirmed root cause: `fetch_voucher_register_detail_live("Purchase", ...)` returns `inventory_entries: []` for several real stock-moving Purchase vouchers in October — e.g. a ₹38.9L ITW PP AND F KOREA LTD. purchase — even though Tally's own Movement Analysis correctly shows the resulting stock increase; likely the same "no stock-item allocation on the voucher's own DETAIL export" limitation `purchase_amount`'s own documented bug already describes for value, now confirmed for quantity too). But Movement Analysis ALSO **misses outward movement for a handful of other items** that the old method happened to get right (4 items — CTRL UL-101, OMEGA 28 CAN, OMEGA 58 5KG, Omega 99 5kg — show real inward but zero recorded outward, net stock unchanged in Tally). Net result switching to Movement Analysis alone: **0 of the real engine's 31 October mismatches fixed, and these 4 newly broken.** A "take whichever source shows more movement per item" hybrid was tested too and made it worse (38 broken). **Neither source, nor a naive combination, is reliably complete — adopting Movement Analysis as the sole source was rejected; it's not currently wired into the reconciliation engine.**
+- **The 6 previously-untested voucher types (Physical Stock, Manufacturing Journal, Rejection In, Rejection Out, Delivery Note, Receipt Note) were checked directly and ruled out**: confirmed live, zero vouchers of any of these 6 types exist anywhere in FY2026-27 (not just October) — they contribute nothing and are not the explanation.
+- **The real, authoritative October 2026 mismatch count (via the actual engine, services correctly excluded) is 31 items** — unchanged from the 2026-12-02 audit's own count for that month, confirming it's a stable, reproducible finding, not sync drift. Documented in full since neither investigation path closed it within reasonable effort, per your instruction:
+
+| Item | App (opening+in−out) | Tally closing | Difference |
+|---|---|---|---|
+| OMEGA 85 5KG | -215.0 | 300.0 | -515.0 |
+| OMEGA 612-30 (2O LTR) | 480.0 | 20.0 | 460.0 |
+| OMEGA 77 5KG | 230.0 | 330.0 | -100.0 |
+| OMEGA 71 5KG | 5.0 | 70.0 | -65.0 |
+| OMEGA 73 5KG | 150.0 | 85.0 | 65.0 |
+| OMEGA 95 5KG | 25.0 | 85.0 | -60.0 |
+| OMEGA 612-20 5LT | 50.0 | 0.0 | 50.0 |
+| OMEGA 904 5LT | -80.0 | 0.0 | -80.0 |
+| OMEGA 690-140 5LT | 190.0 | 50.0 | 140.0 |
+| MAGNA 303 10G | -5.0 | 17.0 | -22.0 |
+| OMEGA 22 5KG | 15.0 | 35.0 | -20.0 |
+| OMEGA 690-460 5LT | 0.0 | 20.0 | -20.0 |
+| OMEGA 65 5KG | 125.0 | 145.0 | -20.0 |
+| J3S-X-21_20 CF8 RC(PT)/BSPT (IBR) STEAM TRAP | -25.0 | -7.0 | -18.0 |
+| OMEGA 690-90 Ltr | 55.0 | 70.0 | -15.0 |
+| OMEGA 35 5KG | 35.0 | 20.0 | 15.0 |
+| MAGNA 770 12G | 4.0 | 14.0 | -10.0 |
+| OMEGA 907 5LT | -5.0 | 5.0 | -10.0 |
+| OMEGA 917 5LT | 10.0 | 20.0 | -10.0 |
+| OMEGA 77 CART | 9.0 | 19.0 | -10.0 |
+| MAGNA 940 TUBE | 53.0 | 62.0 | -9.0 |
+| MAGNA 720 10G | 10.0 | 2.0 | 8.0 |
+| OMEGA 909 CAN | 8.0 | 0.0 | 8.0 |
+| MAGNA 303 8G | -4.0 | 1.0 | -5.0 |
+| MAGNA 8N12 12G | -5.0 | 0.0 | -5.0 |
+| MAGNA 770 10G | 13.0 | 16.0 | -3.0 |
+| MAGNA 303 12G | 19.0 | 16.0 | 3.0 |
+| OMEGA 99 454gm | 18.0 | 20.0 | -2.0 |
+| F46_25 ASME-SW CONNECTER+ L21 QUICKTRAP | -1.0 | 1.0 | -2.0 |
+| J3S-X-21_25 BSPT STEAM TRAP | 1.0 | 2.0 | -1.0 |
+| CTRL UL - 101 ULTRASOUND DIAGNOSTIC DEVICE | -1.0 | 0.0 | -1.0 |
+
+  **Suspected cause (not confirmed — needs a human to check directly in Tally):** given both independent movement sources agree reasonably well on *outward* but both under-report *inward* for several of the largest-difference items (OMEGA 85 5KG, OMEGA 612-30, OMEGA 690-140 5LT, OMEGA 73 5KG all show the pattern of real closing-stock increases neither source's inward figure fully explains), the leading hypotheses are: (a) batch-tracked items (confirmed real for this company — "3005 OCT/2026" and similar batch names exist on real vouchers) where a voucher's inventory total doesn't fully surface at the plain item level in either report's XML; (b) a direct manual correction to an item's balance entered in Tally outside any standard voucher (Tally supports this; no voucher type would ever capture it); (c) GST-inclusive vs. exclusive quantity handling on large-value purchases specifically. None of these are provable via the HTTP/XML connector alone — would need direct, manual inspection of 2-3 of the largest-diff items' ledgers inside Tally itself.
+- **Real, separate bug found and fixed while investigating this: the main `/stock` page was reading the wrong source entirely.** `utils/stock_loader.py`'s Tally-fallback path (`_load_stock_from_tally()`, used whenever no stock-manager email report has ever arrived) called `build_stock_summary_from_store()`, which reads the stored `stock_item_current` entity — the SAME StockItem-object `$ClosingBalance` field `tally_stock_reconciliation.py`'s own investigation already proved stale ("OMEGA 65 5KG" read 5.00 KGS there while Tally's Stock Summary screen showed 185.00 KGS at the same moment). Fixed: added `build_stock_summary_from_live_report()` (same shape, sources qty/value from the live Stock Summary report instead), wired into `_load_stock_from_tally()`. Verified live: `/stock`'s Tally-fallback path now reads "OMEGA 65 5KG" as 185.00 KGS / ₹5,52,490.60 — the correct value. This only affects the bootstrapping fallback — the stock-manager email report stays the PRIMARY source whenever one exists, unchanged, per the existing 2026-11-10 owner decision. New hermetic tests added.
+- **Known, NOT fixed this pass — a second consumer of the same stale source:** `agent_core/agents/_shared_inventory_data.py::load_stock_value_from_tally()` still calls `build_stock_summary_from_store()` for its item-level `by_category` breakdown and `item_level_sum` reconciliation figure (its headline `total_value` is separately correct — it comes from Tally's own Balance Sheet "Closing Stock" group total, a different, already-authoritative check). Flagged, not fixed, to keep this change scoped — worth the same fix in a follow-up.
 - **FY2025-26 / FY2024-25: not synced at all.** `stock_item_current` has 0 rows for "2025-2026" and only 1 stray row for "(from 1-Apr-24)" (vs. 283 real rows for "2026-27"). `ledger_master` is similarly thin for the older companies (1 row / 200 rows vs. 4253 for current) — master/snapshot-style data has only ever really been synced for the currently-open company, unlike voucher-level data (sales/purchase/receipt), which was synced historically for all three. Getting any stock or ledger-master figure for the older FYs needs those companies loaded and a dedicated historical pull — there is no shortcut via already-stored data.
 
 ### 7. Credit Notes, Debit Notes, Journals
@@ -111,7 +151,7 @@ Bold mismatch/gap cells are real findings from this pass, not carried over assum
 | Payments | **DONE (2026-12-05)** — loader built, historical gap fixed. Remaining: confirm the 10 "2025-2026"-only bank/suspense vouchers (₹36.2L) once that company is loaded. | Low (remaining) | Low |
 | Receivables | **DONE (2026-12-05)** — stable-key fix, exact and party-verified. Remaining: confirm the 58 "2025-2026"-tagged bills live once that company is loaded. | Low (remaining) | Low |
 | Payables | **DONE (2026-12-05)** — new ingestion path built, exact and party-verified from day one. Remaining: live-verify older FYs once those companies are loaded. | Low (remaining) | Low |
-| Stock | Adopt Movement Analysis for Inward/Outward per month, keep Stock Summary for Opening/Closing; re-run `build_monthly_reconciliation()`-equivalent logic; backfill older FYs once companies are loaded. | High | Medium — this is the dataset with the most history of surprises this session |
+| Stock | **PARTIALLY DONE (2026-12-05)** — `/stock` page's wrong-source bug fixed. Movement Analysis investigated and rejected as a standalone fix (doesn't close the gap); 6 untested voucher types ruled out (zero vouchers). 31/month mismatch remains genuinely unexplained — needs manual in-Tally inspection of 2-3 large-diff items (batch allocation / direct balance correction are the leading hypotheses), not something the HTTP/XML connector can resolve alone. `_shared_inventory_data.py`'s item-level breakdown still needs the same source fix. Backfill older FYs once companies are loaded. | High (remaining) | Medium — the one dataset where further automated investigation has hit a real wall |
 | Credit/Debit Notes, Journals | New ingestion + storage, mirroring the existing Sales/Purchase pattern; connector functions already exist. | Medium | Low |
 | GST | Needs real design work (per-voucher GST amount capture doesn't exist yet) before any "output vs input" figure is possible. | High | Low, but biggest unknown scope |
 | Year links | Needs both older companies loaded; otherwise same ledger/stock sync gaps as above once they are. | Medium (once unblocked) | Low |

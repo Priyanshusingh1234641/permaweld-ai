@@ -369,25 +369,39 @@ def _tally_stock_available() -> bool:
 
 def _load_stock_from_tally() -> pd.DataFrame:
     """Owner decision (2026-11-05) — Tally-only mode. One row per real
-    Tally stock_item_current record, mapped onto this loader's own
-    historical column names where a real Tally equivalent exists:
-    product_name, category (Tally's own real stock-group business_unit
-    — business_unit_classification.py, the SAME classifier sales/
+    Tally stock item, mapped onto this loader's own historical column
+    names where a real Tally equivalent exists: product_name, category
+    (Tally's own real stock-group business_unit —
+    business_unit_classification.py, the SAME classifier sales/
     purchase inventory lines already use, not a new scheme), current_stock
     (Tally's own signed closing balance — kept signed, more honest than
     assuming stock is never negative), value (closing_value).
 
     Fields Tally genuinely has no equivalent for — sub_category, pack,
     grade, qty_in, dispatched (confirmed in an earlier phase: Tally's
-    stock_item_current is a point-in-time snapshot, not a qty-in/
+    own stock snapshot is a point-in-time snapshot, not a qty-in/
     qty-out ledger) — are left absent, never invented or guessed from
-    the product name string."""
+    the product name string.
+
+    Source fixed (Phase B, Tally Full Accuracy, 2026-12-05) — this used
+    to read the stored `stock_item_current` entity (built from the
+    StockItem OBJECT's own $ClosingBalance), which
+    agent_core/stock_intelligence/tally_stock_reconciliation.py's own
+    investigation proved returns a stale figure against real data
+    ("OMEGA 65 5KG" read 5.00 KGS here while Tally's own Stock Summary
+    screen showed 185.00 KGS at the same moment). Now reads Tally's own
+    live Stock Summary report instead (same source that module already
+    proved correct), via build_stock_summary_from_live_report(). This is
+    still only the fallback used before any stock manager report has
+    ever been received — see _load_stock_from_stock_manager_report()'s
+    own docstring for why that report stays the PRIMARY source once one
+    exists; unaffected by this fix."""
     if not _tally_stock_available():
         return pd.DataFrame()
 
-    from agent_core.tally_history.stock_summary import build_stock_summary_from_store
+    from agent_core.tally_history.stock_summary import build_stock_summary_from_live_report
 
-    summary = build_stock_summary_from_store()
+    summary = build_stock_summary_from_live_report()
     rows = [
         {
             "product_name": item["product_name"],

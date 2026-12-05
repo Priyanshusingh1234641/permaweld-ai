@@ -880,6 +880,93 @@ def _parse_stock_item_level(xml_text: str) -> list[dict]:
 
 
 # ════════════════════════════════════════════════════════════
+# STOCK MOVEMENT ANALYSIS (LIVE) — Phase B, Tally Full Accuracy, 2026-12-05.
+# ════════════════════════════════════════════════════════════
+
+def fetch_stock_movement_analysis_live(from_date: str, to_date: str) -> list[dict]:
+    """Tally's own "Movement Analysis" report — confirmed live this
+    phase to expose real per-item Inward/Outward qty+value for a date
+    range directly from Tally (<STKMIN>/<STKMOUT> tags), something
+    fetch_stock_summary_item_level_live()'s own "Stock Summary" report
+    does NOT have (re-confirmed: no opening/inward/outward tag exists
+    there, exploded or not — see that function's docstring). This is
+    the authoritative alternative to deriving inward/outward by summing
+    individual Purchase/Sales/Credit Note/Debit Note/Stock Journal
+    vouchers (agent_core.stock_intelligence.tally_stock_reconciliation.
+    fetch_item_movement()) — reads Tally's own computed movement
+    directly instead of re-deriving it, the same "trust Tally's own
+    report" principle already applied to Stock Summary itself.
+
+    EXPLODEFLAG=Yes gives item-level rows (confirmed; without it this
+    report is stock-group-level only, same behavior as Stock Summary).
+    No opening/closing in this report's own output — call
+    fetch_stock_summary_item_level_live() for those, same as before."""
+    xml = f"""<ENVELOPE>
+  <HEADER>
+    <TALLYREQUEST>Export Data</TALLYREQUEST>
+  </HEADER>
+  <BODY>
+    <EXPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>Movement Analysis</REPORTNAME>
+        <STATICVARIABLES>
+          <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+          <SVFROMDATE>{from_date}</SVFROMDATE>
+          <SVTODATE>{to_date}</SVTODATE>
+          <EXPLODEFLAG>Yes</EXPLODEFLAG>
+        </STATICVARIABLES>
+      </REQUESTDESC>
+    </EXPORTDATA>
+  </BODY>
+</ENVELOPE>"""
+    resp = _post(xml, timeout=90)
+    return _parse_stock_movement_analysis(resp)
+
+
+def _parse_stock_movement_analysis(xml_text: str) -> list[dict]:
+    """<DSPACCNAME><DSPDISPNAME> (item name) followed by <STKANALINFO>
+    with <STKMIN> (inward: STKINQTY/STKINCOST/STKINVALUE) and <STKMOUT>
+    (outward: STKOUTQTY/STKOUTPRICE/STKOUTVALUE) — confirmed live this
+    shape (qty fields are "N.NN UNIT" compound text like Stock Summary's
+    own DSPCLQTY, STKINVALUE is confirmed negative in Tally's own sign
+    convention for an inward value — abs()'d here same as closing_value
+    elsewhere in this module; outward value is already positive).
+    Header/group rows (blank qty fields) contribute nothing — same
+    "real item" ambiguity _parse_stock_item_level() already documents,
+    left to the caller to cross-reference against real item/group names
+    exactly as that function's own docstring instructs."""
+    root = ET.fromstring(xml_text)
+    rows: list[dict] = []
+    pending_name = None
+    for child in root:
+        if child.tag == "DSPACCNAME":
+            disp = child.find("DSPDISPNAME")
+            pending_name = (disp.text or "").strip() if disp is not None and disp.text else None
+        elif child.tag == "STKANALINFO" and pending_name:
+            stkmin = child.find("STKMIN")
+            stkmout = child.find("STKMOUT")
+
+            def _qty(display: str) -> float:
+                match = re.search(r"\d[\d.]*", display)
+                val = float(match.group()) if match else 0.0
+                return -val if val and ("(-)" in display or display.startswith("-")) else val
+
+            in_qty_display = (stkmin.findtext("STKINQTY") or "").strip() if stkmin is not None else ""
+            out_qty_display = (stkmout.findtext("STKOUTQTY") or "").strip() if stkmout is not None else ""
+            in_value = abs(_safe_float(stkmin.findtext("STKINVALUE") or "0")) if stkmin is not None else 0.0
+            out_value = abs(_safe_float(stkmout.findtext("STKOUTVALUE") or "0")) if stkmout is not None else 0.0
+
+            if pending_name not in ("", "Total"):
+                rows.append({
+                    "name": pending_name,
+                    "inward_qty": _qty(in_qty_display), "inward_value": in_value,
+                    "outward_qty": _qty(out_qty_display), "outward_value": out_value,
+                })
+            pending_name = None
+    return rows
+
+
+# ════════════════════════════════════════════════════════════
 # OUTSTANDING BILLS (LIVE)
 # ════════════════════════════════════════════════════════════
 
