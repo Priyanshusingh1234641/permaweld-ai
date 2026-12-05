@@ -73,3 +73,7 @@ chroma*/
 # permaweld_quatation_format.pdf / sample_quotation.pdf. Scrubbed from
 # all history 2026-11-26; kept here, local-only, for reference.
 private_docs/
+
+# One-off FY2025-26 Tally migration helper (Phase B) — not part of the
+# app, not meant to be run again after this pass.
+scripts/ingest_fy2526_monthly.py
