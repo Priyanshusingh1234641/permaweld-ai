@@ -137,5 +137,77 @@ class TestExtractGstFromVoucherDetail(unittest.TestCase):
         self.assertEqual(record, original)
 
 
+class TestBuildGstMonthlySummary(unittest.TestCase):
+    """Phase B, Tally Full Accuracy (2026-12-05) — Output vs. Input tax
+    per month, built on top of the already-extracted gst_detail entity.
+    Uses an isolated TallyHistoricalStore, never the real one."""
+
+    def setUp(self):
+        import tempfile
+
+        from agent_core.tally_history.store import TallyHistoricalStore
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self._store = TallyHistoricalStore(store_dir=self._tmp.name)
+
+    def _append_gst_detail(self, data):
+        import uuid
+
+        from agent_core.tally_history.keys import compute_stable_key
+
+        # gst_detail's own stable key is source_stable_key alone (see
+        # keys.py) — each fixture needs its own unique value here or
+        # append_records() treats the second one as an already-seen
+        # duplicate of the first and silently skips it.
+        data = {**data, "source_stable_key": data.get("source_stable_key") or uuid.uuid4().hex}
+        self._store.append_records("gst_detail", [data], [compute_stable_key("gst_detail", data)])
+
+    def test_sales_is_output_purchase_is_input(self):
+        from agent_core.tally_history.gst_extraction import build_gst_monthly_summary
+
+        self._append_gst_detail({"date": "2026-04-01", "total_gst": 1000.0, "source_entity_type": "sales_detail"})
+        self._append_gst_detail({"date": "2026-04-05", "total_gst": 400.0, "source_entity_type": "purchase_detail"})
+        rows = build_gst_monthly_summary(self._store)
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["month"], "2026-04")
+        self.assertEqual(row["output_tax"], 1000.0)
+        self.assertEqual(row["input_tax"], 400.0)
+        self.assertEqual(row["net_tax"], 600.0)
+        self.assertEqual(row["output_voucher_count"], 1)
+        self.assertEqual(row["input_voucher_count"], 1)
+
+    def test_credit_note_counts_as_output_debit_note_as_input(self):
+        from agent_core.tally_history.gst_extraction import build_gst_monthly_summary
+
+        self._append_gst_detail({"date": "2026-05-01", "total_gst": 50.0, "source_entity_type": "sales_return_detail"})
+        self._append_gst_detail({"date": "2026-05-01", "total_gst": 20.0, "source_entity_type": "purchase_return_detail"})
+        rows = build_gst_monthly_summary(self._store)
+        self.assertEqual(rows[0]["output_tax"], 50.0)
+        self.assertEqual(rows[0]["input_tax"], 20.0)
+
+    def test_record_with_no_gst_still_counts_toward_the_month_at_zero(self):
+        from agent_core.tally_history.gst_extraction import build_gst_monthly_summary
+
+        self._append_gst_detail({"date": "2026-06-01", "total_gst": None, "source_entity_type": "sales_detail"})
+        rows = build_gst_monthly_summary(self._store)
+        self.assertEqual(rows[0]["output_tax"], 0.0)
+        self.assertEqual(rows[0]["output_voucher_count"], 1)
+
+    def test_months_are_sorted_and_separate(self):
+        from agent_core.tally_history.gst_extraction import build_gst_monthly_summary
+
+        self._append_gst_detail({"date": "2026-06-01", "total_gst": 10.0, "source_entity_type": "sales_detail"})
+        self._append_gst_detail({"date": "2026-04-01", "total_gst": 20.0, "source_entity_type": "sales_detail"})
+        rows = build_gst_monthly_summary(self._store)
+        self.assertEqual([r["month"] for r in rows], ["2026-04", "2026-06"])
+
+    def test_empty_store_returns_empty_list(self):
+        from agent_core.tally_history.gst_extraction import build_gst_monthly_summary
+
+        self.assertEqual(build_gst_monthly_summary(self._store), [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -77,6 +77,52 @@ def load_payment() -> tuple[list[dict], dict]:
     return rows, _entity_freshness("payment", records)
 
 
+def load_sales_return() -> tuple[list[dict], dict]:
+    """Credit Note (sales return) — Phase B, Tally Full Accuracy
+    (2026-12-05). Same pattern as load_receipt()/load_payment(): already
+    ingested, never had an analytics_store loader."""
+    from agent_core.tally_history.cross_company_dedup import dedupe_cross_company_voucher_records
+
+    store = get_tally_historical_store()
+    records = dedupe_cross_company_voucher_records(store.list_all("sales_return"))
+    rows = [dict(r["data"]) for r in records]
+    return rows, _entity_freshness("sales_return", records)
+
+
+def load_purchase_return() -> tuple[list[dict], dict]:
+    """Debit Note (purchase return) — same pattern as load_sales_return()."""
+    from agent_core.tally_history.cross_company_dedup import dedupe_cross_company_voucher_records
+
+    store = get_tally_historical_store()
+    records = dedupe_cross_company_voucher_records(store.list_all("purchase_return"))
+    rows = [dict(r["data"]) for r in records]
+    return rows, _entity_freshness("purchase_return", records)
+
+
+def load_gst_monthly() -> tuple[list[dict], dict]:
+    """Output vs. Input tax per month — Phase B, Tally Full Accuracy
+    (2026-12-05). Built from the already-extracted `gst_detail` entity
+    (agent_core.tally_history.gst_extraction), one row per calendar
+    month. See build_gst_monthly_summary()'s own docstring for scope
+    (legacy VAT/ITC-reversal ledgers excluded, disclosed not hidden)."""
+    from agent_core.tally_history.gst_extraction import build_gst_monthly_summary
+
+    store = get_tally_historical_store()
+    rows = build_gst_monthly_summary(store)
+    records = store.list_all("gst_detail")
+    return rows, _entity_freshness("gst_detail", records)
+
+
+def load_journal() -> tuple[list[dict], dict]:
+    """Journal vouchers — same pattern as load_sales_return()."""
+    from agent_core.tally_history.cross_company_dedup import dedupe_cross_company_voucher_records
+
+    store = get_tally_historical_store()
+    records = dedupe_cross_company_voucher_records(store.list_all("journal"))
+    rows = [dict(r["data"]) for r in records]
+    return rows, _entity_freshness("journal", records)
+
+
 def _flatten_voucher_detail_lines(entity_type: str) -> tuple[list[dict], dict]:
     """sales_detail / purchase_detail — one row per inventory line item.
     A voucher with no inventory_entries at all (common for non-invoice-

@@ -147,6 +147,48 @@ class TestLoaders(unittest.TestCase):
         self.assertEqual(rows, [])
         self.assertIsNone(freshness["updated_at"])
 
+    def test_load_sales_return_passes_through_fields(self):
+        """Phase B, Tally Full Accuracy (2026-12-05) — Credit Note
+        vouchers were already ingested but had no analytics_store loader."""
+        _append(self._store, "sales_return", [
+            {"date": "2026-04-01", "voucher_no": "CN-1", "party": "Acme", "vch_type": "Sales Return", "amount": 500.0, "source_company": "Co"},
+        ])
+        rows, freshness = loaders.load_sales_return()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["amount"], 500.0)
+        self.assertIsNotNone(freshness["updated_at"])
+
+    def test_load_purchase_return_passes_through_fields(self):
+        _append(self._store, "purchase_return", [
+            {"date": "2026-04-01", "voucher_no": "DN-1", "party": "Acme", "vch_type": "Purchase Return", "amount": 250.0, "source_company": "Co"},
+        ])
+        rows, freshness = loaders.load_purchase_return()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["amount"], 250.0)
+        self.assertIsNotNone(freshness["updated_at"])
+
+    def test_load_journal_passes_through_fields(self):
+        _append(self._store, "journal", [
+            {"date": "2026-04-01", "voucher_no": "J-1", "party": "Acme", "vch_type": "Journal", "amount": 100.0, "source_company": "Co"},
+        ])
+        rows, freshness = loaders.load_journal()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["amount"], 100.0)
+        self.assertIsNotNone(freshness["updated_at"])
+
+    def test_load_gst_monthly_aggregates_by_month(self):
+        from agent_core.tally_history.keys import compute_stable_key
+
+        data1 = {"date": "2026-04-01", "total_gst": 1000.0, "source_entity_type": "sales_detail", "source_stable_key": "k1"}
+        data2 = {"date": "2026-04-05", "total_gst": 400.0, "source_entity_type": "purchase_detail", "source_stable_key": "k2"}
+        self._store.append_records("gst_detail", [data1], [compute_stable_key("gst_detail", data1)])
+        self._store.append_records("gst_detail", [data2], [compute_stable_key("gst_detail", data2)])
+        rows, freshness = loaders.load_gst_monthly()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["output_tax"], 1000.0)
+        self.assertEqual(rows[0]["input_tax"], 400.0)
+        self.assertIsNotNone(freshness["updated_at"])
+
     def test_load_payable_passes_through_fields_and_dedupes_cross_company(self):
         """Mirrors load_outstanding()'s own real bug/fix — same shared
         dedupe_cross_company_bill_records(), same carried-forward-bill

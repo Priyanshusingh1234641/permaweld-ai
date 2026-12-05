@@ -80,6 +80,22 @@ _KNOWN_CROSS_COMPANY_DUPLICATES: frozenset[tuple[str, str, str]] = frozenset({
     # voucher_no, 3 days apart, small amount difference between the two
     # companies' own entry of the same invoice.
     ("Permaweld Private Limited 2025-2026", "2026-07-31", "117571"),
+    # Found during the Credit Note/Journal sync pass (2026-12-05):
+    # "PMB/26-27/CM-012" (Credit Note, MEDREICH LTD., Rs 42,480.00) —
+    # same voucher_no AND same amount as 2026-27's own copy, but 87 days
+    # apart (2025-2026 @ 2026-05-05 vs 2026-27 @ 2026-07-31) — outside
+    # Tier 2's 60-day window by design (that window was set exactly to
+    # exclude ~1-2-year-apart coincidental repeats found in the same
+    # data); added here explicitly rather than widening the general
+    # window on the strength of one case.
+    ("Permaweld Private Limited 2025-2026", "2026-05-05", "PMB/26-27/CM-012"),
+    # "2026-27/JV/142" (Journal, CHANDRA CFS AND TERMINAL OPERATORS PVT
+    # LTD) recorded twice: 2025-2026 @ 2026-06-02 (Rs 37,816.00)
+    # duplicates 2026-27 @ 2026-09-30 (Rs 33,292.00) — same voucher_no,
+    # 120 days apart AND a real amount difference, so neither Tier 2
+    # dimension (date window or exact amount) could safely catch this
+    # one either.
+    ("Permaweld Private Limited 2025-2026", "2026-06-02", "2026-27/JV/142"),
 })
 
 

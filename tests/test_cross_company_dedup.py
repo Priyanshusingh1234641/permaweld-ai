@@ -105,6 +105,16 @@ class TestNearDateCrossCompanyDedup(unittest.TestCase):
             result = dedup.dedupe_cross_company_voucher_records([a, b])
         self.assertEqual(len(result), 2)
 
+    def test_known_cross_company_duplicate_exception_list_handles_a_same_amount_far_apart_case(self):
+        """Mirrors Credit Note 'PMB/26-27/CM-012' — same voucher_no AND
+        amount, but 87 days apart, outside Tier 2's 60-day window."""
+        known_dup = _rec({"date": "2026-05-05", "voucher_no": "PMB/26-27/CM-012", "vch_type": "Sales Return", "party": "MEDREICH  LTD.", "amount": 42480.0, "source_company": "Permaweld Private Limited 2025-2026"})
+        keeper = _rec({"date": "2026-07-31", "voucher_no": "PMB/26-27/CM-012", "vch_type": "Sales Return", "party": "MEDREICH  LTD.", "amount": 42480.0, "source_company": "Permaweld Private Limited 2026-27"})
+        with patch(MOD_COMPANIES, return_value=[{"name": "Permaweld Private Limited 2025-2026"}, {"name": "Permaweld Private Limited 2026-27"}]):
+            result = dedup.dedupe_cross_company_voucher_records([known_dup, keeper])
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["data"]["source_company"], "Permaweld Private Limited 2026-27")
+
     def test_known_cross_company_duplicate_exception_list_removes_exact_match(self):
         """Mirrors Purchase '172' vs 'PSI013017144' (same party/date,
         completely different voucher_no AND a small amount difference —

@@ -155,3 +155,72 @@ def run_gst_extraction_for_detail_entities(entity_types: tuple[str, ...] = (
     stable_keys = [compute_stable_key("gst_detail", r) for r in normalized_records]
     result = store.append_records("gst_detail", normalized_records, stable_keys, source="gst_extraction")
     return result.to_dict()
+
+
+# Phase B, Tally Full Accuracy (2026-12-05) — Output vs. Input tax per
+# month. Sales/Credit Note are output tax (tax WE owe on what we sold);
+# Purchase/Debit Note are input tax (tax credit on what we bought) — the
+# standard GST accounting split, not invented here. Reads only the
+# already-extracted gst_detail entity (built above, by source_entity_
+# type) — no new live Tally call. Scope, same as extract_gst_from_
+# voucher_detail()'s own documented scope: only ledgers under the "GST"
+# group; legacy VAT/CST/Service Tax and ITC-reversal ledgers (confirmed
+# real, under "Duties & Taxes" directly, not "GST") are OUT of scope —
+# a real, disclosed limitation, never silently folded in. A voucher this
+# session's cross-company dedup already removed as a duplicate never
+# reaches gst_detail in the first place, since it reads only the
+# detail entities dedup already ran against at ingestion-adjacent time
+# — no separate dedup needed here.
+_OUTPUT_SOURCE_TYPES = ("sales_detail", "sales_return_detail")
+_INPUT_SOURCE_TYPES = ("purchase_detail", "purchase_return_detail")
+
+
+def build_gst_monthly_summary(store: Any = None) -> list[dict[str, Any]]:
+    """Returns one row per calendar month present in the data:
+    {month: "YYYY-MM", output_tax, input_tax, net_tax, output_voucher_count,
+    input_voucher_count}. output_tax/input_tax are each the sum of
+    total_gst across every gst_detail record for that month whose
+    source_entity_type is an output/input type respectively (has_gst
+    records only — a voucher with no GST line contributes 0, not
+    skipped, so a month with real sales but no GST-bearing vouchers
+    still appears with output_tax 0.0, never silently absent).
+    net_tax = output_tax - input_tax (what would be payable before any
+    other adjustment — a simple, honest subtraction, not a real GSTR-3B
+    computation)."""
+    if store is None:
+        from agent_core.tally_history.store import get_tally_historical_store
+
+        store = get_tally_historical_store()
+
+    months: dict[str, dict[str, Any]] = {}
+    for r in store.list_all("gst_detail"):
+        data = r.get("data") or {}
+        date = data.get("date")
+        if not date:
+            continue
+        month = str(date)[:7]
+        bucket = months.setdefault(month, {
+            "month": month, "output_tax": 0.0, "input_tax": 0.0,
+            "output_voucher_count": 0, "input_voucher_count": 0,
+        })
+        total_gst = data.get("total_gst") or 0.0
+        source_type = data.get("source_entity_type")
+        if source_type in _OUTPUT_SOURCE_TYPES:
+            bucket["output_tax"] += total_gst
+            bucket["output_voucher_count"] += 1
+        elif source_type in _INPUT_SOURCE_TYPES:
+            bucket["input_tax"] += total_gst
+            bucket["input_voucher_count"] += 1
+
+    rows = []
+    for month in sorted(months):
+        b = months[month]
+        rows.append({
+            "month": month,
+            "output_tax": round(b["output_tax"], 2),
+            "input_tax": round(b["input_tax"], 2),
+            "net_tax": round(b["output_tax"] - b["input_tax"], 2),
+            "output_voucher_count": b["output_voucher_count"],
+            "input_voucher_count": b["input_voucher_count"],
+        })
+    return rows
