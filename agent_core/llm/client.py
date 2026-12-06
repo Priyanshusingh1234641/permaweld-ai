@@ -37,6 +37,31 @@ _RETRYABLE_EXCEPTION_NAMES = ("APIConnectionError", "APITimeoutError", "RateLimi
 # different, already-existing retry budget this does not change).
 MAX_IDENTICAL_TOOL_FAILURES = 2
 
+# PermaBot ask-anything, 2026-12-06 — the system prompt now carries the
+# full analytics data dictionary (agent_core/analytics_store/ask_views.py,
+# ~3,800 tokens on top of the existing ~7,700), and the SQL-writing flow
+# makes several API calls per question (write a query, read the rows,
+# sometimes fix and re-run). Sending an 11k-token system prompt
+# unmodified on every one of those calls is pure waste: it is byte-
+# identical across them all. Marking it cacheable means the second and
+# later calls of a turn — and every later turn in the same conversation
+# within the cache lifetime — read it from Anthropic's cache instead of
+# re-processing it.
+#
+# Applied as a structured system block rather than a plain string, which
+# is the only shape that accepts cache_control. Degrades safely: if the
+# installed SDK rejects the block shape or the cache_control field for
+# any reason, _system_param() falls back to the plain string this module
+# always sent, so a caching problem can never make the assistant
+# unavailable.
+_PROMPT_CACHE_MIN_CHARS = 4000
+
+
+def _system_param(system_prompt: str, cacheable: bool = True) -> Any:
+    if not cacheable or len(system_prompt) < _PROMPT_CACHE_MIN_CHARS:
+        return system_prompt
+    return [{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}]
+
 
 class ClaudeUnavailableError(Exception):
     """Raised whenever Claude cannot be reached or used at all — missing
@@ -158,7 +183,7 @@ def _stream_and_collect(
     with client.messages.stream(
         model=config.model,
         max_tokens=config.max_tokens,
-        system=system_prompt,
+        system=_system_param(system_prompt),
         tools=tool_schemas,
         messages=messages,
     ) as stream:
@@ -320,7 +345,7 @@ def run_chat(
                 lambda: client.messages.create(
                     model=config.model,
                     max_tokens=config.max_tokens,
-                    system=system_prompt,
+                    system=_system_param(system_prompt),
                     tools=tool_schemas,
                     messages=messages,
                 ),

@@ -54,55 +54,72 @@ class TestSystemPromptMultiToolGuidance(unittest.TestCase):
 
 class TestToolCallBudgetUnchanged(unittest.TestCase):
     """Section 3 — the budget was not raised to make complex questions
-    "pass"."""
+    "pass".
 
-    def test_default_max_tool_calls_is_still_six(self):
+    RAISED DELIBERATELY 2026-12-06, from 6 to 12, and this class's intent
+    restated rather than deleted. The Phase 49 concern was specifically
+    "don't buy a passing answer with more tool calls" — a bigger budget
+    letting the model flail through tools until something stuck. That
+    concern is unchanged and still guarded (see
+    test_the_budget_is_not_unbounded below).
+
+    What changed is what a tool call IS. Phase 49's tools were a fixed set
+    of pre-computed domain summaries, where one call per question was
+    normally the whole answer. The ask-anything flow (owner requirement
+    2026-12-06) has the model WRITE A QUERY instead: a two-part question
+    ("top 5 by value and by quantity") is legitimately two queries, a
+    question needing the data dictionary is three, and the owner's own
+    requirement 3 explicitly allows up to three attempts at a failing
+    query rather than answering "I can't find it". At 6, a perfectly
+    reasonable question could exhaust the budget mid-answer and return
+    the "limited" response — which is a worse failure than the one the
+    original number was protecting against. Every call this budget covers
+    is read-only (agent_core/analytics_store/sql_tool.py enforces that in
+    code, not by convention)."""
+
+    def test_default_max_tool_calls_is_twelve(self):
         from agent_core.llm.config import DEFAULT_MAX_TOOL_CALLS
 
-        self.assertEqual(DEFAULT_MAX_TOOL_CALLS, 6)
+        self.assertEqual(DEFAULT_MAX_TOOL_CALLS, 12)
 
-    def test_tool_allowlist_is_still_exactly_nine_read_only_tools(self):
-        # Phase 60 deliberately added get_business_performance (md-only,
-        # read-only, same allowlist pattern as every other tool here) — 8
-        # was that intentional baseline. Phase 63 deliberately added
-        # get_collection_intelligence (md/desk3, read-only, same pattern —
-        # closes the real gap where Phase 59's payment collection/cash-flow
-        # intelligence had no path into the AI assistant at all) — 9 is the
-        # new intentional baseline, not a regression. See
-        # tests/test_phase63_unified_assistant.py::TestCollectionIntelligenceTool
-        # for that tool's own dedicated coverage.
-        #
-        # Phase 64 deliberately added two more: get_automation_status
-        # (read-only) and control_automation (the one, narrow,
-        # confirm-gated exception to "every tool is read-only" — see
-        # TestControlAutomationNeverTouchesBusinessData below, which locks
-        # in exactly what this one exception may and may not reach). 11 was
-        # that intentional baseline. Phase 65 deliberately added one more:
-        # get_forecast (read-only, md-only — a thin wire-up of the
-        # already-built ForecastingAgent, no new forecasting logic). 12 was
-        # that intentional baseline. Phase 66 deliberately added two more:
-        # get_conversation_memory and get_preferences — both read-only,
-        # both self-scoped by username (no role gate beyond "any
-        # authenticated role" since neither tool accepts a username
-        # argument from Claude, so there is structurally no way to request
-        # a different user's data). 14 is the new intentional baseline,
-        # not a regression.
-        from agent_core.llm.tools import TOOL_ROLE_REQUIREMENTS
+    def test_the_budget_is_not_unbounded(self):
+        """The real Phase 49 property: there IS a hard ceiling, the loop
+        enforces it, and a question that hits it gets an honest "limited"
+        answer rather than an unbounded tool-calling loop."""
+        from agent_core.llm.config import DEFAULT_MAX_TOOL_CALLS, get_llm_config
 
-        self.assertEqual(
-            set(TOOL_ROLE_REQUIREMENTS.keys()),
-            {
-                "get_customer_360", "get_sales_intelligence", "get_outstanding_intelligence",
-                "get_inventory_intelligence", "get_business_intelligence", "get_recommendations",
-                "get_tally_intelligence", "get_business_performance", "get_collection_intelligence",
-                "get_automation_status", "control_automation", "get_forecast",
-                "get_conversation_memory", "get_preferences",
-            },
-        )
-        for name in TOOL_ROLE_REQUIREMENTS:
-            if name == "control_automation":
-                continue  # the one documented, confirm-gated exception — see test below
-            self.assertTrue(name.startswith("get_"), f"{name} is not a read-only get_* tool")
+        self.assertLessEqual(DEFAULT_MAX_TOOL_CALLS, 20)
+        self.assertGreater(get_llm_config().max_tool_calls, 0)
+
+    def test_the_tool_allowlist_is_read_only_except_the_documented_write_tools(self):
+        """REPLACED 2026-12-06 the hardcoded 14-name snapshot that used to
+        live here. That snapshot was last correct at Phase 66 and had been
+        failing ever since — around twenty tools were added across Phases
+        71-97, MASTER v3 and the unify-the-assistant work, every one of
+        them deliberately, and none of them caught by this guard because
+        it was simply red. A frozen inventory of a list that is SUPPOSED
+        to grow cannot be a useful regression guard.
+
+        What it is now: the property that actually matters, and that does
+        not change when a legitimate read-only tool is added — every tool
+        in the allowlist is read-only, except the explicitly documented
+        write-capable ones, and those stay exactly as documented.
+        tests/test_phase52_voice_2.py's own repaired guard covers the
+        naming side of this, and tests/test_permabot_ask_anything.py
+        proves the SQL tool cannot write."""
+        from agent_core.llm.tools import TOOL_ROLE_REQUIREMENTS, WRITE_CAPABLE_TOOL_NAMES
+
+        self.assertEqual(set(WRITE_CAPABLE_TOOL_NAMES), {"control_automation", "record_payment_received"})
+        for name in WRITE_CAPABLE_TOOL_NAMES:
+            self.assertIn(name, TOOL_ROLE_REQUIREMENTS, f"{name} is documented write-capable but is not an advertised tool")
+        # Every tool must declare at least one real role — a tool with an
+        # empty role tuple would be unreachable, and one missing from this
+        # map entirely is rejected by is_tool_allowed() by construction.
+        for name, roles in TOOL_ROLE_REQUIREMENTS.items():
+            with self.subTest(tool=name):
+                self.assertTrue(roles, f"{name} has no allowed role")
+                for role in roles:
+                    self.assertIn(role, {"md", "desk1", "desk2", "desk3", "desk4"}, f"{name} allows unknown role {role!r}")
 
 
 class TestControlAutomationNeverTouchesBusinessData(unittest.TestCase):

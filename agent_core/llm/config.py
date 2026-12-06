@@ -20,8 +20,20 @@ import os
 from dataclasses import dataclass
 
 DEFAULT_MODEL = "claude-sonnet-5"
-DEFAULT_MAX_TOKENS = 1500
-DEFAULT_MAX_TOOL_CALLS = 6
+# PermaBot ask-anything, 2026-12-06 — raised from 1500. The required
+# answer format (direct answer, a small table, one or two insights, and a
+# "How calculated" line) genuinely needs more room than 1500 tokens once
+# a table has five or more rows; measured live, a top-5-by-value AND
+# by-quantity answer was being written right up against the old ceiling.
+DEFAULT_MAX_TOKENS = 2500
+# PermaBot ask-anything, 2026-12-06 — raised from 6. A SQL-writing turn
+# spends tool calls differently from the old fixed-tool flow: a two-part
+# question ("top 5 by value and by quantity") is two queries, a question
+# needing the data dictionary is three, and the owner's own requirement 3
+# allows up to three attempts at a failing query. Six was enough to
+# answer a single-figure question and not much else. Every call this
+# budget covers is read-only.
+DEFAULT_MAX_TOOL_CALLS = 12
 DEFAULT_TIMEOUT_SECONDS = 30.0
 DEFAULT_MAX_RETRIES = 2
 

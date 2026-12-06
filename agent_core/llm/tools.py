@@ -67,6 +67,8 @@ TOOL_ROLE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "record_task_progress": ("md", "desk1", "desk2", "desk3", "desk4"),  # Phase 92 — pure bookkeeping (agent_core/llm/conversation_context.py's TaskProgress, scoped to THIS conversation only), never a business-data lookup — same "any authenticated role" convention as get_conversation_memory/get_preferences (Phase 66).
     "get_daily_briefing": ("md",),  # Phase 94 — matches /daily-summary's own existing role gate and get_recommendations' own md-only restriction (same 4-agent dispatch). Executor lives in fastapi_service/routers/ai_chat.py (layering — see that file's own docstring), same as get_recommendations/get_collection_intelligence/get_financial_summary.
     "query_metric": ("md",),  # MASTER TASK v3 Part 3 — the Data Analyst AI's general metrics tool spans every business domain (sales/purchase/outstanding/stock across any customer/product/state), broader than any single desk's own scope — same md-only gate as get_business_intelligence/get_tally_intelligence, the closest existing precedent for a cross-cutting data tool.
+    "run_analytics_sql": ("md",),  # PermaBot ask-anything, 2026-12-06 — spans every business domain in one query (it can join sales to customers to products to outstanding), so it is at least as broad as query_metric and gets the exact same md-only gate, for the same reason. Read-only by construction (see agent_core/analytics_store/sql_tool.py's six independent layers) — it is not write-capable and is deliberately NOT in WRITE_CAPABLE_TOOL_NAMES.
+    "describe_analytics_tables": ("md",),  # PermaBot ask-anything, 2026-12-06 — returns only this app's OWN data dictionary (table/column descriptions), no business rows at all; gated with run_analytics_sql so the two are always available together.
     # Unify-the-assistant, Step 2 — four new read-only domain tools, each
     # role-gated identically to the real page/endpoint it mirrors.
     "get_dispatch_info": ("md", "desk4"),  # matches server/src/routes/stock.routes.ts's own requireRole("md","desk4") on GET /dispatch-log
@@ -1298,6 +1300,74 @@ def tool_query_metric(args: dict[str, Any], role: str, username: str = "") -> di
     )
 
 
+def tool_run_analytics_sql(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    """PermaBot ask-anything, 2026-12-06 — the guarded text-to-SQL tool.
+
+    Owner requirement 3: "a guarded text-to-SQL tool (SELECT only,
+    whitelisted tables/columns, row + time limits, every query logged)
+    PLUS the existing query_metric. The model writes the query, code runs
+    it, the answer is built from the result rows only."
+
+    This wrapper does nothing but forward — every gate, limit, and the
+    query log live in agent_core.analytics_store.sql_tool, so there is
+    exactly one place that decides whether a query may run, and it is
+    the same place whether the caller is Claude, a test, or the eval
+    runner. `username` is recorded in the query log for the audit trail;
+    it never affects what is allowed (the role gate above already did
+    that)."""
+    from agent_core.analytics_store.sql_tool import run_analytics_sql
+
+    sql = args.get("sql")
+    if not isinstance(sql, str) or not sql.strip():
+        return {"status": "not_allowed", "message": "sql is required — write a SELECT query over the documented tables."}
+    purpose = args.get("purpose")
+    return run_analytics_sql(
+        sql,
+        requested_by=username or role,
+        purpose=purpose if isinstance(purpose, str) else "",
+    )
+
+
+def tool_describe_analytics_tables(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    """PermaBot ask-anything, 2026-12-06 — the data dictionary, on demand.
+
+    The dictionary is already injected into the system prompt
+    (agent_core/llm/system_prompt.py), so this tool is a fallback for the
+    cases where that is not enough: a table whose columns are documented
+    as "run a small SELECT first" (quotations/tenders/GST, whose columns
+    come from this app's own workbooks rather than a fixed schema), or a
+    turn where the model needs to re-read one table's notes before
+    fixing a failed query. Returns ONLY descriptions — never any business
+    row — so it is informational by construction."""
+    from agent_core.analytics_store.ask_views import ASK_VIEWS_BY_NAME, data_dictionary_text
+    from agent_core.analytics_store.sql_tool import list_queryable_tables
+
+    available = list_queryable_tables()
+    requested = args.get("tables")
+    if isinstance(requested, list) and requested:
+        names = [str(name) for name in requested if str(name) in ASK_VIEWS_BY_NAME and str(name) in available]
+        unknown = [str(name) for name in requested if str(name) not in ASK_VIEWS_BY_NAME]
+        if not names:
+            return {
+                "status": "error",
+                "message": f"None of those tables exist. Available tables: {', '.join(available)}.",
+                "available_tables": available,
+            }
+        result: dict[str, Any] = {
+            "status": "success",
+            "available_tables": available,
+            "data_dictionary": data_dictionary_text(available=names),
+        }
+        if unknown:
+            result["unknown_tables"] = unknown
+        return result
+    return {
+        "status": "success",
+        "available_tables": available,
+        "data_dictionary": data_dictionary_text(available=available),
+    }
+
+
 # ---------------------------------------------------------------------------
 # The dispatch table run_chat() uses. get_recommendations and (Phase 63)
 # get_collection_intelligence are deliberately ABSENT here — their
@@ -1330,6 +1400,8 @@ AGENT_CORE_TOOL_EXECUTORS: dict[str, Callable[[dict[str, Any], str, str], dict[s
     "generate_stock_report_pdf": tool_generate_stock_report_pdf,
     "record_task_progress": tool_record_task_progress,
     "query_metric": tool_query_metric,
+    "run_analytics_sql": tool_run_analytics_sql,
+    "describe_analytics_tables": tool_describe_analytics_tables,
     "get_dispatch_info": tool_get_dispatch_info,
     "get_tender_status": tool_get_tender_status,
     "get_visit_schedule": tool_get_visit_schedule,
@@ -1893,6 +1965,64 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 },
             },
             "required": ["metric"],
+        },
+    },
+    # PermaBot ask-anything, 2026-12-06 — the guarded text-to-SQL tool and
+    # its data dictionary. See agent_core/analytics_store/sql_tool.py for
+    # the six independent layers that make this read-only, and
+    # agent_core/analytics_store/ask_views.py for the tables themselves.
+    {
+        "name": "run_analytics_sql",
+        "description": (
+            "Run a read-only SQL SELECT over Permaweld's analytics tables and get the real result rows back. "
+            "THIS IS YOUR MAIN TOOL for any business question that needs a number, a ranking, a breakdown, a "
+            "comparison, or a list — including questions no other tool covers: which customer buys the most of a "
+            "specific product, top products by value AND by quantity, top suppliers, year-on-year or month-on-month "
+            "comparisons, a specific customer's product mix, outstanding ageing, stock position, and anything else "
+            "the documented tables can answer. The exact table and column definitions are in your system prompt "
+            "(and available from describe_analytics_tables) — read them before writing a query, especially each "
+            "table's NOTE lines, which state the real limitations of that data. "
+            "\n\nRules enforced in code, not by you: SELECT only (any other statement is refused), only the "
+            "documented tables, one statement per call, a row cap, and a time limit. Every query is logged. "
+            "\n\nIf a call comes back with status 'not_allowed' or 'query_error', the message names exactly what "
+            "was wrong — FIX THE QUERY AND CALL AGAIN (up to three attempts for one question). Do not tell the "
+            "user you cannot find something, and never ask them for an internal id, because a failed query is a "
+            "problem with the query, not with the data. Build your answer only from the rows this tool actually "
+            "returns — never from memory, never estimated, never carried over from an earlier turn."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "sql": {
+                    "type": "string",
+                    "description": "One SQL SELECT statement over the documented tables. No semicolon needed. Use ORDER BY and LIMIT for a 'top N' question. Always alias aggregates (e.g. SUM(sales_value) AS total_sales) so the result columns are readable.",
+                },
+                "purpose": {
+                    "type": "string",
+                    "description": "Optional — one short line on what this query is for (recorded in the query log for the audit trail).",
+                },
+            },
+            "required": ["sql"],
+        },
+    },
+    {
+        "name": "describe_analytics_tables",
+        "description": (
+            "Get the table and column definitions for the analytics tables run_analytics_sql queries. The full "
+            "dictionary is already in your system prompt, so call this only when you genuinely need more: to "
+            "re-read one table's notes after a query failed, or for a table whose columns the dictionary says to "
+            "discover with a small SELECT (the quotation, tender, and GST tables). Returns descriptions only, "
+            "never business data."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "tables": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional — only these tables. Omit for every available table.",
+                },
+            },
         },
     },
     # Unify-the-assistant, Step 2 — six new read-only domain tools closing

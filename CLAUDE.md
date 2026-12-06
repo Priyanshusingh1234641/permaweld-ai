@@ -57,6 +57,37 @@ Use the dedicated test account instead:
   whether to add another dedicated test account for that role — still never
   mint a token for a real one.
 
+## PermaBot — run the golden eval after every change
+
+Owner instruction, 2026-12-06: the PermaBot golden eval "must pass 100%
+before you report done. Run after every change."
+
+```
+python -m agent_core.analytics_store.eval_runner     # prints N/N passed
+python -m pytest tests/test_permabot_ask_anything.py -q
+```
+
+It is hermetic (no network, no Claude call, no live service, no writes)
+and takes a few seconds. Expected values are **computed at run time** from
+the analytics store, so it does not go stale after a Tally sync — unlike
+`tests/test_phase_v3_golden_eval.py`, the older hardcoded set, whose
+remaining failures are known and pre-existing.
+
+Anything that touches the data layer needs a store rebuild first, or the
+new columns simply will not exist:
+
+```
+python -c "from agent_core.analytics_store.build import rebuild_analytics_store; print(rebuild_analytics_store()['status'])"
+python scripts/generate_permabot_data_dictionary.py   # if views/columns changed
+```
+
+The data dictionary has ONE source — the view definitions in
+`agent_core/analytics_store/ask_views.py`. That same text is injected into
+the model's system prompt, so never hand-edit
+`reference/PERMABOT_DATA_DICTIONARY.md`; edit the views and regenerate.
+See `reference/PERMABOT_ACCURACY_REPORT.md` for what the eval does and
+does not prove.
+
 ## Live UI tests — never backup/restore on live data stores while staff are online
 
 **Incident, 2026-12-03:** a live-UI verification pass (desk1/desk2/md clicking

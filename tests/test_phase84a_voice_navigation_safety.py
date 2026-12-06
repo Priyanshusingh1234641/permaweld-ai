@@ -84,7 +84,31 @@ class TestWriteToolsNeverProduceAUiAction(unittest.TestCase):
         # carved out here rather than silently widening the get_/generate_
         # check — this guard still fails loudly on any OTHER unexplained
         # tool name.
-        other_documented_non_business_tools = {"record_task_progress"}
+        # MASTER v3 / PermaBot ask-anything (2026-12-06) — three more
+        # tools that are neither a getter, a PDF generator, nor a write
+        # tool, carved out here the same deliberate way record_task_
+        # progress was rather than widening the name check:
+        #   query_metric            reads the analytics store (DuckDB,
+        #                           opened read_only) and computes a
+        #                           metric in code.
+        #   run_analytics_sql       runs a model-authored SELECT through
+        #                           agent_core/analytics_store/sql_tool.py,
+        #                           which refuses every non-SELECT
+        #                           statement at DuckDB's own parser and
+        #                           opens the database read-only — see
+        #                           tests/test_permabot_ask_anything.py::
+        #                           TestSqlToolOnlyRunsSelect, which
+        #                           proves it for each write statement.
+        #   describe_analytics_tables  returns only this app's own data
+        #                           dictionary; it reads no business row
+        #                           at all.
+        # This guard still fails loudly on any OTHER unexplained name.
+        other_documented_non_business_tools = {
+            "record_task_progress",
+            "query_metric",
+            "run_analytics_sql",
+            "describe_analytics_tables",
+        }
         non_read_only_looking = all_tools - get_prefixed_or_generate - write_tools - other_documented_non_business_tools
         self.assertEqual(non_read_only_looking, set(), f"Unexpected tool name(s) that are neither get_/generate_/a documented write tool: {non_read_only_looking} — update this guard if intentional.")
 

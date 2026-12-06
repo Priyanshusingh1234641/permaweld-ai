@@ -56,6 +56,18 @@ class _Aggregate:
     # as every other field here (no message, no answer, no cost invented).
     voice_requests: int = 0
     text_requests: int = 0
+    # Owner requirement 6, 2026-12-06 — "never 'Could not reach the AI
+    # assistant' without a reason — show a clear category (AI timeout /
+    # data unavailable / rate limit), log it, offer Retry." This is the
+    # "log it" half: a count per category (the same closed set
+    # agent_core/llm/service.py's ERROR_CATEGORIES defines and the panel
+    # shows), so a recurring failure mode is visible in the operational
+    # view instead of being flattened into one "unavailable" total.
+    # Aggregate counts only, same as every other field here — never a
+    # message, a question, or any business data.
+    failures_by_category: dict[str, int] = field(default_factory=dict)
+    last_failure_category: str | None = None
+    last_failure_at: str | None = None
 
 
 class AiChatTelemetry:
@@ -74,10 +86,19 @@ class AiChatTelemetry:
         input_tokens: int | None = None,
         output_tokens: int | None = None,
         channel: str = "text",
+        error_category: str | None = None,
     ) -> None:
+        """`error_category` (owner requirement 6, 2026-12-06) — optional,
+        one of agent_core/llm/service.py's ERROR_CATEGORIES keys. Purely
+        additive: every pre-existing caller omits it and is tallied
+        exactly as before."""
         with self._lock:
             self._agg.total_requests += 1
             self._agg.last_request_at = datetime.now(timezone.utc).isoformat()
+            if error_category:
+                self._agg.failures_by_category[error_category] = self._agg.failures_by_category.get(error_category, 0) + 1
+                self._agg.last_failure_category = error_category
+                self._agg.last_failure_at = self._agg.last_request_at
             if channel == "voice":
                 self._agg.voice_requests += 1
             else:
@@ -122,6 +143,9 @@ class AiChatTelemetry:
                 "total_output_tokens": agg.total_output_tokens or None,
                 "voice_requests": agg.voice_requests,
                 "text_requests": agg.text_requests,
+                "failures_by_category": dict(agg.failures_by_category),
+                "last_failure_category": agg.last_failure_category,
+                "last_failure_at": agg.last_failure_at,
                 "started_at": agg.started_at,
                 "last_request_at": agg.last_request_at,
             }

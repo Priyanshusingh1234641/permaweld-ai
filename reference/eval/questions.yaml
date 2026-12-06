@@ -1,0 +1,722 @@
+# PermaBot golden evaluation set — owner requirement 7, 2026-12-06.
+#
+# "Golden eval (for TESTING accuracy, not a limit on questions):
+#  reference/eval/questions.yaml with 60+ varied questions
+#  (English/Hindi/Hinglish, all 3 FYs), expected answers computed by code
+#  from the analytics store. Must pass 100% before you report done.
+#  Run after every change."
+#
+# THIS IS A TEST SET, NOT A MENU. PermaBot is not limited to these
+# questions and must never be. Each case here pins down one real business
+# question, the canonical SQL that answers it, and HOW to verify that
+# answer independently.
+#
+# How a case is verified (see agent_core/analytics_store/eval_runner.py):
+#   `sql`   runs through the SAME guarded tool the model uses.
+#   `check` is recomputed from scratch in pandas, over the RAW base
+#           tables, with its own filtering/grouping/sign handling — never
+#           through the views the SQL goes through.
+#   The two must agree to within one paisa.
+# No expected number is written down here on purpose: a hardcoded figure
+# goes stale on the next Tally sync, and this suite has to pass 100% and
+# be runnable after every change.
+#
+# check types:
+#   scalar   — the SQL must return exactly one row with exactly one
+#              numeric column, equal to the computed aggregate.
+#   ranking  — the SQL must return N rows of (label, number), in the same
+#              order and with the same values as the computed top-N.
+#   grouping — same, but every group, compared in label order.
+#
+# check fields:
+#   table     the RAW base table the independent side reads.
+#   value     the column it aggregates (or counts distinct values of).
+#   agg       sum (default) | count | count_distinct | max | min | mean.
+#   abs       true when Tally's own sign convention must be normalised
+#             (purchase lines are negative; creditor balances are negative).
+#   key       ranking/grouping only: customer | product_group |
+#             fiscal_year | month | or any real column of `table`.
+#   top       ranking only, default 5.
+#   where     date_between | fiscal_year | month | product_group_in |
+#             equals | not_equals | nonzero | notnull | min.
+#
+# Fiscal years present in the data: 2024-25, 2025-26, 2026-27 (in
+# progress). Languages: en, hi (Hindi), hinglish.
+
+questions:
+
+  # ---------------------------------------------------------------------
+  # Total sales — all three fiscal years, all three languages
+  # ---------------------------------------------------------------------
+  - id: sales_total_fy2024_25
+    language: en
+    question: "What were our total sales in FY 2024-25?"
+    sql: "SELECT SUM(sales_value) AS total_sales FROM v_sales_vouchers WHERE fiscal_year = '2024-25'"
+    check: {type: scalar, table: sales, value: amount, abs: true, where: {fiscal_year: "2024-25"}}
+
+  - id: sales_total_fy2025_26
+    language: hi
+    question: "FY 2025-26 mein hamari total sales kitni thi?"
+    sql: "SELECT SUM(sales_value) AS total_sales FROM v_sales_vouchers WHERE fiscal_year = '2025-26'"
+    check: {type: scalar, table: sales, value: amount, abs: true, where: {fiscal_year: "2025-26"}}
+
+  - id: sales_total_fy2026_27
+    language: hinglish
+    question: "Is FY 2026-27 mein ab tak total sales kitni hui hai?"
+    sql: "SELECT SUM(sales_value) AS total_sales FROM v_sales_vouchers WHERE fiscal_year = '2026-27'"
+    check: {type: scalar, table: sales, value: amount, abs: true, where: {fiscal_year: "2026-27"}}
+
+  - id: sales_total_all_time
+    language: en
+    question: "What are our total recorded sales across all years?"
+    sql: "SELECT SUM(sales_value) AS total_sales FROM v_sales_vouchers"
+    check: {type: scalar, table: sales, value: amount, abs: true}
+
+  - id: sales_invoice_count_fy2025_26
+    language: en
+    question: "How many sales invoices did we raise in FY 2025-26?"
+    sql: "SELECT COUNT(*) AS invoice_count FROM v_sales_vouchers WHERE fiscal_year = '2025-26'"
+    check: {type: scalar, table: sales, value: voucher_no, agg: count, where: {fiscal_year: "2025-26"}}
+
+  - id: sales_biggest_single_invoice
+    language: hinglish
+    question: "Hamara sabse bada single invoice kitne ka tha?"
+    sql: "SELECT MAX(sales_value) AS biggest_invoice FROM v_sales_vouchers"
+    check: {type: scalar, table: sales, value: amount, agg: max, abs: true}
+
+  # ---------------------------------------------------------------------
+  # Sales by fiscal year and by month
+  # ---------------------------------------------------------------------
+  - id: sales_by_fiscal_year
+    language: en
+    question: "Show me sales year-wise."
+    sql: "SELECT fiscal_year, SUM(sales_value) AS total_sales FROM v_sales_vouchers GROUP BY 1 ORDER BY 1"
+    check: {type: grouping, table: sales, key: fiscal_year, value: amount, abs: true}
+
+  - id: sales_by_month_fy2024_25
+    language: en
+    question: "Give me the month-wise sales for FY 2024-25."
+    sql: "SELECT month, SUM(sales_value) AS total_sales FROM v_sales_vouchers WHERE fiscal_year = '2024-25' GROUP BY 1 ORDER BY 1"
+    check: {type: grouping, table: sales, key: month, value: amount, abs: true, where: {fiscal_year: "2024-25"}}
+
+  - id: sales_by_month_fy2025_26
+    language: hi
+    question: "FY 2025-26 ki mahine-wise sales dikhaiye."
+    sql: "SELECT month, SUM(sales_value) AS total_sales FROM v_sales_vouchers WHERE fiscal_year = '2025-26' GROUP BY 1 ORDER BY 1"
+    check: {type: grouping, table: sales, key: month, value: amount, abs: true, where: {fiscal_year: "2025-26"}}
+
+  - id: sales_by_month_fy2026_27
+    language: hinglish
+    question: "Is saal month-wise sales ka breakdown chahiye."
+    sql: "SELECT month, SUM(sales_value) AS total_sales FROM v_sales_vouchers WHERE fiscal_year = '2026-27' GROUP BY 1 ORDER BY 1"
+    check: {type: grouping, table: sales, key: month, value: amount, abs: true, where: {fiscal_year: "2026-27"}}
+
+  - id: sales_best_month_all_time
+    language: en
+    question: "Which was our best sales month ever?"
+    sql: "SELECT month, SUM(sales_value) AS total_sales FROM v_sales_vouchers GROUP BY 1 ORDER BY total_sales DESC LIMIT 1"
+    check: {type: ranking, table: sales, key: month, value: amount, abs: true, top: 1}
+
+  - id: sales_top_5_months
+    language: hinglish
+    question: "Top 5 months batao jisme sabse zyada sales hui."
+    sql: "SELECT month, SUM(sales_value) AS total_sales FROM v_sales_vouchers GROUP BY 1 ORDER BY total_sales DESC LIMIT 5"
+    check: {type: ranking, table: sales, key: month, value: amount, abs: true, top: 5}
+
+  # ---------------------------------------------------------------------
+  # Period comparisons
+  # ---------------------------------------------------------------------
+  - id: sales_apr_nov_2025
+    language: en
+    question: "What were our sales from April to November 2025?"
+    sql: "SELECT SUM(sales_value) AS total_sales FROM v_sales_vouchers WHERE sale_date BETWEEN '2025-04-01' AND '2025-11-30'"
+    check: {type: scalar, table: sales, value: amount, abs: true, where: {date_between: ["2025-04-01", "2025-11-30"]}}
+
+  - id: sales_apr_nov_2026
+    language: en
+    question: "What were our sales from April to November 2026?"
+    sql: "SELECT SUM(sales_value) AS total_sales FROM v_sales_vouchers WHERE sale_date BETWEEN '2026-04-01' AND '2026-11-30'"
+    check: {type: scalar, table: sales, value: amount, abs: true, where: {date_between: ["2026-04-01", "2026-11-30"]}}
+
+  - id: sales_apr_nov_compare
+    language: hinglish
+    question: "Compare Apr-Nov sales 2026 vs 2025."
+    sql: |
+      SELECT CASE WHEN sale_date <= '2025-11-30' THEN 'Apr-Nov 2025' ELSE 'Apr-Nov 2026' END AS period,
+             SUM(sales_value) AS total_sales
+      FROM v_sales_vouchers
+      WHERE sale_date BETWEEN '2025-04-01' AND '2025-11-30'
+         OR sale_date BETWEEN '2026-04-01' AND '2026-11-30'
+      GROUP BY 1 ORDER BY 1
+    # Only the 2026 half is pinned on this case (row_label picks that
+    # row); sales_apr_nov_2025 above pins the other half, so both numbers
+    # in the comparison are independently covered.
+    check:
+      type: scalar
+      row_label: "Apr-Nov 2026"
+      table: sales
+      value: amount
+      abs: true
+      where: {date_between: ["2026-04-01", "2026-11-30"]}
+
+  - id: sales_last_quarter_2026
+    language: en
+    question: "How much did we sell in the September to November 2026 quarter?"
+    sql: "SELECT SUM(sales_value) AS total_sales FROM v_sales_vouchers WHERE sale_date BETWEEN '2026-09-01' AND '2026-11-30'"
+    check: {type: scalar, table: sales, value: amount, abs: true, where: {date_between: ["2026-09-01", "2026-11-30"]}}
+
+  - id: sales_november_2026_invoice_count
+    language: en
+    question: "How many invoices did we raise in November 2026?"
+    sql: "SELECT COUNT(*) AS invoice_count FROM v_sales_vouchers WHERE month = '2026-11'"
+    check: {type: scalar, table: sales, value: voucher_no, agg: count, where: {month: "2026-11"}}
+
+  # ---------------------------------------------------------------------
+  # Customers
+  # ---------------------------------------------------------------------
+  - id: top_5_customers_all_time
+    language: en
+    question: "Which company buys the most from us?"
+    sql: "SELECT customer_name, SUM(sales_value) AS total_sales FROM v_sales_vouchers GROUP BY 1 ORDER BY total_sales DESC LIMIT 5"
+    check: {type: ranking, table: sales, key: customer, value: amount, abs: true, top: 5}
+
+  - id: top_5_customers_fy2024_25
+    language: en
+    question: "Top 5 customers in FY 2024-25."
+    sql: "SELECT customer_name, SUM(sales_value) AS total_sales FROM v_sales_vouchers WHERE fiscal_year = '2024-25' GROUP BY 1 ORDER BY total_sales DESC LIMIT 5"
+    check: {type: ranking, table: sales, key: customer, value: amount, abs: true, top: 5, where: {fiscal_year: "2024-25"}}
+
+  - id: top_5_customers_fy2025_26
+    language: hi
+    question: "FY 2025-26 ke top 5 customers kaun the?"
+    sql: "SELECT customer_name, SUM(sales_value) AS total_sales FROM v_sales_vouchers WHERE fiscal_year = '2025-26' GROUP BY 1 ORDER BY total_sales DESC LIMIT 5"
+    check: {type: ranking, table: sales, key: customer, value: amount, abs: true, top: 5, where: {fiscal_year: "2025-26"}}
+
+  - id: top_5_customers_fy2026_27
+    language: hinglish
+    question: "Top 5 customers this FY."
+    sql: "SELECT customer_name, SUM(sales_value) AS total_sales FROM v_sales_vouchers WHERE fiscal_year = '2026-27' GROUP BY 1 ORDER BY total_sales DESC LIMIT 5"
+    check: {type: ranking, table: sales, key: customer, value: amount, abs: true, top: 5, where: {fiscal_year: "2026-27"}}
+
+  - id: top_10_customers_all_time
+    language: en
+    question: "Give me our top 10 customers of all time."
+    sql: "SELECT customer_name, SUM(sales_value) AS total_sales FROM v_sales_vouchers GROUP BY 1 ORDER BY total_sales DESC LIMIT 10"
+    check: {type: ranking, table: sales, key: customer, value: amount, abs: true, top: 10}
+
+  - id: customers_with_sales_fy2026_27
+    language: en
+    question: "How many different customers bought from us this fiscal year?"
+    sql: "SELECT COUNT(DISTINCT canonical_customer_id) AS customer_count FROM v_sales_vouchers WHERE fiscal_year = '2026-27' AND canonical_customer_id IS NOT NULL"
+    check: {type: scalar, table: sales, value: canonical_customer_id, agg: count_distinct, where: {fiscal_year: "2026-27", notnull: canonical_customer_id}}
+    note: "Counted on resolved canonical identity on BOTH sides, so two spellings of one real customer count once and an unresolved party is excluded from both — otherwise the two sides would be counting different populations."
+
+  - id: customers_total_count
+    language: hinglish
+    question: "Hamare total kitne customers hain record mein?"
+    sql: "SELECT COUNT(*) AS customer_count FROM v_customers"
+    check: {type: scalar, table: customers, value: canonical_customer_id, agg: count}
+
+  - id: customers_by_invoice_count_fy2026_27
+    language: en
+    question: "Which customers ordered from us most often this year?"
+    sql: "SELECT customer_name, COUNT(*) AS invoice_count FROM v_sales_vouchers WHERE fiscal_year = '2026-27' GROUP BY 1 ORDER BY invoice_count DESC, customer_name LIMIT 5"
+    check: {type: ranking, table: sales, key: customer, value: voucher_no, agg: count, top: 5, where: {fiscal_year: "2026-27"}}
+
+  # ---------------------------------------------------------------------
+  # Products and product groups
+  # ---------------------------------------------------------------------
+  - id: top_5_products_by_value
+    language: en
+    question: "Top 5 products by value."
+    sql: "SELECT product_name, SUM(line_value) AS total_value FROM v_sales_lines GROUP BY 1 ORDER BY total_value DESC LIMIT 5"
+    check: {type: ranking, table: sales_detail_lines, key: stock_item_name, value: amount, abs: true, top: 5, where: {exclude_cancelled_via: sales_tax}}
+
+  - id: top_5_products_by_quantity
+    language: en
+    question: "Top 5 products by quantity sold."
+    sql: "SELECT product_name, SUM(qty) AS total_qty FROM v_sales_lines GROUP BY 1 ORDER BY total_qty DESC LIMIT 5"
+    check: {type: ranking, table: sales_detail_lines, key: stock_item_name, value: actual_qty, top: 5, where: {exclude_cancelled_via: sales_tax}}
+
+  - id: top_product_fy2026_27
+    language: hinglish
+    question: "Mera kaun sa product sabse zyada bika is saal?"
+    sql: "SELECT product_name, SUM(line_value) AS total_value FROM v_sales_lines WHERE fiscal_year = '2026-27' GROUP BY 1 ORDER BY total_value DESC LIMIT 1"
+    check: {type: ranking, table: sales_detail_lines, key: stock_item_name, value: amount, abs: true, top: 1, where: {exclude_cancelled_via: sales_tax, fiscal_year: "2026-27"}}
+
+  - id: top_product_fy2024_25
+    language: hi
+    question: "FY 2024-25 mein sabse zyada kaun sa product bika tha?"
+    sql: "SELECT product_name, SUM(line_value) AS total_value FROM v_sales_lines WHERE fiscal_year = '2024-25' GROUP BY 1 ORDER BY total_value DESC LIMIT 1"
+    check: {type: ranking, table: sales_detail_lines, key: stock_item_name, value: amount, abs: true, top: 1, where: {exclude_cancelled_via: sales_tax, fiscal_year: "2024-25"}}
+
+  - id: sales_by_product_group_all_time
+    language: en
+    question: "Break down our sales by product group."
+    sql: "SELECT product_group, SUM(line_value) AS total_value FROM v_sales_lines GROUP BY 1 ORDER BY 1"
+    check: {type: grouping, table: sales_detail_lines, key: product_group, value: amount, abs: true, where: {exclude_cancelled_via: sales_tax}}
+
+  - id: sales_by_product_group_fy2025_26
+    language: en
+    question: "Product-group-wise sales for FY 2025-26."
+    sql: "SELECT product_group, SUM(line_value) AS total_value FROM v_sales_lines WHERE fiscal_year = '2025-26' GROUP BY 1 ORDER BY 1"
+    check: {type: grouping, table: sales_detail_lines, key: product_group, value: amount, abs: true, where: {exclude_cancelled_via: sales_tax, fiscal_year: "2025-26"}}
+
+  - id: sales_by_product_group_fy2026_27
+    language: hinglish
+    question: "Is FY mein product group wise sales kitni hui?"
+    sql: "SELECT product_group, SUM(line_value) AS total_value FROM v_sales_lines WHERE fiscal_year = '2026-27' GROUP BY 1 ORDER BY 1"
+    check: {type: grouping, table: sales_detail_lines, key: product_group, value: amount, abs: true, where: {exclude_cancelled_via: sales_tax, fiscal_year: "2026-27"}}
+
+  - id: omega_magna_year_wise
+    language: en
+    question: "Omega Magna sales year-wise."
+    sql: "SELECT fiscal_year, SUM(line_value) AS total_value FROM v_sales_lines WHERE product_group IN ('OMEGA','MAGNA') GROUP BY 1 ORDER BY 1"
+    check: {type: grouping, table: sales_detail_lines, key: fiscal_year, value: amount, abs: true, where: {exclude_cancelled_via: sales_tax, product_group_in: ["OMEGA", "MAGNA"]}}
+
+  - id: omega_magna_total
+    language: hi
+    question: "Omega aur Magna milakar total kitni sales hui hai?"
+    sql: "SELECT SUM(line_value) AS total_value FROM v_sales_lines WHERE product_group IN ('OMEGA','MAGNA')"
+    check: {type: scalar, table: sales_detail_lines, value: amount, abs: true, where: {exclude_cancelled_via: sales_tax, product_group_in: ["OMEGA", "MAGNA"]}}
+
+  - id: omega_only_fy2026_27
+    language: en
+    question: "How much OMEGA did we sell this fiscal year?"
+    sql: "SELECT SUM(line_value) AS total_value FROM v_sales_lines WHERE product_group = 'OMEGA' AND fiscal_year = '2026-27'"
+    check: {type: scalar, table: sales_detail_lines, value: amount, abs: true, where: {exclude_cancelled_via: sales_tax, product_group_in: ["OMEGA"], fiscal_year: "2026-27"}}
+
+  - id: valves_total
+    language: hinglish
+    question: "VALVES group ki total sales kitni hai?"
+    sql: "SELECT SUM(line_value) AS total_value FROM v_sales_lines WHERE product_group = 'VALVES'"
+    check: {type: scalar, table: sales_detail_lines, value: amount, abs: true, where: {exclude_cancelled_via: sales_tax, product_group_in: ["VALVES"]}}
+
+  - id: omega_qty_by_year
+    language: en
+    question: "OMEGA quantity sold, year by year."
+    sql: "SELECT fiscal_year, SUM(qty) AS total_qty FROM v_sales_lines WHERE product_group = 'OMEGA' GROUP BY 1 ORDER BY 1"
+    check: {type: grouping, table: sales_detail_lines, key: fiscal_year, value: actual_qty, where: {exclude_cancelled_via: sales_tax, product_group_in: ["OMEGA"]}}
+
+  - id: products_total_count
+    language: en
+    question: "How many stock items do we carry?"
+    sql: "SELECT COUNT(*) AS product_count FROM v_products"
+    check: {type: scalar, table: products, value: product_name, agg: count}
+
+  - id: product_groups_count
+    language: hinglish
+    question: "Kitne product groups hain hamare paas?"
+    sql: "SELECT COUNT(DISTINCT product_group) AS group_count FROM v_products"
+    check: {type: scalar, table: products, value: product_group, agg: count_distinct, where: {notnull: product_group}}
+
+  - id: sales_lines_count_fy2026_27
+    language: en
+    question: "How many product lines did we invoice this fiscal year?"
+    sql: "SELECT COUNT(*) AS line_count FROM v_sales_lines WHERE fiscal_year = '2026-27'"
+    check: {type: scalar, table: sales_detail_lines, value: stock_item_name, agg: count, where: {exclude_cancelled_via: sales_tax, fiscal_year: "2026-27"}}
+
+  # ---------------------------------------------------------------------
+  # Customer x product
+  # ---------------------------------------------------------------------
+  - id: top_customers_for_omega
+    language: en
+    question: "Who buys the most OMEGA from us?"
+    sql: "SELECT customer_name, SUM(line_value) AS total_value FROM v_sales_lines WHERE product_group = 'OMEGA' GROUP BY 1 ORDER BY total_value DESC LIMIT 5"
+    check: {type: ranking, table: sales_detail_lines, key: customer, value: amount, abs: true, top: 5, where: {exclude_cancelled_via: sales_tax, product_group_in: ["OMEGA"]}}
+
+  - id: top_customers_for_magna
+    language: hinglish
+    question: "MAGNA sabse zyada kis customer ne liya hai?"
+    sql: "SELECT customer_name, SUM(line_value) AS total_value FROM v_sales_lines WHERE product_group = 'MAGNA' GROUP BY 1 ORDER BY total_value DESC LIMIT 3"
+    check: {type: ranking, table: sales_detail_lines, key: customer, value: amount, abs: true, top: 3, where: {exclude_cancelled_via: sales_tax, product_group_in: ["MAGNA"]}}
+
+  - id: top_customers_for_valves_fy2026_27
+    language: en
+    question: "Which customers bought valves from us this year?"
+    sql: "SELECT customer_name, SUM(line_value) AS total_value FROM v_sales_lines WHERE product_group = 'VALVES' AND fiscal_year = '2026-27' GROUP BY 1 ORDER BY total_value DESC LIMIT 5"
+    check: {type: ranking, table: sales_detail_lines, key: customer, value: amount, abs: true, top: 5, where: {exclude_cancelled_via: sales_tax, product_group_in: ["VALVES"], fiscal_year: "2026-27"}}
+
+  - id: product_mix_by_customer_count
+    language: en
+    question: "Which products are bought by the most different customers?"
+    sql: "SELECT product_name, COUNT(DISTINCT canonical_customer_id) AS customer_count FROM v_sales_lines WHERE canonical_customer_id IS NOT NULL GROUP BY 1 ORDER BY customer_count DESC, product_name LIMIT 3"
+    check: {type: ranking, table: sales_detail_lines, key: stock_item_name, value: canonical_customer_id, agg: count_distinct, top: 3, where: {exclude_cancelled_via: sales_tax, notnull: canonical_customer_id}}
+
+  # ---------------------------------------------------------------------
+  # Purchases and suppliers
+  # ---------------------------------------------------------------------
+  - id: purchase_total_all_time
+    language: en
+    question: "What have we spent on purchases in total?"
+    sql: "SELECT SUM(purchase_value) AS total_purchases FROM v_purchase_vouchers"
+    check: {type: scalar, table: purchase, value: amount, abs: true}
+
+  - id: purchase_total_fy2024_25
+    language: en
+    question: "What were our purchases in FY 2024-25?"
+    sql: "SELECT SUM(purchase_value) AS total_purchases FROM v_purchase_vouchers WHERE fiscal_year = '2024-25'"
+    check: {type: scalar, table: purchase, value: amount, abs: true, where: {fiscal_year: "2024-25"}}
+
+  - id: purchase_total_fy2025_26
+    language: hi
+    question: "FY 2025-26 mein kitni purchase hui?"
+    sql: "SELECT SUM(purchase_value) AS total_purchases FROM v_purchase_vouchers WHERE fiscal_year = '2025-26'"
+    check: {type: scalar, table: purchase, value: amount, abs: true, where: {fiscal_year: "2025-26"}}
+
+  - id: purchase_total_fy2026_27
+    language: hinglish
+    question: "Is saal ab tak purchase kitni hui hai?"
+    sql: "SELECT SUM(purchase_value) AS total_purchases FROM v_purchase_vouchers WHERE fiscal_year = '2026-27'"
+    check: {type: scalar, table: purchase, value: amount, abs: true, where: {fiscal_year: "2026-27"}}
+
+  - id: purchase_by_fiscal_year
+    language: en
+    question: "Show purchases year-wise."
+    sql: "SELECT fiscal_year, SUM(purchase_value) AS total_purchases FROM v_purchase_vouchers GROUP BY 1 ORDER BY 1"
+    check: {type: grouping, table: purchase, key: fiscal_year, value: amount, abs: true}
+
+  - id: top_5_suppliers_all_time
+    language: en
+    question: "Who are our top 5 suppliers?"
+    sql: "SELECT supplier_name, SUM(purchase_value) AS total_purchases FROM v_purchase_vouchers GROUP BY 1 ORDER BY total_purchases DESC LIMIT 5"
+    check: {type: ranking, table: purchase, key: party, value: amount, abs: true, top: 5}
+
+  - id: top_3_suppliers_fy2026_27
+    language: hinglish
+    question: "Is FY ke top 3 suppliers kaun hain?"
+    sql: "SELECT supplier_name, SUM(purchase_value) AS total_purchases FROM v_purchase_vouchers WHERE fiscal_year = '2026-27' GROUP BY 1 ORDER BY total_purchases DESC LIMIT 3"
+    check: {type: ranking, table: purchase, key: party, value: amount, abs: true, top: 3, where: {fiscal_year: "2026-27"}}
+
+  - id: suppliers_total_count
+    language: en
+    question: "How many suppliers are on our books?"
+    sql: "SELECT COUNT(*) AS supplier_count FROM v_suppliers"
+    check: {type: scalar, table: suppliers, value: supplier_name, agg: count}
+
+  - id: purchase_voucher_count
+    language: en
+    question: "How many purchase vouchers do we have in total?"
+    sql: "SELECT COUNT(*) AS voucher_count FROM v_purchase_vouchers"
+    check: {type: scalar, table: purchase, value: voucher_no, agg: count}
+
+  - id: purchase_biggest_voucher
+    language: hi
+    question: "Sabse badi single purchase kitne ki thi?"
+    sql: "SELECT MAX(purchase_value) AS biggest_purchase FROM v_purchase_vouchers"
+    check: {type: scalar, table: purchase, value: amount, agg: max, abs: true}
+
+  - id: purchase_lines_by_product_group
+    language: en
+    question: "Which product groups do we purchase, by value?"
+    sql: "SELECT product_group, SUM(line_value) AS total_value FROM v_purchase_lines GROUP BY 1 ORDER BY 1"
+    check: {type: grouping, table: purchase_detail_lines, key: product_group, value: amount, abs: true, where: {exclude_cancelled_via: purchase_tax}}
+
+  # ---------------------------------------------------------------------
+  # Receipts and payments
+  # ---------------------------------------------------------------------
+  - id: receipts_total_fy2024_25
+    language: en
+    question: "How much did we collect in FY 2024-25?"
+    sql: "SELECT SUM(receipt_value) AS total_received FROM v_receipts WHERE fiscal_year = '2024-25'"
+    check: {type: scalar, table: receipt, value: amount, abs: true, where: {fiscal_year: "2024-25"}}
+
+  - id: receipts_total_fy2025_26
+    language: hinglish
+    question: "FY 2025-26 mein total collection kitna aaya?"
+    sql: "SELECT SUM(receipt_value) AS total_received FROM v_receipts WHERE fiscal_year = '2025-26'"
+    check: {type: scalar, table: receipt, value: amount, abs: true, where: {fiscal_year: "2025-26"}}
+
+  - id: receipts_total_fy2026_27
+    language: hi
+    question: "Is saal ab tak kitna paisa aaya hai?"
+    sql: "SELECT SUM(receipt_value) AS total_received FROM v_receipts WHERE fiscal_year = '2026-27'"
+    check: {type: scalar, table: receipt, value: amount, abs: true, where: {fiscal_year: "2026-27"}}
+
+  - id: receipts_by_fiscal_year
+    language: en
+    question: "Show collections year-wise."
+    sql: "SELECT fiscal_year, SUM(receipt_value) AS total_received FROM v_receipts GROUP BY 1 ORDER BY 1"
+    check: {type: grouping, table: receipt, key: fiscal_year, value: amount, abs: true}
+
+  - id: top_5_paying_customers
+    language: en
+    question: "Which customers have paid us the most?"
+    sql: "SELECT customer_name, SUM(receipt_value) AS total_received FROM v_receipts GROUP BY 1 ORDER BY total_received DESC LIMIT 5"
+    check: {type: ranking, table: receipt, key: customer, value: amount, abs: true, top: 5}
+
+  - id: receipts_by_month_fy2026_27
+    language: en
+    question: "Month-wise collections for this fiscal year."
+    sql: "SELECT month, SUM(receipt_value) AS total_received FROM v_receipts WHERE fiscal_year = '2026-27' GROUP BY 1 ORDER BY 1"
+    check: {type: grouping, table: receipt, key: month, value: amount, abs: true, where: {fiscal_year: "2026-27"}}
+
+  - id: payments_total_fy2026_27
+    language: en
+    question: "How much did we pay out this fiscal year?"
+    sql: "SELECT SUM(payment_value) AS total_paid FROM v_payments WHERE fiscal_year = '2026-27'"
+    check: {type: scalar, table: payment, value: amount, abs: true, where: {fiscal_year: "2026-27"}}
+
+  - id: payments_by_fiscal_year
+    language: hinglish
+    question: "Year-wise payments kitne gaye hain?"
+    sql: "SELECT fiscal_year, SUM(payment_value) AS total_paid FROM v_payments GROUP BY 1 ORDER BY 1"
+    check: {type: grouping, table: payment, key: fiscal_year, value: amount, abs: true}
+
+  - id: top_payment_recipients
+    language: en
+    question: "Who do we pay the most money to?"
+    sql: "SELECT paid_to, SUM(payment_value) AS total_paid FROM v_payments GROUP BY 1 ORDER BY total_paid DESC LIMIT 5"
+    check: {type: ranking, table: payment, key: party, value: amount, abs: true, top: 5}
+
+  # ---------------------------------------------------------------------
+  # Outstanding and payables
+  # ---------------------------------------------------------------------
+  - id: outstanding_bills_total
+    language: en
+    question: "What is our total outstanding, bill by bill?"
+    sql: "SELECT SUM(amount_pending) AS total_outstanding FROM v_outstanding_bills"
+    check: {type: scalar, table: outstanding, value: pending, abs: true}
+
+  - id: outstanding_ledger_total
+    language: en
+    question: "What is our total receivable at ledger level?"
+    sql: "SELECT SUM(amount_outstanding) AS total_outstanding FROM v_outstanding_ledger"
+    check:
+      type: scalar
+      table: ledger_outstanding
+      value: closing_balance_value
+      abs: true
+      where:
+        equals: {debtor_creditor_bucket: "Sundry Debtors"}
+        nonzero: closing_balance_value
+
+  - id: top_5_outstanding_customers
+    language: hinglish
+    question: "Kisne sabse zyada outstanding rakha hai?"
+    sql: "SELECT customer_name, SUM(amount_pending) AS total_pending FROM v_outstanding_bills GROUP BY 1 ORDER BY total_pending DESC LIMIT 5"
+    check: {type: ranking, table: outstanding, key: customer, value: pending, abs: true, top: 5}
+
+  - id: top_5_outstanding_ledger
+    language: hi
+    question: "Ledger ke hisaab se top 5 bakaya customers kaun hain?"
+    sql: "SELECT customer_name, SUM(amount_outstanding) AS total_outstanding FROM v_outstanding_ledger GROUP BY 1 ORDER BY total_outstanding DESC LIMIT 5"
+    check:
+      type: ranking
+      table: ledger_outstanding
+      key: name
+      value: closing_balance_value
+      abs: true
+      top: 5
+      where:
+        equals: {debtor_creditor_bucket: "Sundry Debtors"}
+        nonzero: closing_balance_value
+
+  - id: outstanding_bill_count
+    language: en
+    question: "How many bills are still unpaid?"
+    sql: "SELECT COUNT(*) AS bill_count FROM v_outstanding_bills"
+    check: {type: scalar, table: outstanding, value: ref_no, agg: count}
+
+  - id: outstanding_overdue_180_plus
+    language: en
+    question: "How much is stuck beyond 180 days?"
+    sql: "SELECT SUM(amount_pending) AS total_pending FROM v_outstanding_bills WHERE ageing_bucket = '180+ days'"
+    check: {type: scalar, table: outstanding, value: pending, abs: true, where: {min: {overdue_days: 181}}}
+
+  - id: outstanding_most_overdue_days
+    language: hinglish
+    question: "Sabse purana bakaya kitne din ka hai?"
+    sql: "SELECT MAX(overdue_days) AS worst_overdue_days FROM v_outstanding_bills"
+    check: {type: scalar, table: outstanding, value: overdue_days, agg: max}
+
+  - id: payable_total
+    language: en
+    question: "How much do we owe our suppliers in total?"
+    sql: "SELECT SUM(amount_pending) AS total_payable FROM v_payable_bills"
+    check: {type: scalar, table: payable, value: pending, abs: true}
+
+  - id: top_5_payables
+    language: en
+    question: "Which suppliers are we most behind on paying?"
+    sql: "SELECT supplier_name, SUM(amount_pending) AS total_payable FROM v_payable_bills GROUP BY 1 ORDER BY total_payable DESC LIMIT 5"
+    check: {type: ranking, table: payable, key: party, value: pending, abs: true, top: 5}
+
+  # ---------------------------------------------------------------------
+  # Stock
+  # ---------------------------------------------------------------------
+  - id: stock_closing_value_total
+    language: en
+    question: "What is the total value of our stock on hand?"
+    sql: "SELECT SUM(closing_stock_value) AS stock_value FROM v_stock"
+    check: {type: scalar, table: products, value: closing_value}
+
+  - id: stock_value_by_product_group
+    language: en
+    question: "Stock value by product group."
+    sql: "SELECT product_group, SUM(COALESCE(closing_stock_value, 0)) AS stock_value FROM v_stock GROUP BY 1 ORDER BY 1"
+    check: {type: grouping, table: products, key: product_group, value: closing_value, null_label: "Unclassified"}
+    note: "products.product_group can be NULL; v_stock coalesces it to 'Unclassified', so the independent side is given the same null_label rather than letting a real group of rows read as a mismatch."
+
+  - id: stock_top_5_items_by_value
+    language: hinglish
+    question: "Stock mein sabse zyada value kis item ki padi hai?"
+    sql: "SELECT product_name, closing_stock_value FROM v_stock WHERE closing_stock_value IS NOT NULL ORDER BY closing_stock_value DESC LIMIT 5"
+    check: {type: ranking, table: products, key: product_name, value: closing_value, top: 5, where: {notnull: closing_value}}
+
+  - id: stock_items_with_zero_qty
+    language: en
+    question: "How many items are completely out of stock?"
+    sql: "SELECT COUNT(*) AS out_of_stock_items FROM v_stock WHERE COALESCE(closing_qty, 0) = 0"
+    check: {type: scalar, table: products, value: product_name, agg: count, where: {zero_or_null: closing_qty}}
+
+  - id: stock_omega_closing_value
+    language: en
+    question: "How much OMEGA stock value are we holding?"
+    sql: "SELECT SUM(closing_stock_value) AS stock_value FROM v_stock WHERE product_group = 'OMEGA'"
+    check: {type: scalar, table: products, value: closing_value, where: {equals: {product_group: "OMEGA"}}}
+
+  # ---------------------------------------------------------------------
+  # Returns, GST, quotations, tenders
+  # ---------------------------------------------------------------------
+  - id: sales_returns_total
+    language: en
+    question: "How much has been returned to us by customers?"
+    sql: "SELECT SUM(return_value) AS total_returned FROM v_sales_returns"
+    check: {type: scalar, table: sales_return, value: amount, abs: true}
+
+  - id: sales_returns_count
+    language: hinglish
+    question: "Kitne credit notes issue hue hain?"
+    sql: "SELECT COUNT(*) AS credit_note_count FROM v_sales_returns"
+    check: {type: scalar, table: sales_return, value: voucher_no, agg: count}
+
+  - id: sales_returns_by_fiscal_year
+    language: en
+    question: "Sales returns year-wise."
+    sql: "SELECT fiscal_year, SUM(return_value) AS total_returned FROM v_sales_returns GROUP BY 1 ORDER BY 1"
+    check: {type: grouping, table: sales_return, key: fiscal_year, value: amount, abs: true}
+
+  - id: gst_output_total
+    language: en
+    question: "What is our total GST on sales?"
+    sql: "SELECT SUM(gst_amount) AS total_gst FROM v_sales_tax"
+    check: {type: scalar, table: sales_tax, value: total_tax_amount, where: {not_equals: {is_cancelled: "Yes"}}}
+
+  - id: gst_output_fy2026_27
+    language: hinglish
+    question: "Is FY mein sales par kitna GST laga hai?"
+    sql: "SELECT SUM(gst_amount) AS total_gst FROM v_sales_tax WHERE fiscal_year = '2026-27'"
+    check: {type: scalar, table: sales_tax, value: total_tax_amount, where: {fiscal_year: "2026-27", not_equals: {is_cancelled: "Yes"}}}
+
+  - id: gst_input_total
+    language: en
+    question: "What is our total input GST on purchases?"
+    sql: "SELECT SUM(gst_amount) AS total_gst FROM v_purchase_tax"
+    check: {type: scalar, table: purchase_tax, value: total_tax_amount, where: {not_equals: {is_cancelled: "Yes"}}}
+
+  - id: gst_igst_on_sales
+    language: en
+    question: "How much IGST have we charged on sales?"
+    sql: "SELECT SUM(igst_amount) AS igst FROM v_sales_tax"
+    check: {type: scalar, table: sales_tax, value: igst_amount, where: {not_equals: {is_cancelled: "Yes"}}}
+
+  - id: gst_cgst_on_sales
+    language: hinglish
+    question: "Sales par total CGST kitna laga hai?"
+    sql: "SELECT SUM(cgst_amount) AS cgst FROM v_sales_tax"
+    check: {type: scalar, table: sales_tax, value: cgst_amount, where: {not_equals: {is_cancelled: "Yes"}}}
+
+  - id: taxable_value_fy2026_27
+    language: en
+    question: "What is our taxable sales value for this fiscal year?"
+    sql: "SELECT SUM(taxable_value) AS taxable FROM v_sales_tax WHERE fiscal_year = '2026-27'"
+    check: {type: scalar, table: sales_tax, value: taxable_value, where: {fiscal_year: "2026-27", not_equals: {is_cancelled: "Yes"}}}
+
+  - id: quotations_count
+    language: en
+    question: "How many quotations have we issued?"
+    sql: "SELECT COUNT(*) AS quotation_count FROM v_quotations"
+    check: {type: scalar, table: quotations, value: canonical_customer_id, agg: count}
+
+  - id: tenders_count
+    language: hinglish
+    question: "Kitne tenders record mein hain?"
+    sql: "SELECT COUNT(*) AS tender_count FROM v_tenders"
+    check: {type: scalar, table: tenders, value: canonical_customer_id, agg: count}
+
+  # ---------------------------------------------------------------------
+  # State-wise and cross-cutting
+  # ---------------------------------------------------------------------
+  - id: sales_by_place_of_supply
+    language: en
+    question: "Which states do we sell the most into?"
+    sql: "SELECT place_of_supply, SUM(taxable_value) AS taxable FROM v_sales_tax WHERE place_of_supply IS NOT NULL GROUP BY 1 ORDER BY taxable DESC, place_of_supply LIMIT 5"
+    check: {type: ranking, table: sales_tax, key: place_of_supply, value: taxable_value, top: 5, where: {notnull: place_of_supply, not_equals: {is_cancelled: "Yes"}}}
+    note: "Measured on taxable_value, not sales_value: place_of_supply and taxable_value both come from the voucher DETAIL record, so both sides read one table and cover exactly the same voucher population. Summing sales_value (from the voucher-level table) against a detail-only grouping column would compare two slightly different populations and would not be a real check."
+
+  - id: sales_vouchers_with_place_of_supply
+    language: en
+    question: "For how many invoices do we have the place of supply recorded?"
+    sql: "SELECT COUNT(*) AS invoice_count FROM v_sales_tax WHERE place_of_supply IS NOT NULL"
+    check: {type: scalar, table: sales_tax, value: voucher_no, agg: count, where: {notnull: place_of_supply, not_equals: {is_cancelled: "Yes"}}}
+
+  - id: customers_in_karnataka
+    language: en
+    question: "How many of our customers are in Karnataka?"
+    sql: "SELECT COUNT(*) AS customer_count FROM v_customers WHERE state = 'Karnataka'"
+    check: {type: scalar, table: customers, value: canonical_customer_id, agg: count, where: {equals: {state: "Karnataka"}}}
+
+  - id: customers_with_gstin
+    language: hinglish
+    question: "Kitne customers ka GSTIN record mein hai?"
+    sql: "SELECT COUNT(*) AS customer_count FROM v_customers WHERE gstin IS NOT NULL"
+    check: {type: scalar, table: customers, value: canonical_customer_id, agg: count, where: {notnull: gstin}}
+
+  - id: suppliers_we_owe
+    language: en
+    question: "How many suppliers do we currently owe money to?"
+    sql: "SELECT COUNT(*) AS supplier_count FROM v_suppliers WHERE amount_we_owe > 0"
+    check: {type: scalar, table: suppliers, value: supplier_name, agg: count, where: {nonzero: closing_balance_value}}
+
+  - id: suppliers_total_owed
+    language: en
+    question: "What is the total we owe across all suppliers?"
+    sql: "SELECT SUM(amount_we_owe) AS total_owed FROM v_suppliers"
+    check: {type: scalar, table: suppliers, value: closing_balance_value, abs: true}
+
+  - id: journal_row_count
+    language: en
+    question: "How many journal entries do we have in the books?"
+    sql: "SELECT row_count AS journal_entries FROM v_data_freshness WHERE table_name = 'journal'"
+    check: {type: scalar, table: sync_freshness, value: row_count, where: {equals: {table_name: "journal"}}}
+
+  - id: receipt_row_count_freshness
+    language: en
+    question: "How many receipt vouchers has the system synced?"
+    sql: "SELECT row_count AS receipt_vouchers FROM v_data_freshness WHERE table_name = 'receipt'"
+    check: {type: scalar, table: sync_freshness, value: row_count, where: {equals: {table_name: "receipt"}}}
+
+  - id: fiscal_years_available
+    language: en
+    question: "Which fiscal years do we have sales data for?"
+    sql: "SELECT fiscal_year, SUM(sales_value) AS total_sales FROM v_fiscal_years GROUP BY 1 ORDER BY 1"
+    check: {type: grouping, table: sales, key: fiscal_year, value: amount, abs: true}
+
+  - id: sales_voucher_count_by_fiscal_year
+    language: hi
+    question: "Har saal kitne invoice bane hain?"
+    sql: "SELECT fiscal_year, COUNT(*) AS invoice_count FROM v_sales_vouchers GROUP BY 1 ORDER BY 1"
+    check: {type: grouping, table: sales, key: fiscal_year, value: voucher_no, agg: count}
+
+  - id: avg_invoice_value_fy2026_27
+    language: hinglish
+    question: "Is saal average invoice value kitni hai?"
+    sql: "SELECT AVG(sales_value) AS avg_invoice FROM v_sales_vouchers WHERE fiscal_year = '2026-27'"
+    check: {type: scalar, table: sales, value: amount, agg: mean, abs: true, where: {fiscal_year: "2026-27"}}
+
+  - id: avg_invoice_value_fy2024_25
+    language: en
+    question: "What was our average invoice value in FY 2024-25?"
+    sql: "SELECT AVG(sales_value) AS avg_invoice FROM v_sales_vouchers WHERE fiscal_year = '2024-25'"
+    check: {type: scalar, table: sales, value: amount, agg: mean, abs: true, where: {fiscal_year: "2024-25"}}

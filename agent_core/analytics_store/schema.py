@@ -24,5 +24,17 @@ TABLES: dict[str, str] = {
     "tenders": "Tenders + awarded POs (data/desk2_tender) — Tally holds none of this.",
     "quotations": "Quotation log (data/quotations/quote_log.json) — Tally holds none of this.",
     "dispatch": "Dispatch log (data/dispatch_log.json) — thin today; see loaders.load_dispatch()'s own note.",
+    "payment": "One row per payment voucher — same shape as sales.",
+    "sales_return": "One row per Credit Note (sales return) voucher — same shape as sales.",
+    "purchase_return": "One row per Debit Note (purchase return) voucher — same shape as sales.",
+    "journal": "One row per journal voucher — same shape as sales.",
+    "gst_monthly": "Output vs. input GST per calendar month (agent_core.tally_history.gst_extraction).",
+    "payable": "Bill-wise Bills Payable (Sundry Creditors) — the mirror of `outstanding`.",
+    # PermaBot "answer any business question" tables, 2026-12-06.
+    "customers": "One row per REAL canonical customer (customer_identity store) — canonical_customer_id -> customer_name, plus state/GSTIN where a Tally ledger matches exactly. The join table a by-customer SQL answer needs.",
+    "suppliers": "One row per Tally ledger resolving to the Sundry Creditors side of the real group hierarchy — our suppliers/vendors. There was no supplier concept in this store before.",
+    "products": "One row per real Tally stock item: product_group (Tally's own stock-group hierarchy), base_units, opening/closing quantity and value. The per-SKU dimension table.",
+    "sales_tax": "One row per sales voucher: taxable_value, cgst/sgst/igst/cess amounts, voucher_total, place_of_supply — read straight off the voucher's own ledger_entries. Tally holds GST per VOUCHER, never per inventory line.",
+    "purchase_tax": "One row per purchase voucher — same shape as sales_tax.",
     "sync_freshness": "One row per table above: source, updated_at, row_count — the single place freshness badges read from.",
 }

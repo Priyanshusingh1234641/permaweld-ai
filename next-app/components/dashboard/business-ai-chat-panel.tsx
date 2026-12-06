@@ -144,14 +144,166 @@ function FormattedAnswerText({ text }: { text: string }) {
   );
 }
 
+// PermaBot ask-anything, 2026-12-06 — the backend now asks for a specific
+// answer shape (direct answer, a small table, one or two insights, and a
+// "How calculated" line — see agent_core/llm/system_prompt.py's
+// ANSWER_FORMAT_NOTE), and answers really do come back with markdown
+// tables and bullet lists in them. Rendered through FormattedAnswerText
+// alone, a table arrived as a wall of literal `|` pipes and `---`
+// separators: unreadable, and exactly the kind of thing that makes a
+// correct answer look broken.
+//
+// Deliberately still NOT a markdown library: this handles the three
+// block shapes the backend actually asks for — pipe tables, `-`/`*`
+// bullet lists, and paragraphs — reusing FormattedAnswerText for inline
+// bold inside each. Anything else degrades to a plain paragraph, exactly
+// as it did before. Same reasoning as the original `**bold**` splitter's
+// own note above: handle the real observed patterns, add no dependency.
+const TABLE_ROW_RE = /^\s*\|.*\|\s*$/;
+const TABLE_SEPARATOR_RE = /^\s*\|[\s:|-]+\|\s*$/;
+
+function splitTableRow(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/\|$/, "")
+    .split("|")
+    .map((cell) => cell.trim());
+}
+
+function AnswerTable({ lines }: { lines: string[] }) {
+  const rows = lines.filter((line) => !TABLE_SEPARATOR_RE.test(line)).map(splitTableRow);
+  if (rows.length === 0) return null;
+  const [header, ...body] = rows;
+  return (
+    // Wide tables scroll inside their own container rather than widening
+    // the chat bubble (which would push the whole panel sideways).
+    <div className="overflow-x-auto">
+      <table className="w-full border-collapse text-xs">
+        <thead>
+          <tr>
+            {header.map((cell, i) => (
+              <th key={i} className="border-b border-border px-2 py-1 text-left font-semibold text-muted-foreground">
+                <FormattedAnswerText text={cell} />
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {body.map((row, r) => (
+            <tr key={r}>
+              {row.map((cell, c) => (
+                <td key={c} className="border-b border-border/50 px-2 py-1 align-top tabular-nums">
+                  <FormattedAnswerText text={cell} />
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function AnswerBody({ text }: { text: string }) {
+  const lines = (text || "").split("\n");
+  const blocks: React.ReactNode[] = [];
+  let paragraph: string[] = [];
+
+  const flushParagraph = () => {
+    if (paragraph.length === 0) return;
+    blocks.push(
+      <p key={`p${blocks.length}`} className="whitespace-pre-wrap text-sm text-foreground">
+        <FormattedAnswerText text={paragraph.join("\n")} />
+      </p>
+    );
+    paragraph = [];
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (TABLE_ROW_RE.test(line)) {
+      flushParagraph();
+      const tableLines: string[] = [];
+      while (i < lines.length && TABLE_ROW_RE.test(lines[i])) {
+        tableLines.push(lines[i]);
+        i += 1;
+      }
+      i -= 1;
+      blocks.push(<AnswerTable key={`t${blocks.length}`} lines={tableLines} />);
+      continue;
+    }
+    if (/^\s*[-*]\s+/.test(line)) {
+      flushParagraph();
+      const items: string[] = [];
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*[-*]\s+/, ""));
+        i += 1;
+      }
+      i -= 1;
+      blocks.push(
+        <ul key={`l${blocks.length}`} className="list-disc space-y-0.5 pl-5 text-sm text-foreground">
+          {items.map((item, n) => (
+            <li key={n}>
+              <FormattedAnswerText text={item} />
+            </li>
+          ))}
+        </ul>
+      );
+      continue;
+    }
+    if (!line.trim()) {
+      flushParagraph();
+      continue;
+    }
+    paragraph.push(line);
+  }
+  flushParagraph();
+  return <div className="space-y-2">{blocks}</div>;
+}
+
+// Owner requirement 6, 2026-12-06 — "never 'Could not reach the AI
+// assistant' without a reason — show a clear category (AI timeout / data
+// unavailable / rate limit), log it, offer Retry."
+//
+// Two distinct failure shapes reach this panel and BOTH used to render
+// one flat red sentence with no category and no way to retry except
+// retyping the question:
+//   - a transport failure (the request never completed) — `turn.error`,
+//     which was always the bare string "Could not reach the AI
+//     assistant.";
+//   - a completed response whose status is "unavailable" — which now
+//     carries error_label/error_detail/retryable from the backend's own
+//     single classification (agent_core/llm/service.py's ERROR_CATEGORIES).
+// This component renders either, with the category named and a Retry
+// button whenever retrying could plausibly help.
+function ErrorBubble({ label, detail, onRetry }: { label: string; detail: string; onRetry?: () => void }) {
+  return (
+    <div className="flex items-start gap-2">
+      <AssistantAvatar />
+      <div className="max-w-[85%] space-y-1.5 rounded-2xl rounded-tl-sm border border-danger/30 bg-danger-soft px-3 py-2">
+        <p className="text-sm font-semibold text-danger">{label}</p>
+        <p className="text-xs text-danger/90">{detail}</p>
+        {onRetry && (
+          <Button size="sm" variant="secondary" onClick={onRetry}>
+            Retry
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function TurnView({
   turn,
   index,
   onFeedback,
+  onRetry,
 }: {
   turn: Turn;
   index: number;
   onFeedback: (turn: Turn, category: AiFeedbackCategory, explanation?: string) => void;
+  onRetry: (turn: Turn) => void;
 }) {
   return (
     // Step 4 — stagger entrance wraps the INNER content, not the <li>
@@ -164,22 +316,32 @@ function TurnView({
         <p className="max-w-[85%] rounded-2xl rounded-tr-sm bg-primary px-3 py-2 text-sm font-medium text-primary-foreground">{turn.question}</p>
       </div>
       {turn.error && (
-        <div className="flex items-start gap-2">
-          <AssistantAvatar />
-          <p className="max-w-[85%] rounded-2xl rounded-tl-sm border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger">{turn.error}</p>
-        </div>
+        <ErrorBubble
+          label="Could not reach the AI assistant"
+          detail={`${turn.error} Permaweld's own dashboards and reports are unaffected.`}
+          onRetry={() => onRetry(turn)}
+        />
       )}
-      {turn.result && (
+      {turn.result && turn.result.status === "unavailable" && (
+        <ErrorBubble
+          label={turn.result.error_label ?? "AI unavailable"}
+          detail={turn.result.error_detail ?? turn.result.answer}
+          // `retryable` is null on an older/unknown response shape — treat
+          // that as retryable, since offering a retry that turns out not
+          // to help is a far smaller failure than hiding one that would.
+          onRetry={turn.result.retryable === false ? undefined : () => onRetry(turn)}
+        />
+      )}
+      {turn.result && turn.result.status !== "unavailable" && (
         <div className="flex items-start gap-2">
           <AssistantAvatar />
           <div className="max-w-[85%] space-y-1.5 rounded-2xl rounded-tl-sm border border-border bg-surface-muted/60 px-3 py-2">
-            <p className="text-sm text-foreground">
-              <FormattedAnswerText text={turn.result.answer} />
-            </p>
+            <AnswerBody text={turn.result.answer} />
             <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-              <Badge variant={turn.result.status === "ok" ? "success" : turn.result.status === "unavailable" ? "danger" : "warning"}>
-                {STATUS_LABEL[turn.result.status]}
-              </Badge>
+              {/* "unavailable" is rendered by ErrorBubble above and can
+                  never reach here, so this badge is only ever success
+                  (ok) or warning (limited / invalid_request). */}
+              <Badge variant={turn.result.status === "ok" ? "success" : "warning"}>{STATUS_LABEL[turn.result.status]}</Badge>
               {turn.result.tool_calls.map((t, i) => (
                 <Badge key={i} variant="neutral">
                   {t.tool_name}
@@ -262,6 +424,18 @@ export function BusinessAiChatPanel({ initialQuestion }: { initialQuestion?: str
     setQuestion("");
   };
 
+  // Owner requirement 6, 2026-12-06 — "offer Retry". Drops the failed
+  // turn and re-asks that exact question through the SAME mutation
+  // submit() uses (never a second AI-calling path), with the history
+  // rebuilt from the turns that remain — so a retry is a clean re-ask,
+  // not a follow-up to its own failure.
+  const retryTurn = (failed: Turn) => {
+    if (mutation.isPending) return;
+    const remaining = turns.filter((t) => t !== failed);
+    setTurns(remaining);
+    mutation.mutate({ message: failed.question, history: buildHistory(remaining) });
+  };
+
   // Fires at most once per mount (hasAutoSubmitted ref), through the
   // exact same mutation.mutate() call submit() itself uses — never a
   // second AI-calling path. mutation/submit/turns are deliberately
@@ -339,7 +513,7 @@ export function BusinessAiChatPanel({ initialQuestion }: { initialQuestion?: str
         {(turns.length > 0 || mutation.isPending) && (
           <ul className="space-y-2">
             {turns.map((turn, i) => (
-              <TurnView key={i} turn={turn} index={i} onFeedback={handleFeedback} />
+              <TurnView key={i} turn={turn} index={i} onFeedback={handleFeedback} onRetry={retryTurn} />
             ))}
             {/* Step 4 — reference: .dots typing indicator. Only ever shown
                 while a real request is actually in flight; replaced by the

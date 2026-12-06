@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime, timezone
 from typing import Any
 
@@ -351,6 +352,262 @@ def load_quotations() -> tuple[list[dict], dict]:
         entry["canonical_customer_id"] = _canonical_id_for(entry.get("client"), cache)
         rows.append(entry)
     return rows, _file_freshness(QUOTE_LOG_PATH)
+
+
+# ---------------------------------------------------------------------------
+# PermaBot "answer any business question" tables, 2026-12-06.
+#
+# Everything below exists because the ask-anything assistant needs to JOIN
+# against these concepts in SQL, and until now they only existed either as
+# a Python-side JSON store (customer identity) or as a field buried inside
+# a voucher record (per-voucher GST). No new source of truth is
+# introduced: each loader is a plain read of an already-durable source,
+# exactly like every loader above it.
+# ---------------------------------------------------------------------------
+
+
+def load_customers() -> tuple[list[dict], dict]:
+    """One row per REAL canonical customer (agent_core.customer_identity's
+    own store — the authoritative identity system, read-only here).
+
+    Needed because every voucher table carries `canonical_customer_id`
+    but nothing in the database could turn one into a human-readable
+    name: query_metric.py has to do that in Python afterwards
+    (_resolve_customer_display_names()), which a SQL query cannot. With
+    this table a by-customer ranking is one plain JOIN.
+
+    `get_customer_identity_store().list_customers()` is used (NOT
+    list_all_canonical()) so our own bank/cash/internal ledgers are
+    excluded, exactly as every other customer-facing consumer already
+    does — see that method's own docstring.
+
+    `state`/`gstin` are enriched from Tally's ledger_master where the
+    display name matches a real ledger exactly; left NULL when there is
+    no exact match, never guessed from a similar name."""
+    from agent_core.customer_identity.store import get_customer_identity_store
+
+    store = get_customer_identity_store()
+    records = store.list_customers()
+
+    tally_store = get_tally_historical_store()
+    ledger_index: dict[str, dict[str, Any]] = {}
+    for rec in tally_store.list_all("ledger_master"):
+        name = rec["data"].get("name")
+        if name:
+            ledger_index.setdefault(name, rec["data"])
+
+    rows: list[dict] = []
+    for record in records:
+        ledger = ledger_index.get(record.display_name) or {}
+        rows.append({
+            "canonical_customer_id": record.canonical_customer_id,
+            "customer_name": record.display_name,
+            "normalized_customer_name": record.normalized_customer_name,
+            "alias_count": len(record.aliases),
+            "state": ledger.get("state") or None,
+            "gstin": ledger.get("gstin") or None,
+            "first_seen": record.first_seen or None,
+            "last_seen": record.last_seen or None,
+        })
+    updated_at = max((r["last_seen"] for r in rows if r.get("last_seen")), default=None)
+    return rows, {"source": "customer_identity:canonical", "updated_at": updated_at}
+
+
+def load_suppliers() -> tuple[list[dict], dict]:
+    """One row per Tally ledger that resolves to the Sundry Creditors
+    side of the real group hierarchy — i.e. our suppliers/vendors.
+
+    Needed because there was NO supplier concept anywhere in the
+    analytics store: confirmed live in the diagnosis, "Who are our top 5
+    suppliers?" had no aggregate source at all (get_purchase_history
+    answers for ONE named party, and query_metric's "customer" dimension
+    over the purchase table groups by canonical_customer_id, which is
+    populated by the same customer-identity resolver and has no
+    supplier/customer distinction of its own).
+
+    Group membership is resolved with the EXISTING
+    resolve_debtor_creditor_bucket() walk up the real group hierarchy
+    (reused, not reinvented — see its docstring for the real multi-level
+    sub-group problem it already solves), so a supplier nested under a
+    named trade-creditor sub-group is still included and a customer is
+    always excluded."""
+    from agent_core.tally_history.cross_company_dedup import dedupe_cross_company_ledger_records
+    from agent_core.tally_history.outstanding_rollup import resolve_debtor_creditor_bucket
+
+    store = get_tally_historical_store()
+    records = dedupe_cross_company_ledger_records(store.list_all("ledger_master"))
+    group_index = {g["data"]["name"]: g["data"].get("parent") for g in store.list_all("group") if g["data"].get("name")}
+
+    rows: list[dict] = []
+    for rec in records:
+        d = rec["data"]
+        bucket = resolve_debtor_creditor_bucket(d.get("parent"), group_index)
+        if bucket != "Sundry Creditors":
+            continue
+        rows.append({
+            "supplier_name": d.get("name"),
+            "tally_group": d.get("parent"),
+            "state": d.get("state") or None,
+            "gstin": d.get("gstin") or None,
+            # Tally's own sign convention: a creditor's closing balance is
+            # negative when we OWE them. Kept raw here (never flipped) so
+            # the view layer can present a documented, positive
+            # "amount_we_owe" without this table lying about what Tally
+            # actually holds.
+            "closing_balance_value": parse_money(d.get("closing_balance")),
+        })
+    return rows, _entity_freshness("ledger_master", records)
+
+
+def load_products() -> tuple[list[dict], dict]:
+    """One row per real Tally stock item, with its product GROUP (Tally's
+    own stock-group hierarchy — "OMEGA 85 5KG" -> "OMEGA") and its
+    opening/closing position.
+
+    Needed because "top 5 products" was answerable only at the
+    product-GROUP level before this: confirmed live in the diagnosis,
+    the assistant correctly reported that "this system doesn't support a
+    finer, individual-SKU breakdown". The item name itself was always
+    present on sales_detail_lines; what was missing was a product
+    dimension table to join it to (group, unit, current position), so a
+    per-item answer could state the unit and family it belongs to."""
+    from agent_core.tally_history.cross_company_dedup import dedupe_cross_company_ledger_records
+
+    store = get_tally_historical_store()
+    current = dedupe_cross_company_ledger_records(store.list_all("stock_item_current"))
+    master = dedupe_cross_company_ledger_records(store.list_all("stock_item_master"))
+
+    opening_index: dict[str, dict[str, Any]] = {}
+    for rec in master:
+        d = rec["data"]
+        if d.get("name"):
+            opening_index.setdefault(d["name"], d)
+
+    rows: list[dict] = []
+    seen: set[str] = set()
+    for rec in current:
+        d = rec["data"]
+        name = d.get("name")
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        closing_qty, closing_unit = parse_compound_quantity(d.get("closing_balance"))
+        opening = opening_index.get(name) or {}
+        opening_qty, opening_unit = parse_compound_quantity(opening.get("opening_balance"))
+        rows.append({
+            "product_name": name,
+            "product_group": d.get("parent") or None,
+            "base_units": d.get("base_units") or closing_unit or opening_unit,
+            "opening_qty": opening_qty,
+            "opening_value": parse_money(opening.get("opening_value")),
+            "closing_qty": closing_qty,
+            "closing_value": parse_money(d.get("closing_value")),
+            "closing_rate": d.get("closing_rate") or None,
+        })
+    # An item that exists only in the master (no current snapshot row) is
+    # still a real product — included with a NULL closing position rather
+    # than silently dropped.
+    for rec in master:
+        d = rec["data"]
+        name = d.get("name")
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        opening_qty, opening_unit = parse_compound_quantity(d.get("opening_balance"))
+        rows.append({
+            "product_name": name,
+            "product_group": d.get("parent") or None,
+            "base_units": d.get("base_units") or opening_unit,
+            "opening_qty": opening_qty,
+            "opening_value": parse_money(d.get("opening_value")),
+            "closing_qty": None,
+            "closing_value": None,
+            "closing_rate": None,
+        })
+    return rows, _entity_freshness("stock_item_current", current)
+
+
+# Tally books GST as ordinary ledger entries on the voucher, named by
+# convention. Matched on the ledger NAME's own words (CGST/SGST/IGST/CESS
+# as whole words), never on a substring that could catch an unrelated
+# ledger. Anything that matches none of these is "other" and is reported
+# as such — never silently folded into a tax bucket.
+_TAX_LEDGER_PATTERNS: tuple[tuple[str, re.Pattern], ...] = (
+    ("cgst", re.compile(r"\bcgst\b", re.IGNORECASE)),
+    ("sgst", re.compile(r"\b(?:sgst|utgst)\b", re.IGNORECASE)),
+    ("igst", re.compile(r"\bigst\b", re.IGNORECASE)),
+    ("cess", re.compile(r"\bcess\b", re.IGNORECASE)),
+)
+
+
+def _flatten_voucher_tax(entity_type: str) -> tuple[list[dict], dict]:
+    """One row per voucher: its taxable (inventory) value, each GST
+    component, and the party-ledger total — all read straight off the
+    voucher's OWN ledger_entries, never derived from a tax-rate guess.
+
+    Why this table exists: the owner's data-layer requirement names GST
+    as a column of the sales-line table, but Tally does not hold GST per
+    inventory LINE — it holds it per voucher, as separate ledger entries
+    (confirmed live: a real sales voucher carries "SGST PAYABLE" /
+    "CGST PAYABLE" entries alongside its inventory line). Keeping the
+    tax at its real voucher grain here, rather than inventing a per-line
+    split in the data itself, is the honest shape; the line view then
+    exposes a clearly-named, clearly-documented proportional allocation
+    for callers that genuinely need a per-line figure."""
+    store = get_tally_historical_store()
+    records = store.list_all(entity_type)
+    rows: list[dict] = []
+    for rec in records:
+        data = rec["data"]
+        buckets = {"cgst": 0.0, "sgst": 0.0, "igst": 0.0, "cess": 0.0, "other": 0.0}
+        party_total = 0.0
+        for entry in data.get("ledger_entries") or []:
+            amount = entry.get("amount")
+            if not isinstance(amount, (int, float)):
+                continue
+            if str(entry.get("is_party_ledger", "")).strip().lower() == "yes":
+                party_total += abs(float(amount))
+                continue
+            name = str(entry.get("ledger_name") or "")
+            for bucket, pattern in _TAX_LEDGER_PATTERNS:
+                if pattern.search(name):
+                    buckets[bucket] += abs(float(amount))
+                    break
+            else:
+                buckets["other"] += float(amount)
+        taxable = sum(
+            abs(float(line.get("amount")))
+            for line in (data.get("inventory_entries") or [])
+            if isinstance(line.get("amount"), (int, float))
+        )
+        rows.append({
+            "date": data.get("date"),
+            "voucher_no": data.get("voucher_no"),
+            "vch_type": data.get("vch_type"),
+            "party": data.get("party"),
+            "canonical_customer_id": data.get("canonical_customer_id"),
+            "party_gstin": data.get("party_gstin") or None,
+            "place_of_supply": data.get("place_of_supply") or None,
+            "is_cancelled": data.get("is_cancelled") or None,
+            "taxable_value": taxable,
+            "cgst_amount": buckets["cgst"],
+            "sgst_amount": buckets["sgst"],
+            "igst_amount": buckets["igst"],
+            "cess_amount": buckets["cess"],
+            "total_tax_amount": buckets["cgst"] + buckets["sgst"] + buckets["igst"] + buckets["cess"],
+            "other_ledger_amount": buckets["other"],
+            "voucher_total": party_total,
+            "line_count": len(data.get("inventory_entries") or []),
+        })
+    return rows, _entity_freshness(entity_type, records)
+
+
+def load_sales_tax() -> tuple[list[dict], dict]:
+    return _flatten_voucher_tax("sales_detail")
+
+
+def load_purchase_tax() -> tuple[list[dict], dict]:
+    return _flatten_voucher_tax("purchase_detail")
 
 
 def load_dispatch() -> tuple[list[dict], dict]:

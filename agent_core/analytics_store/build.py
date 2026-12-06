@@ -56,6 +56,15 @@ _TABLE_LOADERS: list[tuple[str, str]] = [
     ("tenders", "load_tenders"),
     ("quotations", "load_quotations"),
     ("dispatch", "load_dispatch"),
+    # PermaBot "answer any business question" tables, 2026-12-06 — the
+    # dimension tables a general SQL question needs to JOIN against
+    # (customer/supplier/product) plus per-voucher GST. See each loader's
+    # own docstring for what was genuinely missing before it.
+    ("customers", "load_customers"),
+    ("suppliers", "load_suppliers"),
+    ("products", "load_products"),
+    ("sales_tax", "load_sales_tax"),
+    ("purchase_tax", "load_purchase_tax"),
 ]
 
 

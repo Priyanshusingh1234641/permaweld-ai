@@ -1,0 +1,285 @@
+# PermaBot data dictionary
+
+Every table and column PermaBot can query, and what each one really
+means. This is the ask-anything data layer: one read-only view per
+business concept, over the already-synced Tally data.
+
+**This file is generated.** Do not edit it by hand — edit the view
+definitions in `agent_core/analytics_store/ask_views.py` and re-run
+`python scripts/generate_permabot_data_dictionary.py`. The same text is
+what the model is given in its system prompt, so there is only one copy
+of the answer to "what does this column mean".
+
+## How to read it
+
+- Every figure is in rupees unless the column says otherwise, and every
+  amount is **positive** — Tally's own sign conventions (purchase lines
+  and creditor balances are negative in the source) are normalised in the
+  view, not left for a query to remember.
+- `fiscal_year` is the Indian April-March convention, e.g. `2026-27`
+  means 1-Apr-2026 to 31-Mar-2027.
+- A `NOTE:` line is a real, confirmed limitation of that data, not a
+  disclaimer. Ignoring one produces a confident wrong answer — the
+  purchase-lines note is the clearest example.
+- `canonical_customer_id` is an internal join key. It is never shown to
+  a user.
+
+## The two rules that matter most
+
+1. **Totals come from the voucher-level views.** `v_sales_vouchers` for
+   sales, `v_purchase_vouchers` for purchases. Both were verified live
+   against Tally's own Sales and Purchase Registers.
+2. **Product detail comes from the line views.** `v_sales_lines` for
+   which products sold to whom. Never build a *total* from
+   `v_purchase_lines` — a majority of real purchase vouchers carry no
+   stock line at all.
+
+## Guardrails on querying
+
+Queries run through `agent_core/analytics_store/sql_tool.py`, which
+enforces, in code: SELECT only (DuckDB's own parser rejects everything
+else), only the views below, one statement per call, no table functions,
+no file or network access, a row cap, and a time limit. Every query —
+allowed or refused — is appended to
+`data/analytics_store/sql_query_log.jsonl`.
+
+---
+
+
+_Generated 2026-12-06 — 21 tables available._
+
+```
+TABLE v_customers — one row per real customer. The customer dimension. Join any voucher view to this on canonical_customer_id to get a real name.
+  - canonical_customer_id: Stable internal id for this customer. Join key only — never show it to the user.
+  - customer_name: The customer's real name, as first recorded. This is what an answer should show.
+  - state: State from the matching Tally ledger; NULL when no ledger matched exactly (never guessed).
+  - gstin: GSTIN from the matching Tally ledger; NULL when unknown.
+  - first_seen: When this customer first appeared in our data (ISO timestamp).
+  - last_seen: When this customer was last seen in our data (ISO timestamp).
+  NOTE: Excludes our own bank/cash/internal ledgers, so a 'top customers' ranking can never include one.
+
+TABLE v_suppliers — one row per supplier/vendor ledger. The supplier dimension. Use this for any 'who are our suppliers/vendors' question.
+  - supplier_name: The supplier's real ledger name in Tally.
+  - tally_group: The supplier's immediate Tally group (a named trade-creditor sub-group, usually).
+  - state: State from the Tally ledger; NULL when unknown.
+  - gstin: GSTIN from the Tally ledger; NULL when unknown.
+  - amount_we_owe: Current amount we owe this supplier, in rupees, as a POSITIVE number (Tally stores a creditor balance as negative; normalised here).
+  NOTE: Membership resolves the full Tally group hierarchy, so a supplier nested under a sub-group is included and a customer is always excluded.
+  NOTE: amount_we_owe is a CURRENT balance only — it has no history and cannot answer 'as of a past date'.
+  NOTE: For 'top suppliers by purchase value' use v_purchase_vouchers (purchases actually booked), NOT this balance.
+
+TABLE v_products — one row per stock item (SKU). The product dimension, including the product GROUP/family (OMEGA, MAGNA, VALVES, ...).
+  - product_name: The stock item's real name in Tally, e.g. 'OMEGA 85 5KG'.
+  - product_group: Tally's own stock group — the product family (OMEGA, MAGNA, VELPLEX, Finalloy, TLV Traps, VALVES, CTRL, CORIUM, ZETA LUBE, COATING PAINT, Primary, Services). 'Unclassified' when Tally has no group for the item.
+  - base_units: The item's unit of measure (KGS, No's, TUBE, ...). Quantities of different units must never be summed together.
+  - opening_qty: Quantity on hand when the books opened.
+  - opening_value: Value of the opening quantity, in rupees.
+  - closing_qty: Current quantity on hand.
+  - closing_value: Current value on hand, in rupees.
+  NOTE: 'Omega Magna' is not a Tally group — it means OMEGA and MAGNA combined (owner decision). Filter product_group IN ('OMEGA','MAGNA').
+  NOTE: Service items (product_group = 'Services') have no real physical stock; their closing value is zero or null by design.
+
+TABLE v_sales_lines — one row per sales-invoice LINE ITEM. Product-level sales. Use for any question about WHICH products sold, to whom, in what quantity.
+  - sale_date: Invoice date, 'YYYY-MM-DD'.
+  - fiscal_year: Indian fiscal year this date falls in, e.g. '2026-27' (April-March).
+  - month: Calendar month, 'YYYY-MM'.
+  - voucher_no: Tally invoice/voucher number.
+  - customer_name: The customer's real name.
+  - canonical_customer_id: Join key only — never shown to the user.
+  - product_name: Stock item sold.
+  - product_group: Product family (see v_products.product_group).
+  - base_units: Unit of measure for qty.
+  - qty: Quantity sold on this line, in base_units.
+  - rate: Rate as Tally displays it, e.g. '6598.00/KGS'. Text, not a number — do not sum it.
+  - line_value: Line value in rupees, positive. Generally GST-exclusive.
+  - voucher_taxable_value: Total taxable value of the WHOLE voucher this line belongs to.
+  - voucher_gst: Total GST on the WHOLE voucher (CGST+SGST+IGST+cess).
+  - line_gst_allocated: This line's share of voucher_gst, allocated in proportion to line_value. EXACT only when every line on the voucher carries the same GST rate; an approximation otherwise. Tally does not store GST per line.
+  - place_of_supply: State of supply recorded on the voucher.
+  NOTE: For a TOTAL SALES figure use v_sales_vouchers instead — this line table omits service-only invoices that have no stock line, and so under-reports a period total.
+  NOTE: This view IS the right source for 'which product', 'which customer bought which product', quantity, and product-group breakdowns.
+  NOTE: Never sum qty across different base_units — group by product or product_group first.
+
+TABLE v_sales_vouchers — one row per sales voucher (invoice). THE authoritative total-sales source. Use for every 'how much did we sell' / 'top customers' / period-comparison question.
+  - sale_date: Invoice date, 'YYYY-MM-DD'.
+  - fiscal_year: Indian fiscal year, e.g. '2026-27'.
+  - month: Calendar month, 'YYYY-MM'.
+  - voucher_no: Tally invoice/voucher number.
+  - voucher_type: Tally voucher type, e.g. 'Sales'.
+  - customer_name: The customer's real name.
+  - canonical_customer_id: Join key only — never shown to the user.
+  - customer_state: Customer's state, where known.
+  - sales_value: Invoice value in rupees, positive. This is the figure that matches Tally's own Sales Register.
+  - taxable_value: Taxable value of this voucher; NULL when the voucher has no detail record.
+  - cgst_amount: CGST on this voucher.
+  - sgst_amount: SGST/UTGST on this voucher.
+  - igst_amount: IGST on this voucher.
+  - gst_amount: Total GST on this voucher (CGST+SGST+IGST+cess).
+  - place_of_supply: State of supply recorded on the voucher.
+  NOTE: sales_value was independently verified live against Tally's own Sales Register (2026-12-02) and matches exactly for a given period/customer/state.
+  NOTE: This view has NO product breakdown — for product questions use v_sales_lines.
+  NOTE: Sales returns (credit notes) are NOT deducted here. v_sales_returns holds them separately.
+  NOTE: The tax columns here (taxable_value, cgst/sgst/igst, gst_amount, place_of_supply) are joined from the voucher's detail record and are NULL for a voucher that has none — so a GST TOTAL built from this view is incomplete. Use v_sales_tax for any GST figure; these columns are here only so a per-invoice answer can show tax alongside the invoice value.
+
+TABLE v_sales_tax — one row per sales voucher that has a detail record. THE authoritative GST source for sales. Use for any question about GST, CGST/SGST/IGST, taxable value, or place of supply.
+  - sale_date: Invoice date, 'YYYY-MM-DD'.
+  - fiscal_year: Indian fiscal year, e.g. '2026-27'.
+  - month: Calendar month, 'YYYY-MM'.
+  - voucher_no: Tally invoice/voucher number.
+  - customer_name: The customer's real name.
+  - canonical_customer_id: Join key only — never shown to the user.
+  - party_gstin: The customer's GSTIN as recorded on this invoice.
+  - place_of_supply: State of supply recorded on this invoice.
+  - taxable_value: Taxable value of this invoice, in rupees (the sum of its stock lines).
+  - cgst_amount: CGST charged on this invoice.
+  - sgst_amount: SGST/UTGST charged on this invoice.
+  - igst_amount: IGST charged on this invoice.
+  - cess_amount: Cess charged on this invoice.
+  - gst_amount: Total GST on this invoice (CGST+SGST+IGST+cess).
+  - voucher_total: The party-ledger total of this invoice, in rupees (taxable value plus tax plus any rounding).
+  - line_count: How many stock lines this invoice has. Zero means a service-only or cancelled-shaped voucher.
+  NOTE: Tally holds GST per VOUCHER, never per stock line — these are the real recorded ledger amounts, never derived from a tax rate.
+  NOTE: Cancelled vouchers are excluded.
+  NOTE: Covers only vouchers that have a detail record. Confirmed live 2026-12-06: this is 1,570 of 1,655 sales vouchers, and ONE non-cancelled detail record has no voucher-level counterpart at all (PMB/26-27/CM-012) — so a GST total from here can differ slightly from one built by joining v_sales_vouchers. Use THIS view for a GST figure, and say it is GST on invoices that carry tax detail.
+  NOTE: For a total SALES figure use v_sales_vouchers — not voucher_total here, which covers the narrower population above.
+
+TABLE v_purchase_tax — one row per purchase voucher that has a detail record. THE authoritative input-GST source. Use for any question about input GST or GST credit on purchases.
+  - purchase_date: Purchase voucher date.
+  - fiscal_year: Indian fiscal year.
+  - month: Calendar month, 'YYYY-MM'.
+  - voucher_no: Tally voucher number.
+  - supplier_name: The supplier's ledger name on the voucher.
+  - party_gstin: The supplier's GSTIN as recorded on this voucher.
+  - place_of_supply: State of supply recorded on this voucher.
+  - taxable_value: Taxable value of this voucher, in rupees.
+  - cgst_amount: Input CGST on this voucher.
+  - sgst_amount: Input SGST/UTGST on this voucher.
+  - igst_amount: Input IGST on this voucher.
+  - gst_amount: Total input GST on this voucher.
+  - voucher_total: The party-ledger total of this voucher, in rupees.
+  - line_count: How many stock lines this voucher has. Zero is common for purchases here — see v_purchase_lines' warning.
+  NOTE: Covers only purchase vouchers that have a detail record (90 of 105, confirmed live 2026-12-06), and three of those have no voucher-level counterpart in v_purchase_vouchers. Use THIS view for an input-GST figure and say it covers vouchers carrying tax detail.
+  NOTE: For a total PURCHASES figure use v_purchase_vouchers.
+
+TABLE v_sales_returns — one row per credit note (sales return). Sales returns. Subtract from v_sales_vouchers only when the question explicitly asks for net sales.
+  - return_date: Credit note date.
+  - fiscal_year: Indian fiscal year.
+  - month: Calendar month, 'YYYY-MM'.
+  - voucher_no: Credit note number.
+  - customer_name: The customer's real name.
+  - canonical_customer_id: Join key only.
+  - return_value: Value returned, in rupees, positive.
+  NOTE: Few in number — state the count alongside any net-sales figure built from these.
+
+TABLE v_purchase_vouchers — one row per purchase voucher. THE authoritative total-purchases source, and the right source for 'top suppliers by purchase value'.
+  - purchase_date: Purchase voucher date.
+  - fiscal_year: Indian fiscal year.
+  - month: Calendar month, 'YYYY-MM'.
+  - voucher_no: Tally voucher number.
+  - voucher_type: Tally voucher type, e.g. 'Purchase'.
+  - supplier_name: The supplier's real ledger name, exactly as Tally holds it on the voucher.
+  - purchase_value: Voucher value in rupees, positive. Matches Tally's own Purchase Register.
+  - taxable_value: Taxable value of this voucher; NULL when the voucher has no detail record.
+  - gst_amount: Total input GST on this voucher.
+  NOTE: purchase_value was independently verified against a live Tally Purchase Register pull (2026-11-10) and matches exactly.
+  NOTE: supplier_name here is the raw voucher party name. Join to v_suppliers on supplier_name for group/state/GSTIN, but do NOT inner-join for a ranking — a real supplier can be absent from that dimension and would be silently dropped.
+  NOTE: This view has NO product breakdown — use v_purchase_lines, and read its warning first.
+
+TABLE v_purchase_lines — one row per purchase-voucher LINE ITEM. Product-level purchases. READ THE WARNING: this covers only a minority of real purchase vouchers.
+  - purchase_date: Purchase voucher date.
+  - fiscal_year: Indian fiscal year.
+  - month: Calendar month, 'YYYY-MM'.
+  - voucher_no: Tally voucher number.
+  - supplier_name: The supplier's raw ledger name on the voucher.
+  - product_name: Stock item purchased.
+  - product_group: Product family.
+  - base_units: Unit of measure for qty.
+  - qty: Quantity purchased, in base_units.
+  - line_value: Line value in rupees, positive (Tally stores purchase line amounts as negative; normalised here).
+  NOTE: WARNING, confirmed live: a MAJORITY of this business's real purchase vouchers are booked as plain ledger entries with no stock line at all, so a total built from this view under-reported a full fiscal year by about 77%. Never use this view for a purchase TOTAL — use v_purchase_vouchers.
+  NOTE: Only use this view when the question genuinely needs purchased-product detail, and say plainly that it covers only vouchers that carry a stock line.
+
+TABLE v_receipts — one row per receipt voucher (money received). Collections received from customers.
+  - receipt_date: Date money was received.
+  - fiscal_year: Indian fiscal year.
+  - month: Calendar month, 'YYYY-MM'.
+  - voucher_no: Tally voucher number.
+  - customer_name: Who paid. Falls back to the raw party name when unresolved.
+  - canonical_customer_id: Join key only.
+  - receipt_value: Amount received, in rupees, positive.
+  NOTE: A receipt is not tied to a specific invoice in this data — never claim which invoice a receipt settled.
+
+TABLE v_payments — one row per payment voucher (money paid out). Payments we made (to suppliers, expenses, statutory dues).
+  - payment_date: Date money was paid.
+  - fiscal_year: Indian fiscal year.
+  - month: Calendar month, 'YYYY-MM'.
+  - voucher_no: Tally voucher number.
+  - paid_to: The ledger paid — a supplier, an expense head, or a statutory ledger. Not necessarily a supplier.
+  - payment_value: Amount paid, in rupees, positive.
+  NOTE: paid_to mixes suppliers, expenses and statutory dues. Join to v_suppliers on paid_to = supplier_name when the question is specifically about supplier payments.
+
+TABLE v_outstanding_bills — one row per outstanding customer bill. Bill-wise receivables with real ageing. Use for 'who owes us', 'overdue', 'ageing' questions.
+  - customer_name: Who owes the money.
+  - canonical_customer_id: Join key only.
+  - bill_reference: The bill/invoice reference the amount is pending against.
+  - amount_pending: Amount still pending on this bill, in rupees, positive.
+  - due_date: When this bill was due.
+  - overdue_days: Days overdue as of the last sync. Zero or negative means not yet due.
+  - ageing_bucket: Ageing band derived from overdue_days.
+  NOTE: CURRENT position only, as of the last sync — overdue_days does not advance on its own and this cannot answer 'outstanding as of a past date'.
+  NOTE: Bill-wise coverage is narrower than the ledger-level total. For a TOTAL receivables figure prefer v_outstanding_ledger, and state which one you used.
+
+TABLE v_outstanding_ledger — one row per customer ledger. Ledger-level receivables — broader coverage than bill-wise, but with no ageing.
+  - customer_name: The customer's Tally ledger name.
+  - tally_group: The ledger's immediate Tally group.
+  - state: State on the ledger, where known.
+  - amount_outstanding: Current amount owed to us, in rupees, positive.
+  NOTE: Already scoped to Sundry Debtors through the real Tally group hierarchy, so a supplier/creditor can never appear in a 'who owes us' ranking.
+  NOTE: CURRENT balance only — no history, no ageing.
+  NOTE: Owner decision: the AUTHORITATIVE total receivables figure is Tally's own Balance Sheet 'Sundry Debtors' line shown on the dashboard. This detail sum is not guaranteed to equal it exactly; say so when quoting a total from here.
+
+TABLE v_payable_bills — one row per outstanding supplier bill. Bill-wise payables — what we owe, with ageing.
+  - supplier_name: Who we owe.
+  - bill_reference: The bill reference.
+  - amount_pending: Amount still pending, in rupees, positive.
+  - due_date: When the bill was due.
+  - overdue_days: Days overdue as of the last sync.
+  NOTE: CURRENT position only, as of the last sync.
+
+TABLE v_stock — one row per stock item. Current stock position per item, with movement in and out derived from real vouchers.
+  - product_name: Stock item name.
+  - product_group: Product family.
+  - base_units: Unit of measure for every quantity in this row.
+  - opening_qty: Quantity on hand when the books opened.
+  - qty_purchased: Total quantity purchased across ALL recorded purchase LINES, for all time.
+  - qty_sold: Total quantity sold across ALL recorded sales LINES, for all time.
+  - closing_qty: Current quantity on hand, as Tally reports it.
+  - closing_stock_value: Current value on hand, in rupees.
+  NOTE: closing_qty is Tally's own figure, NOT opening + purchased - sold. Those will not reconcile, for two real and confirmed reasons: purchase LINES cover only a minority of purchase vouchers, and qty_purchased/qty_sold are all-time totals rather than the current book period. Never present a derived balance as the stock position — closing_qty is the stock position.
+  NOTE: Quantities are in base_units and must never be summed across different units.
+
+TABLE v_gst_monthly — one row per calendar month. Output (sales) vs input (purchase) GST per month.
+  NOTE: Column names come straight from agent_core.tally_history.gst_extraction's own monthly summary; run a small SELECT * LIMIT 3 first if you need to see them.
+
+TABLE v_quotations — one row per quotation. Quotations we issued. Tally holds none of this — it comes from this app's own quotation log.
+  NOTE: Column names come from this app's own quote log; run a small SELECT * LIMIT 3 first if you need to see them.
+
+TABLE v_tenders — one row per tender / awarded PO. Tenders and awarded purchase orders. Tally holds none of this.
+  NOTE: Column names come from this app's own tender workbook; run a small SELECT * LIMIT 3 first if you need to see them.
+
+TABLE v_fiscal_years — one row per fiscal year with sales data. Which fiscal years actually have data, and the real date range covered by each. Check this before answering any year-wise question.
+  - fiscal_year: Indian fiscal year, e.g. '2026-27'.
+  - first_sale_date: Earliest sales voucher date in this fiscal year.
+  - last_sale_date: Latest sales voucher date in this fiscal year — for the current year this is how far the data actually goes.
+  - voucher_count: Number of sales vouchers in this fiscal year.
+  - sales_value: Total sales value for this fiscal year, in rupees.
+  NOTE: A fiscal year whose last_sale_date is before the end of March is INCOMPLETE. Say so when comparing it with a full year.
+
+TABLE v_data_freshness — one row per underlying table. How current each source is. Use this for the 'Tally data up to <date>' line every answer must carry.
+  - table_name: Which underlying table this row describes.
+  - source: Where that table's data came from.
+  - updated_at: When that source last produced data (ISO timestamp); NULL when it has never synced.
+  - row_count: How many rows that table currently holds.
+  - rebuilt_at: When this analytics store was last rebuilt.
+  NOTE: updated_at is a SYNC timestamp, not a business date. For 'Tally data up to <date>' use MAX(sale_date) FROM v_sales_vouchers instead — that is the real latest recorded voucher.
+```

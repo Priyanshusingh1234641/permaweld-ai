@@ -109,6 +109,7 @@ import json
 import os
 import re
 import threading
+import weakref
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path as _Path
@@ -270,14 +271,177 @@ MIN_SIGNIFICANT_TOKEN_LENGTH = 4
 MIN_DISTINCTIVE_SOLO_TOKEN_LENGTH = 5
 
 
+# PermaBot accuracy fix, 2026-12-06 — see _full_name_pattern() for why
+# this floor exists. 4 alphanumeric characters is the same bar
+# MIN_SIGNIFICANT_TOKEN_LENGTH already sets for a single word.
+_MIN_FULL_NAME_ALNUM_CHARS = 4
+
+# PermaBot accuracy fix, 2026-12-06 — ordinary question vocabulary that
+# must NEVER be the sole basis for a customer match, no matter how
+# "distinctive" today's customer list happens to make it. This closed the
+# worst real failure found in the 8-question diagnosis: the bare English
+# word "product" in "Which company buys the most product?" solo-matched a
+# real customer whose name contains "PRODUCT", so the question Claude
+# actually received read "which company buys the most <that customer>" —
+# an unanswerable question, and the reason that question (and the Hinglish
+# "mera kaun sa product sabse zyada bika") came back as a confused
+# clarification request instead of an answer.
+#
+# Two structural reasons this is a list and not a cleverer heuristic:
+# there is no dictionary or NER dependency anywhere in this codebase (see
+# this module's own HONEST LIMITATION note), and a word that fails the
+# solo bar still masks correctly as half of a bigram, so the cost of
+# listing a word here is only "it needs its neighbour too", never a leak.
+_SOLO_BLOCKED_QUESTION_WORDS = {
+    # English business-question vocabulary.
+    "product", "customer", "customers", "client", "clients", "company",
+    "companies", "buyer", "buyers", "seller", "vendor", "vendors",
+    "order", "orders", "invoice", "invoices", "quotation", "quotations",
+    "bill", "bills", "price", "prices", "rate", "rates", "amount",
+    "amounts", "value", "total", "totals", "stock", "quantity", "month",
+    "months", "year", "years", "week", "date", "dates", "period",
+    "purchase", "purchases", "outstanding", "overdue", "payment",
+    "receipt", "receipts", "profit", "margin", "revenue", "turnover",
+    "most", "best", "worst", "highest", "lowest", "biggest", "largest",
+    "trend", "trends", "growth", "report", "reports", "summary",
+    "detail", "details", "list", "compare", "comparison", "breakdown",
+    "pending", "balance", "credit", "debit", "cash", "bank", "tally",
+    "item", "items", "goods", "unit", "units", "piece", "pieces",
+    "account", "accounts", "ledger", "ledgers", "voucher", "vouchers",
+    "sale", "sold", "bought", "buys", "which", "what", "whom", "whose",
+    "when", "where", "last", "first", "next", "this", "that", "these",
+    "those", "from", "with", "about", "much", "many", "give", "show",
+    "tell", "please", "thanks", "name", "names", "number", "numbers",
+    # Romanised Hindi/Hinglish question vocabulary — the owner's own
+    # phrasing in the diagnosis set ("mera kaun sa product sabse zyada
+    # bika aur kis customer ne liya", "kisne sabse zyada outstanding
+    # rakha hai").
+    "mera", "meri", "hamara", "hamari", "aapka", "kaun", "kaunsa",
+    "kaunsi", "kisne", "kiska", "kiski", "kitna", "kitni", "kitne",
+    "sabse", "zyada", "jyada", "kaam", "kama", "bika", "bikta", "becha",
+    "liya", "diya", "rakha", "rakhi", "bata", "batao", "dikha",
+    "dikhao", "chahiye", "karo", "kare", "karna", "nahi", "haan",
+    "abhi", "pichle", "agle", "saal", "mahina", "mahine", "din",
+    "paisa", "paise", "rupaye", "rupees", "wala", "wali", "walon",
+    "hai", "tha", "thi", "the", "hain", "kyun", "kyon", "kaise",
+}
+
+
 def _is_own_company_text(text: str) -> bool:
     words = re.findall(r"[a-z0-9]+", text.lower())
     return any(w in _OWN_COMPANY_WORDS for w in words)
 
 
+def _solo_blocked(word: str) -> bool:
+    """PermaBot accuracy fix, 2026-12-06 — the single "may this word be
+    the ONLY basis for a customer match" decision, in one place.
+
+    Three sources, in order of how they were each found:
+      (a) the pre-existing explicit business/sector list;
+      (b) ordinary question vocabulary (_SOLO_BLOCKED_QUESTION_WORDS);
+      (c) a SINGULAR/PLURAL sibling of either list — the "product" vs.
+          "products" hole that actually caused the live failure: the list
+          already blocked "products", so "product" looked distinctive and
+          matched. Checking the naive -s sibling both ways closes that
+          whole class rather than one word of it.
+    Plus (d) our OWN product vocabulary — see _own_product_words()."""
+    if word in _SOLO_BLOCKED_BUSINESS_WORDS or word in _SOLO_BLOCKED_QUESTION_WORDS:
+        return True
+    siblings = {f"{word}s", f"{word}es"}
+    if word.endswith("s"):
+        siblings.add(word[:-1])
+    if word.endswith("es"):
+        siblings.add(word[:-2])
+    if siblings & (_SOLO_BLOCKED_BUSINESS_WORDS | _SOLO_BLOCKED_QUESTION_WORDS):
+        return True
+    return word in _own_product_words()
+
+
+_OWN_PRODUCT_WORDS_CACHE: set[str] | None = None
+_OWN_PRODUCT_WORDS_LOCK = threading.Lock()
+
+
+def _own_product_words() -> set[str]:
+    """PermaBot accuracy fix, 2026-12-06 — every significant word in OUR
+    OWN product-FAMILY vocabulary (Tally's real stock-GROUP names, read
+    from the already-built analytics store), so a question about one of
+    our own product families can never be rewritten into a question
+    about a customer who happens to share that word.
+
+    This was the second half of the live failure: "Omega Magna sales
+    year-wise" had "Omega" solo-matched to a real customer ledger named
+    "OMEGA COOLING SOLUTIONS", so Claude received "<that customer> Magna
+    sales year-wise" and spent the turn asking which customer was meant.
+    The same mechanism also mislabelled a product_group breakdown's own
+    rows in the live answer.
+
+    Deliberately stock GROUPS only, NOT individual stock-item names —
+    confirmed live against the real store, item names in this business
+    genuinely embed customer names ("PSV Survey - Reliance", "PSV, AL,
+    IS - IOCL Digboi", "PSV, ST, AL Survey - BPCL Kochi"), so taking
+    item-name words would import real customer names into a
+    never-solo-match set and weaken masking — the exact opposite of the
+    intent. Group names ("OMEGA", "MAGNA", "VELPLEX", "Finalloy", "TLV
+    Traps", ...) are product families we name ourselves and carry no
+    customer identity.
+
+    Read-only, cached for the process (the product vocabulary changes on
+    a sync, not per request), and fails OPEN to an empty set — an
+    unavailable analytics store must never block masking, it only means
+    this extra protection is not in force for that call. A word here is
+    only barred from matching SOLO; it still masks as half of a bigram
+    or as part of a full name, so excluding one can never leak a real
+    name on its own."""
+    global _OWN_PRODUCT_WORDS_CACHE
+    if _OWN_PRODUCT_WORDS_CACHE is not None:
+        return _OWN_PRODUCT_WORDS_CACHE
+    with _OWN_PRODUCT_WORDS_LOCK:
+        if _OWN_PRODUCT_WORDS_CACHE is not None:
+            return _OWN_PRODUCT_WORDS_CACHE
+        words: set[str] = set()
+        try:
+            from agent_core.analytics_store.build import get_connection
+
+            con = get_connection()
+            try:
+                existing = {row[0] for row in con.execute("SHOW TABLES").fetchall()}
+                for table in ("stock_item_current", "stock_item_master"):
+                    if table not in existing:
+                        continue
+                    rows = con.execute(f'SELECT DISTINCT parent FROM "{table}" WHERE parent IS NOT NULL').fetchall()
+                    for (group_name,) in rows:
+                        for word in re.findall(r"[a-z0-9]+", str(group_name or "").lower()):
+                            if len(word) >= MIN_SIGNIFICANT_TOKEN_LENGTH:
+                                words.add(word)
+            finally:
+                con.close()
+        except Exception:  # noqa: BLE001 — fails open; see docstring
+            words = set()
+        _OWN_PRODUCT_WORDS_CACHE = words
+        return _OWN_PRODUCT_WORDS_CACHE
+
+
+def reset_own_product_words_cache() -> None:
+    """Test hook only — lets a test point DEFAULT_DB_PATH at a fixture
+    store and get a fresh read instead of this process's cached set."""
+    global _OWN_PRODUCT_WORDS_CACHE
+    with _OWN_PRODUCT_WORDS_LOCK:
+        _OWN_PRODUCT_WORDS_CACHE = None
+
+
 def _significant_tokens(normalized_name: str) -> set[str]:
     words = re.findall(r"[a-z0-9]+", normalized_name.lower())
     return {w for w in words if len(w) >= MIN_SIGNIFICANT_TOKEN_LENGTH and w not in _NEVER_MATCH_WORDS}
+
+
+def _has_usable_full_name(name: str | None) -> bool:
+    """Whether this name has enough real alphanumeric content to be
+    matched as a complete word sequence — the same bar
+    _full_name_pattern()/_build_customer_name_index() apply, as a cheap
+    boolean with no regex compilation (this runs once per candidate per
+    index rebuild)."""
+    words = _WORD_RE.findall((name or "").lower())
+    return bool(words) and sum(len(w) for w in words) >= _MIN_FULL_NAME_ALNUM_CHARS
 
 
 @dataclass
@@ -299,11 +463,33 @@ def _load_customer_candidates(store: Any) -> list[CustomerCandidate]:
         if any(_is_own_company_text(alias) for alias in record.aliases):
             continue
         tokens = _significant_tokens(record.normalized_customer_name)
-        full_names = [record.normalized_customer_name]
+        # PermaBot accuracy fix, 2026-12-06 — display_name (the first raw
+        # name ever seen for this canonical customer) was NOT a full-name
+        # pattern source, only normalized_customer_name and the aliases
+        # were. But display_name is the exact string that appears in every
+        # tool result (query_metric's own _resolve_customer_display_names()
+        # substitutes it, and it is what assert_no_known_sensitive_name()
+        # checks against), so a name whose normalized form differs from
+        # its display form could never be masked yet always tripped the
+        # outbound guard — a guaranteed withheld tool result. Added as a
+        # full-name source only; it contributes no solo/bigram tokens of
+        # its own beyond what the normalized name already provides.
+        full_names = [record.normalized_customer_name, record.display_name]
         for alias in record.aliases:
             tokens |= _significant_tokens(alias)
             full_names.append(alias)
-        if tokens:
+        # PermaBot accuracy fix, 2026-12-06 — a candidate used to be
+        # dropped entirely unless it had at least one SIGNIFICANT word
+        # (>= 4 chars, not a connective). Confirmed live, that silently
+        # excluded real customers built only from short words plus
+        # connectives — "TLV PTE LTD" (tlv/pte are 3 chars, "ltd" is a
+        # connective) was never maskable at all, yet its display name
+        # still tripped the outbound guard, withholding the whole tool
+        # result. Such a record is now kept for its FULL-NAME pattern
+        # alone (which has its own _MIN_FULL_NAME_ALNUM_CHARS floor and
+        # requires the complete name, so it cannot false-positive on a
+        # single short word).
+        if tokens or any(_has_usable_full_name(n) for n in full_names):
             candidates.append(CustomerCandidate(record.canonical_customer_id, record.display_name, tokens, full_names))
     return candidates
 
@@ -361,11 +547,164 @@ def _full_name_pattern(name: str) -> re.Pattern | None:
     so re-inserting it next to literal leftover words produced e.g.
     "Demo Customer 21 INDUSTRIES LIMITED"). Returns None for a
     name with no words at all (never matches anything, same as an empty
-    tokens set already being excluded from candidates)."""
+    tokens set already being excluded from candidates).
+
+    PermaBot accuracy fix, 2026-12-06 — the word separator was `\\s+`
+    (whitespace only), which cannot cross the punctuation real Tally
+    ledger names actually contain. Confirmed live against the real
+    identity store: every one of "ITC LIMITED - CHENNAI", "I O C L-
+    GUJARAT", "BEML LTD - KGF", "SEG Automotive India Pvt. Ltd-Hassan",
+    "Mr, SRINIVAS" and 8 others failed to mask for exactly this reason —
+    their own words are separated by " - ", "- ", "." or ",". Every one
+    of them then tripped assert_no_known_sensitive_name() (which matches
+    the display name exactly, punctuation included) and the WHOLE tool
+    result was withheld, which is why a plain "Top 5 customers this FY"
+    answered "masking failed" instead of a ranking. Now joined with
+    `[^0-9A-Za-z]+` so any run of non-alphanumeric characters between two
+    of the name's own words matches. The `_MIN_FULL_NAME_ALNUM_CHARS`
+    floor keeps a degenerately short name (e.g. a 2-character ledger
+    code) from turning into a pattern loose enough to match ordinary
+    prose."""
     words = re.findall(r"[a-z0-9]+", name.lower())
     if not words:
         return None
-    return re.compile(r"\b" + r"\s+".join(re.escape(w) for w in words) + r"\b", re.IGNORECASE)
+    if sum(len(w) for w in words) < _MIN_FULL_NAME_ALNUM_CHARS:
+        return None
+    return re.compile(r"\b" + r"[^0-9A-Za-z]+".join(re.escape(w) for w in words) + r"\b", re.IGNORECASE)
+
+
+_WORD_RE = re.compile(r"[0-9A-Za-z]+")
+
+# PermaBot accuracy fix, 2026-12-06 — a hard ceiling on how many words a
+# full-name match may span. The longest real display name in the store is
+# well under this; the ceiling only bounds the per-position window scan
+# below so a pathologically long name can never make matching quadratic.
+_MAX_FULL_NAME_WORDS = 12
+
+
+@dataclass(frozen=True)
+class _CustomerNameIndex:
+    """PermaBot accuracy/latency fix, 2026-12-06 — the SAME three
+    matching mechanisms find_customer_name_spans() has always had (solo
+    distinctive word / candidate-own bigram / candidate-own full name),
+    precomputed once as word-keyed dictionaries instead of re-compiled as
+    thousands of individual regexes on every single call.
+
+    Why this had to change: the regex form compiled and ran one pattern
+    per (candidate x token) and per (candidate x name x word-pair) — with
+    the real store's ~700 candidates that is several thousand full-text
+    scans per string, and masking a tool result walks every string leaf.
+    Measured live on a real `query_metric(dimension="customer")` result
+    (~200 rows): over two minutes for one tool result, which is the real
+    reason the live diagnosis saw a 104-second turn for "Top 5 customers
+    this FY". With this index the same payload masks in well under a
+    second.
+
+    Semantics are deliberately preserved, not redesigned: every mechanism
+    here matches a sequence of the candidate's OWN consecutive words
+    against a sequence of consecutive words in the text, which is exactly
+    what the `\\b...[^0-9A-Za-z]+...\\b` patterns expressed. The one
+    intentional widening is that a bigram now also matches across
+    punctuation (it previously required literal whitespace) — the same
+    widening _full_name_pattern() needed for real ledger names like
+    "Pvt. Ltd-Hassan", and it can only ever cause MORE masking, never
+    less."""
+
+    solo: dict[str, tuple[str, str]]
+    bigram: dict[tuple[str, str], tuple[str, str]]
+    full: dict[tuple[str, ...], tuple[str, str]]
+    max_full_words: int
+
+
+def _build_customer_name_index(candidates: list[CustomerCandidate]) -> _CustomerNameIndex:
+    word_counts = _word_candidate_counts(candidates)
+    solo: dict[str, tuple[str, str]] = {}
+    bigram: dict[tuple[str, str], tuple[str, str]] = {}
+    full: dict[tuple[str, ...], tuple[str, str]] = {}
+    max_full_words = 0
+
+    for candidate in candidates:
+        identity = (candidate.canonical_customer_id, candidate.display_name)
+        for token in candidate.tokens:
+            if _solo_blocked(token):
+                continue
+            if len(token) < MIN_DISTINCTIVE_SOLO_TOKEN_LENGTH:
+                continue
+            if word_counts.get(token, 0) != 1:
+                continue
+            solo[token] = identity
+        for name in candidate.full_names:
+            words = _WORD_RE.findall((name or "").lower())
+            if not words:
+                continue
+            for first, second in zip(words, words[1:]):
+                if (
+                    len(first) >= MIN_SIGNIFICANT_TOKEN_LENGTH
+                    and len(second) >= MIN_SIGNIFICANT_TOKEN_LENGTH
+                    and first not in _NEVER_MATCH_WORDS
+                    and second not in _NEVER_MATCH_WORDS
+                ):
+                    # First writer wins, matching the pre-existing
+                    # iteration-order behavior for an ambiguous bigram.
+                    bigram.setdefault((first, second), identity)
+            if sum(len(w) for w in words) < _MIN_FULL_NAME_ALNUM_CHARS:
+                continue
+            if len(words) > _MAX_FULL_NAME_WORDS:
+                words = words[:_MAX_FULL_NAME_WORDS]
+            full.setdefault(tuple(words), identity)
+            max_full_words = max(max_full_words, len(words))
+
+    return _CustomerNameIndex(solo=solo, bigram=bigram, full=full, max_full_words=max_full_words)
+
+
+# Keyed by the store OBJECT, via a weak-key map — deliberately NOT by
+# id(store). CPython reuses an id after the original object is collected,
+# so an id-keyed cache could hand a freshly-built store another store's
+# index whenever both happened to have the same record count (reproduced
+# immediately by the existing isolated-store tests, each of which builds
+# its own short-lived store). A weak-key map keys on real object identity
+# for as long as that object is alive and drops the entry when it is
+# collected, so a stale hit is structurally impossible.
+_NAME_INDEX_CACHE: "weakref.WeakKeyDictionary[Any, tuple[int, _CustomerNameIndex]]" = weakref.WeakKeyDictionary()
+_NAME_INDEX_LOCK = threading.Lock()
+
+
+def _customer_name_index(store: Any) -> _CustomerNameIndex:
+    """Cached per identity-store instance, invalidated on the store's own
+    record count changing (a new canonical customer is the only thing
+    that can change what this index matches). Cheap to validate — the
+    store keeps its records in memory after its first load — and never
+    stale in a way that could LEAK a name: a brand-new customer added
+    mid-process is still caught by the outbound
+    assert_no_known_sensitive_name() guard, which reads the store
+    directly. A store object that cannot be weak-referenced simply never
+    caches (correct, just slower)."""
+    try:
+        records = store.list_customers()
+    except Exception:  # noqa: BLE001 — an unreadable store means "nothing to mask", same as before
+        return _CustomerNameIndex({}, {}, {}, 0)
+    signature = len(records)
+    try:
+        with _NAME_INDEX_LOCK:
+            cached = _NAME_INDEX_CACHE.get(store)
+        if cached is not None and cached[0] == signature:
+            return cached[1]
+    except TypeError:  # not weak-referenceable / not hashable
+        return _build_customer_name_index(_load_customer_candidates(store))
+    index = _build_customer_name_index(_load_customer_candidates(store))
+    try:
+        with _NAME_INDEX_LOCK:
+            _NAME_INDEX_CACHE[store] = (signature, index)
+    except TypeError:
+        pass
+    return index
+
+
+def reset_customer_name_index_cache() -> None:
+    """Test hook — a test that mutates an isolated store in place (same
+    object, same record count, different names) can force a rebuild."""
+    with _NAME_INDEX_LOCK:
+        _NAME_INDEX_CACHE.clear()
 
 
 def find_customer_name_spans(text: str, store: Any) -> list[tuple[int, int, str, str]]:
@@ -373,54 +712,65 @@ def find_customer_name_spans(text: str, store: Any) -> list[tuple[int, int, str,
     match of a real customer's name in `text` — deliberately looser than
     the identity system's own merge-safety tiers (see module docstring)
     — via three mechanisms, longest/earliest-wins where they overlap:
-    (1) a SOLO significant word, only when it is distinctive (exactly
-    one real candidate carries it) and not one of the explicit
-    _SOLO_BLOCKED_BUSINESS_WORDS (the false-match fix, 2026-11-26 — see
-    module docstring); (2) a BIGRAM — two consecutive words lifted from
-    that SAME candidate's own name/alias (_bigram_patterns()), covering
-    a word that failed check (1); (3) the customer's own complete name/
-    alias appearing contiguously (Finding 1 fix, _full_name_pattern()).
-    Never touches the identity store — read-only, masking-only."""
-    candidates = _load_customer_candidates(store)
-    if not candidates:
+    (1) the customer's own complete name/alias appearing as a contiguous
+    word sequence (Finding 1 fix); (2) a BIGRAM — two consecutive words
+    lifted from that SAME candidate's own name/alias; (3) a SOLO
+    significant word, only when it is distinctive (exactly one real
+    candidate carries it) and not blocked by _solo_blocked() (the
+    false-match fixes, 2026-11-26 and 2026-12-06 — see module docstring).
+    Never touches the identity store — read-only, masking-only.
+
+    Implemented as one left-to-right pass over the text's own words
+    against a cached word index (see _CustomerNameIndex) rather than
+    thousands of per-candidate regex scans."""
+    if not text:
+        return []
+    index = _customer_name_index(store)
+    if not (index.solo or index.bigram or index.full):
         return []
 
-    word_counts = _word_candidate_counts(candidates)
-
-    raw_spans: list[tuple[int, int, str, str]] = []
-    for candidate in candidates:
-        for token in candidate.tokens:
-            if token in _SOLO_BLOCKED_BUSINESS_WORDS:
-                continue
-            if len(token) < MIN_DISTINCTIVE_SOLO_TOKEN_LENGTH:
-                continue
-            if word_counts.get(token, 0) != 1:
-                continue
-            for match in re.finditer(rf"\b{re.escape(token)}\b", text, re.IGNORECASE):
-                raw_spans.append((match.start(), match.end(), candidate.canonical_customer_id, candidate.display_name))
-        for full_name in candidate.full_names:
-            for pattern in _bigram_patterns(full_name):
-                for match in pattern.finditer(text):
-                    raw_spans.append((match.start(), match.end(), candidate.canonical_customer_id, candidate.display_name))
-            full_pattern = _full_name_pattern(full_name)
-            if full_pattern is None:
-                continue
-            for match in full_pattern.finditer(text):
-                raw_spans.append((match.start(), match.end(), candidate.canonical_customer_id, candidate.display_name))
-
-    if not raw_spans:
+    words = [(m.group(0).lower(), m.start(), m.end()) for m in _WORD_RE.finditer(text)]
+    if not words:
         return []
 
-    # Resolve overlaps: sort by (start, -length) so the earliest, longest
-    # match at each position wins; skip anything overlapping an already-
-    # accepted span.
-    raw_spans.sort(key=lambda s: (s[0], -(s[1] - s[0])))
     accepted: list[tuple[int, int, str, str]] = []
-    last_end = -1
-    for start, end, canonical_id, display_name in raw_spans:
-        if start >= last_end:
-            accepted.append((start, end, canonical_id, display_name))
-            last_end = end
+    i = 0
+    total = len(words)
+    while i < total:
+        matched_len = 0
+        identity: tuple[str, str] | None = None
+
+        # (1) Longest full-name window first — the longest match at this
+        # position always wins, same as the old sort-by-(start, -length).
+        upper = min(index.max_full_words, total - i)
+        for length in range(upper, 1, -1):
+            window = tuple(w[0] for w in words[i : i + length])
+            found = index.full.get(window)
+            if found is not None:
+                matched_len, identity = length, found
+                break
+
+        # (2) A single-word full name (e.g. a one-word company name).
+        if identity is None and index.full.get((words[i][0],)) is not None:
+            matched_len, identity = 1, index.full[(words[i][0],)]
+
+        # (3) Bigram, then (4) solo.
+        if identity is None and i + 1 < total:
+            found = index.bigram.get((words[i][0], words[i + 1][0]))
+            if found is not None:
+                matched_len, identity = 2, found
+        if identity is None:
+            found = index.solo.get(words[i][0])
+            if found is not None:
+                matched_len, identity = 1, found
+
+        if identity is None:
+            i += 1
+            continue
+        start = words[i][1]
+        end = words[i + matched_len - 1][2]
+        accepted.append((start, end, identity[0], identity[1]))
+        i += matched_len
     return accepted
 
 
@@ -840,19 +1190,85 @@ def collect_known_sensitive_names(store: Any = None, known_person_names: set[str
     return names
 
 
+_KNOWN_NAME_INDEX_CACHE: dict[frozenset, tuple[dict[tuple[str, ...], bool], int]] = {}
+_KNOWN_NAME_INDEX_LOCK = threading.Lock()
+
+
+def _known_name_index(known_names: set[str]) -> tuple[dict[tuple[str, ...], bool], int]:
+    """PermaBot latency fix, 2026-12-06 — the same word-sequence index
+    idea as _CustomerNameIndex, for the outbound exact-name guard. This
+    guard previously ran one `re.search` per known name (~700 of them)
+    against every string leaf of every tool result, which on a real
+    by-customer result (~200 rows, each with a name) is ~140,000 regex
+    searches for a single tool call. Cached on the frozen name set, which
+    is itself already rebuilt per request by
+    _apply_input_masking()/mask_tool_result_or_withhold()."""
+    key = frozenset(known_names)
+    with _KNOWN_NAME_INDEX_LOCK:
+        cached = _KNOWN_NAME_INDEX_CACHE.get(key)
+        if cached is not None:
+            return cached
+    index: dict[tuple[str, ...], bool] = {}
+    max_words = 0
+    for name in known_names:
+        words = tuple(_WORD_RE.findall(name.lower()))
+        if not words:
+            continue
+        # PermaBot accuracy fix, 2026-12-06 — the significance floor must
+        # count ALPHANUMERIC characters, not the raw string length. It
+        # previously counted punctuation and spaces, which let a name
+        # like "L & T" (5 characters, 2 alphanumeric) into this guard —
+        # and such a name is STRUCTURALLY unmaskable (every one of its
+        # words is below MIN_SIGNIFICANT_TOKEN_LENGTH and its full name
+        # is below _MIN_FULL_NAME_ALNUM_CHARS, so no candidate is even
+        # loaded for it). The result was a guard that could never be
+        # satisfied: confirmed live, four real "L & T ..." ledger rows
+        # withheld an entire by-customer outstanding ranking, with no
+        # masking step able to fix it. Counting alphanumerics keeps this
+        # floor consistent with what the masker can actually mask. The
+        # names this excludes today are 2-3 character abbreviations
+        # ("l & t", "l&t", "rcf") which carry no PII shape of their own;
+        # a longer name that CONTAINS one (e.g. "L & T SHIPBUILDING
+        # LIMITED") is unaffected and still masked and guarded in full.
+        if sum(len(w) for w in words) < _MIN_FULL_NAME_ALNUM_CHARS:
+            continue
+        index[words] = True
+        max_words = max(max_words, len(words))
+    result = (index, max_words)
+    with _KNOWN_NAME_INDEX_LOCK:
+        # Bounded so a long-lived process can never accumulate indexes
+        # for every distinct name set it ever saw.
+        if len(_KNOWN_NAME_INDEX_CACHE) > 8:
+            _KNOWN_NAME_INDEX_CACHE.clear()
+        _KNOWN_NAME_INDEX_CACHE[key] = result
+    return result
+
+
 def assert_no_known_sensitive_name(text: str, known_names: set[str]) -> None:
     """Part of the richer, owner-requested final guard: an EXACT
     (case-insensitive, whole-word/phrase) match against a real known
     customer/supplier/person name that somehow survived masking — e.g. a
     name this module's looser "significant word" matching did not catch
     in its full form. Raises MaskingGuardError (reason only, never the
-    actual matched value) rather than letting the call proceed."""
-    lowered = text.lower()
-    for name in known_names:
-        if len(name) < MIN_SIGNIFICANT_TOKEN_LENGTH:
-            continue
-        if re.search(rf"\b{re.escape(name)}\b", lowered):
-            raise MaskingGuardError("A known real customer/supplier/person name survived masking.")
+    actual matched value) rather than letting the call proceed.
+
+    "Whole-word/phrase" is matched on the text's own word sequence (see
+    _known_name_index), which is strictly broader than the previous
+    `\\b<name>\\b` regex: it now also catches a known name whose internal
+    punctuation differs from the stored spelling ("ITC LIMITED-CHENNAI"
+    vs "ITC LIMITED - CHENNAI"), so this guard cannot be slipped by a
+    re-punctuated copy of a real name."""
+    if not text or not known_names:
+        return
+    index, max_words = _known_name_index(known_names)
+    if not index:
+        return
+    words = _WORD_RE.findall(text.lower())
+    for i in range(len(words)):
+        upper = min(max_words, len(words) - i)
+        for length in range(1, upper + 1):
+            if tuple(words[i : i + length]) in index:
+                raise MaskingGuardError("A known real customer/supplier/person name survived masking.")
 
 
 def assert_payload_fully_masked(payload: Any, known_names: set[str] | None = None) -> None:

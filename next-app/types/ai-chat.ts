@@ -86,4 +86,38 @@ export interface AiChatResult {
   // response, an error/unavailable/limited response, or a voice response
   // where Claude didn't follow the structured format.
   speech_text: string | null;
+  // Owner requirement 6, 2026-12-06 — mirrors agent_core/llm/service.py's
+  // ERROR_CATEGORIES: the backend's own single classification of WHY a
+  // request failed, so the UI never has to re-derive a category from the
+  // message text. Meaningfully populated only when `status` is
+  // "unavailable" or "invalid_request"; null on a normal answer.
+  //
+  // Optional (not `| null` alone) on purpose, unlike ui_actions/
+  // active_context/speech_text above: those predate every caller in this
+  // repo, whereas these four are new, so a response built before this
+  // change — including every existing test fixture — legitimately has no
+  // such key. Consumers must treat a missing value the same as null, and
+  // the chat panel does (see its `??` fallbacks and its deliberate
+  // `retryable === false` check rather than a truthiness test).
+  error_category?: AiChatErrorCategory | null;
+  // A short human label for the category ("AI timeout", "Rate limit").
+  error_label?: string | null;
+  // One sentence explaining what it means for the user, and whether their
+  // business data is affected (it never is — only the AI call failed).
+  error_detail?: string | null;
+  // Whether re-asking the same question could plausibly succeed. false
+  // for a configuration problem or a safety block, where a Retry button
+  // would only waste the user's time.
+  retryable?: boolean | null;
 }
+
+// Mirrors agent_core/llm/service.py's ERROR_CATEGORIES keys exactly.
+export type AiChatErrorCategory =
+  | "ai_timeout"
+  | "rate_limit"
+  | "ai_unavailable"
+  | "not_configured"
+  | "data_unavailable"
+  | "blocked"
+  | "invalid_request"
+  | "internal_error";

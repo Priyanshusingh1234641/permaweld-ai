@@ -59,8 +59,37 @@ MASKING_SYSTEM_PROMPT_NOTE = (
     "masked before reaching you. Treat every such token as an OPAQUE, OBLIGATORY placeholder: copy it through "
     "into your tool calls and your answer EXACTLY as given, character for character. Never guess, invent, or "
     "describe what a token might stand for, and never alter its spelling or casing."
+    # Owner requirement 4, 2026-12-06 — "Masking must not break answers:
+    # the final answer shown to the user must contain real names (unmask
+    # after the model replies). No 'id', 'verified match', tokens or
+    # internal wording ever shown."
+    #
+    # The mechanism for the first half already existed and works (every
+    # token in the answer is substituted back to its real value in
+    # agent_core/llm/client.py before the answer leaves run_chat()). The
+    # second half was the real live failure: with the token looking like
+    # an opaque id, the model would REMARK on it — the diagnosis found
+    # answers containing "identity token X se masked hai" and "it is an
+    # opaque identifier in place of a group name, I'm showing it exactly
+    # as the tool reported it", and in two cases the model refused to
+    # answer at all because a token "appeared to be a customer id it
+    # could not verify". Telling it plainly that each token IS the
+    # entity's name, and will render as that name, removes the reason to
+    # comment on it or to doubt it.
+    "\n\nA token is simply HOW THAT ENTITY'S NAME IS WRITTEN for you on this turn. It is already resolved and "
+    "already correct: it refers to one specific real customer, supplier or person, and it is replaced with that "
+    "real name before the user reads your answer. So use a token exactly where you would use a name — in a "
+    "sentence, in a table cell, in a ranking — and nowhere else. "
+    "Never mention masking, tokens, placeholders, identifiers, ids, or verification in your answer; never say a "
+    "token 'appears to be' an id, or that you are showing it as the tool returned it; never apologise for it, "
+    "explain it, or ask the user to confirm or supply the real name behind it; and never refuse or hedge an "
+    "answer because a value arrived as a token — a token is not an unverified guess and not missing data. "
+    "If a question contains a token, read it as the name of that entity and answer the question about them."
 )
 
+# Kept as the generic fallback wording. Since owner requirement 6
+# (2026-12-06), _unavailable_result() builds a category-specific message
+# instead of using this for every failure — see ERROR_CATEGORIES below.
 UNAVAILABLE_MESSAGE = "AI assistant is temporarily unavailable. Existing business intelligence remains available."
 # Phase 83B Section 16 — a deterministic, zero-Claude-call clarification
 # for the one case structured context genuinely cannot resolve: a
@@ -112,9 +141,95 @@ def _sanitize_history(history: list[dict[str, Any]] | None) -> list[dict[str, st
     return cleaned
 
 
+# Owner requirement 6, 2026-12-06 — "never 'Could not reach the AI
+# assistant' without a reason — show a clear category (AI timeout / data
+# unavailable / rate limit), log it, offer Retry."
+#
+# `reason` was already carried on every unavailable result, but it is a
+# developer string ("Claude API error: APITimeoutError") that the
+# frontend never showed, so the user only ever saw one flat sentence. The
+# category below is the stable, UI-facing classification, derived from
+# that same reason in ONE place so the backend and the panel can never
+# disagree about what went wrong. `retryable` says whether trying the
+# same question again could plausibly work — a timeout or a rate limit
+# can, a missing API key cannot.
+ERROR_CATEGORIES: dict[str, dict[str, Any]] = {
+    "ai_timeout": {
+        "label": "AI timeout",
+        "detail": "The AI assistant took too long to respond. Your data is fine — this was a slow or interrupted connection to the AI service.",
+        "retryable": True,
+    },
+    "rate_limit": {
+        "label": "Rate limit",
+        "detail": "The AI service is temporarily rate-limited. Please wait a few seconds and try again.",
+        "retryable": True,
+    },
+    "ai_unavailable": {
+        "label": "AI service unavailable",
+        "detail": "The AI service could not be reached just now. Every dashboard, report and figure in Permaweld is unaffected.",
+        "retryable": True,
+    },
+    "not_configured": {
+        "label": "AI not configured",
+        "detail": "The AI assistant is not configured on this server, so it cannot answer questions. This needs an administrator, not a retry.",
+        "retryable": False,
+    },
+    "data_unavailable": {
+        "label": "Data unavailable",
+        "detail": "The business data this question needs could not be read. The AI service itself is fine.",
+        "retryable": True,
+    },
+    "blocked": {
+        "label": "Blocked before sending",
+        "detail": "This question was blocked by a safety check before anything left the server. Nothing was sent and nothing was changed.",
+        "retryable": False,
+    },
+    "invalid_request": {
+        "label": "Invalid request",
+        "detail": "The question could not be read. Please rephrase and try again.",
+        "retryable": True,
+    },
+    "internal_error": {
+        "label": "Internal error",
+        "detail": "Something went wrong inside the assistant. This has been logged.",
+        "retryable": True,
+    },
+}
+
+
+def classify_failure_reason(reason: str) -> str:
+    """Maps an internal reason string to one of ERROR_CATEGORIES. Order
+    matters: the most specific match wins, and the default is
+    "ai_unavailable" (honest — something about reaching the AI failed)
+    rather than "internal_error", which would wrongly blame our own
+    code for what is usually a network or provider issue."""
+    text = (reason or "").lower()
+    if "not configured" in text or "api_key" in text:
+        return "not_configured"
+    if "timeout" in text:
+        return "ai_timeout"
+    if "ratelimit" in text or "rate limit" in text or "429" in text:
+        return "rate_limit"
+    if "masking failed" in text or "blocked before sending" in text:
+        return "blocked"
+    if "analytics store" in text or "filenotfound" in text or "data unavailable" in text:
+        return "data_unavailable"
+    if "empty message" in text:
+        return "invalid_request"
+    if "unexpected error" in text:
+        return "internal_error"
+    return "ai_unavailable"
+
+
 def _unavailable_result(reason: str) -> dict[str, Any]:
+    category = classify_failure_reason(reason)
+    info = ERROR_CATEGORIES[category]
     return {
-        "answer": UNAVAILABLE_MESSAGE,
+        # Owner requirement 6 — the answer itself now states the category
+        # and what it means, so even a client that ignores the structured
+        # fields below shows the user something better than one flat
+        # sentence.
+        "answer": f"{info['label']} — {info['detail']}",
         "status": "unavailable",
         "tool_calls": [],
         "model": None,
@@ -123,6 +238,10 @@ def _unavailable_result(reason: str) -> dict[str, Any]:
         "duration_ms": None,
         "request_id": None,
         "reason": reason,
+        "error_category": category,
+        "error_label": info["label"],
+        "error_detail": info["detail"],
+        "retryable": info["retryable"],
         # Phase 72 — present on every response shape so the frontend type
         # never needs an optional/undefined check for this field.
         "ui_actions": [],
@@ -313,11 +432,11 @@ def ask_business_question(
         )
     except ClaudeUnavailableError as exc:
         result = _unavailable_result(str(exc))
-        telemetry.record(status=result["status"], duration_ms=None, channel=channel)
+        telemetry.record(status=result["status"], duration_ms=None, channel=channel, error_category=result.get("error_category"))
         return result
     except Exception as exc:  # noqa: BLE001 — final safety net; must never crash the caller
         result = _unavailable_result(f"unexpected error: {type(exc).__name__}")
-        telemetry.record(status=result["status"], duration_ms=None, channel=channel)
+        telemetry.record(status=result["status"], duration_ms=None, channel=channel, error_category=result.get("error_category"))
         return result
 
     # Generative JARVIS Voice — plan decision 2. See _finalize_voice_speech()
@@ -353,13 +472,13 @@ def _prepare_call(
     proceed with."""
     if not message or not message.strip():
         result = {**_unavailable_result("empty message"), "status": "invalid_request", "answer": "Please enter a question."}
-        telemetry.record(status=result["status"], duration_ms=None, channel=channel)
+        telemetry.record(status=result["status"], duration_ms=None, channel=channel, error_category=result.get("error_category"))
         return result
 
     config = get_llm_config()
     if not config.api_key:
         result = _unavailable_result("ANTHROPIC_API_KEY not configured")
-        telemetry.record(status=result["status"], duration_ms=None, channel=channel)
+        telemetry.record(status=result["status"], duration_ms=None, channel=channel, error_category=result.get("error_category"))
         return result
 
     context_store = get_conversation_context_store()
@@ -505,7 +624,7 @@ def _apply_input_masking(
         return masked_message, masked_history, masked_snapshot, session
     except Exception as exc:  # noqa: BLE001 — a masking failure on the TURN's own inputs blocks the whole turn
         result = _unavailable_result(f"blocked before sending — masking failed: {type(exc).__name__}")
-        telemetry.record(status=result["status"], duration_ms=None, channel=channel)
+        telemetry.record(status=result["status"], duration_ms=None, channel=channel, error_category=result.get("error_category"))
         return result
 
 
@@ -563,6 +682,13 @@ def _finalize_chat_result(
         pass
 
     result = chat_result.to_dict()
+    # Owner requirement 6, 2026-12-06 — present (as None) on every
+    # response shape, so the frontend never needs an undefined check for
+    # these fields; same reasoning as ui_actions/active_context above.
+    result.setdefault("error_category", None)
+    result.setdefault("error_label", None)
+    result.setdefault("error_detail", None)
+    result.setdefault("retryable", None)
     # Phase 83B Section 19 — a minimal, already-safe snapshot (IDs/
     # references only, see ConversationContext.snapshot()) for an
     # optional frontend "Context: X" indicator. None when there is
@@ -788,7 +914,7 @@ def ask_business_question_stream(
     kind, payload = outcome
     if kind == "__error__":
         result = _unavailable_result(payload)
-        telemetry.record(status=result["status"], duration_ms=None, channel=channel)
+        telemetry.record(status=result["status"], duration_ms=None, channel=channel, error_category=result.get("error_category"))
         yield {"type": "done", **result}
         return
 

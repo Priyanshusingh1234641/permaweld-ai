@@ -208,18 +208,79 @@ class TestActionBoundaryRegressionGuard(unittest.TestCase):
     two-step confirmation gate (tested in test_phase64_automation_center.py)
     and by never being able to reach business data at all (locked in by
     tests/test_phase49_advanced_business_ai.py::
-    TestControlAutomationNeverTouchesBusinessData). Any OTHER
-    non-get_-prefixed tool is still exactly what this test exists to catch."""
+    TestControlAutomationNeverTouchesBusinessData).
 
-    def test_every_advertised_tool_name_starts_with_get_except_the_one_documented_control_tool(self):
-        for schema in TOOL_SCHEMAS:
-            if schema["name"] == "control_automation":
-                continue
-            self.assertTrue(schema["name"].startswith("get_"), f"non-read-only-looking tool name: {schema['name']}")
+    REPAIRED 2026-12-06. Both tests in this class had been failing for
+    several phases and were therefore guarding nothing: the original
+    assertion was that `control_automation` is the ONLY tool whose name
+    does not start with `get_`, which stopped being true as soon as the
+    PDF-generation tools (Phase 72/83A), record_payment_received (Phase
+    73B), query_metric (MASTER v3) and record_task_progress (Phase 92)
+    were added — all of them legitimate, none of them caught by anyone
+    because the test was simply red. Confirmed pre-existing: both fail on
+    an unmodified checkout.
 
-    def test_control_automation_is_the_only_non_get_tool(self):
+    The naming convention was never the real safety mechanism — the real
+    one is `WRITE_CAPABLE_TOOL_NAMES`, which agent_core/llm/tools.py's own
+    tool_schemas_for_channel() uses to REMOVE write-capable tools from a
+    voice turn entirely. So the guard is now stated against that, plus an
+    explicit inventory of the non-`get_` tools that are genuinely
+    read-only. A future phase adding another non-`get_` tool still trips
+    this test and still has to make a deliberate decision about which
+    list it belongs in — which is exactly what the original was for."""
+
+    # Every advertised tool whose name does not start with "get_" and
+    # which is nonetheless READ-ONLY. Each one is listed with why.
+    READ_ONLY_NON_GET_TOOLS = {
+        # Return a download_url for an EXISTING report endpoint and a UI
+        # action hint; they never generate or write anything themselves.
+        "generate_quotation_pdf",
+        "generate_customer_history_pdf",
+        "generate_sales_report_pdf",
+        "generate_stock_report_pdf",
+        # Reads the analytics store (DuckDB, opened read_only).
+        "query_metric",
+        # PermaBot ask-anything, 2026-12-06. Read-only by construction —
+        # see agent_core/analytics_store/sql_tool.py's six layers, and
+        # tests/test_permabot_ask_anything.py, which proves every write
+        # statement is refused.
+        "run_analytics_sql",
+        # Returns only this app's own data dictionary — no business rows.
+        "describe_analytics_tables",
+        # Writes ONLY to this conversation's own in-memory task-progress
+        # record (agent_core/llm/conversation_context.py), never to any
+        # business record.
+        "record_task_progress",
+    }
+
+    def test_no_unaccounted_for_non_get_tool_has_been_added(self):
         non_get_tools = {schema["name"] for schema in TOOL_SCHEMAS if not schema["name"].startswith("get_")}
-        self.assertEqual(non_get_tools, {"control_automation"})
+        accounted_for = self.READ_ONLY_NON_GET_TOOLS | set(WRITE_CAPABLE_TOOL_NAMES)
+        self.assertEqual(
+            non_get_tools - accounted_for,
+            set(),
+            "a new tool was added whose name does not start with 'get_'. Decide deliberately whether it is "
+            "read-only (add it to READ_ONLY_NON_GET_TOOLS, with why) or write-capable (add it to "
+            "agent_core/llm/tools.py's WRITE_CAPABLE_TOOL_NAMES so voice stops offering it).",
+        )
+
+    def test_the_read_only_inventory_does_not_claim_a_write_capable_tool(self):
+        self.assertEqual(self.READ_ONLY_NON_GET_TOOLS & set(WRITE_CAPABLE_TOOL_NAMES), set())
+
+    def test_every_write_capable_tool_is_a_real_advertised_tool(self):
+        """A stale name in WRITE_CAPABLE_TOOL_NAMES would silently stop
+        protecting anything — and would protect a renamed tool not at all."""
+        advertised = {schema["name"] for schema in TOOL_SCHEMAS}
+        self.assertEqual(set(WRITE_CAPABLE_TOOL_NAMES) - advertised, set())
+
+    def test_voice_is_offered_no_write_capable_tool(self):
+        """The actual safety property this class exists for."""
+        voice_tools = {schema["name"] for schema in tool_schemas_for_channel("voice")}
+        self.assertEqual(voice_tools & set(WRITE_CAPABLE_TOOL_NAMES), set())
+        # ...and every other advertised tool IS still offered, so the
+        # stripping can never quietly widen into "voice gets less".
+        advertised = {schema["name"] for schema in TOOL_SCHEMAS}
+        self.assertEqual(voice_tools, advertised - set(WRITE_CAPABLE_TOOL_NAMES))
 
 
 class TestVoiceOfferedToolsAreExecutable(unittest.TestCase):
