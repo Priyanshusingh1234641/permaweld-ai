@@ -37,6 +37,8 @@ class DataAccuracyTestBase(unittest.TestCase):
     TallyHistoricalStore, then points every app-side loader this agent
     calls at a fixture instead of the real app data."""
 
+    TEST_COMPANY = "Permaweld Test Company 2026-27"
+
     def setUp(self):
         import tempfile
         self._store_tmp = tempfile.TemporaryDirectory()
@@ -60,6 +62,16 @@ class DataAccuracyTestBase(unittest.TestCase):
         # redirects every such call to this test's isolated DB file.
         p3 = patch("agent_core.analytics_store.build.DEFAULT_DB_PATH", self._db_path)
         p3.start(); self.addCleanup(p3.stop)
+
+        # Which Tally company these fixtures belong to. Added 2026-12-06:
+        # the snapshot tables (outstanding, payable, ledger_outstanding)
+        # are now read as "the current company's latest sync", so a
+        # fixture with no matching company is correctly ignored.
+        p4 = patch(
+            "utils.tally_company.get_target_companies",
+            return_value=[{"name": self.TEST_COMPANY, "from": "2026-04-01", "to": None}],
+        )
+        p4.start(); self.addCleanup(p4.stop)
 
         # rebuild_analytics_store() logs every run to the real activity
         # log by default — see test_phase_v3_analytics_store.py's own
@@ -160,31 +172,44 @@ class TestCheckSales(DataAccuracyTestBase):
 
 
 class TestCheckOutstanding(DataAccuracyTestBase):
-    def test_three_figures_all_shown_none_treated_as_authoritative(self):
+    """UPDATED 2026-12-06. There is no longer an "app_excel" figure to
+    compare against: outstanding_data.xlsx was archived on 2026-11-05 and
+    smart_accounts._load_outstanding_from_excel() has now been deleted
+    outright (owner: "Remove the old Excel code paths"). What this check
+    compares is the figures TALLY ITSELF reports, which genuinely do
+    disagree and are worth surfacing — bill-wise, ledger-level, and the
+    Balance Sheet group total."""
+
+    def test_the_tally_figures_are_all_shown_none_treated_as_authoritative(self):
         self._append("ledger_outstanding", [
-            {"name": "Acme", "parent": "Sundry Debtors", "opening_balance": "0.00", "closing_balance": "50,000.00", "gstin": None, "state": "KA"},
+            {"name": "Acme", "parent": "Sundry Debtors", "opening_balance": "0.00",
+             "closing_balance": "50,000.00", "gstin": None, "state": "KA",
+             "source_company": self.TEST_COMPANY},
         ])
-        self._append("outstanding", [{"party": "Acme", "ref_no": "INV-1", "pending": 20000.0, "due_date": "2026-05-01", "overdue_days": 5}])
+        self._append("outstanding", [
+            {"party": "Acme", "ref_no": "INV-1", "pending": 20000.0, "due_date": "2026-05-01",
+             "overdue_days": 5, "source_company": self.TEST_COMPANY},
+        ])
         self._rebuild()
-        app_df = pd.DataFrame({"pending_amount": [75000.0]})
-        # Real bug fix 2026-11-10 (Collections Agent audit): check_outstanding()
-        # now deliberately calls _load_outstanding_from_excel() directly
-        # (not the now-Tally-primary load_outstanding()) — same precedent
-        # as check_sales()'s own _load_all_years_from_excel() call — so
-        # this test patches that specific function to keep controlling
-        # the "app_excel" figure directly.
-        with patch("smart_accounts._load_outstanding_from_excel", return_value=app_df):
+        with patch("agent_core.tally_history.bills_current.balance_sheet_total", return_value=75000.0):
             result = data_accuracy.check_outstanding()
         self.assertEqual(result["status"], data_accuracy.MULTIPLE_SOURCES_DISAGREE)
-        self.assertEqual(result["figures"]["app_excel"]["total"], 75000.0)
         self.assertEqual(result["figures"]["ledger_outstanding"]["total"], 50000.0)
         self.assertEqual(result["figures"]["bill_wise_outstanding"]["total"], 20000.0)
+        self.assertEqual(result["figures"]["balance_sheet_group"]["total"], 75000.0)
 
-    def test_missing_app_source_reports_error_not_zero(self):
-        with patch("smart_accounts._load_outstanding_from_excel", side_effect=RuntimeError("boom")):
+    def test_an_unreadable_balance_sheet_reports_an_error_not_zero(self):
+        """A cross-check that cannot be read must say so. It must never
+        become a 0 sitting next to two real figures, which would read as
+        a catastrophic discrepancy."""
+        with patch("agent_core.tally_history.bills_current.balance_sheet_total", return_value=None):
             result = data_accuracy.check_outstanding()
-        self.assertIsNone(result["figures"]["app_excel"]["total"])
-        self.assertIn("error", result["figures"]["app_excel"])
+        self.assertIsNone(result["figures"]["balance_sheet_group"]["total"])
+        self.assertIsNotNone(result["figures"]["balance_sheet_group"]["error"])
+
+    def test_the_excel_comparison_figure_is_gone(self):
+        result = data_accuracy.check_outstanding()
+        self.assertNotIn("app_excel", result["figures"])
 
 
 class TestCheckStock(DataAccuracyTestBase):

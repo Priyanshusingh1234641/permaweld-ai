@@ -92,10 +92,19 @@ export function DataFreshnessPanel() {
         <CardTitle className="flex items-center gap-2">
           <RefreshCw className="size-4" /> Data Freshness
         </CardTitle>
+        {/* Updated 2026-12-06. This used to say "behind Sales,
+            Outstanding, Stock, Tender, and Customer 360", which stopped
+            being true when the sales, billing, outstanding and stock
+            Excel registers were archived and removed from the monitored
+            source registry (see fastapi_service/services/data_ingestion.py
+            and reference/EXCEL_REMOVAL_INVENTORY.md). Those four now come
+            from the live Tally sync, whose own freshness is shown on each
+            page that uses it rather than here. */}
         <CardDescription>
-          Change detection for the authoritative Excel/JSON sources behind Sales, Outstanding, Stock, Tender, and Customer 360 —
-          content-hash based, never file-modification-time alone. A refresh only replaces served data after it validates successfully;
-          a malformed or missing source never overwrites the last known good data.
+          Change detection for this app&apos;s own quotation and tender files — content-hash based, never
+          file-modification-time alone. A refresh only replaces served data after it validates successfully; a malformed
+          or missing source never overwrites the last known good data. Sales, outstanding and stock come from the live
+          Tally sync and are not file-based; their freshness is shown on each page alongside the figures themselves.
         </CardDescription>
       </CardHeader>
       <CardContent>

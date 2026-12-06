@@ -60,7 +60,20 @@ class TestParseCompoundQuantity(unittest.TestCase):
         self.assertEqual(parse_compound_quantity("Not Applicable"), (None, None))
 
 
+# Updated 2026-12-06. The snapshot entity types (outstanding, payable,
+# ledger_outstanding) are now read as "the current company's latest sync"
+# rather than "everything ever stored" — see agent_core/tally_history/
+# bills_current.py for the Rs 3.85 Cr vs Rs 1.24 Cr bug that drove it. A
+# fixture record therefore needs a real `source_company`, or the loader
+# correctly ignores it as belonging to some other company's books.
+TEST_COMPANY = "Permaweld Test Company 2026-27"
+_SNAPSHOT_TYPES = ("outstanding", "payable", "ledger_outstanding", "stock_item_current", "stock_item_master")
+
+
 def _append(store: TallyHistoricalStore, entity_type: str, records: list[dict]) -> None:
+    if entity_type in _SNAPSHOT_TYPES:
+        for record in records:
+            record.setdefault("source_company", TEST_COMPANY)
     keys = [compute_stable_key(entity_type, r) for r in records]
     store.append_records(entity_type, records, keys)
 
@@ -74,6 +87,14 @@ class TestLoaders(unittest.TestCase):
         patcher = patch("agent_core.analytics_store.loaders.get_tally_historical_store", return_value=self._store)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # Which company these fixtures belong to — pinned so no test
+        # depends on the machine's real TALLY_COMPANY setting.
+        company_patcher = patch(
+            "utils.tally_company.get_target_companies",
+            return_value=[{"name": TEST_COMPANY, "from": "2026-04-01", "to": None}],
+        )
+        company_patcher.start()
+        self.addCleanup(company_patcher.stop)
 
     def test_load_sales_passes_through_fields(self):
         _append(self._store, "sales", [
@@ -189,18 +210,32 @@ class TestLoaders(unittest.TestCase):
         self.assertEqual(rows[0]["input_tax"], 400.0)
         self.assertIsNotNone(freshness["updated_at"])
 
-    def test_load_payable_passes_through_fields_and_dedupes_cross_company(self):
-        """Mirrors load_outstanding()'s own real bug/fix — same shared
-        dedupe_cross_company_bill_records(), same carried-forward-bill
-        handling (keys.py's "payable" stable key already includes
-        source_company, unlike "outstanding" before its own fix)."""
+    def test_load_payable_passes_through_fields_for_the_current_company(self):
+        """Updated 2026-12-06. This used to pin the cross-company DEDUPE
+        and deliberately tagged its fixture `source_company: "Co"`. Both
+        changed: payables are now read as "the current company's latest
+        sync" (see agent_core/tally_history/bills_current.py), so a bill
+        belonging to some other company's books is correctly excluded
+        rather than deduped against. The fixture therefore belongs to the
+        current company, and a second one proves the exclusion."""
         _append(self._store, "payable", [
-            {"party": "Acme Ltd", "ref_no": "R-1", "due_date": "2026-05-01", "pending": 100.0, "source_company": "Co"},
+            {"party": "Acme Ltd", "ref_no": "R-1", "due_date": "2026-05-01", "pending": 100.0},
         ])
         rows, freshness = loaders.load_payable()
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["pending"], 100.0)
         self.assertIsNotNone(freshness["updated_at"])
+
+    def test_load_payable_excludes_another_companys_bills(self):
+        _append(self._store, "payable", [
+            {"party": "Acme Ltd", "ref_no": "R-1", "due_date": "2026-05-01", "pending": 100.0},
+        ])
+        _append(self._store, "payable", [
+            {"party": "Old Co", "ref_no": "R-OLD", "due_date": "2025-05-01", "pending": 999999.0,
+             "source_company": "Permaweld Test Company 2025-2026"},
+        ])
+        rows, _ = loaders.load_payable()
+        self.assertEqual([r["party"] for r in rows], ["Acme Ltd"])
 
     def test_load_ledger_outstanding_resolves_bucket_directly_under_sundry_debtors(self):
         """Real bug fix, 2026-11-10 (Part 3 review): the new

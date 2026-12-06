@@ -129,104 +129,142 @@ class TestBuildLedgerLevelOutstandingGroupHierarchy(unittest.TestCase):
         self.assertEqual({r["ledger_name"] for r in rows}, {"Direct Co", "Nested Co", "Other Nested Co"})
 
 
-class TestCalculateOutstandingAnalysisBillWise(unittest.TestCase):
-    """MASTER TASK v3, multi-company fix — company 2's Bills Receivable
-    report genuinely works (unlike company 1's), so bill-wise ageing is
-    now real, additive data alongside the ledger-level primary total —
-    never required to reconcile with it (a real, smaller subset: only
-    debtors with bill-wise tracking enabled)."""
+class TestCalculateOutstandingAnalysisIsBillWise(unittest.TestCase):
+    """REWRITTEN 2026-12-06. Owner instruction: outstanding everywhere
+    "must use ONLY the Tally-synced Bills Receivable / Bills Payable data
+    (party-wise, bill-wise, ageing buckets)".
 
-    def test_bill_wise_fields_present_and_additive_when_available(self):
+    What these used to pin, and why it changed. The old contract made the
+    LEDGER-level figure (or Tally's Balance Sheet group total) the
+    headline total_outstanding, left `aging` permanently empty with
+    ageing_available False, and carried bill-wise only as an additive,
+    explicitly-not-reconciling bill_wise_* block — because Tally's Bills
+    Receivable report was returning an empty envelope when that was
+    written. It no longer is: it returns 84 real bills for the current
+    company with Tally's own computed overdue days. So bill-wise IS the
+    figure now, ageing is real, and the Balance Sheet total is reported
+    beside it as a cross-check rather than as the answer.
+
+    The helpers these tests used to patch (_tally_ledger_level_outstanding,
+    _tally_bill_wise_outstanding, _tally_group_outstanding_total) went
+    with the old code path; the seam is now _bill_wise_section()."""
+
+    @staticmethod
+    def _section(total, bills=2, parties=1, available=True, reason=None):
+        if not available:
+            return {
+                "available": False, "status": "DATA_NOT_AVAILABLE", "reason": reason,
+                "entity_type": "outstanding", "total": None, "bill_count": 0,
+                "party_count": 0, "buckets": {}, "source": "tally_bills",
+                "top_parties": [], "reconciliation": {"comparable": False, "reason": reason},
+            }
+        buckets = {"days_0_30": total, "days_30_60": 0.0, "days_60_90": 0.0,
+                   "days_90_180": 0.0, "days_180_360": 0.0, "days_360_plus": 0.0}
+        return {
+            "available": True, "entity_type": "outstanding", "total": total,
+            "bill_count": bills, "party_count": parties, "buckets": buckets,
+            "aging": {"0-30": total, "30-60": 0.0, "60-90": 0.0,
+                      "90-180": 0.0, "180-360": 0.0, "360+": 0.0},
+            "source_company": "Permaweld Test Company 2026-27",
+            "synced_at": "2026-12-06T10:00:00+00:00", "source": "tally_bills",
+            "top_parties": [{"client": "Acme", "amount": total, "bill_count": bills,
+                             "max_overdue_days": 10, "aging_category": "Normal (<60 days)"}],
+            "reconciliation": {"comparable": True, "bill_wise_total": total,
+                               "balance_sheet_total": total, "balance_sheet_group": "Sundry Debtors",
+                               "difference": 0.0, "difference_pct": 0.0,
+                               "materially_different": False, "note": None},
+        }
+
+    def _both_sides(self):
+        return lambda entity_type: (
+            self._section(500.0) if entity_type == "outstanding" else self._section(300.0)
+        )
+
+    def test_the_headline_total_is_the_bill_wise_figure(self):
         import smart_accounts
 
-        ledger_rows = [{"ledger_name": "Acme", "closing_balance": 1000.0, "gstin": None, "state": None}]
-        bill_rows = [{
-            "client_name": "Acme", "canonical_customer_id": "c1", "identity_resolved": True,
-            "total_outstanding": 500.0, "bill_count": 2, "aging_category": "Normal (<60 days)",
-            "days_0_30": 500.0, "days_30_60": 0.0, "days_60_90": 0.0,
-            "days_90_180": 0.0, "days_180_360": 0.0, "days_360_plus": 0.0,
-        }]
-        with patch.object(smart_accounts, "_tally_ledger_level_outstanding", return_value=ledger_rows), \
-             patch.object(smart_accounts, "_tally_bill_wise_outstanding", return_value=bill_rows), \
-             patch.object(smart_accounts, "_tally_group_outstanding_total", return_value=None):
+        with patch.object(smart_accounts, "_bill_wise_section", side_effect=self._both_sides()):
             result = smart_accounts.calculate_outstanding_analysis()
 
-        # Owner decision (2026-11-05): ledger-level is only the fallback
-        # total when Tally's own Balance Sheet group total (mocked
-        # unavailable here) can't be reached — see
-        # _tally_group_outstanding_total()'s own docstring.
-        self.assertEqual(result["total_outstanding"], 1000.0)
-        self.assertTrue(result["bill_wise_available"])
-        self.assertEqual(result["bill_wise_total"], 500.0)
-        self.assertEqual(result["bill_wise_bill_count"], 2)
-        self.assertEqual(result["bill_wise_aging"]["days_0_30"], 500.0)
-        self.assertEqual(result["bill_wise_top_customers"][0]["client"], "Acme")
-
-    def test_bill_wise_unavailable_is_reported_honestly_not_omitted(self):
-        import smart_accounts
-
-        ledger_rows = [{"ledger_name": "Acme", "closing_balance": 1000.0, "gstin": None, "state": None}]
-        with patch.object(smart_accounts, "_tally_ledger_level_outstanding", return_value=ledger_rows), \
-             patch.object(smart_accounts, "_tally_bill_wise_outstanding", return_value=[]), \
-             patch.object(smart_accounts, "_tally_group_outstanding_total", return_value=None):
-            result = smart_accounts.calculate_outstanding_analysis()
-
-        self.assertFalse(result["bill_wise_available"])
-        self.assertEqual(result["bill_wise_total"], 0)
-        self.assertEqual(result["bill_wise_bill_count"], 0)
-
-
-class TestOutstandingAnalysisAuthoritativeGroupTotal(unittest.TestCase):
-    """Owner decision (2026-11-05) — STEP 2 verification found ledger-level
-    outstanding does not reliably tie back to Tally's own Balance Sheet
-    (sub-group nesting + a Dr/Cr polarity issue in $ClosingBalance; even
-    after understanding both, a residual gap remained). The owner's
-    explicit direction: total_outstanding must come directly from Tally's
-    own Balance Sheet report when available — ledger-level data is for
-    party-wise detail only, with an explicit reconciliation line against
-    the authoritative total, never presented as the total itself."""
-
-    def test_group_total_is_authoritative_over_ledger_sum(self):
-        import smart_accounts
-
-        ledger_rows = [{"ledger_name": "Acme", "closing_balance": 1000.0, "gstin": None, "state": None}]
-        with patch.object(smart_accounts, "_tally_ledger_level_outstanding", return_value=ledger_rows), \
-             patch.object(smart_accounts, "_tally_bill_wise_outstanding", return_value=[]), \
-             patch.object(smart_accounts, "_tally_group_outstanding_total", return_value=20280671.03):
-            result = smart_accounts.calculate_outstanding_analysis()
-
-        self.assertEqual(result["total_outstanding"], 20280671.03)
-        self.assertEqual(result["source"], "tally_balance_sheet_group")
-        self.assertEqual(result["ledger_level_sum"], 1000.0)
-        self.assertAlmostEqual(result["reconciliation_diff"], 20280671.03 - 1000.0, delta=0.01)
-        # Party-wise detail still comes from the ledger-level rows, not the group total.
+        self.assertEqual(result["total_outstanding"], 500.0)
+        self.assertEqual(result["source"], "tally_bills_receivable")
+        self.assertEqual(result["overdue_count"], 2)
         self.assertEqual(result["top_outstanding"][0]["client"], "Acme")
 
-    def test_falls_back_to_ledger_sum_when_group_total_unavailable(self):
+    def test_ageing_is_real_and_sums_to_the_total(self):
+        """The invariant every downstream ageing consumer relies on:
+        every rupee in exactly one bucket. `aging` used to be empty with
+        ageing_available False."""
         import smart_accounts
 
-        ledger_rows = [{"ledger_name": "Acme", "closing_balance": 1000.0, "gstin": None, "state": None}]
-        with patch.object(smart_accounts, "_tally_ledger_level_outstanding", return_value=ledger_rows), \
-             patch.object(smart_accounts, "_tally_bill_wise_outstanding", return_value=[]), \
-             patch.object(smart_accounts, "_tally_group_outstanding_total", return_value=None):
+        with patch.object(smart_accounts, "_bill_wise_section", side_effect=self._both_sides()):
             result = smart_accounts.calculate_outstanding_analysis()
 
-        self.assertEqual(result["total_outstanding"], 1000.0)
-        self.assertEqual(result["source"], "tally_ledger_level_fallback")
-        self.assertIsNone(result["reconciliation_diff"])
+        self.assertTrue(result["ageing_available"])
+        self.assertEqual(
+            sorted(result["aging"]),
+            sorted(["0-30", "30-60", "60-90", "90-180", "180-360", "360+"]),
+        )
+        self.assertAlmostEqual(sum(result["aging"].values()), result["total_outstanding"], places=2)
 
-    def test_group_total_used_even_when_no_ledger_rows_at_all(self):
+    def test_payables_are_reported_alongside_receivables(self):
         import smart_accounts
 
-        with patch.object(smart_accounts, "_tally_ledger_level_outstanding", return_value=[]), \
-             patch.object(smart_accounts, "_tally_bill_wise_outstanding", return_value=[]), \
-             patch.object(smart_accounts, "_tally_group_outstanding_total", return_value=831314.59):
+        with patch.object(smart_accounts, "_bill_wise_section", side_effect=self._both_sides()):
             result = smart_accounts.calculate_outstanding_analysis()
 
-        self.assertEqual(result["total_outstanding"], 831314.59)
-        self.assertEqual(result["source"], "tally_balance_sheet_group")
-        self.assertEqual(result["ledger_level_sum"], 0.0)
+        self.assertEqual(result["payables"]["total"], 300.0)
+        self.assertEqual(result["receivables"]["total"], 500.0)
 
+    def test_the_balance_sheet_cross_check_is_carried_not_substituted(self):
+        """The two Tally reports disagree (0.76% on receivables, 402% on
+        payables, measured live 2026-12-06). Both figures must stay
+        visible; neither may silently replace the other."""
+        import smart_accounts
+
+        section = self._section(500.0)
+        section["reconciliation"] = {
+            "comparable": True, "bill_wise_total": 500.0, "balance_sheet_total": 100.0,
+            "balance_sheet_group": "Sundry Debtors", "difference": 400.0,
+            "difference_pct": 400.0, "materially_different": True, "note": "they disagree",
+        }
+        with patch.object(smart_accounts, "_bill_wise_section", return_value=section):
+            result = smart_accounts.calculate_outstanding_analysis()
+
+        self.assertEqual(result["total_outstanding"], 500.0)
+        recon = result["receivables"]["reconciliation"]
+        self.assertTrue(recon["materially_different"])
+        self.assertEqual(recon["balance_sheet_total"], 100.0)
+
+    def test_no_tally_bills_reports_not_available_never_zero(self):
+        """Owner requirement 3. A missing sync must read as "Not
+        available" with a reason — never 0, and never a fallback to the
+        ledger-level figure or to any Excel file."""
+        import smart_accounts
+
+        unavailable = self._section(0.0, available=False, reason="never synced for the current company")
+        with patch.object(smart_accounts, "_bill_wise_section", return_value=unavailable):
+            result = smart_accounts.calculate_outstanding_analysis()
+
+        self.assertEqual(result["status"], "DATA_NOT_AVAILABLE")
+        self.assertIsNone(result["total_outstanding"])
+        self.assertEqual(result["aging"], {})
+        self.assertFalse(result["ageing_available"])
+        self.assertIn("never synced", result["reason"])
+
+    def test_the_legacy_bill_wise_fields_still_describe_the_same_figures(self):
+        """Existing consumers read bill_wise_total/bill_wise_aging. They
+        keep working, and now name the SAME numbers as the headline
+        rather than a separate partial view."""
+        import smart_accounts
+
+        with patch.object(smart_accounts, "_bill_wise_section", side_effect=self._both_sides()):
+            result = smart_accounts.calculate_outstanding_analysis()
+
+        self.assertTrue(result["bill_wise_available"])
+        self.assertEqual(result["bill_wise_total"], result["total_outstanding"])
+        self.assertEqual(result["bill_wise_bill_count"], result["overdue_count"])
+        self.assertEqual(result["bill_wise_aging"]["days_0_30"], 500.0)
 
 if __name__ == "__main__":
     unittest.main()

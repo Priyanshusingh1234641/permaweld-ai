@@ -195,12 +195,25 @@ def load_ledger_outstanding() -> tuple[list[dict], dict]:
     reinvented, fed from this same historical store's own `group` entity
     type — no live Tally call needed here) so `query_metric.py`'s
     outstanding_amount can finally filter on it instead of the raw,
-    unreliable `parent`."""
-    from agent_core.tally_history.cross_company_dedup import dedupe_cross_company_ledger_records
+    unreliable `parent`.
+
+    Scoped to the current company's latest sync run, 2026-12-06 — the
+    SAME append-only-snapshot bug the bill-wise tables had, in the same
+    store. Measured live before the fix: 3,033 rows from the current
+    company's 2026-12-06 run, plus 82 rows carried from a 2024 company
+    file and 168 from the 2025-2026 one, all summed together by every
+    consumer. Scoped, ledger-level debtors come to Rs 1,23,98,900.68
+    against Tally's own Balance Sheet Rs 1,22,96,036.68 (0.8%);
+    unscoped it read Rs 1,28,32,914.36. `dedupe_cross_company_ledger_
+    records()` could not catch this — it collapses same-NAME ledgers
+    across companies, and a prior year's ledger that no longer exists in
+    the current books has no current-company counterpart to collapse
+    into."""
+    from agent_core.tally_history.bills_current import latest_snapshot_records
     from agent_core.tally_history.outstanding_rollup import resolve_debtor_creditor_bucket
 
     store = get_tally_historical_store()
-    records = dedupe_cross_company_ledger_records(store.list_all("ledger_outstanding"))
+    records, company, synced_at = latest_snapshot_records("ledger_outstanding", store=store)
     group_records = store.list_all("group")
     group_index = {g["data"]["name"]: g["data"].get("parent") for g in group_records if g["data"].get("name")}
     rows = []
@@ -209,35 +222,58 @@ def load_ledger_outstanding() -> tuple[list[dict], dict]:
         d["closing_balance_value"] = parse_money(d.get("closing_balance"))
         d["debtor_creditor_bucket"] = resolve_debtor_creditor_bucket(d.get("parent"), group_index)
         rows.append(d)
-    return rows, _entity_freshness("ledger_outstanding", records)
+    return rows, {
+        "source": f"tally_history:ledger_outstanding (latest run, {company or 'no company configured'})",
+        "updated_at": synced_at,
+    }
+
+
+def _load_current_bills_table(entity_type: str) -> tuple[list[dict], dict]:
+    """Bill-wise receivables/payables, reduced to the LATEST SYNC RUN of
+    the CURRENT company — see agent_core/tally_history/bills_current.py
+    for the full measurement of what this fixes.
+
+    Changed 2026-12-06 (owner: "make Outstanding exact from live Tally").
+    This previously passed the whole append-only store through
+    `dedupe_cross_company_bill_records()`, which only collapses records
+    that are byte-identical across company files. That is the wrong
+    reduction for a SNAPSHOT report: a bill whose pending amount changed
+    appends a SECOND record (its stable key includes `pending`), and a
+    prior financial year's company file keeps its own still-open bills —
+    so both stacked on top of the current position. Measured live: 376
+    raw records summing Rs 3,84,97,946.31, against the Rs 1,23,89,053.08
+    that Tally's own Bills Receivable report actually returns. Now exact
+    to the paisa against that report.
+
+    An empty result is honest and reported as such (zero rows means
+    build.py does not create the table, and every consumer must then show
+    "Not available") — never a fallback to another company, another run,
+    or any Excel file."""
+    from agent_core.tally_history.bills_current import latest_snapshot_records
+
+    # Pass THIS module's own resolved store through, never let
+    # latest_snapshot_records() reach for the global one: every loader
+    # test patches `loaders.get_tally_historical_store`, and a helper
+    # that resolved its own store would silently read the real
+    # data/tally_history/ instead of the test's isolated fixture.
+    records, company, synced_at = latest_snapshot_records(entity_type, store=get_tally_historical_store())
+    rows = [dict(r["data"]) for r in records if (r.get("data") or {}).get("party")]
+    return rows, {
+        "source": f"tally_history:{entity_type} (latest run, {company or 'no company configured'})",
+        "updated_at": synced_at,
+    }
 
 
 def load_outstanding() -> tuple[list[dict], dict]:
-    """Bill-wise outstanding ("Bills Receivable"), via the real-schema fix
-    in utils/tally_connector.py's _parse_outstanding() — see
-    MASTER_V3_PROGRESS.md. Will be empty until the next scheduled sync
-    ingests at least one real run after that fix; an empty table here is
-    honest, not a bug in this loader."""
-    from agent_core.tally_history.cross_company_dedup import dedupe_cross_company_bill_records
-
-    store = get_tally_historical_store()
-    records = dedupe_cross_company_bill_records(store.list_all("outstanding"))
-    rows = [dict(r["data"]) for r in records]
-    return rows, _entity_freshness("outstanding", records)
+    """Bill-wise outstanding — Tally's own "Bills Receivable" report,
+    party-wise and bill-wise with Tally's own already-computed ageing."""
+    return _load_current_bills_table("outstanding")
 
 
 def load_payable() -> tuple[list[dict], dict]:
-    """Bill-wise Bills Payable (Sundry Creditors) — Phase B, Tally Full
-    Accuracy (2026-12-05). Mirrors load_outstanding() exactly: same
-    report shape (utils.tally_connector.fetch_payables_live(), the
-    "Bills Payable" mirror of "Bills Receivable"), same cross-company
-    dedup function (generic on data shape, not entity-type-specific)."""
-    from agent_core.tally_history.cross_company_dedup import dedupe_cross_company_bill_records
-
-    store = get_tally_historical_store()
-    records = dedupe_cross_company_bill_records(store.list_all("payable"))
-    rows = [dict(r["data"]) for r in records]
-    return rows, _entity_freshness("payable", records)
+    """Bill-wise payables — Tally's own "Bills Payable" report, the exact
+    mirror of load_outstanding() above."""
+    return _load_current_bills_table("payable")
 
 
 def _flatten_stock(entity_type: str, balance_field: str) -> tuple[list[dict], dict]:

@@ -238,6 +238,26 @@ def _customer_name_series(frame: Any, frames: dict[str, Any]) -> Any:
 
 
 def _key_series(frame: Any, key: str, frames: dict[str, Any]) -> Any:
+    if key == "ageing_bucket_from_overdue_days":
+        # The independent side computes the ageing band from the raw
+        # overdue_days column with its OWN ladder, so a change to the SQL
+        # view's CASE expression (or to _AGEING_BUCKETS) shows up as a
+        # disagreement rather than being mirrored into both sides.
+        def band(days: Any) -> str:
+            value = max(0, int(float(days or 0)))
+            if value < 30:
+                return "0-30"
+            if value < 60:
+                return "30-60"
+            if value < 90:
+                return "60-90"
+            if value < 180:
+                return "90-180"
+            if value < 360:
+                return "180-360"
+            return "360+"
+
+        return frame["overdue_days"].map(band)
     if key == "customer":
         return _customer_name_series(frame, frames)
     if key == "product_group":
@@ -417,6 +437,30 @@ def run_case(case: dict[str, Any], con: Any) -> CaseResult:
             case_id, language, question, False,
             f"SQL returned {len(actual_pairs)} rows, independent computation returned {len(expected)}", len(rows),
         )
+
+    if check["type"] == "grouping":
+        # A grouping question asks for EVERY group, not for a particular
+        # order — and the right display order is often not alphabetical
+        # (ageing bands run 0-30, 30-60, ..., 360+, which sorts wrongly
+        # as text). So the two sides are compared as mappings. `ranking`
+        # is the check type that pins order, and it still does.
+        actual_map = dict(actual_pairs)
+        expected_map = dict(expected)
+        if set(actual_map) != set(expected_map):
+            only_sql = sorted(set(actual_map) - set(expected_map))
+            only_expected = sorted(set(expected_map) - set(actual_map))
+            return CaseResult(
+                case_id, language, question, False,
+                f"group keys differ — only in SQL: {only_sql}; only in independent computation: {only_expected}", len(rows),
+            )
+        for key, actual_value in actual_map.items():
+            if not _numbers_close(actual_value, expected_map[key]):
+                return CaseResult(
+                    case_id, language, question, False,
+                    f"group {key!r}: SQL gave {actual_value!r}, independent computation gave {expected_map[key]!r}", len(rows),
+                )
+        return CaseResult(case_id, language, question, True, f"{len(actual_map)} groups matched", len(rows))
+
     for position, ((actual_key, actual_value), (expected_key, expected_value)) in enumerate(zip(actual_pairs, expected), start=1):
         if actual_key != expected_key:
             return CaseResult(

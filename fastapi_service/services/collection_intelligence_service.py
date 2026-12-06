@@ -35,7 +35,6 @@ def get_dashboard(role: str) -> dict[str, Any]:
     from agent_core.collection_intelligence.cash_visibility import compute_near_term_cash_visibility
     from agent_core.collection_intelligence.collection_config_store import get_collection_config_store
     from agent_core.customer_history.keys import compute_customer_key
-    from agent_core.data_ingestion.freshness import get_source_status_store
     from agent_core.outstanding_intelligence.outstanding_intelligence_service import (
         get_current_outstanding_intelligence,
     )
@@ -56,11 +55,13 @@ def get_dashboard(role: str) -> dict[str, Any]:
 
     cash_visibility = compute_near_term_cash_visibility(today_ist())
 
-    freshness_record = get_source_status_store().get("outstanding_data.xlsx")
-    outstanding_freshness = freshness_record.to_dict() if freshness_record else {
-        "source_id": "outstanding_data.xlsx", "status": "NEVER_SYNCED",
-        "last_checked_at": None, "last_successful_refresh_at": None,
-    }
+    # Outstanding freshness comes from the Tally bill sync, not from a
+    # file's ingestion record — changed 2026-12-06. outstanding_data.xlsx
+    # was archived on 2026-11-05, so this reported a stale "29 September
+    # 2026" date on collection answers built from current Tally data.
+    from agent_core.llm.tools import _outstanding_freshness
+
+    outstanding_freshness = _outstanding_freshness()
 
     return {
         "generated_for_date": today_ist().isoformat(),

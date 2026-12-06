@@ -297,5 +297,18 @@ class OutstandingAgent(BaseAgent):
         if status == AgentStatus.PARTIAL:
             return "Outstanding analysis partially complete — some sources were unavailable: " + "; ".join(errors)
         if result:
-            return f"Outstanding analysis complete — total outstanding Rs {result['total_outstanding']:,.0f}, no critical-risk clients."
+            # Real crash found by the no-Excel guard test, 2026-12-06:
+            # this formatted `result['total_outstanding']` unconditionally
+            # and raised TypeError the moment that was None. None is the
+            # DATA_NOT_AVAILABLE case — Tally has no bill-wise
+            # receivables synced for the current company — which is now a
+            # genuinely reachable, correct state (owner requirement 3:
+            # "show 'Not available' ... NEVER fall back to any Excel
+            # file"), so it must read as a plain honest sentence rather
+            # than crash the agent.
+            total = result.get("total_outstanding")
+            if total is None:
+                reason = result.get("reason") or "Tally has no bill-wise outstanding data for the current company."
+                return f"Outstanding is not available right now — {reason}"
+            return f"Outstanding analysis complete — total outstanding Rs {total:,.0f}, no critical-risk clients."
         return "Outstanding analysis complete."

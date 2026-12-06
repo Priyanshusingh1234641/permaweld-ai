@@ -61,14 +61,35 @@ class TestAlertObservation(unittest.TestCase):
         def broken_stock():
             raise RuntimeError("stock source unavailable")
 
+        # Updated 2026-12-06. This used to call the REAL outstanding
+        # observer and assert it produced an alert, on the stated
+        # assumption that outstanding is "a real, always-available source
+        # in this test environment". That was never guaranteed: whether
+        # it yields an alert depends on ambient business data AND on
+        # whether some earlier import happened to call load_dotenv() and
+        # put TALLY_COMPANIES into os.environ, so the test passed alone
+        # and failed in a full run depending on file order. Caught while
+        # adding tests/test_no_excel_data_sources.py, which changed that
+        # order.
+        #
+        # The property under test is the SCHEDULER's failure handling —
+        # one observer raising must not suppress the others — so a
+        # healthy observer is stubbed in. That tests the thing the
+        # docstring describes, and tests it deterministically.
+        def healthy_outstanding():
+            return [{
+                "id": "outstanding:stub:test", "category": "outstanding",
+                "type": "stub", "source": "test", "severity": "HIGH",
+                "explanation": "a healthy observer alongside the broken one",
+            }]
+
         original_observers = ao._OBSERVERS
-        ao._OBSERVERS = (ao._observe_outstanding, broken_stock, ao._observe_quotation, ao._observe_sales, ao._observe_automation)
+        ao._OBSERVERS = (healthy_outstanding, broken_stock, ao._observe_quotation, ao._observe_sales, ao._observe_automation)
         try:
             alerts = ao.observe_current_alerts()
             categories = {a["category"] for a in alerts}
             self.assertNotIn("stock", categories)
-            # Outstanding (a real, always-available source in this test
-            # environment) must still be observed despite stock's failure.
+            # The healthy observer still ran despite stock's failure.
             self.assertIn("outstanding", categories)
         finally:
             ao._OBSERVERS = original_observers

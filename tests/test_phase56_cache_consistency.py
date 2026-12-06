@@ -320,27 +320,39 @@ class TestPLGstSalaryFreshness:
         assert second["salary_pct_revenue"] != first["salary_pct_revenue"]
         assert set(first.keys()) == set(second.keys())
 
-    def test_outstanding_analysis_reflects_a_real_change_after_reset(self, outstanding_fixture, monkeypatch):
-        # MASTER TASK v3 — calculate_outstanding_analysis() now tries
-        # Tally ledger-level data FIRST; this test is specifically about
-        # the Excel cache-busting behavior of the fallback path, so Tally
-        # is forced empty here to actually exercise that path (same
-        # technique test_phase_v3_ledger_outstanding_switch.py uses to
-        # verify the opposite case).
-        #
-        # Owner decision (2026-11-05) — Tally-only mode: Tally reporting
-        # no data no longer silently falls back to Excel on its own: the
-        # Excel path now requires the explicit DATA_SOURCE=excel opt-in
-        # too (never automatic), so this test sets both.
-        monkeypatch.setattr(sa, "_tally_ledger_level_outstanding", lambda: [])
-        monkeypatch.setattr(sa, "_tally_group_outstanding_total", lambda group_name: None)
-        monkeypatch.setenv("DATA_SOURCE", "excel")
+    def test_outstanding_analysis_reflects_a_real_change_after_reset(self, monkeypatch):
+        """UPDATED 2026-12-06. This used to write an Excel fixture and
+        assert the figure changed after a cache reset — exercising the
+        DATA_SOURCE=excel fallback, which no longer exists (owner:
+        "Remove the old Excel data system COMPLETELY"). The property it
+        was really testing is unchanged and still worth pinning: a real
+        change in the SOURCE shows through after reset_outstanding_cache(),
+        and is NOT served stale from the cache. The source is now Tally's
+        Bills Receivable snapshot."""
+        current = {"total": 5000.0}
+
+        def fake_section(entity_type):
+            total = current["total"]
+            return {
+                "available": True, "entity_type": entity_type, "total": total,
+                "bill_count": 1, "party_count": 1,
+                "buckets": {"days_0_30": total, "days_30_60": 0.0, "days_60_90": 0.0,
+                            "days_90_180": 0.0, "days_180_360": 0.0, "days_360_plus": 0.0},
+                "aging": {"0-30": total, "30-60": 0.0, "60-90": 0.0,
+                          "90-180": 0.0, "180-360": 0.0, "360+": 0.0},
+                "source_company": "Test Co", "synced_at": "2026-12-06T10:00:00+00:00",
+                "source": "tally_bills", "top_parties": [],
+                "reconciliation": {"comparable": False, "reason": "not checked in this test"},
+            }
+
+        monkeypatch.setattr(sa, "_bill_wise_section", fake_section)
         first = sa.calculate_outstanding_analysis()
-        assert first["total_outstanding"] == 5000
-        _write_outstanding(outstanding_fixture, ["Acme Ltd", "Beta Traders"], [5000, 15000])
+        assert first["total_outstanding"] == 5000.0
+
+        current["total"] = 20000.0
         sa.reset_outstanding_cache()
         second = sa.calculate_outstanding_analysis()
-        assert second["total_outstanding"] == 20000
+        assert second["total_outstanding"] == 20000.0
 
 
 # ---------------------------------------------------------------------------
@@ -396,14 +408,19 @@ class TestConcurrency:
 
 class TestRestartRecovery:
     def test_a_simulated_restart_state_reloads_correctly_from_disk(self, billing_fixture, outstanding_fixture, sales_fixture, monkeypatch):
-        # MASTER TASK v3 — smart_accounts.load_outstanding() now tries
-        # Tally first (2026-11-10 Collections Agent audit fix); this test
-        # is specifically about the Excel fixture's own reload-from-disk
-        # behavior, so Tally is forced empty here to actually exercise
-        # that path — same technique already used elsewhere in this file
-        # (test_outstanding_analysis_reflects_a_real_change_after_reset).
-        monkeypatch.setattr(sa, "_load_outstanding_from_tally", lambda: pd.DataFrame())
-        monkeypatch.setenv("DATA_SOURCE", "excel")
+        # UPDATED 2026-12-06. Outstanding no longer has an Excel source
+        # at all, so this no longer forces Tally empty to reach one —
+        # it pins a real one-bill Tally snapshot instead. The property
+        # under test is unchanged: every cache starts at None after a
+        # restart and reloads correctly from its own source.
+        tally_df = pd.DataFrame([{
+            "client_name": "Acme Ltd", "pending_amount": 5000.0, "ref_no": "INV-1",
+            "overdue_days": 10, "canonical_customer_id": None, "due_date": pd.NaT,
+            "days_0_30": 5000.0, "days_30_60": 0.0, "days_60_90": 0.0,
+            "days_90_180": 0.0, "days_180_360": 0.0, "days_360_plus": 0.0,
+            "aging_category": "Normal (<60 days)",
+        }])
+        monkeypatch.setattr(sa, "_load_outstanding_from_tally", lambda: tally_df)
 
         sa.load_all_billing()
         sa.load_outstanding()

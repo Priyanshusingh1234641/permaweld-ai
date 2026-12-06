@@ -69,9 +69,25 @@ def cashflow():
 
         return {
             "total_revenue": pl_data.get("total_revenue", 0),
-            "total_outstanding": out_data.get("total_outstanding", 0),
+            # Never coerce an unavailable figure to 0 — changed
+            # 2026-12-06. calculate_outstanding_analysis() returns None
+            # for total_outstanding when Tally has no bill-wise data for
+            # the current company (owner requirement 3), and `.get(...,
+            # 0)` turned that honest "not available" into a confident
+            # "zero outstanding" on the cash-flow page.
+            "total_outstanding": out_data.get("total_outstanding"),
+            "outstanding_available": out_data.get("total_outstanding") is not None,
             "payment_status": payment_status,
             "monthly_billing": monthly_billing,
+            # The billing register was an Excel workbook, archived on
+            # 2026-12-06. These two series are empty until they are
+            # rebuilt on Tally; saying so beats an unexplained blank chart.
+            "billing_available": not billing.empty,
+            "billing_note": (
+                None if not billing.empty else
+                "Invoice-level billing breakdown is not available: it came from the billing Excel register, "
+                "which was archived on 2026-12-06. Revenue and outstanding above are live from Tally."
+            ),
         }
 
     data, _ = get_or_set("accounts:cashflow", ttl=600, loader=compute)

@@ -102,9 +102,12 @@ def check_sales() -> dict[str, Any]:
     load_all_years() (which is now Tally-first — see its own docstring).
     This check exists specifically to compare the app's Excel figure
     against Tally's; calling the now-switched load_all_years() here
-    would silently compare Tally against Tally. Same precedent as
-    check_outstanding() below calling smart_accounts.load_outstanding()
-    (always Excel-only) directly for its own "app_excel" figure."""
+    would silently compare Tally against Tally.
+
+    check_outstanding() below no longer has an Excel side at all
+    (2026-12-06) — outstanding's Excel register was archived and its
+    loader deleted, so that check now compares Tally's own reports
+    against each other instead."""
     from agent_core.analytics_store.build import get_connection
 
     try:
@@ -195,23 +198,34 @@ def check_outstanding() -> dict[str, Any]:
 
     figures: dict[str, Any] = {}
 
+    # The Excel comparison figure is GONE, 2026-12-06. This used to call
+    # smart_accounts._load_outstanding_from_excel() to put the app's own
+    # Excel register beside Tally's figure; that register was archived on
+    # 2026-11-05, the loader has now been deleted outright (owner: "Remove
+    # the old Excel code paths"), and there is no longer any second source
+    # for outstanding to disagree with — Tally's Bills Receivable report
+    # is the only one. What this check now compares is the three figures
+    # TALLY ITSELF reports, which genuinely do disagree and are worth
+    # surfacing: bill-wise, ledger-level, and the Balance Sheet group.
     try:
-        # Real bug fix 2026-11-10 (Collections Agent audit): this figure
-        # exists specifically to compare the app's own Excel source
-        # against Tally's (the whole point of this check) — calling the
-        # now-Tally-primary load_outstanding() here would silently
-        # compare Tally against Tally. Same precedent as check_sales()'s
-        # own _load_all_years_from_excel() call. The file is archived
-        # (2026-11-05), so this now honestly returns None, not a
-        # fabricated/stale figure.
-        from smart_accounts import _load_outstanding_from_excel
-        app_df = _load_outstanding_from_excel()
-        figures["app_excel"] = {
-            "source": "data/desk3_accounts/outstanding_data.xlsx (archived 2026-11-05 — smart_accounts._load_outstanding_from_excel)",
-            "total": round(float(app_df["pending_amount"].sum()), 2) if app_df is not None and not app_df.empty and "pending_amount" in app_df.columns else None,
+        from agent_core.tally_history.bills_current import balance_sheet_total, current_receivables
+
+        snapshot = current_receivables()
+        figures["bill_wise_current"] = {
+            "source": f"tally Bills Receivable (latest sync of {snapshot.source_company or 'the current company'})",
+            "total": snapshot.total if snapshot.available else None,
+            "bill_count": snapshot.bill_count if snapshot.available else None,
+            "synced_at": snapshot.synced_at,
+            "error": None if snapshot.available else snapshot.reason,
+        }
+        bs = balance_sheet_total("outstanding")
+        figures["balance_sheet_group"] = {
+            "source": "tally Balance Sheet — Sundry Debtors (live)",
+            "total": round(bs, 2) if bs is not None else None,
+            "error": None if bs is not None else "Tally's Balance Sheet could not be read right now.",
         }
     except Exception as e:  # noqa: BLE001
-        figures["app_excel"] = {"source": "data/desk3_accounts/outstanding_data.xlsx", "total": None, "error": f"{type(e).__name__}: {e}"}
+        figures["bill_wise_current"] = {"source": "tally Bills Receivable", "total": None, "error": f"{type(e).__name__}: {e}"}
 
     try:
         con = get_connection()
@@ -262,10 +276,15 @@ def check_outstanding() -> dict[str, Any]:
     return {
         "status": MULTIPLE_SOURCES_DISAGREE,
         "note": (
-            "These three figures answer the same real-world question (what do customers owe us "
-            "right now) but come from three independent sources that have never been reconciled "
-            "against each other. None is treated as more authoritative than another here — see "
-            "reference/SPOT_CHECK_SHEET.md for the accountant to verify directly in Tally."
+            "These figures answer the same real-world question (what do customers owe us right "
+            "now) from different TALLY reports, which genuinely disagree with each other. Since "
+            "2026-12-06 the app reports `bill_wise_current` — Tally's own Bills Receivable "
+            "report, reduced to the latest sync of the current company, exact to the paisa "
+            "against that report. `ledger_outstanding` and `balance_sheet_group` are shown "
+            "beside it as cross-checks, not alternatives. There is no longer any Excel source "
+            "for outstanding to compare against: that register was archived on 2026-11-05 and "
+            "its loader deleted. See reference/SPOT_CHECK_SHEET.md for the accountant to verify "
+            "directly in Tally."
         ),
         "figures": figures,
     }

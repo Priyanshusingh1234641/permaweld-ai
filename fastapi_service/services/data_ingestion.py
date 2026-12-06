@@ -148,83 +148,12 @@ def _collect_names_count(source_key: str) -> int:
 # ---------------------------------------------------------------------------
 
 
-def _reload_sales() -> int:
-    # Fix 2 (F1, 2026-11-12) — utils.sales_loader now has a short (60s)
-    # process-local cache on its Tally-sourced full rebuild
-    # (_load_sales_from_tally_all(), see that function's own docstring)
-    # to stop GET /api/pattern-intelligence from rebuilding it once per
-    # canonical customer. A manual "refresh now" must still be immediate,
-    # not wait out the TTL — reset it here, same convention
-    # utils.outstanding_loader.reset_cache()/utils.tender_loader.
-    # reset_cache() already use for their own caches below.
-    from utils import sales_loader
-
-    sales_loader.reset_tally_sales_cache()
-    return _collect_names_count("sales_data.xlsx")
 
 
-def _reload_billing() -> int:
-    return _collect_names_count("billing_data.xlsx")
 
 
-def _snapshot_billing() -> Any:
-    from agents import accounts_agent
-
-    return accounts_agent._billing_cache
 
 
-def _restore_billing(snapshot: Any) -> None:
-    from agents import accounts_agent
-
-    accounts_agent._billing_cache = snapshot
-
-
-def _reload_outstanding() -> int:
-    from utils import outstanding_loader
-
-    outstanding_loader.reset_cache()
-    return _collect_names_count("outstanding_data.xlsx")
-
-
-def _snapshot_outstanding() -> Any:
-    from utils import outstanding_loader
-
-    return outstanding_loader._outstanding_cache
-
-
-def _restore_outstanding(snapshot: Any) -> None:
-    from utils import outstanding_loader
-
-    outstanding_loader._outstanding_cache = snapshot
-
-
-# ---------------------------------------------------------------------------
-# Phase 56 — legacy smart_accounts.py secondary-cache resets. smart_accounts
-# is a SEPARATE, older loader/cache for the same billing/outstanding/sales
-# files, used only by the legacy P&L/GST/Salary/Outstanding/Working-Capital/
-# Cashflow endpoints (fastapi_service/routers/accounts.py). It had no reset
-# path at all before this phase (PHASE55_CONTINUOUS_DATA_INGESTION_REPORT.md
-# §16.4) — these wrappers close that gap without touching smart_accounts'
-# own calculations or response shapes.
-# ---------------------------------------------------------------------------
-
-
-def _reset_smart_accounts_sales() -> None:
-    import smart_accounts
-
-    smart_accounts.reset_sales_cache()
-
-
-def _reset_smart_accounts_billing() -> None:
-    import smart_accounts
-
-    smart_accounts.reset_billing_cache()
-
-
-def _reset_smart_accounts_outstanding() -> None:
-    import smart_accounts
-
-    smart_accounts.reset_outstanding_cache()
 
 
 def _reload_quote_log() -> int:
@@ -251,69 +180,48 @@ def _restore_tender(snapshot: Any) -> None:
     tender_loader._cache = snapshot
 
 
-def _reload_stock() -> int:
-    from utils import stock_loader
-
-    df = stock_loader.load_stock_data(force_relearn=True)
-    return int(len(df))
 
 
-def _snapshot_stock() -> Any:
-    from utils import stock_loader
 
-    return dict(stock_loader._cache)
-
-
-def _restore_stock(snapshot: Any) -> None:
-    from utils import stock_loader
-
-    stock_loader._cache = snapshot
+# Removed 2026-12-06 along with their registry entries: _reload_sales,
+# _reset_smart_accounts_sales, _reload_billing, _snapshot_billing,
+# _restore_billing, _reset_smart_accounts_billing, _reload_outstanding,
+# _snapshot_outstanding, _restore_outstanding,
+# _reset_smart_accounts_outstanding, _reload_stock, _snapshot_stock and
+# _restore_stock. Each existed only to reload or snapshot one of the four
+# archived Excel registers; with those sources gone (see _build_registry()
+# below and reference/EXCEL_REMOVAL_INVENTORY.md) every one was
+# unreachable — verified zero references before removal.
 
 
 def _build_registry() -> dict[str, SourceDefinition]:
+    """The sources the Data Freshness panel monitors and can refresh.
+
+    SHRUNK 2026-12-06. Owner instruction: "Allowed data sources from now
+    on, nothing else: (1) live Tally sync, (2) Manju's daily stock/
+    dispatch Excel email report." The Sales Register, Billing Register,
+    Outstanding Register and Stock Register entries were removed with the
+    files themselves (archived outside the repo — see
+    reference/EXCEL_REMOVAL_INVENTORY.md).
+
+    Leaving them listed was not harmless: the panel kept advertising them
+    as real monitored sources, showing "NOT AVAILABLE — Source file not
+    found" with a "last successful refresh" date months old, and offering
+    a Refresh button that could never succeed. Confirmed live on the
+    Command Center on 2026-12-06, where the Sales Register row still read
+    "data/desk1_sales/sales_data.xlsx · 1811 record(s) · last successful
+    refresh 09 Nov 2026". A source that may no longer be read must not
+    appear here at all.
+
+    What remains are the sources that ARE allowed: this app's own
+    quotation log and tender registers (data Tally does not hold — see
+    the owner's 2026-12-06 decision to keep those desk input surfaces),
+    plus anything else genuinely still in use. Outstanding, sales and
+    stock freshness now come from the Tally sync itself — see
+    agent_core/llm/tools.py's _outstanding_freshness()/_sales_freshness()/
+    _stock_freshness()."""
     d = REPO_ROOT / "data"
     return {
-        "sales_data.xlsx": SourceDefinition(
-            source_id="sales_data.xlsx",
-            display_name="Sales Register",
-            paths=(d / "desk1_sales" / "sales_data.xlsx",),
-            kind="excel",
-            # Phase 56 — "accounts:" added: smart_accounts.calculate_pl()
-            # reads sales data (sales_rev) alongside billing, so a sales
-            # refresh must also invalidate the legacy P&L/Cashflow cache,
-            # not just "sales:" (a real, previously-missing gap — see
-            # PHASE56_CACHE_CONSISTENCY_REPORT.md §5).
-            cache_prefixes=("sales:", "accounts:", "overview:", "ai-tool:sales-intelligence:", "ai-tool:business-intelligence:", "command-center:"),
-            population_source_key="sales_data.xlsx",
-            snapshot_fn=None,
-            restore_fn=None,
-            reload_fn=_reload_sales,
-            secondary_reset_fns=(_reset_smart_accounts_sales,),
-        ),
-        "billing_data.xlsx": SourceDefinition(
-            source_id="billing_data.xlsx",
-            display_name="Billing Register",
-            paths=(d / "desk3_accounts" / "billing_data.xlsx",),
-            kind="excel",
-            cache_prefixes=("accounts:", "overview:", "ai-tool:business-intelligence:", "command-center:"),
-            population_source_key="billing_data.xlsx",
-            snapshot_fn=_snapshot_billing,
-            restore_fn=_restore_billing,
-            reload_fn=_reload_billing,
-            secondary_reset_fns=(_reset_smart_accounts_billing,),
-        ),
-        "outstanding_data.xlsx": SourceDefinition(
-            source_id="outstanding_data.xlsx",
-            display_name="Outstanding Register",
-            paths=(d / "desk3_accounts" / "outstanding_data.xlsx",),
-            kind="excel",
-            cache_prefixes=("accounts:", "overview:", "ai-tool:business-intelligence:", "command-center:"),
-            population_source_key="outstanding_data.xlsx",
-            snapshot_fn=_snapshot_outstanding,
-            restore_fn=_restore_outstanding,
-            reload_fn=_reload_outstanding,
-            secondary_reset_fns=(_reset_smart_accounts_outstanding,),
-        ),
         "quote_log.json": SourceDefinition(
             source_id="quote_log.json",
             display_name="Quotation Log",
@@ -335,17 +243,6 @@ def _build_registry() -> dict[str, SourceDefinition]:
             snapshot_fn=_snapshot_tender,
             restore_fn=_restore_tender,
             reload_fn=_reload_tender,
-        ),
-        "stock_data.xlsx": SourceDefinition(
-            source_id="stock_data.xlsx",
-            display_name="Stock Register",
-            paths=(d / "stock" / "stock_data.xlsx",),
-            kind="excel",
-            cache_prefixes=("stock:", "overview:", "command-center:"),
-            population_source_key=None,  # no customer names in stock data
-            snapshot_fn=_snapshot_stock,
-            restore_fn=_restore_stock,
-            reload_fn=_reload_stock,
         ),
     }
 

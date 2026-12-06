@@ -78,6 +78,47 @@ def _month(date_col: str) -> str:
     return f"SUBSTR({date_col}, 1, 7)"
 
 
+# The ONE ageing ladder, matching agent_core/tally_history/
+# outstanding_rollup.py's `_AGEING_BUCKETS` exactly — six buckets, each
+# `low <= days < high`, with a negative (not yet due) value clamped to 0
+# by `_bucket_for()`. Written once here, used by both bill views, so a
+# SQL answer and a Python answer can never put the same bill in two
+# different buckets. Before 2026-12-06 these views had their own
+# five-band ladder with a "Not yet due" band, which disagreed with every
+# other ageing figure in the app.
+_AGEING_BUCKET_SQL = """
+CASE
+  WHEN COALESCE({d}, 0) < 30  THEN '0-30'
+  WHEN {d} < 60               THEN '30-60'
+  WHEN {d} < 90               THEN '60-90'
+  WHEN {d} < 180              THEN '90-180'
+  WHEN {d} < 360              THEN '180-360'
+  ELSE                             '360+'
+END
+"""
+
+# Sort order for the buckets above — a plain alphabetical ORDER BY puts
+# "0-30" after "180-360", which reads as a broken report.
+_AGEING_BUCKET_SORT_SQL = """
+CASE
+  WHEN COALESCE({d}, 0) < 30  THEN 1
+  WHEN {d} < 60               THEN 2
+  WHEN {d} < 90               THEN 3
+  WHEN {d} < 180              THEN 4
+  WHEN {d} < 360              THEN 5
+  ELSE                             6
+END
+"""
+
+
+def _ageing_bucket(days_col: str) -> str:
+    return _AGEING_BUCKET_SQL.format(d=f"GREATEST(COALESCE({days_col}, 0), 0)").strip()
+
+
+def _ageing_sort(days_col: str) -> str:
+    return _AGEING_BUCKET_SORT_SQL.format(d=f"GREATEST(COALESCE({days_col}, 0), 0)").strip()
+
+
 def _customer_name_expr(alias: str = "t") -> str:
     """The customer's real display name, resolved through the `customers`
     dimension table, falling back to the voucher's OWN raw party name
@@ -562,24 +603,18 @@ ASK_VIEWS: tuple[AskView, ...] = (
     AskView(
         name="v_outstanding_bills",
         grain="one row per outstanding customer bill",
-        purpose="Bill-wise receivables with real ageing. Use for 'who owes us', 'overdue', 'ageing' questions.",
+        purpose="THE receivables source. Tally's own Bills Receivable report, bill-wise and party-wise with Tally's own ageing. Use for every 'who owes us' / 'outstanding' / 'overdue' / 'ageing' question.",
         requires=("outstanding",),
-        sql="""
+        sql=f"""
         SELECT
           COALESCE(c.customer_name, t.party) AS customer_name,
           t.canonical_customer_id,
           t.ref_no                           AS bill_reference,
           ABS(COALESCE(t.pending, 0))        AS amount_pending,
           t.due_date,
-          t.overdue_days,
-          CASE
-            WHEN COALESCE(t.overdue_days, 0) <= 0   THEN 'Not yet due'
-            WHEN t.overdue_days <= 30               THEN '0-30 days'
-            WHEN t.overdue_days <= 60               THEN '31-60 days'
-            WHEN t.overdue_days <= 90               THEN '61-90 days'
-            WHEN t.overdue_days <= 180              THEN '91-180 days'
-            ELSE '180+ days'
-          END                                AS ageing_bucket
+          GREATEST(COALESCE(t.overdue_days, 0), 0) AS overdue_days,
+          {_ageing_bucket('t.overdue_days')} AS ageing_bucket,
+          {_ageing_sort('t.overdue_days')}   AS ageing_sort
         FROM outstanding t
         LEFT JOIN customers c ON c.canonical_customer_id = t.canonical_customer_id
         """,
@@ -589,12 +624,14 @@ ASK_VIEWS: tuple[AskView, ...] = (
             "bill_reference": "The bill/invoice reference the amount is pending against.",
             "amount_pending": "Amount still pending on this bill, in rupees, positive.",
             "due_date": "When this bill was due.",
-            "overdue_days": "Days overdue as of the last sync. Zero or negative means not yet due.",
-            "ageing_bucket": "Ageing band derived from overdue_days.",
+            "overdue_days": "Days overdue, as Tally itself computed it for the report. Clamped at 0 for a bill not yet due.",
+            "ageing_bucket": "One of '0-30', '30-60', '60-90', '90-180', '180-360', '360+'. Every bill is in exactly one.",
+            "ageing_sort": "1-6, matching ageing_bucket. ORDER BY this, never by the label (alphabetical order puts '0-30' after '180-360').",
         },
         notes=(
-            "CURRENT position only, as of the last sync — overdue_days does not advance on its own and this cannot answer 'outstanding as of a past date'.",
-            "Bill-wise coverage is narrower than the ledger-level total. For a TOTAL receivables figure prefer v_outstanding_ledger, and state which one you used.",
+            "This is Tally's own Bills Receivable report, reduced to the latest sync of the CURRENT company — it ties back to that report to the paisa. There is no Excel source for outstanding and has not been since 2026-11-05.",
+            "CURRENT position only, as of the last sync — overdue_days does not advance on its own and this cannot answer 'outstanding as of a past date'. Always state the sync date (see v_data_freshness).",
+            "Tally's own Balance Sheet 'Sundry Debtors' line is a separate figure and differs slightly (Rs 93,016.40, 0.76%, measured 2026-12-06). Use v_outstanding_reconciliation to show both rather than picking one.",
         ),
     ),
     AskView(
@@ -620,22 +657,24 @@ ASK_VIEWS: tuple[AskView, ...] = (
         },
         notes=(
             "Already scoped to Sundry Debtors through the real Tally group hierarchy, so a supplier/creditor can never appear in a 'who owes us' ranking.",
-            "CURRENT balance only — no history, no ageing.",
-            "Owner decision: the AUTHORITATIVE total receivables figure is Tally's own Balance Sheet 'Sundry Debtors' line shown on the dashboard. This detail sum is not guaranteed to equal it exactly; say so when quoting a total from here.",
+            "CURRENT balance only — no history, NO AGEING. For ageing, and for the receivables figure generally, use v_outstanding_bills.",
+            "Secondary. Owner instruction 2026-12-06: outstanding answers come from Tally's Bills Receivable report (v_outstanding_bills). This ledger view remains only for a per-ledger balance question, and its sum (Rs 1,23,98,900.68) is a third figure again — close to, but not identical with, both the bill-wise total and the Balance Sheet line.",
         ),
     ),
     AskView(
         name="v_payable_bills",
         grain="one row per outstanding supplier bill",
-        purpose="Bill-wise payables — what we owe, with ageing.",
+        purpose="THE payables source. Tally's own Bills Payable report, bill-wise and party-wise with ageing. Use for every 'what do we owe' / 'payables' question.",
         requires=("payable",),
-        sql="""
+        sql=f"""
         SELECT
           t.party                        AS supplier_name,
           t.ref_no                       AS bill_reference,
           ABS(COALESCE(t.pending, 0))    AS amount_pending,
           t.due_date,
-          t.overdue_days
+          GREATEST(COALESCE(t.overdue_days, 0), 0) AS overdue_days,
+          {_ageing_bucket('t.overdue_days')} AS ageing_bucket,
+          {_ageing_sort('t.overdue_days')}   AS ageing_sort
         FROM payable t
         """,
         columns={
@@ -643,9 +682,47 @@ ASK_VIEWS: tuple[AskView, ...] = (
             "bill_reference": "The bill reference.",
             "amount_pending": "Amount still pending, in rupees, positive.",
             "due_date": "When the bill was due.",
-            "overdue_days": "Days overdue as of the last sync.",
+            "overdue_days": "Days overdue, as Tally itself computed it. Clamped at 0 for a bill not yet due.",
+            "ageing_bucket": "Same six bands as v_outstanding_bills.",
+            "ageing_sort": "1-6, matching ageing_bucket. ORDER BY this, never by the label.",
         },
-        notes=("CURRENT position only, as of the last sync.",),
+        notes=(
+            "This is Tally's own Bills Payable report, reduced to the latest sync of the CURRENT company — it ties back to that report to the paisa.",
+            "IMPORTANT, measured live 2026-12-06: this total (Rs 88,58,383.32) and Tally's own Balance Sheet 'Sundry Creditors' line (Rs 17,62,601.65) disagree by Rs 70,95,781.67. BOTH come straight from Tally; they disagree inside Tally, not in this app. Whenever you quote a payables total, say that the two Tally reports disagree and that the bill-register figure is the one shown. See v_outstanding_reconciliation.",
+            "CURRENT position only, as of the last sync.",
+        ),
+    ),
+    AskView(
+        name="v_outstanding_reconciliation",
+        grain="one row per side (receivables, payables)",
+        purpose="The bill-wise total next to Tally's own Balance Sheet figure, so the difference is always visible instead of one number being silently chosen.",
+        requires=("outstanding", "payable"),
+        sql="""
+        SELECT
+          'Receivables'                                   AS side,
+          'Bills Receivable'                              AS tally_report,
+          'Sundry Debtors'                                AS balance_sheet_group,
+          (SELECT COUNT(*) FROM outstanding)              AS bill_count,
+          (SELECT ROUND(SUM(ABS(COALESCE(pending, 0))), 2) FROM outstanding) AS bill_wise_total
+        UNION ALL
+        SELECT
+          'Payables',
+          'Bills Payable',
+          'Sundry Creditors',
+          (SELECT COUNT(*) FROM payable),
+          (SELECT ROUND(SUM(ABS(COALESCE(pending, 0))), 2) FROM payable)
+        """,
+        columns={
+            "side": "'Receivables' (money owed to us) or 'Payables' (money we owe).",
+            "tally_report": "Which Tally report the bill-wise figure comes from.",
+            "balance_sheet_group": "The Balance Sheet group to compare it against.",
+            "bill_count": "How many open bills Tally's report lists.",
+            "bill_wise_total": "The bill-wise total, in rupees. Exact to Tally's own report.",
+        },
+        notes=(
+            "The Balance Sheet figure itself is a LIVE Tally read and is not in this database — the assistant gets it from get_outstanding_intelligence, and the Outstanding page shows both side by side.",
+            "Receivables reconcile to within 0.76%. Payables do not (402% apart, measured 2026-12-06) — say so plainly rather than presenting either as settled.",
+        ),
     ),
     AskView(
         name="v_stock",

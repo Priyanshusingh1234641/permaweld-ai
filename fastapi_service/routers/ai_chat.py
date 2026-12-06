@@ -246,7 +246,7 @@ def _tool_get_collection_intelligence(args: dict[str, Any], role: str, username:
     from services.collection_intelligence_service import get_customer_receipts, get_dashboard
 
     from agent_core.customer_history.keys import normalize_customer_name
-    from agent_core.llm.tools import _data_freshness, _resolve_customer_identity
+    from agent_core.llm.tools import _outstanding_freshness, _resolve_customer_identity
     from agent_core.llm.actions import build_ui_action
 
     try:
@@ -254,12 +254,15 @@ def _tool_get_collection_intelligence(args: dict[str, Any], role: str, username:
     except PermissionError as exc:
         return {"status": "UNAUTHORIZED", "reason": str(exc)}
 
-    # Data minimization (Requirement 11) — the dashboard's own
-    # outstanding_freshness already carries internal fields (path, hashes)
-    # with no meaning to a business answer; _data_freshness() reads the
-    # SAME underlying record but returns only the business-relevant ones,
-    # the identical trimming every other tool's freshness citation uses.
-    outstanding_freshness = _data_freshness("outstanding_data.xlsx")
+    # Outstanding freshness is the TALLY BILL SYNC's own timestamp, not a
+    # file's mtime — changed 2026-12-06 with the rest of the "outstanding
+    # comes only from Tally" work. This previously read the ingestion
+    # record for outstanding_data.xlsx, a file archived on 2026-11-05, so
+    # every outstanding answer carried a "source file not found, last
+    # refreshed 29 September 2026" warning about a file it had not read.
+    # _outstanding_freshness() now reports when the bills actually synced,
+    # or NOT_AVAILABLE with the real reason.
+    outstanding_freshness = _outstanding_freshness()
 
     customer_name = args.get("customer_name")
     canonical_customer_id = args.get("canonical_customer_id")

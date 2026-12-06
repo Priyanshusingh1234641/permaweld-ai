@@ -132,14 +132,43 @@ def _ingest_batch(entity_type: str, normalized: list[dict[str, Any]], source_com
     see keys.py's own comment on that entry for the real bug this fixes
     (a still-open bill carried forward across a company split could
     never be re-tagged to the new current company, since its stable key
-    was identical either way)."""
+    was identical either way).
+
+    SNAPSHOT MANIFEST, 2026-12-06. For a snapshot entity (Bills
+    Receivable/Payable, stock, ledger balances) this now also records
+    WHICH keys this fetch returned — see agent_core/tally_history/
+    snapshot_manifest.py for why an append-only, deduplicating store
+    cannot answer "what is pending right now" without it. Recorded AFTER
+    append_records() succeeds, so a manifest can never name a key that
+    is not in the store; a manifest failure is swallowed, because losing
+    the "what did this run see" metadata must never fail the real
+    ingestion that already succeeded."""
     for record in normalized:
         record["source_company"] = source_company
     _attach_canonical_identity(entity_type, normalized)
     store = get_tally_historical_store()
     keys = [compute_stable_key(entity_type, r) for r in normalized]
     result = store.append_records(entity_type, normalized, keys)
+    _record_snapshot_manifest(entity_type, source_company, keys, store_dir=getattr(store, "_store_dir", None))
     return result.to_dict()
+
+
+def _record_snapshot_manifest(entity_type: str, source_company: str, keys: list[str], store_dir=None) -> None:
+    """`store_dir` is the directory of the historical store these records
+    just went into, so the manifest lands beside them — see
+    get_snapshot_manifest_store()'s own docstring for the test-isolation
+    bug that makes this necessary rather than cosmetic."""
+    from agent_core.tally_history.snapshot_manifest import (
+        SNAPSHOT_ENTITY_TYPES,
+        get_snapshot_manifest_store,
+    )
+
+    if entity_type not in SNAPSHOT_ENTITY_TYPES:
+        return
+    try:
+        get_snapshot_manifest_store(store_dir).record(entity_type, source_company, keys)
+    except Exception:  # noqa: BLE001 — metadata only; never fail a successful ingestion over it
+        pass
 
 
 def _run_dated_entity(

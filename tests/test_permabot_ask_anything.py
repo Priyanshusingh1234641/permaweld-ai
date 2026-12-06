@@ -329,8 +329,20 @@ class TestViewsAndDataDictionary(FixtureStoreTestCase):
         self.assertEqual(result["rows"], [{"v": 240000.0}])
 
     def test_outstanding_ageing_buckets_are_derived_from_real_overdue_days(self):
+        """The fixture bill is 400 days overdue. Labels changed on
+        2026-12-06 when the view's own five-band ladder (which had a
+        catch-all '180+ days') was replaced by the canonical six bands
+        shared with agent_core/tally_history/outstanding_rollup.py, so
+        SQL and Python can never disagree about which band a bill is in."""
         result = self.run_sql("SELECT ageing_bucket, amount_pending FROM v_outstanding_bills")
-        self.assertEqual(result["rows"], [{"ageing_bucket": "180+ days", "amount_pending": 25000.0}])
+        self.assertEqual(result["rows"], [{"ageing_bucket": "360+", "amount_pending": 25000.0}])
+
+    def test_every_bill_lands_in_exactly_one_of_the_six_canonical_bands(self):
+        result = self.run_sql(
+            "SELECT DISTINCT ageing_bucket, ageing_sort FROM v_outstanding_bills ORDER BY ageing_sort"
+        )
+        allowed = {"0-30", "30-60", "60-90", "90-180", "180-360", "360+"}
+        self.assertTrue({row["ageing_bucket"] for row in result["rows"]} <= allowed)
 
     def test_every_documented_column_actually_exists(self):
         """The one failure mode a data dictionary has: describing a column

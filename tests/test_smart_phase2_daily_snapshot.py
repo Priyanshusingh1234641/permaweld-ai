@@ -130,7 +130,18 @@ class TestSnapshotCapture(unittest.TestCase):
             snapshot = capture_daily_snapshot(role="md", snapshot_date="2026-09-04", store=store)
 
             authoritative = calculate_outstanding_analysis()["total_outstanding"]
-            self.assertEqual(float(snapshot["outstanding"]["total_outstanding"]), float(authoritative))
+            captured = snapshot["outstanding"]["total_outstanding"]
+            # Updated 2026-12-06. `total_outstanding` is now legitimately
+            # None when Tally has no bill-wise data for the current
+            # company (owner requirement 3 — "Not available", never a
+            # fallback), and this asserted float(None), crashing instead
+            # of checking the thing it exists to check. The real property
+            # is that the snapshot MATCHES the authoritative figure —
+            # including when that figure is "not available".
+            if authoritative is None:
+                self.assertIsNone(captured, "snapshot invented a figure the authoritative source does not have")
+            else:
+                self.assertEqual(float(captured), float(authoritative))
             self.assertIn("OutstandingAgent", snapshot["outstanding"]["source"])
             self.assertNotIn("BusinessMonitoringAgent", snapshot["outstanding"]["source"])
 

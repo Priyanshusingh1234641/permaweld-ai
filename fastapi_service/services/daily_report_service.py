@@ -39,14 +39,12 @@ from __future__ import annotations
 from datetime import date as date_cls
 from typing import Any
 
-# Real bug fix, 2026-11-20 — these 3 Excel filenames are pre-Tally-
-# migration sources. Under DATA_SOURCE=tally, outstanding_data.xlsx and
-# stock_data.xlsx are never produced again (confirmed: neither exists on
-# disk), so _freshness_snapshot() used to report them NOT_AVAILABLE
-# every single day forever — a permanent false alarm that silently
-# blocked every real send (see send_daily_report()'s own history). Kept
-# here only as a comment of what this USED to check; no longer read.
-_LEGACY_SOURCES_FOR_DAILY_REPORT = ("sales_data.xlsx", "outstanding_data.xlsx", "stock_data.xlsx")
+# Removed 2026-12-06: _LEGACY_SOURCES_FOR_DAILY_REPORT, which named
+# sales_data.xlsx / outstanding_data.xlsx / stock_data.xlsx. It had
+# already been dead since 2026-11-20 (kept only as a note of what this
+# used to check), and the files themselves are now archived outside the
+# repository — see reference/EXCEL_REMOVAL_INVENTORY.md. Daily-report
+# freshness comes from the real Tally sync state, below.
 
 # No numeric "Rule 4" freshness-threshold document exists anywhere in
 # this repo (checked). These day-based cutoffs reuse the SAME AMBER/RED

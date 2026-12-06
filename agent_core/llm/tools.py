@@ -170,18 +170,44 @@ def _resolve_customer_identity(customer_name: str | None, canonical_customer_id:
 # from DataQualityBadge's REAL/ESTIMATED/HEURISTIC/STALE vocabulary at the
 # UI layer, but reading the identical underlying record.
 # ---------------------------------------------------------------------------
-def _outstanding_freshness(data_source: str | None) -> dict[str, Any]:
-    """MASTER TASK v3 — calculate_outstanding_analysis() now tries
-    ledger-level Tally data FIRST; outstanding_data.xlsx's own file-mtime
-    freshness is misleading once that's the actual source, so this
-    checks which source really answered (see OutstandingAgent._total_
-    outstanding()'s own "data_source" field) and reports the real Tally
-    data-as-of date instead when it was Tally."""
-    if data_source == "tally_ledger_level":
-        from agent_core.tally_history.data_as_of import get_tally_data_as_of_date
+def _outstanding_freshness(data_source: str | None = None) -> dict[str, Any]:
+    """Outstanding freshness is now the TALLY BILL SYNC's own timestamp —
+    never a file's mtime.
 
-        return {"source_id": "tally_ledger_outstanding", "status": "TALLY", "tally_data_as_of": get_tally_data_as_of_date()}
-    return _data_freshness("outstanding_data.xlsx")
+    Rewritten 2026-12-06. This used to fall through to
+    `_data_freshness("outstanding_data.xlsx")` for any data_source other
+    than the one hardcoded string "tally_ledger_level". Since that Excel
+    register was archived on 2026-11-05, the fall-through reported
+    "Source file not found, last successful refresh 29 September 2026"
+    — and that stale, irrelevant warning was being attached to answers
+    built from genuinely current Tally data. Confirmed live in the
+    2026-12-06 diagnosis: PermaBot's outstanding answer carried a
+    prominent "data last refreshed 29 Sep 2026" caveat about a file it
+    had not read.
+
+    There is now exactly one source, so there is exactly one freshness
+    signal: when the bills actually synced for the current company. An
+    unavailable snapshot reports NOT_AVAILABLE with the real reason, so
+    the answer says "Not available" — never a file date, never a
+    fallback (owner requirement 3). `data_source` is kept in the
+    signature so existing callers need no change; it is no longer read."""
+    from agent_core.tally_history.bills_current import current_receivables
+
+    snapshot = current_receivables()
+    if not snapshot.available:
+        return {
+            "source_id": "tally_bills_receivable",
+            "status": "NOT_AVAILABLE",
+            "reason": snapshot.reason,
+            "last_successful_refresh_at": None,
+        }
+    return {
+        "source_id": "tally_bills_receivable",
+        "status": "TALLY",
+        "last_successful_refresh_at": snapshot.synced_at,
+        "source_company": snapshot.source_company,
+        "bill_count": snapshot.bill_count,
+    }
 
 
 def _sales_freshness() -> dict[str, Any]:
@@ -196,7 +222,58 @@ def _sales_freshness() -> dict[str, Any]:
 
     if get_sales_data_source() == "tally":
         return {"source_id": "tally_sales", "status": "TALLY", "tally_data_as_of": get_sales_tally_data_as_of()}
-    return _data_freshness("sales_data.xlsx")
+    # No Excel fall-through, 2026-12-06 (owner: "If Tally data is missing
+    # or stale: show 'Not available' / the freshness warning — NEVER fall
+    # back to any Excel file"). sales_data.xlsx is archived; reporting
+    # its ingestion record here would attach a stale file date to an
+    # answer that did not come from it.
+    return {
+        "source_id": "tally_sales",
+        "status": "NOT_AVAILABLE",
+        "reason": "Sales data is not available from Tally right now. There is no Excel fallback — the sales register was archived on 2026-12-06.",
+        "last_successful_refresh_at": None,
+    }
+
+
+def _stock_freshness() -> dict[str, Any]:
+    """Stock freshness from the two ALLOWED sources only — Tally's own
+    stock sync and Manju's daily stock report — never stock_data.xlsx.
+
+    Added 2026-12-06. Both stock tools previously cited
+    `_data_freshness("stock_data.xlsx")`, a file archived on 2026-11-05,
+    so a stock answer built from Tally and from Manju's emailed report
+    carried a "source file not found" warning about neither of them.
+    Prefers the stock manager's report (it is the owner-designated
+    authority for stock quantities — see agent_core/stock_manager_reports/
+    stock_qty_metric.py), falling back to Tally's own stock sync date,
+    and reporting NOT_AVAILABLE when neither has anything."""
+    try:
+        from agent_core.stock_manager_reports.store import get_stock_report_store
+
+        latest = get_stock_report_store().get_latest_report()
+        if latest:
+            return {
+                "source_id": "stock_manager_report",
+                "status": "STOCK_MANAGER_REPORT",
+                "report_date": latest.get("report_date"),
+                "last_successful_refresh_at": latest.get("ingested_at") or latest.get("report_date"),
+            }
+    except Exception:  # noqa: BLE001 — fall through to Tally below
+        pass
+    try:
+        from agent_core.tally_history.data_as_of import get_tally_data_as_of_date
+
+        as_of = get_tally_data_as_of_date()
+        if as_of:
+            return {"source_id": "tally_stock", "status": "TALLY", "tally_data_as_of": as_of}
+    except Exception:  # noqa: BLE001
+        pass
+    return {
+        "source_id": "tally_stock",
+        "status": "NOT_AVAILABLE",
+        "reason": "Neither Tally's stock sync nor the stock manager's daily report has any data yet. There is no Excel fallback.",
+        "last_successful_refresh_at": None,
+    }
 
 
 def _data_freshness(source_id: str) -> dict[str, Any]:
@@ -618,7 +695,7 @@ def tool_get_inventory_intelligence(args: dict[str, Any], role: str, username: s
         return {
             "status": "OBSERVED" if matches else "NOT_AVAILABLE",
             "products": matches[:10],
-            "data_freshness": _data_freshness("stock_data.xlsx"),
+            "data_freshness": _stock_freshness(),
             "ui_action": build_ui_action("OPEN_STOCK", {}),
         }
 
@@ -650,7 +727,7 @@ def tool_get_inventory_intelligence(args: dict[str, Any], role: str, username: s
         "alerts": (result.get("alerts") or [])[:10],
         "reorder_recommendations": result.get("reorder_recommendations"),
         "reconciliation": reconciliation_summary,
-        "data_freshness": _data_freshness("stock_data.xlsx"),
+        "data_freshness": _stock_freshness(),
         "ui_action": build_ui_action("OPEN_STOCK", {}),
     }
 

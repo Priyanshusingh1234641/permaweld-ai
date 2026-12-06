@@ -57,7 +57,17 @@ class TestDailySummaryDataAuthority(unittest.TestCase):
         authoritative = calculate_outstanding_analysis()["total_outstanding"]
 
         composed = result["outstanding"]["data"]["total_outstanding"]["total_outstanding"]
-        self.assertEqual(float(composed), float(authoritative))
+        # Updated 2026-12-06 — same change as the daily snapshot's own
+        # equivalent assertion. `total_outstanding` is legitimately None
+        # when Tally has no bill-wise data for the current company
+        # (owner requirement 3), and float(None) crashed the test rather
+        # than checking what it exists to check: that the composed
+        # summary matches the authoritative figure, "not available"
+        # included.
+        if authoritative is None:
+            self.assertIsNone(composed, "the composed summary invented a figure the authoritative source lacks")
+        else:
+            self.assertEqual(float(composed), float(authoritative))
 
     def test_response_is_json_serializable(self):
         """Guards against numpy scalar / non-serializable leakage through

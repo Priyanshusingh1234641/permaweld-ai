@@ -521,14 +521,54 @@ questions:
   - id: outstanding_overdue_180_plus
     language: en
     question: "How much is stuck beyond 180 days?"
-    sql: "SELECT SUM(amount_pending) AS total_pending FROM v_outstanding_bills WHERE ageing_bucket = '180+ days'"
-    check: {type: scalar, table: outstanding, value: pending, abs: true, where: {min: {overdue_days: 181}}}
+    sql: "SELECT COALESCE(SUM(amount_pending), 0) AS total_pending FROM v_outstanding_bills WHERE ageing_bucket IN ('180-360', '360+')"
+    check: {type: scalar, table: outstanding, value: pending, abs: true, where: {min: {overdue_days: 180}}}
+    note: "The ageing ladder is low <= days < high, so 'beyond 180 days' is the 180-360 and 360+ bands together, i.e. overdue_days >= 180. Labels changed 2026-12-06 when the view's own five-band ladder was replaced by the canonical six."
 
   - id: outstanding_most_overdue_days
     language: hinglish
     question: "Sabse purana bakaya kitne din ka hai?"
     sql: "SELECT MAX(overdue_days) AS worst_overdue_days FROM v_outstanding_bills"
     check: {type: scalar, table: outstanding, value: overdue_days, agg: max}
+
+  # ---------------------------------------------------------------------
+  # Outstanding exactness against Tally — added 2026-12-06.
+  # These pin the bill-wise figures the Outstanding page, the dashboard
+  # and PermaBot all now report. The independent side reads the raw
+  # `outstanding`/`payable` tables, which the loaders have already
+  # reduced to the latest sync of the current company, so a regression
+  # that reintroduced multi-company or multi-run stacking would show up
+  # as a mismatch here AND as a changed total.
+  # ---------------------------------------------------------------------
+  - id: outstanding_ageing_buckets
+    language: en
+    question: "Break our outstanding down by ageing bucket."
+    sql: "SELECT ageing_bucket, ROUND(SUM(amount_pending), 2) AS amount FROM v_outstanding_bills GROUP BY ageing_bucket, ageing_sort ORDER BY ageing_sort"
+    check: {type: grouping, table: outstanding, key: ageing_bucket_from_overdue_days, value: pending, abs: true}
+
+  - id: outstanding_party_count
+    language: en
+    question: "How many customers currently owe us money?"
+    sql: "SELECT COUNT(DISTINCT customer_name) AS party_count FROM v_outstanding_bills"
+    check: {type: scalar, table: outstanding, value: party, agg: count_distinct}
+
+  - id: payables_ageing_buckets
+    language: hinglish
+    question: "Payables ka ageing breakdown dikhaiye."
+    sql: "SELECT ageing_bucket, ROUND(SUM(amount_pending), 2) AS amount FROM v_payable_bills GROUP BY ageing_bucket, ageing_sort ORDER BY ageing_sort"
+    check: {type: grouping, table: payable, key: ageing_bucket_from_overdue_days, value: pending, abs: true}
+
+  - id: payables_party_count
+    language: en
+    question: "How many suppliers are we carrying open bills with?"
+    sql: "SELECT COUNT(DISTINCT supplier_name) AS party_count FROM v_payable_bills"
+    check: {type: scalar, table: payable, value: party, agg: count_distinct}
+
+  - id: outstanding_reconciliation_rows
+    language: en
+    question: "Show the bill-wise receivables and payables totals side by side."
+    sql: "SELECT side, bill_wise_total FROM v_outstanding_reconciliation WHERE side = 'Receivables'"
+    check: {type: scalar, table: outstanding, value: pending, abs: true}
 
   - id: payable_total
     language: en

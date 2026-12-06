@@ -29,12 +29,23 @@ def compute_most_recent_sales_day() -> dict[str, Any]:
     return most_recent_recorded_day()
 
 
-def _fmt_inr(value: float) -> str:
+def _fmt_inr(value: float | None) -> str:
     """Real bug fix, 2026-11-20 — now reuses the SAME shared Indian-
     grouping helper every other Indian-currency consumer in this app
-    uses, instead of plain Western 3-digit comma grouping."""
+    uses, instead of plain Western 3-digit comma grouping.
+
+    Second fix, 2026-12-06: this raised TypeError on None. None is the
+    honest DATA_NOT_AVAILABLE figure — outstanding returns it when Tally
+    has no bill-wise data for the current company (owner requirement 3:
+    "show 'Not available' ... NEVER fall back to any Excel file") — and
+    the daily briefing crashed outright instead of saying so. Found by
+    the no-Excel guard work; the same class of bug as
+    OutstandingAgent._build_summary() and the daily snapshot's own
+    float() call."""
     from agent_core.llm.system_prompt import apply_indian_number_grouping
 
+    if value is None:
+        return "Not available"
     return apply_indian_number_grouping(f"Rs {value:,.0f}")
 
 

@@ -209,56 +209,58 @@ def load_outstanding() -> pd.DataFrame:
     `DATA_SOURCE=excel` (explicit opt-in, never automatic) still runs the
     original Excel path for a future owner-directed rollback.
 
-    `agent_core/data_accuracy/service.py::check_outstanding()` deliberately
-    calls `_load_outstanding_from_excel()` directly, not this function —
-    same precedent as `check_sales()`'s own `_load_all_years_from_excel()`
-    call; that check exists specifically to compare the app's own (now
-    honestly empty, since Excel is archived) figure against Tally's.
+    EXCEL PATH REMOVED, 2026-12-06 (owner: "Remove the old Excel data
+    system COMPLETELY ... If Tally data is missing or stale: show 'Not
+    available' / the freshness warning — NEVER fall back to any Excel
+    file"). This function is now Tally-only with no conditional: an
+    empty DataFrame means Tally genuinely has no bill-wise receivables
+    synced for the current company, and every caller must surface that
+    as "Not available" rather than substituting another figure. The
+    `DATA_SOURCE=excel` opt-in no longer affects outstanding at all.
 
     Caching: `_outstanding_cache` is the one shared cache `reset_
-    outstanding_cache()` clears, regardless of which path (Tally or
-    Excel) actually filled it — a real bug caught by this file's own
-    test_phase56_cache_consistency.py suite: the first version of this
-    fix tried Tally and returned its result directly without ever
-    setting `_outstanding_cache`, so the cache-reset contract those
-    tests already pin down silently broke for the Tally path."""
+    outstanding_cache()` clears — a real bug caught by this file's own
+    test_phase56_cache_consistency.py suite: an earlier version returned
+    the Tally result directly without ever setting `_outstanding_cache`,
+    silently breaking the cache-reset contract those tests pin down."""
     global _outstanding_cache
     if _outstanding_cache is not None:
         return _outstanding_cache
 
-    from utils.data_source_mode import is_tally_only
-
     tally_df = _load_outstanding_from_tally()
-    if not tally_df.empty:
-        _outstanding_cache = tally_df
-        return tally_df
-    if is_tally_only():
-        return pd.DataFrame()
-    return _load_outstanding_from_excel()
+    _outstanding_cache = tally_df
+    return tally_df
 
 
 def _load_outstanding_from_tally() -> pd.DataFrame:
-    """Same shape as `_load_outstanding_from_excel()`'s real output:
-    one row per BILL, `client_name`/`pending_amount`/`due_date`/
+    """One row per BILL — `client_name`/`pending_amount`/`due_date`/
     `overdue_days`/`ref_no` plus exactly one populated ageing-bucket
-    column — reuses the exact bucket/aging-category logic `agent_core.
-    tally_history.outstanding_rollup` already built and tested for this
-    same shape (never re-derived). Real, but genuinely partial: Tally's
-    "Bills Receivable" report returns real data for some companies
-    (confirmed: 84 real bills) and a bare empty envelope for others —
-    an empty result here is honest, not a bug, and `load_outstanding()`
-    above falls back to Excel (if not Tally-only) or returns empty."""
-    from agent_core.tally_history.outstanding_rollup import _aging_category, _bucket_for
-    from agent_core.tally_history.store import get_tally_historical_store
+    column, the shape `classify_client_risk()`, `cash_visibility.py` and
+    every other consumer already expects. Reuses the exact bucket/
+    aging-category logic `agent_core.tally_history.outstanding_rollup`
+    already built and tested (never re-derived).
 
-    records = get_tally_historical_store().list_all("outstanding")
-    if not records:
+    Fixed 2026-12-06: this read `store.list_all("outstanding")` and used
+    EVERY record. On an append-only snapshot store that means every past
+    sync run of every company file stacked together — Rs 3,84,97,946.31
+    against the Rs 1,23,89,053.08 Tally's own Bills Receivable report
+    actually returns. It now goes through `bills_current`, the single
+    place that reduces to the latest run of the CURRENT company; see
+    that module's docstring for the full measurement.
+
+    An empty result is honest (Tally has nothing synced for the current
+    company) and callers must surface "Not available" — never a
+    fallback to Excel or to another company's books."""
+    from agent_core.tally_history.bills_current import current_receivables
+    from agent_core.tally_history.outstanding_rollup import _aging_category, _bucket_for
+
+    snapshot = current_receivables()
+    if not snapshot.available:
         return pd.DataFrame()
 
     rows = []
-    for rec in records:
-        d = rec.get("data") or {}
-        pending = float(d.get("pending") or 0)
+    for d in snapshot.rows:
+        pending = abs(float(d.get("pending") or 0))
         overdue_days = int(d.get("overdue_days") or 0)
         bucket_name = _bucket_for(overdue_days)
         row = {
@@ -280,81 +282,22 @@ def _load_outstanding_from_tally() -> pd.DataFrame:
     return df.reset_index(drop=True)
 
 
-def _load_outstanding_from_excel() -> pd.DataFrame:
-    global _outstanding_cache
-    if _outstanding_cache is not None:
-        return _outstanding_cache
-
-    if not os.path.exists(OUTSTANDING_FILE):
-        return pd.DataFrame()
-    try:
-        xl = pd.ExcelFile(OUTSTANDING_FILE)
-        sheet = next((s for s in xl.sheet_names
-                      if "bills receivable" in s.lower() or "outstanding" in s.lower()),
-                     xl.sheet_names[0])
-        df = xl.parse(sheet, header=0)
-        df = df.dropna(how="all")
-        df.columns = [str(c).strip() for c in df.columns]
-
-        # ── FIX: Remove duplicate columns before any processing ──
-        df = _dedup(df)
-
-        col_map = {}
-        for col in df.columns:
-            c = col.strip().lower()
-            if "party" in c or ("name" in c and "party" in c):
-                col_map[col] = "client_name"
-            elif "pending" in c:              col_map[col] = "pending_amount"
-            elif "due date" in c:             col_map[col] = "due_date"
-            elif c == "date":                 col_map[col] = "bill_date"
-            elif "ref" in c:                  col_map[col] = "ref_no"
-            elif "po" in c and "date" not in c: col_map[col] = "po_no"
-            elif "<30" in c or "0-30" in c or "(<30" in c or "< 30" in c:    col_map[col] = "days_0_30"
-            elif "30-60" in c or "30 to 60" in c:             col_map[col] = "days_30_60"
-            elif "60-90" in c or "60 to 90" in c:             col_map[col] = "days_60_90"
-            elif "90-180" in c or "90 to 180" in c:           col_map[col] = "days_90_180"
-            elif "180-360" in c or "180 to 360" in c:         col_map[col] = "days_180_360"
-            elif ">360" in c or "360" in c:                   col_map[col] = "days_360_plus"
-
-        df = df.rename(columns=col_map)
-        df = _dedup(df)  # dedup after rename
-
-        if "pending_amount" in df.columns:
-            df["pending_amount"] = pd.to_numeric(
-                df["pending_amount"].astype(str).str.replace(",","").str.replace("₹",""),
-                errors="coerce").fillna(0)
-            df = df[df["pending_amount"] > 0]
-
-        # Numeric cols
-        for col in ["days_0_30","days_30_60","days_60_90",
-                    "days_90_180","days_180_360","days_360_plus"]:
-            if col in df.columns:
-                df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0)
-
-        # Dates
-        if "bill_date" in df.columns:
-            df["bill_date"] = pd.to_datetime(df["bill_date"], errors="coerce")
-        if "due_date" in df.columns:
-            df["due_date"] = pd.to_datetime(df["due_date"], errors="coerce")
-
-        # Overdue days
-        today = pd.Timestamp.now()
-        if "due_date" in df.columns:
-            df["overdue_days"] = (today - df["due_date"]).dt.days.fillna(0).clip(lower=0)
-
-        # Remove header rows
-        if "client_name" in df.columns:
-            df = df[df["client_name"].notna()]
-            df = df[~df["client_name"].astype(str).str.lower().str.contains(
-                "party|name|nan|total|sl.no|^$", na=False, regex=True)]
-
-        df = df.reset_index(drop=True)
-        _outstanding_cache = df
-        return df
-
-    except Exception as e:
-        print(f"Outstanding load error: {e}")
-        return pd.DataFrame()
+# REMOVED 2026-12-06 — `_load_outstanding_from_excel()`.
+#
+# Owner instruction: "Remove the old Excel data system COMPLETELY ...
+# If Tally data is missing or stale: show 'Not available' / the
+# freshness warning — NEVER fall back to any Excel file."
+#
+# This function parsed data/desk3_accounts/outstanding_data.xlsx, a file
+# that was archived on 2026-11-05 and has not existed at that path for a
+# month — so in practice it had been returning an empty DataFrame and
+# every caller read that as "zero outstanding, zero risk" (the real,
+# already-documented cause of the Collections Agent returning zero
+# drafts). Its only remaining callers were the DATA_SOURCE=excel opt-in
+# branch below and agent_core/data_accuracy/service.py's deliberate
+# Excel-vs-Tally comparison; both are gone with it. Outstanding now has
+# exactly one source: Tally's own Bills Receivable report, via
+# agent_core/tally_history/bills_current.py.
 
 
 def load_sales_data(year: str = None) -> pd.DataFrame:
@@ -836,170 +779,126 @@ def _tally_group_outstanding_total(group_name: str) -> float | None:
         return None
 
 
-# MASTER TASK v3 — multi-company fix. Company 2's "Bills Receivable"
-# report genuinely works (confirmed live: 84 real bills, unlike company
-# 1's bare empty envelope) — bill-wise ageing is REAL data now, not the
-# universally-unavailable case the original single-company switch
-# assumed. Kept structurally separate from the ledger-level total/
-# aging fields below rather than replacing them: bill-wise only covers
-# debtors with bill-wise tracking enabled in Tally (a real subset,
-# confirmed smaller than the full ledger-level total — ~Rs 20.0L vs
-# ~Rs 2.2Cr), so its bucket sums would NOT reconcile with total_
-# outstanding (the ledger-level figure) if forced into the same
-# "aging" field — that would silently break the existing "every rupee
-# in exactly one bucket" invariant other code already relies on.
-def _tally_bill_wise_outstanding() -> list[dict]:
-    try:
-        from agent_core.tally_history.outstanding_rollup import build_outstanding_rollup_from_store
-        return build_outstanding_rollup_from_store()
-    except Exception:
-        return []
+# Rewritten 2026-12-06 — owner instruction: outstanding everywhere "must
+# use ONLY the Tally-synced Bills Receivable / Bills Payable data
+# (party-wise, bill-wise, ageing buckets)".
+#
+# What changed and why. Until now `total_outstanding` was the LEDGER-level
+# figure (Tally's Balance Sheet "Sundry Debtors" group total, with a
+# ledger-sum fallback) and `aging` was always `{}` — the comment above
+# this function used to say bill-wise ageing was "explicitly NOT
+# available from Tally in this environment". That was true when it was
+# written and is no longer: Tally's Bills Receivable report returns 84
+# real bills for the current company, and its mirror Bills Payable
+# returns 228, both with Tally's own computed overdue days. Ageing is
+# real now, so it is reported.
+#
+# The bill-wise figures come from agent_core/tally_history/bills_current.py
+# — the one place that reduces the append-only snapshot store to the
+# latest run of the CURRENT company. Every previous caller summed the
+# whole store and got Rs 3.85 Cr instead of Rs 1.24 Cr.
+#
+# Tally's own Balance Sheet group total is still fetched, but as a
+# RECONCILIATION line beside the bill-wise figure, never as a silent
+# substitute — the two disagree (0.76% on receivables, 402% on payables,
+# measured live 2026-12-06) and that disagreement is Tally's own, so it
+# is surfaced rather than resolved here. See bills_current.reconciliation().
+def _bill_wise_section(entity_type: str) -> dict:
+    """One side's complete bill-wise answer: total, bills, parties, the
+    six ageing buckets, the top parties, and the Balance Sheet
+    cross-check. Always reports `available` honestly — a missing Tally
+    sync yields available=False with a reason, never a substitute."""
+    from agent_core.tally_history.bills_current import (
+        BUCKET_LABELS,
+        current_payables,
+        current_receivables,
+        reconciliation,
+    )
+
+    snapshot = current_receivables() if entity_type == "outstanding" else current_payables()
+    section = snapshot.to_summary()
+    if not snapshot.available:
+        section["top_parties"] = []
+        section["reconciliation"] = {"comparable": False, "reason": snapshot.reason}
+        return section
+    section["top_parties"] = [
+        {
+            "client": party["party"],
+            "amount": party["total_outstanding"],
+            "bill_count": party["bill_count"],
+            "max_overdue_days": party["max_overdue_days"],
+            "aging_category": party["aging_category"],
+        }
+        for party in snapshot.by_party()[:10]
+    ]
+    section["aging"] = {BUCKET_LABELS[name]: value for name, value in snapshot.buckets().items()}
+    section["reconciliation"] = reconciliation(snapshot)
+    return section
 
 
 def calculate_outstanding_analysis() -> dict:
     od_cfg = _get_od_settings()
     od_limit = od_cfg.get("od_limit", 2500000)
 
-    # MASTER TASK v3 — owner decision (2026-11-04): ledger-level Tally
-    # data is now the PRIMARY source for total_outstanding/top_outstanding
-    # — bill-wise ageing (what "aging"/"critical_amount"/"critical_count"
-    # below used to mean) is explicitly NOT available from Tally in this
-    # environment (its "Bills Receivable" report returns a bare empty
-    # envelope, confirmed repeatedly this session) — reported honestly as
-    # unavailable (empty aging dict, same "no data" convention this
-    # function already used when the Excel source was empty) rather than
-    # silently substituted with stale Excel ageing that would no longer
-    # sum to the new total. Falls back to the Excel path below only if
-    # Tally has no ledger_outstanding data at all (e.g. never synced).
-    tally_rows = _tally_ledger_level_outstanding()
-    group_total = _tally_group_outstanding_total("Sundry Debtors")
-    if tally_rows or group_total is not None:
-        ledger_level_sum = sum(r["closing_balance"] for r in tally_rows)
-        # Authoritative when available (owner decision, see
-        # _tally_group_outstanding_total()'s own docstring); ledger-level
-        # sum is only ever a fallback when Tally's own Balance Sheet
-        # report itself is unreachable, and is labeled as such below.
-        total_out = group_total if group_total is not None else ledger_level_sum
-        od_pct = min(total_out / od_limit * 100, 100) if od_limit else 0
-        top_out = sorted(tally_rows, key=lambda r: -r["closing_balance"])[:10]
+    receivables = _bill_wise_section("outstanding")
+    payables = _bill_wise_section("payable")
 
-        # MASTER TASK v3 — multi-company fix. Additive, never required to
-        # reconcile with total_outstanding above (see _tally_bill_wise_
-        # outstanding()'s own comment) — a real but PARTIAL bill-wise
-        # view, present only for companies whose Bills Receivable report
-        # actually returns data (company 2; company 1's returns empty).
-        bill_wise_rows = _tally_bill_wise_outstanding()
-        bill_wise_buckets = {name: 0.0 for name in ("days_0_30", "days_30_60", "days_60_90", "days_90_180", "days_180_360", "days_360_plus")}
-        for row in bill_wise_rows:
-            for name in bill_wise_buckets:
-                bill_wise_buckets[name] += row.get(name, 0.0)
-        bill_wise_top = sorted(bill_wise_rows, key=lambda r: -r["total_outstanding"])[:10]
-
+    if not receivables["available"]:
+        # Owner requirement 3 — no Excel fallback, no ledger-level
+        # substitute, no prior company's books. "Not available", with the
+        # specific reason, and the caller shows the freshness warning.
         return {
-            "total_outstanding": total_out,
-            "od_limit": od_limit,
-            "od_pct": od_pct,
-            "od_free": max(od_limit - total_out, 0),
-            "critical_amount": 0,
-            "critical_count": 0,
-            "overdue_count": len(tally_rows),
-            "top_outstanding": [{"client": r["ledger_name"], "amount": r["closing_balance"]} for r in top_out],
-            "aging": {},
-            "source": "tally_balance_sheet_group" if group_total is not None else "tally_ledger_level_fallback",
-            "ageing_available": False,
-            # Reconciliation (owner decision, 2026-11-05) — the ledger-level
-            # list is party-wise detail only; this makes the gap against
-            # the authoritative Tally group total explicit rather than
-            # letting the two numbers silently disagree.
-            "ledger_level_sum": ledger_level_sum,
-            "reconciliation_diff": (total_out - ledger_level_sum) if group_total is not None else None,
-            "bill_wise_available": bool(bill_wise_rows),
-            "bill_wise_total": sum(r["total_outstanding"] for r in bill_wise_rows),
-            "bill_wise_bill_count": sum(r["bill_count"] for r in bill_wise_rows),
-            "bill_wise_aging": bill_wise_buckets,
-            "bill_wise_top_customers": [
-                {"client": r["client_name"], "amount": r["total_outstanding"], "aging_category": r["aging_category"]}
-                for r in bill_wise_top
-            ],
-        }
-
-    # Owner decision (2026-11-05) — Tally-only mode. Tally having no
-    # ledger_outstanding data at all is reported honestly as
-    # NOT_AVAILABLE — never a silent read of the now-archived Excel
-    # outstanding register. DATA_SOURCE=excel (explicit opt-in only)
-    # still runs the original Excel fallback below for a future
-    # owner-directed rollback.
-    from utils.data_source_mode import is_tally_only
-
-    if is_tally_only():
-        return {
-            "total_outstanding": None, "od_limit": od_limit, "od_pct": None,
-            "od_free": None, "critical_amount": None, "critical_count": None,
-            "overdue_count": None, "top_outstanding": [], "aging": {},
-            "source": "tally_ledger_level", "ageing_available": False,
             "status": "DATA_NOT_AVAILABLE",
-            "reason": "Tally has no ledger_outstanding data (never synced for the open company).",
+            "reason": receivables.get("reason"),
+            "total_outstanding": None,
+            "od_limit": od_limit, "od_pct": None, "od_free": None,
+            "critical_amount": None, "critical_count": None, "overdue_count": None,
+            "top_outstanding": [], "aging": {}, "ageing_available": False,
+            "source": "tally_bills_receivable",
+            "receivables": receivables,
+            "payables": payables,
         }
 
-    # Real bug fix 2026-11-10: this branch is only reached when the owner
-    # has explicitly opted into DATA_SOURCE=excel AND Tally's own ledger/
-    # group totals are unavailable — its whole point is "use Excel," so
-    # it must call the explicit Excel-only loader, not the now-Tally-
-    # bill-wise-first load_outstanding() (which would otherwise return
-    # real Tally bill-wise data here even in an explicit Excel fallback,
-    # defeating the DATA_SOURCE=excel opt-in).
-    df = _load_outstanding_from_excel()
-
-    if df.empty:
-        bill_df = load_all_billing()
-        if not bill_df.empty and "outstanding_amount" in bill_df.columns:
-            total_out = bill_df["outstanding_amount"].sum()
-            pending   = bill_df[bill_df["payment_status"] == "pending"]
-            return {
-                "total_outstanding": total_out,
-                "od_limit":    od_limit,
-                "od_pct":      min(total_out / od_limit * 100, 100) if od_limit else 0,
-                "od_free":     max(od_limit - total_out, 0),
-                "critical_count":  0,
-                "overdue_count":   len(pending),
-                "top_outstanding": [],
-                "aging":           {},
-                "source": "excel_billing",
-                "ageing_available": False,
-            }
-        return {"total_outstanding":0,"od_limit":od_limit,"od_pct":0,
-                "od_free":od_limit,"critical_count":0,"overdue_count":0,
-                "top_outstanding":[],"aging":{},
-                "source": "none", "ageing_available": False}
-
-    total_out = df["pending_amount"].sum() if "pending_amount" in df.columns else 0
-    od_pct    = min(total_out / od_limit * 100, 100) if od_limit else 0
-
-    aging = {}
-    for col, label in [("days_0_30","0-30"),("days_30_60","30-60"),
-                        ("days_60_90","60-90"),("days_90_180","90-180"),
-                        ("days_180_360","180-360"),("days_360_plus","360+")]:
-        if col in df.columns:
-            aging[label] = pd.to_numeric(df[col], errors="coerce").fillna(0).sum()
-
-    top_out = []
-    if "client_name" in df.columns and "pending_amount" in df.columns:
-        df_clean = _dedup(df)
-        top = df_clean.groupby("client_name")["pending_amount"].sum().nlargest(10)
-        top_out = [{"client": k, "amount": v} for k, v in top.items()]
+    total_out = receivables["total"]
+    aging = receivables["aging"]
+    critical_amount = aging.get("360+", 0.0)
+    critical_count = sum(
+        1 for party in receivables["top_parties"] if party["aging_category"].startswith("Critical")
+    )
 
     return {
+        # The headline figure is now the bill-wise total — exact to
+        # Tally's own Bills Receivable report.
         "total_outstanding": total_out,
-        "od_limit":          od_limit,
-        "od_pct":            od_pct,
-        "od_free":           max(od_limit - total_out, 0),
-        "critical_amount":   aging.get("360+", 0),
-        "critical_count":    int((df["days_360_plus"] > 0).sum()) if "days_360_plus" in df.columns else 0,
-        "overdue_count":     len(df),
-        "top_outstanding":   top_out,
-        "aging":             aging,
-        "source": "excel_outstanding",
+        "od_limit": od_limit,
+        "od_pct": min(total_out / od_limit * 100, 100) if od_limit else 0,
+        "od_free": max(od_limit - total_out, 0),
+        "critical_amount": critical_amount,
+        "critical_count": critical_count,
+        "overdue_count": receivables["bill_count"],
+        "top_outstanding": [{"client": p["client"], "amount": p["amount"]} for p in receivables["top_parties"]],
+        # Real ageing, for the first time — every rupee in exactly one
+        # of the six buckets, summing to total_outstanding.
+        "aging": aging,
         "ageing_available": True,
+        "source": "tally_bills_receivable",
+        "synced_at": receivables.get("synced_at"),
+        "source_company": receivables.get("source_company"),
+        # Both sides in full, for any caller that wants party/bill detail
+        # or needs to show the Balance Sheet cross-check.
+        "receivables": receivables,
+        "payables": payables,
+        # Kept under their long-standing names so existing consumers of
+        # the bill_wise_* fields keep working; they now describe the SAME
+        # figures as the headline above rather than a separate partial view.
+        "bill_wise_available": True,
+        "bill_wise_total": total_out,
+        "bill_wise_bill_count": receivables["bill_count"],
+        "bill_wise_aging": receivables["buckets"],
+        "bill_wise_top_customers": [
+            {"client": p["client"], "amount": p["amount"], "aging_category": p["aging_category"]}
+            for p in receivables["top_parties"]
+        ],
     }
 
 

@@ -85,6 +85,14 @@ def _ingest_master_batch(entity_type: str, rows: list[dict[str, Any]], source_co
             overridden = store.remove_records(existing_keys)
 
     result = store.append_records(entity_type, normalized, keys, source="tally_master")
+    # Snapshot manifest, 2026-12-06 — ledger_outstanding and
+    # stock_item_current are current-state snapshots and are read back as
+    # "what is true right now", so they need the same "which keys did
+    # this run see" record the bill reports do. See ingestion.py's own
+    # _record_snapshot_manifest() and snapshot_manifest.py's docstring.
+    from agent_core.tally_history.ingestion import _record_snapshot_manifest
+
+    _record_snapshot_manifest(entity_type, source_company, keys, store_dir=getattr(store, "_store_dir", None))
     result_dict = result.to_dict()
     result_dict["overridden"] = overridden
     return result_dict
