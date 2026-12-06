@@ -472,6 +472,164 @@ class TestMasterSyncAbortsOnCompanyMismatch(unittest.TestCase):
         self.assertEqual(stored["source_company"], "Permaweld Private Limited 2025-2026")
 
 
+class TestIngestionNonDefaultCompanyOpen(unittest.TestCase):
+    """Real bug fix, 2026-12-06 — a genuinely-open, configured-but-not-
+    DEFAULT company must still fetch real data (never a silent zero-record
+    "OK") and must surface a loud, logged warning rather than finishing
+    quietly. TALLY_COMPANIES lists two companies; Tally answers as the
+    FIRST (non-default/non-last) one."""
+
+    TWO_COMPANIES = (
+        '[{"name": "Permaweld Private Limited 2025-2026"}, '
+        '{"name": "Permaweld Private Limited 2026-27"}]'
+    )
+
+    def setUp(self):
+        import tempfile
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+
+        from agent_core.customer_identity.store import CustomerIdentityStore
+        from agent_core.tally_history.store import TallyHistoricalStore
+
+        self._store = TallyHistoricalStore(store_dir=self._tmp.name)
+        self._identity_store = CustomerIdentityStore(store_dir=self._tmp.name, store_file="identity.json")
+
+        p1 = patch("agent_core.tally_history.ingestion.get_tally_historical_store", return_value=self._store)
+        p1.start(); self.addCleanup(p1.stop)
+        p1b = patch("agent_core.tally_history.store.get_tally_historical_store", return_value=self._store)
+        p1b.start(); self.addCleanup(p1b.stop)
+        p2 = patch("agent_core.customer_identity.service.get_customer_identity_store", return_value=self._identity_store)
+        p2.start(); self.addCleanup(p2.stop)
+
+        from agent_core.tally_history.sync_cursor import SyncCursorStore
+        self._cursor_store = SyncCursorStore(store_dir=self._tmp.name, store_file="sync_cursors.json")
+        p3 = patch("agent_core.tally_history.ingestion.get_sync_cursor_store", return_value=self._cursor_store)
+        p3.start(); self.addCleanup(p3.stop)
+
+        p4 = patch("agent_core.tally_history.ingestion._log_ingestion_run")
+        self._log_mock = p4.start()
+        self.addCleanup(p4.stop)
+
+    def test_run_ingestion_fetches_real_data_and_warns_for_non_default_company(self):
+        import pandas as pd
+        from agent_core.tally_history.ingestion import run_ingestion
+
+        sales_df = pd.DataFrame([
+            {"date": "2026-04-01", "voucher_no": "S-1", "party": "Acme", "vch_type": "Sales", "amount": 1000.0},
+        ])
+        with patch.dict("os.environ", {"TALLY_COMPANIES": self.TWO_COMPANIES}, clear=False), \
+             patch("utils.tally_connector.is_tally_running", return_value=True), \
+             patch("utils.tally_connector.get_company_name", return_value="Permaweld Private Limited 2025-2026"), \
+             patch("utils.tally_connector.fetch_sales_live", return_value=sales_df), \
+             patch("utils.tally_connector.fetch_purchases_live", return_value=pd.DataFrame()), \
+             patch("utils.tally_connector.fetch_stock_live", return_value=pd.DataFrame()), \
+             patch("utils.tally_connector.fetch_outstanding_live", return_value=pd.DataFrame()), \
+             patch("utils.tally_connector.fetch_payables_live", return_value=pd.DataFrame()), \
+             patch("utils.tally_connector.fetch_receipts_live", return_value=pd.DataFrame()), \
+             patch("utils.tally_connector.fetch_payments_live", return_value=pd.DataFrame()), \
+             patch("utils.tally_connector.fetch_journal_live", return_value=pd.DataFrame()), \
+             patch("utils.tally_connector.fetch_contra_live", return_value=pd.DataFrame()), \
+             patch("utils.tally_connector.fetch_sales_returns_live", return_value=pd.DataFrame()), \
+             patch("utils.tally_connector.fetch_purchase_returns_live", return_value=pd.DataFrame()), \
+             patch("agent_core.customer_identity.service.resolve_or_create_canonical_customer", return_value={"canonical_customer_id": None}):
+            result = run_ingestion(from_date="20260401", to_date="20260401")
+
+        # Not a silent "OK with zero records" — real data was captured.
+        self.assertEqual(result["status"], "PARTIAL_ERROR")
+        self.assertEqual(result["source_company"], "Permaweld Private Limited 2025-2026")
+        self.assertEqual(result["records_added"], 1)
+        self.assertEqual(self._store.count("sales"), 1)
+        self.assertTrue(any(e.startswith("NON_DEFAULT_COMPANY_OPEN:") for e in result["errors"]))
+        self.assertTrue(self._log_mock.called)
+
+    def test_run_ingestion_default_company_open_has_no_warning(self):
+        import pandas as pd
+        from agent_core.tally_history.ingestion import run_ingestion
+
+        with patch.dict("os.environ", {"TALLY_COMPANIES": self.TWO_COMPANIES}, clear=False), \
+             patch("utils.tally_connector.is_tally_running", return_value=True), \
+             patch("utils.tally_connector.get_company_name", return_value="Permaweld Private Limited 2026-27"), \
+             patch("utils.tally_connector.fetch_sales_live", return_value=pd.DataFrame()), \
+             patch("utils.tally_connector.fetch_purchases_live", return_value=pd.DataFrame()), \
+             patch("utils.tally_connector.fetch_stock_live", return_value=pd.DataFrame()), \
+             patch("utils.tally_connector.fetch_outstanding_live", return_value=pd.DataFrame()), \
+             patch("utils.tally_connector.fetch_payables_live", return_value=pd.DataFrame()), \
+             patch("utils.tally_connector.fetch_receipts_live", return_value=pd.DataFrame()), \
+             patch("utils.tally_connector.fetch_payments_live", return_value=pd.DataFrame()), \
+             patch("utils.tally_connector.fetch_journal_live", return_value=pd.DataFrame()), \
+             patch("utils.tally_connector.fetch_contra_live", return_value=pd.DataFrame()), \
+             patch("utils.tally_connector.fetch_sales_returns_live", return_value=pd.DataFrame()), \
+             patch("utils.tally_connector.fetch_purchase_returns_live", return_value=pd.DataFrame()):
+            result = run_ingestion(from_date="20260401", to_date="20260401")
+
+        self.assertEqual(result["status"], "OK")
+        self.assertEqual(result["errors"], [])
+
+
+class TestMasterSyncNonDefaultCompanyOpen(unittest.TestCase):
+    """Same real-bug coverage as TestIngestionNonDefaultCompanyOpen, for
+    run_master_sync() / run_stock_and_outstanding_sync()."""
+
+    TWO_COMPANIES = TestIngestionNonDefaultCompanyOpen.TWO_COMPANIES
+
+    def setUp(self):
+        import tempfile
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+
+        from agent_core.tally_history.store import TallyHistoricalStore
+        self._store = TallyHistoricalStore(store_dir=self._tmp.name)
+        p1 = patch("agent_core.tally_history.master_sync.get_tally_historical_store", return_value=self._store)
+        p1.start(); self.addCleanup(p1.stop)
+
+        p2 = patch("agent_core.tally_history.ingestion._log_ingestion_run")
+        self._log_mock = p2.start()
+        self.addCleanup(p2.stop)
+
+    def test_run_master_sync_fetches_real_data_and_warns_for_non_default_company(self):
+        from agent_core.tally_history.master_sync import run_master_sync
+
+        with patch.dict("os.environ", {"TALLY_COMPANIES": self.TWO_COMPANIES}, clear=False), \
+             patch("utils.tally_connector.is_tally_running", return_value=True), \
+             patch("utils.tally_connector.get_company_name", return_value="Permaweld Private Limited 2025-2026"), \
+             patch("utils.tally_connector.fetch_companies_live", return_value=[{"name": "Permaweld Private Limited 2025-2026", "starting_from": "1-Apr-25"}]), \
+             patch("utils.tally_connector.fetch_groups_live", return_value=[]), \
+             patch("utils.tally_connector.fetch_voucher_types_live", return_value=[]), \
+             patch("utils.tally_connector.fetch_stock_groups_live", return_value=[]), \
+             patch("utils.tally_connector.fetch_stock_categories_live", return_value=[]), \
+             patch("utils.tally_connector.fetch_units_live", return_value=[]), \
+             patch("utils.tally_connector.fetch_godowns_live", return_value=[]), \
+             patch("utils.tally_connector.fetch_cost_centres_live", return_value=[]), \
+             patch("utils.tally_connector.fetch_cost_categories_live", return_value=[]), \
+             patch("utils.tally_connector.fetch_currencies_live", return_value=[]), \
+             patch("utils.tally_connector.fetch_tax_units_live", return_value=[]), \
+             patch("utils.tally_connector.fetch_ledger_masters_live", return_value=[{"name": "Acme", "parent": "Sundry Debtors"}]), \
+             patch("utils.tally_connector.fetch_stock_item_masters_live", return_value=[]):
+            result = run_master_sync()
+
+        self.assertEqual(result["status"], "PARTIAL_ERROR")
+        self.assertEqual(result["source_company"], "Permaweld Private Limited 2025-2026")
+        self.assertEqual(self._store.count("ledger_master"), 1)  # real data fetched, not zero
+        self.assertTrue(any(e.startswith("NON_DEFAULT_COMPANY_OPEN:") for e in result["errors"]))
+
+    def test_run_stock_and_outstanding_sync_fetches_real_data_and_warns_for_non_default_company(self):
+        from agent_core.tally_history.master_sync import run_stock_and_outstanding_sync
+
+        with patch.dict("os.environ", {"TALLY_COMPANIES": self.TWO_COMPANIES}, clear=False), \
+             patch("utils.tally_connector.is_tally_running", return_value=True), \
+             patch("utils.tally_connector.get_company_name", return_value="Permaweld Private Limited 2025-2026"), \
+             patch("utils.tally_connector.fetch_stock_item_current_balances_live", return_value=[{"name": "Widget", "closing_qty": 5}]), \
+             patch("utils.tally_connector.fetch_ledger_masters_live", return_value=[]), \
+             patch("utils.tally_connector.fetch_groups_live", return_value=[]):
+            result = run_stock_and_outstanding_sync()
+
+        self.assertEqual(result["status"], "PARTIAL_ERROR")
+        self.assertEqual(result["source_company"], "Permaweld Private Limited 2025-2026")
+        self.assertEqual(self._store.count("stock_item_current"), 1)  # real data fetched, not zero
+        self.assertTrue(any(e.startswith("NON_DEFAULT_COMPANY_OPEN:") for e in result["errors"]))
+
+
 class TestDataAccuracyTallyConnectionCheck(unittest.TestCase):
     """agent_core.data_accuracy.service.check_tally_connection()."""
 
@@ -506,6 +664,48 @@ class TestDataAccuracyTallyConnectionCheck(unittest.TestCase):
             result = check_tally_connection()
 
         self.assertEqual(result["status"], "TALLY_UNAVAILABLE")
+
+    def test_reports_non_default_company_open(self):
+        """Real bug fix, 2026-12-06 — a genuinely-open but non-default
+        configured company must never be reported as plain "OK" with no
+        explanation."""
+        from agent_core.data_accuracy.service import check_tally_connection
+
+        two_companies = (
+            '[{"name": "Permaweld Private Limited 2025-2026"}, '
+            '{"name": "Permaweld Private Limited 2026-27"}]'
+        )
+        with patch.dict("os.environ", {"TALLY_COMPANIES": two_companies}, clear=False), \
+             patch("utils.tally_connector.is_tally_running", return_value=True), \
+             patch("utils.tally_connector.get_company_name", return_value="Permaweld Private Limited 2025-2026"):
+            result = check_tally_connection()
+
+        self.assertEqual(result["status"], "NON_DEFAULT_COMPANY_OPEN")
+        self.assertEqual(result["configured_company"], "Permaweld Private Limited 2026-27")
+        self.assertEqual(result["actual_company"], "Permaweld Private Limited 2025-2026")
+        self.assertIn("NON_DEFAULT_COMPANY_OPEN:", result["message"])
+
+    def test_non_default_company_open_becomes_a_high_finding_in_the_combined_report(self):
+        import pandas as pd
+        from agent_core.data_accuracy import service as data_accuracy
+
+        two_companies = (
+            '[{"name": "Permaweld Private Limited 2025-2026"}, '
+            '{"name": "Permaweld Private Limited 2026-27"}]'
+        )
+        with patch.dict("os.environ", {"TALLY_COMPANIES": two_companies}, clear=False), \
+             patch("utils.tally_connector.is_tally_running", return_value=True), \
+             patch("utils.tally_connector.get_company_name", return_value="Permaweld Private Limited 2025-2026"), \
+             patch("utils.sales_loader.load_all_years", return_value=pd.DataFrame()), \
+             patch("smart_accounts.load_outstanding", return_value=pd.DataFrame()), \
+             patch("utils.stock_loader.get_combined_stock_df", return_value=pd.DataFrame()), \
+             patch("agent_core.data_accuracy.service.SALES_INVOICES_PATH", r"C:\does\not\exist.json"), \
+             patch("agent_core.data_accuracy.service.STOCK_TRANSACTIONS_PATH", r"C:\does\not\exist2.json"):
+            result = data_accuracy.run_data_accuracy_check()
+
+        findings = [f for f in result.findings if f["type"] == "tally_non_default_company_open"]
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["severity"], "high")
 
     def test_company_mismatch_becomes_a_critical_finding_in_the_combined_report(self):
         import pandas as pd

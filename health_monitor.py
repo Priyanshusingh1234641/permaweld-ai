@@ -71,6 +71,12 @@ CHECKS = {
     # is the minimal-footprint liveness check: proves the process is
     # accepting connections without rendering a page or touching auth.
     "nextapp": {"kind": "tcp", "host": "127.0.0.1", "port": 3000},
+    # Real bug fix, 2026-12-06 — see check_tally_company()'s own
+    # docstring. Deliberately absent from RECOVERY_TASK_NAMES below: a
+    # wrong/unexpected Tally company isn't something schtasks /run can
+    # fix (it's a human action — load the right company in Tally), so
+    # attempt_recovery() correctly no-ops for this check.
+    "tally_company": {"kind": "tally_company"},
 }
 
 # Maps each CHECKS key to the Scheduled Task that would relaunch its
@@ -130,6 +136,33 @@ def check_tcp(host: str, port: int, timeout: float = REQUEST_TIMEOUT_SECONDS) ->
         return False, f"TCP connect failed on {host}:{port}: {type(e).__name__}: {e}"
 
 
+def check_tally_company() -> tuple[bool, str]:
+    """Real bug fix, 2026-12-06 — a scheduled sync running against the
+    wrong (COMPANY_MISMATCH) or a valid-but-unexpected
+    (NON_DEFAULT_COMPANY_OPEN) Tally company used to be silently
+    invisible outside the Data Accuracy page; now also surfaced here,
+    on the SAME schedule every other service's health already is.
+    Read-only: reuses agent_core.data_accuracy.service.
+    check_tally_connection(), which itself only ever calls Tally's own
+    read-only "who are you" check — never a report pull. TALLY_UNAVAILABLE
+    and NOT_CONFIGURED are deliberately treated as healthy here (same
+    established convention as ingestion.py's own TALLY_UNAVAILABLE
+    handling): Tally being closed for the night on a shared laptop is
+    routine, not actionable, and alerting on it every 5 minutes would
+    bury the one state that IS actionable in noise. Never raises — an
+    import or call failure here must never crash the whole health poll."""
+    try:
+        from agent_core.data_accuracy.service import check_tally_connection
+
+        result = check_tally_connection()
+        status = result.get("status")
+        if status in ("COMPANY_MISMATCH", "NON_DEFAULT_COMPANY_OPEN"):
+            return False, result.get("message") or f"Tally company check: {status}"
+        return True, f"Tally company check: {status}"
+    except Exception as e:  # noqa: BLE001
+        return True, f"Tally company check unavailable: {type(e).__name__}: {e}"
+
+
 def run_checks(checks: dict | None = None) -> dict:
     """Pure(ish) — takes a checks dict, returns {name: (ok, detail)}. Takes
     `checks` as a parameter (default: the module-level CHECKS, resolved
@@ -144,6 +177,8 @@ def run_checks(checks: dict | None = None) -> dict:
     for name, spec in checks.items():
         if spec["kind"] == "http":
             results[name] = check_http(spec["url"], allow_degraded=spec.get("allow_degraded", False))
+        elif spec["kind"] == "tally_company":
+            results[name] = check_tally_company()
         else:
             results[name] = check_tcp(spec["host"], spec["port"])
     return results

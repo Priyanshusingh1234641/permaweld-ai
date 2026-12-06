@@ -134,6 +134,111 @@ class TestVerifyTargetCompanyAcceptsAnyConfiguredCompany(unittest.TestCase):
         self.assertIn("Permaweld Private Limited 2025-2026", ctx.exception.configured)
 
 
+class TestTargetCompanyContext(unittest.TestCase):
+    """Real bug fix, 2026-12-06 — run_ingestion()/run_master_sync()/
+    run_stock_and_outstanding_sync() each verify which company Tally is
+    actually open as, but every individual fetch_*_live() call used to
+    independently default back to .env's configured company regardless
+    — confirmed live: a genuinely-open, still-valid, non-default
+    company caused every fetch to silently return zero records (Tally
+    rejected the mis-scoped request; the connector's own try/except
+    turned that into an empty result, not a raised error).
+    target_company_context() closes this gap without needing to thread
+    a `company` parameter through every one of the ~15 fetch_*_live()
+    functions."""
+
+    def test_override_is_used_by_inject_current_company_when_active(self):
+        from utils.tally_company import inject_current_company, target_company_context
+
+        xml = "<ENVELOPE><STATICVARIABLES></STATICVARIABLES></ENVELOPE>"
+        with patch.dict("os.environ", {"TALLY_COMPANY": "Configured Default Co"}, clear=False):
+            with target_company_context("Some Other Open Co"):
+                result = inject_current_company(xml)
+        self.assertIn("Some Other Open Co", result)
+        self.assertNotIn("Configured Default Co", result)
+
+    def test_falls_back_to_the_configured_default_once_the_context_exits(self):
+        from utils.tally_company import inject_current_company, target_company_context
+
+        xml = "<ENVELOPE><STATICVARIABLES></STATICVARIABLES></ENVELOPE>"
+        with patch.dict("os.environ", {"TALLY_COMPANY": "Configured Default Co"}, clear=False):
+            with target_company_context("Some Other Open Co"):
+                pass
+            result = inject_current_company(xml)
+        self.assertIn("Configured Default Co", result)
+        self.assertNotIn("Some Other Open Co", result)
+
+    def test_none_override_is_a_harmless_no_op(self):
+        from utils.tally_company import inject_current_company, target_company_context
+
+        xml = "<ENVELOPE><STATICVARIABLES></STATICVARIABLES></ENVELOPE>"
+        with patch.dict("os.environ", {"TALLY_COMPANY": "Configured Default Co"}, clear=False):
+            with target_company_context(None):
+                result = inject_current_company(xml)
+        self.assertIn("Configured Default Co", result)
+
+    def test_an_explicit_company_argument_still_wins_over_the_active_context(self):
+        """inject_current_company()'s own `company` parameter (e.g. a
+        deliberate one-off historical-backfill call) must still take
+        precedence over an ambient context override — never silently
+        overridden by it."""
+        from utils.tally_company import inject_current_company, target_company_context
+
+        xml = "<ENVELOPE><STATICVARIABLES></STATICVARIABLES></ENVELOPE>"
+        with target_company_context("Context Co"):
+            result = inject_current_company(xml, company="Explicit Co")
+        self.assertIn("Explicit Co", result)
+        self.assertNotIn("Context Co", result)
+
+    def test_exception_inside_the_context_still_resets_the_override(self):
+        from utils.tally_company import inject_current_company, target_company_context
+
+        xml = "<ENVELOPE><STATICVARIABLES></STATICVARIABLES></ENVELOPE>"
+        with patch.dict("os.environ", {"TALLY_COMPANY": "Configured Default Co"}, clear=False):
+            with self.assertRaises(ValueError):
+                with target_company_context("Some Other Open Co"):
+                    raise ValueError("boom")
+            result = inject_current_company(xml)
+        self.assertIn("Configured Default Co", result)
+
+
+class TestNonDefaultCompanyWarning(unittest.TestCase):
+    def test_none_when_actual_matches_the_configured_default(self):
+        from utils.tally_company import non_default_company_warning
+
+        with patch.dict("os.environ", {"TALLY_COMPANY": "Permaweld Private Limited 2026-27"}, clear=False):
+            self.assertIsNone(non_default_company_warning("Permaweld Private Limited 2026-27"))
+
+    def test_none_when_actual_matches_case_and_whitespace_insensitively(self):
+        from utils.tally_company import non_default_company_warning
+
+        with patch.dict("os.environ", {"TALLY_COMPANY": "Permaweld Private Limited 2026-27"}, clear=False):
+            self.assertIsNone(non_default_company_warning("  permaweld private limited   2026-27  "))
+
+    def test_warning_when_actual_differs_from_the_configured_default(self):
+        from utils.tally_company import non_default_company_warning
+
+        with patch.dict("os.environ", {"TALLY_COMPANIES": _TWO_COMPANIES}, clear=False):
+            warning = non_default_company_warning("Permaweld Private Limited (from 1-Apr-24)")
+        self.assertIsNotNone(warning)
+        self.assertIn("Permaweld Private Limited (from 1-Apr-24)", warning)
+        self.assertIn("Permaweld Private Limited 2025-2026", warning)  # the configured default
+        self.assertIn("NON_DEFAULT_COMPANY_OPEN", warning)
+
+    def test_none_when_nothing_is_configured(self):
+        from utils.tally_company import non_default_company_warning
+
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertIsNone(non_default_company_warning("Anything"))
+
+    def test_none_when_actual_is_empty(self):
+        from utils.tally_company import non_default_company_warning
+
+        with patch.dict("os.environ", {"TALLY_COMPANY": "Configured Co"}, clear=False):
+            self.assertIsNone(non_default_company_warning(None))
+            self.assertIsNone(non_default_company_warning(""))
+
+
 class TestIngestMasterBatchOverride(unittest.TestCase):
     """_ingest_master_batch()'s override_existing — master data is
     name-keyed, so a second company's version of a same-named ledger/

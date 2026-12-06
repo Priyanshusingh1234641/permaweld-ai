@@ -512,6 +512,27 @@ def compute_data_notes(sales: dict[str, Any], stock: dict[str, Any], dispatch: d
         notes.append(f"Dispatch: stock manager's report of {dispatch['as_of_date']}.")
     elif dispatch.get("exception"):
         notes.append(f"Dispatch: {dispatch['exception']}")
+
+    # Real bug fix, 2026-12-06 — a wrong (COMPANY_MISMATCH) or valid-but-
+    # unexpected (NON_DEFAULT_COMPANY_OPEN) Tally company used to be
+    # invisible outside the Data Accuracy page; this report must never
+    # imply today's figures are current without surfacing that. Reuses
+    # the SAME read-only check health_monitor.py's check_tally_company()
+    # and data_accuracy.service's own finding already rely on — never a
+    # second way to ask Tally who it is. TALLY_UNAVAILABLE is deliberately
+    # NOT noted here (same established convention as ingestion.py's own
+    # handling): Tally being closed outside office hours is routine, not
+    # a reason to caveat every single report. Never raises — a failed
+    # check here must never break report generation.
+    try:
+        from agent_core.data_accuracy.service import check_tally_connection
+
+        tally_check = check_tally_connection()
+        if tally_check.get("status") in ("COMPANY_MISMATCH", "NON_DEFAULT_COMPANY_OPEN"):
+            notes.append(tally_check.get("message") or f"Tally: {tally_check['status']}")
+    except Exception:  # noqa: BLE001
+        pass
+
     return notes
 
 

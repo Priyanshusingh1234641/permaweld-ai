@@ -32,9 +32,11 @@ schema bug) is not repeated here.
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import re
+from contextlib import contextmanager
 from xml.sax.saxutils import escape
 
 from dotenv import load_dotenv
@@ -115,6 +117,75 @@ def get_company_period(name: str) -> tuple[str | None, str | None]:
 
 _STATIC_VARIABLES_OPEN_TAG = re.compile(r"<STATICVARIABLES>", re.IGNORECASE)
 
+# Owner request, 2026-12-06 — real bug found live: run_ingestion()/
+# run_master_sync()/run_stock_and_outstanding_sync() each call
+# verify_target_company() to confirm which company Tally is ACTUALLY
+# open as, and correctly accept any company in the configured list —
+# but every individual fetch_*_live() call they go on to make still
+# defaults to get_target_company() (always the LAST-configured/
+# "default" company), independent of what was just verified. This
+# never surfaced while the genuinely-open company and the configured
+# default happened to always be the same one; the moment a DIFFERENT
+# (still valid) configured company was opened in Tally instead,
+# verify_target_company() correctly reported it, but every subsequent
+# fetch stamped the WRONG company, Tally rejected each one, and the
+# connector's own per-call try/except silently returned empty
+# DataFrames — confirmed live: all 3 scheduled jobs reported
+# status "OK" with zero records fetched for every single entity type.
+#
+# Fix: a contextvar-based override, set by those three callers right
+# after verification succeeds, so every fetch made within that `with`
+# block targets the SAME real, verified company — without needing to
+# thread a `company` parameter through every one of the ~15 individual
+# fetch_*_live() functions. contextvars (not a plain module global) so
+# this stays correct even though try_start_run() executes the actual
+# sync inside a background thread — the override is always set AND
+# read from within that same thread's own call stack, never across
+# threads, which is exactly the case contextvars handle correctly.
+_target_company_override: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "_target_company_override", default=None
+)
+
+
+@contextmanager
+def target_company_context(company: str | None):
+    """Overrides which company inject_current_company() stamps onto
+    every request made within this `with` block, regardless of what
+    get_target_company() would otherwise return — used by the three
+    real sync entry points to scope every live fetch they make to the
+    SAME company verify_target_company() just confirmed is open.
+    `company=None` is a harmless no-op (falls through to the normal
+    get_target_company() default), so callers never need a conditional
+    around this."""
+    token = _target_company_override.set(company)
+    try:
+        yield
+    finally:
+        _target_company_override.reset(token)
+
+
+def non_default_company_warning(actual: str | None) -> str | None:
+    """None when `actual` (the REAL company verify_target_company() just
+    confirmed is open) matches .env's configured DEFAULT company
+    (get_default_target_company()) — otherwise a loud, human-readable
+    warning string. Every real sync entry point appends this to its own
+    `errors` list when present, so a run against a valid-but-unexpected
+    company never finishes silently "successful" with no explanation,
+    even though (now that every fetch is correctly scoped via
+    target_company_context() above) the data itself is captured
+    correctly, not mis-attributed."""
+    default = get_default_target_company()
+    if not default or not actual:
+        return None
+    if _normalize(actual) == _normalize(default):
+        return None
+    return (
+        f"NON_DEFAULT_COMPANY_OPEN: Tally is open as \"{actual}\", not the configured "
+        f"default \"{default}\" — every record this run fetched is correctly tagged to "
+        f"\"{actual}\" (not mis-attributed to the wrong company), but this is an unusual "
+        f"state worth confirming was intentional."
+    )
+
 
 def inject_current_company(xml_body: str, company: str | None = None) -> str:
     """Inserts <SVCURRENTCOMPANY>...</SVCURRENTCOMPANY> as the first child
@@ -128,14 +199,20 @@ def inject_current_company(xml_body: str, company: str | None = None) -> str:
 
     `company` overrides the configured value (mainly for tests, and for
     a deliberate one-off ingestion targeting a SPECIFIC configured
-    company that isn't the default — e.g. a historical backfill); defaults
-    to get_target_company() (the default/current company) otherwise. A
+    company that isn't the default — e.g. a historical backfill). When
+    not given, falls back to target_company_context()'s active override
+    (set by the three real sync entry points for the duration of a run,
+    once they've verified which company Tally is actually open as) —
+    and only when THAT is also unset does it fall back further to
+    get_target_company() (the plain, un-verified configured default). A
     request with no STATICVARIABLES block, or no company configured at
     all, is returned UNCHANGED — never an error here; a connectivity-only
     ping (e.g. a bare GET to the Tally root URL) has no STATICVARIABLES
     block and nothing to scope, and an unconfigured company is a decision
     for the caller (see verify_target_company below, which DOES treat it
     as a hard failure for a real sync/report run)."""
+    if company is None:
+        company = _target_company_override.get()
     if company is None:
         company = get_target_company()
     if not company:

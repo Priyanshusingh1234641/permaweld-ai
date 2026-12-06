@@ -341,8 +341,15 @@ class TestTodaysActions:
 # ---------------------------------------------------------------------------
 
 
+def _mock_tally_connection(monkeypatch, result: dict):
+    import agent_core.data_accuracy.service as data_accuracy_module
+
+    monkeypatch.setattr(data_accuracy_module, "check_tally_connection", lambda: result)
+
+
 class TestDataNotes:
-    def test_plain_english_notes_with_real_dates(self):
+    def test_plain_english_notes_with_real_dates(self, monkeypatch):
+        _mock_tally_connection(monkeypatch, {"status": "OK"})
         notes = v2.compute_data_notes(
             sales={"data_as_of": "2026-10-09"},
             stock={"stock_value_as_of": "2026-11-09T18:55:49+00:00"},
@@ -354,6 +361,43 @@ class TestDataNotes:
             "Dispatch: stock manager's report of 2026-11-24.",
         ]
 
-    def test_dispatch_exception_shown_when_no_dispatch_date_exists(self):
+    def test_dispatch_exception_shown_when_no_dispatch_date_exists(self, monkeypatch):
+        _mock_tally_connection(monkeypatch, {"status": "OK"})
         notes = v2.compute_data_notes(sales={}, stock={}, dispatch={"as_of_date": None, "exception": "No dispatch data has been received from the stock manager yet."})
         assert notes == ["Dispatch: No dispatch data has been received from the stock manager yet."]
+
+    def test_non_default_company_open_is_surfaced_as_a_note(self, monkeypatch):
+        # Real bug fix, 2026-12-06 — the 7 PM report must never imply
+        # today's figures are current without surfacing an unexpected
+        # (even if valid) Tally company.
+        _mock_tally_connection(monkeypatch, {
+            "status": "NON_DEFAULT_COMPANY_OPEN",
+            "message": "NON_DEFAULT_COMPANY_OPEN: Tally is open as X, not the configured default Y.",
+        })
+        notes = v2.compute_data_notes(sales={}, stock={}, dispatch={})
+        assert notes == ["NON_DEFAULT_COMPANY_OPEN: Tally is open as X, not the configured default Y."]
+
+    def test_company_mismatch_is_surfaced_as_a_note(self, monkeypatch):
+        _mock_tally_connection(monkeypatch, {
+            "status": "COMPANY_MISMATCH",
+            "message": "Tally: wrong company open (configured ['Y'], Tally answered 'Z')",
+        })
+        notes = v2.compute_data_notes(sales={}, stock={}, dispatch={})
+        assert notes == ["Tally: wrong company open (configured ['Y'], Tally answered 'Z')"]
+
+    def test_tally_unavailable_is_not_surfaced_as_a_note(self, monkeypatch):
+        # Routine (Tally closed outside office hours) — not actionable,
+        # same convention as ingestion.py's own TALLY_UNAVAILABLE handling.
+        _mock_tally_connection(monkeypatch, {"status": "TALLY_UNAVAILABLE"})
+        notes = v2.compute_data_notes(sales={}, stock={}, dispatch={})
+        assert notes == []
+
+    def test_a_failed_company_check_never_breaks_report_generation(self, monkeypatch):
+        import agent_core.data_accuracy.service as data_accuracy_module
+
+        def _raise():
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(data_accuracy_module, "check_tally_connection", _raise)
+        notes = v2.compute_data_notes(sales={}, stock={}, dispatch={})
+        assert notes == []

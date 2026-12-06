@@ -573,7 +573,12 @@ def check_tally_connection() -> dict[str, Any]:
     figures were silently read from a company other than the one
     configured, with nothing anywhere surfacing that at the time."""
     from utils.tally_connector import get_company_name, is_tally_running
-    from utils.tally_company import CompanyMismatchError, get_target_company, verify_target_company
+    from utils.tally_company import (
+        CompanyMismatchError,
+        get_target_company,
+        non_default_company_warning,
+        verify_target_company,
+    )
 
     configured = get_target_company()
     if not configured:
@@ -586,6 +591,24 @@ def check_tally_connection() -> dict[str, Any]:
         }
     try:
         actual = verify_target_company(get_company_name)
+        # Real bug fix, 2026-12-06 — `actual` can be a GENUINELY valid
+        # configured company that simply isn't the DEFAULT one (e.g. an
+        # older FY's company left open instead of the current one) —
+        # not a CompanyMismatchError (that's reserved for an entirely
+        # unconfigured company), but still an unusual, worth-surfacing
+        # state: every scheduled sync now correctly captures `actual`'s
+        # own data (see utils.tally_company.target_company_context()),
+        # so this is never silently wrong data — just silently
+        # unexpected, which is exactly what run_data_accuracy_check()
+        # needs to turn into a real, visible finding.
+        warning = non_default_company_warning(actual)
+        if warning:
+            return {
+                "status": "NON_DEFAULT_COMPANY_OPEN",
+                "configured_company": configured,
+                "actual_company": actual,
+                "message": warning,
+            }
         return {"status": "OK", "configured_company": configured, "actual_company": actual}
     except CompanyMismatchError as e:
         return {
@@ -630,6 +653,25 @@ def run_data_accuracy_check() -> AgentResult:
                 f"\"{tally_connection.get('configured_company')}\", Tally is answering as "
                 f"\"{tally_connection.get('actual_company')}\". Every other figure on this page "
                 f"is read from the historical store, not live, so it may predate this check."
+            ),
+        })
+    elif tally_connection.get("status") == "NON_DEFAULT_COMPANY_OPEN":
+        # Real bug fix, 2026-12-06 — a GENUINELY valid configured
+        # company, just not the default one (e.g. an older FY's company
+        # left open instead of the current one). Every scheduled sync
+        # now correctly captures this company's own data (never
+        # mis-attributed), but a human should still know which company
+        # is actually being synced right now — distinct severity from
+        # "critical" tally_wrong_company_open above, since the data
+        # itself is not wrong, just unexpected.
+        findings.append({
+            "id": "data_accuracy:tally_non_default_company_open",
+            "type": "tally_non_default_company_open",
+            "severity": "high",
+            "message": tally_connection.get("message") or (
+                f"Tally: non-default company open — configured default "
+                f"\"{tally_connection.get('configured_company')}\", Tally is answering as "
+                f"\"{tally_connection.get('actual_company')}\"."
             ),
         })
     elif tally_connection.get("status") == "NOT_CONFIGURED":

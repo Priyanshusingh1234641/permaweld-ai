@@ -124,7 +124,12 @@ def run_master_sync(override_existing: bool = False) -> dict[str, Any]:
     same-named "duplicate" is genuinely just unchanged data."""
     import utils.tally_connector as tally_connector
     from utils.tally_connector import get_company_name, is_tally_running
-    from utils.tally_company import CompanyMismatchError, verify_target_company
+    from utils.tally_company import (
+        CompanyMismatchError,
+        non_default_company_warning,
+        target_company_context,
+        verify_target_company,
+    )
 
     started_at = datetime.now(timezone.utc).isoformat()
 
@@ -152,15 +157,25 @@ def run_master_sync(override_existing: bool = False) -> dict[str, Any]:
     by_entity: list[dict[str, Any]] = []
     errors: list[str] = []
 
-    for entity_type, fetch_fn_name in _MASTER_ENTITY_FETCHERS:
-        try:
-            fetch_fn = getattr(tally_connector, fetch_fn_name)
-            rows = fetch_fn()
-            result = _ingest_master_batch(entity_type, rows, source_company, override_existing=override_existing)
-            result["records_fetched"] = len(rows)
-            by_entity.append(result)
-        except Exception as e:  # noqa: BLE001 — one entity's failure must not abort the others
-            errors.append(f"{entity_type}: {type(e).__name__}: {e}")
+    # Real bug fix, 2026-12-06 — see ingestion.py's run_ingestion() own
+    # comment for the full incident: every fetch_fn() call below used to
+    # independently default back to .env's configured company regardless
+    # of what was just verified above. target_company_context() scopes
+    # every one of these calls to the SAME real, verified `source_company`.
+    with target_company_context(source_company):
+        for entity_type, fetch_fn_name in _MASTER_ENTITY_FETCHERS:
+            try:
+                fetch_fn = getattr(tally_connector, fetch_fn_name)
+                rows = fetch_fn()
+                result = _ingest_master_batch(entity_type, rows, source_company, override_existing=override_existing)
+                result["records_fetched"] = len(rows)
+                by_entity.append(result)
+            except Exception as e:  # noqa: BLE001 — one entity's failure must not abort the others
+                errors.append(f"{entity_type}: {type(e).__name__}: {e}")
+
+    non_default_warning = non_default_company_warning(source_company)
+    if non_default_warning:
+        errors.append(non_default_warning)
 
     completed_at = datetime.now(timezone.utc).isoformat()
     total_fetched = sum(e.get("records_fetched", 0) for e in by_entity)
@@ -201,7 +216,12 @@ def run_stock_and_outstanding_sync(override_existing: bool = False) -> dict[str,
     not bill-wise/ageing-bucketed — an honestly-labeled lesser substitute,
     not a replacement for a true bill-wise report if one is ever found."""
     from utils.tally_connector import fetch_groups_live, fetch_ledger_masters_live, fetch_stock_item_current_balances_live, get_company_name, is_tally_running
-    from utils.tally_company import CompanyMismatchError, verify_target_company
+    from utils.tally_company import (
+        CompanyMismatchError,
+        non_default_company_warning,
+        target_company_context,
+        verify_target_company,
+    )
     from agent_core.tally_history.outstanding_rollup import resolve_debtor_creditor_bucket
 
     started_at = datetime.now(timezone.utc).isoformat()
@@ -226,35 +246,43 @@ def run_stock_and_outstanding_sync(override_existing: bool = False) -> dict[str,
     by_entity: list[dict[str, Any]] = []
     errors: list[str] = []
 
-    try:
-        rows = fetch_stock_item_current_balances_live()
-        result = _ingest_master_batch("stock_item_current", rows, source_company, override_existing=override_existing)
-        result["records_fetched"] = len(rows)
-        by_entity.append(result)
-    except Exception as e:  # noqa: BLE001
-        errors.append(f"stock_item_current: {type(e).__name__}: {e}")
+    # Real bug fix, 2026-12-06 — see ingestion.py's run_ingestion() own
+    # comment for the full incident. target_company_context() scopes
+    # both fetches below to the SAME real, verified `source_company`.
+    with target_company_context(source_company):
+        try:
+            rows = fetch_stock_item_current_balances_live()
+            result = _ingest_master_batch("stock_item_current", rows, source_company, override_existing=override_existing)
+            result["records_fetched"] = len(rows)
+            by_entity.append(result)
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"stock_item_current: {type(e).__name__}: {e}")
 
-    try:
-        all_ledgers = fetch_ledger_masters_live()
-        # Owner decision (2026-11-05) — real bug found in STEP 2 verification:
-        # company 2's chart of accounts nests Sundry Debtors/Creditors into
-        # named industry sub-groups (Manufacturing, Metal, Auto, Fynsea, ...
-        # confirmed live via fetch_groups_live()) — a flat `parent in (...)`
-        # match silently excluded every ledger filed under one (e.g. "BMM
-        # ISPAT LTD", parent="Manufacturing"), understating total
-        # receivables/payables. Resolve the full group hierarchy instead —
-        # see resolve_debtor_creditor_bucket()'s own docstring.
-        all_groups = fetch_groups_live()
-        group_index = {g.get("name"): g.get("parent") for g in all_groups if g.get("name")}
-        outstanding_ledgers = [
-            r for r in all_ledgers
-            if resolve_debtor_creditor_bucket(r.get("parent"), group_index) in ("Sundry Debtors", "Sundry Creditors")
-        ]
-        result = _ingest_master_batch("ledger_outstanding", outstanding_ledgers, source_company, override_existing=override_existing)
-        result["records_fetched"] = len(outstanding_ledgers)
-        by_entity.append(result)
-    except Exception as e:  # noqa: BLE001
-        errors.append(f"ledger_outstanding: {type(e).__name__}: {e}")
+        try:
+            all_ledgers = fetch_ledger_masters_live()
+            # Owner decision (2026-11-05) — real bug found in STEP 2 verification:
+            # company 2's chart of accounts nests Sundry Debtors/Creditors into
+            # named industry sub-groups (Manufacturing, Metal, Auto, Fynsea, ...
+            # confirmed live via fetch_groups_live()) — a flat `parent in (...)`
+            # match silently excluded every ledger filed under one (e.g. "BMM
+            # ISPAT LTD", parent="Manufacturing"), understating total
+            # receivables/payables. Resolve the full group hierarchy instead —
+            # see resolve_debtor_creditor_bucket()'s own docstring.
+            all_groups = fetch_groups_live()
+            group_index = {g.get("name"): g.get("parent") for g in all_groups if g.get("name")}
+            outstanding_ledgers = [
+                r for r in all_ledgers
+                if resolve_debtor_creditor_bucket(r.get("parent"), group_index) in ("Sundry Debtors", "Sundry Creditors")
+            ]
+            result = _ingest_master_batch("ledger_outstanding", outstanding_ledgers, source_company, override_existing=override_existing)
+            result["records_fetched"] = len(outstanding_ledgers)
+            by_entity.append(result)
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"ledger_outstanding: {type(e).__name__}: {e}")
+
+    non_default_warning = non_default_company_warning(source_company)
+    if non_default_warning:
+        errors.append(non_default_warning)
 
     completed_at = datetime.now(timezone.utc).isoformat()
     return {

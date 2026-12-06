@@ -235,7 +235,12 @@ def run_ingestion(from_date: str | None = None, to_date: str | None = None, forc
         get_company_name,
         is_tally_running,
     )
-    from utils.tally_company import CompanyMismatchError, verify_target_company
+    from utils.tally_company import (
+        CompanyMismatchError,
+        non_default_company_warning,
+        target_company_context,
+        verify_target_company,
+    )
 
     started_at = datetime.now(timezone.utc).isoformat()
 
@@ -293,60 +298,79 @@ def run_ingestion(from_date: str | None = None, to_date: str | None = None, forc
     by_entity: list[dict[str, Any]] = []
     errors: list[str] = []
 
-    _run_dated_entity(
-        "sales",
-        lambda f, t: normalize_voucher_rows(fetch_sales_live(f, t), "Sales"),
-        to_date, from_date, force_full, by_entity, errors, source_company,
-    )
-    _run_dated_entity(
-        "purchase",
-        lambda f, t: normalize_voucher_rows(fetch_purchases_live(f, t), "Purchase"),
-        to_date, from_date, force_full, by_entity, errors, source_company,
-    )
-
-    # Stock/outstanding are "as of" snapshots, not date-ranged registers —
-    # there is no real "from_date" for either (fetch_stock_live/
-    # fetch_outstanding_live take only an as_on_date), so these two are
-    # deliberately NOT routed through _run_dated_entity's cursor-window
-    # logic; every call already was, and still is, a full current-state
-    # fetch (cheap — current balances only, never historical). Still
-    # timed and cursor-recorded for the same visibility guarantee.
-    cursor_store = get_sync_cursor_store()
-    for entity_type, fetch_fn, normalize_fn in (
-        ("stock", lambda: fetch_stock_live(to_date), lambda df: normalize_stock_rows(df, to_date)),
-        ("outstanding", lambda: fetch_outstanding_live(to_date), normalize_outstanding_rows),
-        # Bills Payable (Phase B, Tally Full Accuracy, 2026-12-05) — same
-        # "as of" snapshot shape as outstanding above; normalize_outstanding_rows
-        # is reused as-is since fetch_payables_live() returns the IDENTICAL
-        # column shape (party, ref_no, pending, due_date, overdue_days).
-        ("payable", lambda: fetch_payables_live(to_date), normalize_outstanding_rows),
-    ):
-        t0 = time.monotonic()
-        try:
-            result = _ingest_batch(entity_type, normalize_fn(fetch_fn()), source_company)
-            duration = time.monotonic() - t0
-            cursor_store.record_attempt(
-                entity_type, status="success", to_date=to_date, duration_seconds=duration,
-                records_fetched=result["records_fetched"], records_added=result["records_added"],
-            )
-            result["duration_seconds"] = round(duration, 2)
-            by_entity.append(result)
-        except Exception as e:  # noqa: BLE001
-            duration = time.monotonic() - t0
-            cursor_store.record_attempt(entity_type, status="error", to_date=None, duration_seconds=duration, error=str(e))
-            errors.append(f"{entity_type}: {type(e).__name__}: {e}")
-
-    # Tally AI Agent phase — receipts/payments/journal/contra/returns, all
-    # voucher-shaped (same normalize_voucher_rows() as sales/purchase
-    # above), each independently incremental + cursor-recorded via the
-    # same _run_dated_entity helper, matching the pattern above.
-    for entity_type, fetch_fn_name in _VOUCHER_ENTITY_FETCHERS:
-        fetch_fn = getattr(tally_connector, fetch_fn_name)
+    # Real bug fix, 2026-12-06 — every fetch below used to independently
+    # default back to .env's configured company regardless of what was
+    # just verified above, so a genuinely-open but non-default company
+    # silently fetched zero records for everything (Tally rejected each
+    # mis-scoped request; this module's own try/except turned that into
+    # an empty result, not a logged error). target_company_context()
+    # scopes every one of these calls to the SAME real, verified
+    # `source_company` — see utils/tally_company.py's own docstring.
+    with target_company_context(source_company):
         _run_dated_entity(
-            entity_type,
-            lambda f, t, _fn=fetch_fn, _et=entity_type: normalize_voucher_rows(_fn(f, t), _et),
+            "sales",
+            lambda f, t: normalize_voucher_rows(fetch_sales_live(f, t), "Sales"),
             to_date, from_date, force_full, by_entity, errors, source_company,
         )
+        _run_dated_entity(
+            "purchase",
+            lambda f, t: normalize_voucher_rows(fetch_purchases_live(f, t), "Purchase"),
+            to_date, from_date, force_full, by_entity, errors, source_company,
+        )
+
+        # Stock/outstanding are "as of" snapshots, not date-ranged registers —
+        # there is no real "from_date" for either (fetch_stock_live/
+        # fetch_outstanding_live take only an as_on_date), so these two are
+        # deliberately NOT routed through _run_dated_entity's cursor-window
+        # logic; every call already was, and still is, a full current-state
+        # fetch (cheap — current balances only, never historical). Still
+        # timed and cursor-recorded for the same visibility guarantee.
+        cursor_store = get_sync_cursor_store()
+        for entity_type, fetch_fn, normalize_fn in (
+            ("stock", lambda: fetch_stock_live(to_date), lambda df: normalize_stock_rows(df, to_date)),
+            ("outstanding", lambda: fetch_outstanding_live(to_date), normalize_outstanding_rows),
+            # Bills Payable (Phase B, Tally Full Accuracy, 2026-12-05) — same
+            # "as of" snapshot shape as outstanding above; normalize_outstanding_rows
+            # is reused as-is since fetch_payables_live() returns the IDENTICAL
+            # column shape (party, ref_no, pending, due_date, overdue_days).
+            ("payable", lambda: fetch_payables_live(to_date), normalize_outstanding_rows),
+        ):
+            t0 = time.monotonic()
+            try:
+                result = _ingest_batch(entity_type, normalize_fn(fetch_fn()), source_company)
+                duration = time.monotonic() - t0
+                cursor_store.record_attempt(
+                    entity_type, status="success", to_date=to_date, duration_seconds=duration,
+                    records_fetched=result["records_fetched"], records_added=result["records_added"],
+                )
+                result["duration_seconds"] = round(duration, 2)
+                by_entity.append(result)
+            except Exception as e:  # noqa: BLE001
+                duration = time.monotonic() - t0
+                cursor_store.record_attempt(entity_type, status="error", to_date=None, duration_seconds=duration, error=str(e))
+                errors.append(f"{entity_type}: {type(e).__name__}: {e}")
+
+        # Tally AI Agent phase — receipts/payments/journal/contra/returns, all
+        # voucher-shaped (same normalize_voucher_rows() as sales/purchase
+        # above), each independently incremental + cursor-recorded via the
+        # same _run_dated_entity helper, matching the pattern above.
+        for entity_type, fetch_fn_name in _VOUCHER_ENTITY_FETCHERS:
+            fetch_fn = getattr(tally_connector, fetch_fn_name)
+            _run_dated_entity(
+                entity_type,
+                lambda f, t, _fn=fetch_fn, _et=entity_type: normalize_voucher_rows(_fn(f, t), _et),
+                to_date, from_date, force_full, by_entity, errors, source_company,
+            )
+
+    # Real bug fix, 2026-12-06 (continued) — every fetch above is now
+    # correctly scoped to `source_company`, so this never causes a
+    # silent zero-record run; it exists purely so an unusual-but-valid
+    # company state is never reported as a quiet "OK" with no
+    # explanation at all (see non_default_company_warning()'s own
+    # docstring).
+    non_default_warning = non_default_company_warning(source_company)
+    if non_default_warning:
+        errors.append(non_default_warning)
 
     completed_at = datetime.now(timezone.utc).isoformat()
     total_fetched = sum(e["records_fetched"] for e in by_entity)

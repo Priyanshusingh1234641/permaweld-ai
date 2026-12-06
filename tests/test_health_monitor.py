@@ -65,6 +65,71 @@ class TestCheckFunctionsDetectRealFailure(unittest.TestCase):
         self.assertFalse(ok)
 
 
+class TestCheckTallyCompany(unittest.TestCase):
+    """Real bug fix, 2026-12-06 — a wrong or unexpected Tally company must
+    be surfaced by the health monitor, not only the Data Accuracy page."""
+
+    def test_reports_healthy_when_matched(self):
+        with mock.patch(
+            "agent_core.data_accuracy.service.check_tally_connection",
+            return_value={"status": "OK"},
+        ):
+            ok, detail = hm.check_tally_company()
+        self.assertTrue(ok)
+        self.assertIn("OK", detail)
+
+    def test_reports_down_on_company_mismatch(self):
+        with mock.patch(
+            "agent_core.data_accuracy.service.check_tally_connection",
+            return_value={"status": "COMPANY_MISMATCH", "message": "Tally: wrong company open"},
+        ):
+            ok, detail = hm.check_tally_company()
+        self.assertFalse(ok)
+        self.assertIn("wrong company", detail)
+
+    def test_reports_down_on_non_default_company_open(self):
+        with mock.patch(
+            "agent_core.data_accuracy.service.check_tally_connection",
+            return_value={"status": "NON_DEFAULT_COMPANY_OPEN", "message": "NON_DEFAULT_COMPANY_OPEN: Tally is open as X"},
+        ):
+            ok, detail = hm.check_tally_company()
+        self.assertFalse(ok)
+        self.assertIn("NON_DEFAULT_COMPANY_OPEN", detail)
+
+    def test_reports_healthy_when_tally_unavailable(self):
+        # Tally closed for the night is routine, not actionable.
+        with mock.patch(
+            "agent_core.data_accuracy.service.check_tally_connection",
+            return_value={"status": "TALLY_UNAVAILABLE"},
+        ):
+            ok, detail = hm.check_tally_company()
+        self.assertTrue(ok)
+
+    def test_never_raises_on_import_or_call_failure(self):
+        with mock.patch(
+            "agent_core.data_accuracy.service.check_tally_connection",
+            side_effect=RuntimeError("boom"),
+        ):
+            ok, detail = hm.check_tally_company()
+        self.assertTrue(ok)  # degrades to healthy, never crashes the poll
+        self.assertIn("unavailable", detail)
+
+    def test_tally_company_is_wired_into_checks_and_run_checks(self):
+        self.assertIn("tally_company", hm.CHECKS)
+        self.assertEqual(hm.CHECKS["tally_company"]["kind"], "tally_company")
+        with mock.patch(
+            "agent_core.data_accuracy.service.check_tally_connection",
+            return_value={"status": "COMPANY_MISMATCH", "message": "wrong company"},
+        ):
+            results = hm.run_checks({"tally_company": hm.CHECKS["tally_company"]})
+        self.assertFalse(results["tally_company"][0])
+
+    def test_tally_company_has_no_recovery_task_mapped(self):
+        # A wrong/unexpected Tally company is a human action, not something
+        # schtasks /run can fix — attempt_recovery() must no-op for it.
+        self.assertNotIn("tally_company", hm.RECOVERY_TASK_NAMES)
+
+
 class TestRunChecksAndTransitions(unittest.TestCase):
     def test_run_checks_with_an_injected_all_down_config_reports_every_service_down(self):
         port = _closed_port()
