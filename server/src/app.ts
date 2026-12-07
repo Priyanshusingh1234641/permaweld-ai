@@ -2,6 +2,7 @@ import cookieParser from "cookie-parser";
 import cors from "cors";
 import express from "express";
 import rateLimit from "express-rate-limit";
+import { loginLimiterByIp, loginLimiterByUsername } from "./middleware/loginRateLimit";
 import helmet from "helmet";
 
 import { env } from "./config/env";
@@ -84,6 +85,29 @@ import voiceTtsRoutes from "./routes/voiceTts.routes";
 // from index.ts's prior single-file version — no behavior change.
 const app = express();
 
+// INCIDENT FIX, 2026-12-07 — staff login OTPs silently never arrived.
+//
+// Every browser request reaches this process through two proxies
+// (cloudflared -> Next.js's /api/* rewrite -> here), so the socket peer
+// is ALWAYS 127.0.0.1 and `req.ip` was identical for every member of
+// staff. Both rate limiters below therefore shared ONE bucket across the
+// whole company: 5 login attempts per 15 minutes for everyone combined.
+// A 429 is returned before the route handler runs, so no code was
+// generated, no email was attempted, and nothing was written to
+// login_history.json — the user just saw a generic error and no OTP.
+//
+// express-rate-limit had been reporting this itself since 2026-12-02 (the
+// day the tunnel went up): ERR_ERL_UNEXPECTED_X_FORWARDED_FOR, "the
+// 'X-Forwarded-For' header is set but the Express 'trust proxy' setting
+// is false", 54 times into logs/express_task.log.
+//
+// "loopback" (not `true`, and not a hop count) is the safe setting here:
+// this process binds to 127.0.0.1 only, so its one possible peer is the
+// local Next.js proxy. Trusting exactly that hop makes req.ip the real
+// client again without trusting an X-Forwarded-For from anyone who can
+// reach the public tunnel.
+app.set("trust proxy", "loopback");
+
 // Explicit CSP (default-src 'self' matches next-app's same-origin rewrite
 // proxy — this API is never meant to serve a third-party script/style/
 // frame) and HSTS gated on env.isProd, same posture as every cookie's own
@@ -132,8 +156,10 @@ app.use(cookieParser());
 const globalLimiter = rateLimit({ windowMs: 60 * 1000, limit: 120 });
 app.use("/api", globalLimiter);
 
-const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 5, message: { error: "Too many login attempts, try again later" } });
-app.use("/api/auth/login", loginLimiter);
+// INCIDENT FIX, 2026-12-07 — the login limiter is now keyed by
+// USERNAME, with a loose per-IP ceiling underneath it as an anti-bot
+// backstop. See middleware/loginRateLimit.ts for why.
+app.use("/api/auth/login", loginLimiterByUsername, loginLimiterByIp);
 
 app.get("/health", (_req, res) => res.json({ status: "ok" }));
 

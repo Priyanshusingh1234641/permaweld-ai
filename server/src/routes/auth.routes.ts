@@ -23,6 +23,7 @@ import { isTrustedDevice, issueDeviceTrust } from "../auth/trustedDevices";
 import { consumeBypassCode, hasActiveBypassCode } from "../auth/loginBypass";
 import { consumeRecoveryCode, generateRecoveryCodes, looksLikeRecoveryCode } from "../auth/recoveryCodes";
 import { alertMd, sendLoginCode } from "../services/notify";
+import { observeLoginCodeSend } from "../services/loginCodeObserver";
 import { canReceiveLoginCode } from "../services/liveSendGate";
 import { recordAudit } from "../services/auditLog";
 import { validate } from "../middleware/validate";
@@ -147,6 +148,10 @@ async function proceedWithPerson(
   if (person?.email) {
     const code = generateCode();
     const sendResult = await sendLoginCode(person.email, code);
+    // INCIDENT FIX, 2026-12-07 — record every attempt, success or not,
+    // and alert the owner on failure. Before this, a login code that
+    // never sent left no trace anywhere. Never throws.
+    await observeLoginCodeSend(username, person.email, sendResult);
     if (sendResult.success) {
       await issueCode(username, code);
     } else if (!bypassActive) {
@@ -343,6 +348,8 @@ router.post("/resend-code", validate(resendCodeSchema), async (req, res) => {
 
   const code = generateCode();
   const sendResult = await sendLoginCode(person.email, code);
+  // INCIDENT FIX, 2026-12-07 — same observability on the resend path.
+  await observeLoginCodeSend(username, person.email, sendResult);
   if (!sendResult.success) {
     await blockForUndeliverableCode(username, person, sendResult.message, "login.blocked_code_undeliverable");
     return res.status(403).json({ error: "Unable to send your login code right now. Contact your administrator." });

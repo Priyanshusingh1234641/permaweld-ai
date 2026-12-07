@@ -54,4 +54,28 @@ describe("security headers (helmet)", () => {
 
     expect(res.headers["x-content-type-options"]).toBe("nosniff");
   });
+
+  // INCIDENT FIX, 2026-12-07 — these two live here, beside the other
+  // app-level settings, rather than in the login rate-limit suite: they
+  // need the whole app booted, and importing src/app is expensive
+  // enough that adding two more boots to the run measurably starved the
+  // parallel worker pool and timed out unrelated files.
+  it("trusts the loopback proxy hop, so req.ip is the real client again", async () => {
+    const { default: app } = await import("../src/app");
+    // Before this, `trust proxy` was false (the Express default). With
+    // cloudflared -> Next.js /api rewrite -> here, that made req.ip
+    // 127.0.0.1 for EVERY member of staff, so both rate limiters shared
+    // one company-wide bucket — the cause of the "OTP never arrived"
+    // incident. express-rate-limit had been warning about it since
+    // 2026-12-02 (ERR_ERL_UNEXPECTED_X_FORWARDED_FOR, 54 times).
+    expect(app.get("trust proxy")).toBe("loopback");
+  });
+
+  it("does not trust an arbitrary proxy — an X-Forwarded-For from the open tunnel must not be blindly believed", async () => {
+    const { default: app } = await import("../src/app");
+    // `true` would trust the leftmost X-Forwarded-For from anyone who
+    // can reach the public tunnel, letting a caller forge their source
+    // address and evade the per-IP backstop entirely.
+    expect(app.get("trust proxy")).not.toBe(true);
+  });
 });

@@ -60,6 +60,19 @@ export function loginCodeEmailBody(code: string): string {
 // report in an inbox.
 const LOGIN_CODE_FROM_NAME = "Permaweld Security";
 
+// INCIDENT FIX, 2026-12-07 — the owner-alert path in
+// services/loginCodeObserver.ts needs to send one plain email and
+// nothing else. Deliberately exported as its own narrow function rather
+// than exporting sendPlainEmail itself: this one hardcodes a single
+// recipient parameter and carries no from_name, so it can never become
+// a general-purpose staff mailer by accident. It goes through
+// /notifications/send-email, which checks only the GENERAL allowlist —
+// so it can only ever reach LIVE_SEND_ALLOWED_RECIPIENTS (priyanshu),
+// never the wider login-code list.
+export function sendPlainEmailTo(toEmail: string, subject: string, bodyText: string): Promise<SendEmailResult> {
+  return sendPlainEmail(toEmail, subject, bodyText);
+}
+
 export function sendLoginCode(email: string, code: string): Promise<SendEmailResult> {
   return sendLoginCodeEmail(email, "Your Permaweld AI login code", loginCodeEmailBody(code), LOGIN_CODE_FROM_NAME);
 }
