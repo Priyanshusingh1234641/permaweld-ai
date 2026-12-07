@@ -152,7 +152,20 @@ def compute_sales_section(report_date: date_cls) -> dict[str, Any]:
     store = get_tally_historical_store()
     # store.list_all() returns each record wrapped as {data: {...}, ...} —
     # unwrap to the real voucher fields once here, not at every call site.
-    sales_rows = [r["data"] for r in store.list_all("sales")]
+    # REAL BUG FIX, 2026-12-08, found by comparing this report against
+    # Tally's own Sales Register: this read the store raw, so the 10
+    # vouchers that exist in BOTH financial-year company books were
+    # counted twice. Live, that overstated FY-to-date sales by about
+    # Rs 75.7 lakh (report Rs 9.08 Cr vs Tally's register Rs 8.32 Cr) -
+    # and it was HIGHER than Tally while covering a SHORTER period,
+    # which is what gave it away.
+    #
+    # dedupe_cross_company_voucher_records() is the same helper the
+    # analytics store (and therefore PermaBot) has always applied to
+    # this exact entity; this caller simply never used it.
+    from agent_core.tally_history.cross_company_dedup import dedupe_cross_company_voucher_records
+
+    sales_rows = [r["data"] for r in dedupe_cross_company_voucher_records(store.list_all("sales"))]
     as_of_str = get_tally_data_as_of_date()
     sales_as_of = _max_record_date(sales_rows)
 
@@ -259,43 +272,136 @@ _ALL_AGING_BUCKETS = (
 
 
 def compute_ageing_and_overdue(report_date: date_cls) -> dict[str, Any]:
+    """REAL BUG FIX, 2026-12-08, found by the new reconciliation check
+    below: this used to read utils.outstanding_loader.load_outstanding(),
+    which sums the append-only snapshot store across EVERY sync run and
+    EVERY company. Today that made the daily report's ageing buckets
+    total Rs 3,84,97,946.31 against a true bill-register total of
+    Rs 1,23,89,053.08 — a Rs 2.61 crore overstatement, in the report
+    that goes to Sir.
+
+    It is the same defect fixed for the Outstanding page during the
+    Excel-removal work (snapshot manifests, agent_core/tally_history/
+    snapshot_manifest.py); this caller was simply never repointed. It now
+    reads the SAME snapshot-correct source the Outstanding page and
+    PermaBot use, so all three can never disagree again.
+    """
     from agent_core.tally_history.data_as_of import get_tally_data_as_of_date
 
     as_of = get_tally_data_as_of_date()
     try:
-        from utils.outstanding_loader import load_outstanding
+        from agent_core.tally_history.bills_current import BUCKET_LABELS, current_receivables
 
-        df = load_outstanding().get("sheet1")
+        snapshot = current_receivables()
     except Exception as exc:  # noqa: BLE001
-        return {"aging": {}, "overdue_total_90_plus": NOT_AVAILABLE, "top_overdue_customers": [], "data_as_of": as_of, "exception": f"Bill-wise outstanding detail could not be loaded ({exc})."}
+        return {"aging": {}, "aging_total": NOT_AVAILABLE, "overdue_total_90_plus": NOT_AVAILABLE, "top_overdue_customers": [], "data_as_of": as_of, "exception": f"Bill-wise outstanding detail could not be loaded ({exc})."}
 
-    import pandas as pd
+    if not snapshot.available:
+        return {"aging": {}, "aging_total": NOT_AVAILABLE, "overdue_total_90_plus": NOT_AVAILABLE, "top_overdue_customers": [], "data_as_of": as_of, "exception": snapshot.reason or "Bill-wise outstanding register returned no rows."}
 
-    if df is None or not isinstance(df, pd.DataFrame) or df.empty:
-        return {"aging": {}, "overdue_total_90_plus": NOT_AVAILABLE, "top_overdue_customers": [], "data_as_of": as_of, "exception": "Bill-wise outstanding register returned no rows."}
+    # Same six canonical bands, same order, now from the deduplicated
+    # current snapshot rather than every run ever ingested.
+    buckets = snapshot.buckets()
+    aging = {f"{BUCKET_LABELS[name]} days": round(_safe_float(buckets.get(name)), 2) for name in BUCKET_LABELS}
 
-    aging: dict[str, float] = {}
-    for col, label in _ALL_AGING_BUCKETS:
-        if col in df.columns:
-            aging[label] = round(_safe_float(df[col].sum()), 2)
-
-    overdue_cols = [c for c, _ in _OVERDUE_BUCKETS if c in df.columns]
-    overdue_total = round(_safe_float(df[overdue_cols].sum().sum()), 2) if overdue_cols else NOT_AVAILABLE
+    overdue_fields = ("days_90_180", "days_180_360", "days_360_plus")
+    overdue_total = round(sum(_safe_float(buckets.get(f)) for f in overdue_fields), 2)
 
     top_overdue: list[dict[str, Any]] = []
-    if overdue_cols and "client_name" in df.columns:
-        df = df.copy()
-        df["_overdue_amount"] = df[overdue_cols].sum(axis=1)
-        ranked = df[df["_overdue_amount"] > 0].sort_values("_overdue_amount", ascending=False).head(10)
-        for _, row in ranked.iterrows():
-            worst_bucket = next((label for col, label in reversed(_OVERDUE_BUCKETS) if col in df.columns and _safe_float(row.get(col)) > 0), "90+ days")
-            top_overdue.append({
-                "client_name": str(row["client_name"]),
-                "overdue_amount": round(_safe_float(row["_overdue_amount"]), 2),
-                "days_overdue_label": worst_bucket,
-            })
+    for entry in snapshot.by_party():
+        amount = round(sum(_safe_float(entry.get(f)) for f in overdue_fields), 2)
+        if amount <= 0:
+            continue
+        worst = next((BUCKET_LABELS[f] for f in reversed(overdue_fields) if _safe_float(entry.get(f)) > 0), "90+")
+        top_overdue.append({
+            "client_name": str(entry.get("party", "")),
+            "overdue_amount": amount,
+            "days_overdue_label": f"{worst} days",
+        })
+    top_overdue.sort(key=lambda e: -e["overdue_amount"])
+    overdue_party_count = len(top_overdue)
+    # Five, not ten (owner requirement, 2026-12-08: two pages for Sir).
+    # The complete party-wise list is on the Outstanding page; this is
+    # the "who do I call first" shortlist, not a register.
+    top_overdue = top_overdue[:TOP_OVERDUE_LIST_CAP]
 
-    return {"aging": aging, "overdue_total_90_plus": overdue_total, "top_overdue_customers": top_overdue, "data_as_of": as_of}
+    return {
+        "aging": aging,
+        "aging_total": round(sum(aging.values()), 2) if aging else NOT_AVAILABLE,
+        "overdue_total_90_plus": overdue_total,
+        "top_overdue_customers": top_overdue,
+        "overdue_party_count": overdue_party_count,
+        "overdue_parties_not_shown": max(0, overdue_party_count - TOP_OVERDUE_LIST_CAP),
+        "data_as_of": as_of,
+    }
+
+
+# Paise-level tolerance. The buckets and the bill-wise total are summed
+# from the same rows, so anything beyond rounding means a real problem.
+AGEING_RECONCILIATION_TOLERANCE = 1.0
+
+# Owner requirement, 2026-12-08: two pages for Sir. The full party-wise
+# register lives on the Outstanding page; the report carries a shortlist.
+TOP_OVERDUE_LIST_CAP = 5
+
+
+def reconcile_outstanding(outstanding: dict[str, Any], ageing: dict[str, Any]) -> dict[str, Any]:
+    """Owner requirement, 2026-12-08: the outstanding total must equal the
+    sum of the ageing buckets, or the report must show a reconciling line
+    saying why it does not.
+
+    It legitimately does not, and the reason is not an error: the HEADLINE
+    is Tally's Balance Sheet ledger balance (the single setting in
+    agent_core/outstanding_intelligence/headline_source.py, the same one
+    the Outstanding page leads with), while the ageing buckets are summed
+    from the bill register. Those two Tally reports disagree whenever a
+    payment is posted on account without being allocated to a bill.
+
+    So this returns BOTH totals and states the relationship explicitly,
+    rather than silently showing one number above buckets that add to a
+    different one.
+    """
+    headline = outstanding.get("total")
+    bill_wise = outstanding.get("bill_wise_total")
+    bucket_total = ageing.get("aging_total")
+
+    out: dict[str, Any] = {
+        "headline_total": headline,
+        "headline_source_label": outstanding.get("headline_source_label"),
+        "bill_wise_total": bill_wise,
+        "ageing_bucket_total": bucket_total,
+        "reconciling_line": outstanding.get("reconciling_line"),
+    }
+
+    # Do the buckets add up to the bill-wise register total? That one MUST
+    # hold — both come from the same rows — so a mismatch here is a real
+    # defect worth shouting about, not a Tally bookkeeping difference.
+    if isinstance(bill_wise, (int, float)) and isinstance(bucket_total, (int, float)):
+        diff = round(abs(bill_wise - bucket_total), 2)
+        out["buckets_match_bill_wise"] = diff <= AGEING_RECONCILIATION_TOLERANCE
+        out["buckets_vs_bill_wise_difference"] = diff
+    else:
+        out["buckets_match_bill_wise"] = None
+        out["buckets_vs_bill_wise_difference"] = None
+
+    # Does the headline differ from the bill-wise register? Expected while
+    # the accountant is still allocating on-account payments.
+    if isinstance(headline, (int, float)) and isinstance(bill_wise, (int, float)):
+        gap = round(bill_wise - headline, 2)
+        out["headline_vs_bill_wise_difference"] = gap
+        out["headline_differs_from_bill_wise"] = abs(gap) > AGEING_RECONCILIATION_TOLERANCE
+        if out["headline_differs_from_bill_wise"]:
+            out["explanation"] = (
+                "The headline is Tally's Balance Sheet ledger balance. The ageing buckets below are "
+                "summed from Tally's bill register, which totals a different figure because some "
+                "payments are posted on account without being allocated to a bill. Both come from "
+                "Tally; the allocation is with the accountant."
+            )
+    else:
+        out["headline_vs_bill_wise_difference"] = None
+        out["headline_differs_from_bill_wise"] = None
+
+    return out
 
 
 def compute_collections_section(report_date: date_cls) -> dict[str, Any]:
@@ -303,7 +409,11 @@ def compute_collections_section(report_date: date_cls) -> dict[str, Any]:
     from agent_core.tally_history.store import get_tally_historical_store
 
     store = get_tally_historical_store()
-    receipt_rows = [r["data"] for r in store.list_all("receipt")]
+    # Same cross-company double-count applies to receipts (same helper,
+    # same entity shape) - fixed here together with sales above.
+    from agent_core.tally_history.cross_company_dedup import dedupe_cross_company_voucher_records
+
+    receipt_rows = [r["data"] for r in dedupe_cross_company_voucher_records(store.list_all("receipt"))]
     display_as_of = get_tally_data_as_of_date()
     receipt_as_of = _max_record_date(receipt_rows)
 
@@ -317,6 +427,11 @@ def compute_collections_section(report_date: date_cls) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Stock
 # ---------------------------------------------------------------------------
+
+
+# Owner requirement, 2026-12-08: cap the critical-stock list at the top 15
+# by urgency. Anything beyond that is a count, or belongs in the annex.
+CRITICAL_STOCK_LIST_CAP = 15
 
 
 def compute_stock_section() -> dict[str, Any]:
@@ -341,14 +456,39 @@ def compute_stock_section() -> dict[str, Any]:
             "stock_value": stock_value, "stock_value_as_of": value_as_of,
             "critical_count": NOT_AVAILABLE, "watch_count": NOT_AVAILABLE, "out_of_stock_count": NOT_AVAILABLE,
             "critical_items": [], "watch_items": [], "out_of_stock_items": [],
+            # Same keys as the OK path — a consumer must never have to
+            # branch on which shape it got (the class of bug that made
+            # "Not available" crash three callers on 2026-12-06).
+            "action_items": [], "action_items_total": 0, "action_items_not_shown": 0,
+            "dead_stock_count": NOT_AVAILABLE, "no_movement_count": NOT_AVAILABLE,
+            "all_items_for_annex": [],
             "negative_stock": negative_stock, "smart_stock_as_of": None,
             "exception": plan.get("reason", "Smart Stock could not be computed."),
         }
 
     items = plan["items"]
-    critical_items = [i for i in items if i["status"] == "CRITICAL"]
-    watch_items = [i for i in items if i["status"] == "WATCH"]
-    out_of_stock_items = [i for i in items if i["status"] == "OUT_OF_STOCK"]
+
+    def _has_recent_demand(i: dict[str, Any]) -> bool:
+        """Owner requirement, 2026-12-08: an item only belongs on the
+        critical list if something actually moved in the last 90 days.
+        A product nobody has ordered since last year being 'out of
+        stock' is not an action for Sir — it is a catalogue entry.
+
+        `distinct_sale_days_in_window` is the smart-stock calculator's
+        own count over its CONSUMPTION_WINDOW_DAYS, which is already 90
+        — so this reuses that window rather than inventing a second one."""
+        return _safe_float(i.get("distinct_sale_days_in_window"), 0) > 0
+
+    live = [i for i in items if _has_recent_demand(i)]
+    dead = [i for i in items if not _has_recent_demand(i)]
+
+    critical_items = [i for i in live if i["status"] == "CRITICAL"]
+    watch_items = [i for i in live if i["status"] == "WATCH"]
+    out_of_stock_items = [i for i in live if i["status"] == "OUT_OF_STOCK"]
+
+    # Zero-stock items nobody has bought in 90 days: a COUNT only, never a
+    # list. These were the bulk of the old report's stock pages.
+    dead_out_of_stock = [i for i in dead if i["status"] == "OUT_OF_STOCK"]
 
     def _for_report(i: dict[str, Any]) -> dict[str, Any]:
         return {
@@ -356,19 +496,48 @@ def compute_stock_section() -> dict[str, Any]:
             "current_stock": i["current_stock"],
             "days_of_cover": i["days_of_cover"],
             "reorder_qty": i["reorder_qty"],
+            "avg_daily_qty": i.get("avg_daily_qty"),
         }
+
+    def _by_urgency(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Least cover first — that is the order Sir should act in."""
+        return sorted(rows, key=lambda i: i["days_of_cover"] if i["days_of_cover"] is not None else 0)
+
+    # Negative stock is reported ONCE, here. It used to appear both as its
+    # own alert block and again inside the out-of-stock list, which read
+    # as two separate problems.
+    negative_names = {str(n.get("item_name") or n.get("product_name") or "").strip().lower() for n in (negative_stock or [])}
+
+    def _not_negative(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [i for i in rows if str(i["product_name"]).strip().lower() not in negative_names]
+
+    critical_ranked = _by_urgency(_not_negative([_for_report(i) for i in critical_items]))
+    oos_ranked = _by_urgency(_not_negative([_for_report(i) for i in out_of_stock_items]))
+
+    # One combined "needs action" list, capped — the report shows the top
+    # slice and says how many more there are, instead of pages of rows.
+    action_items = _by_urgency(oos_ranked + critical_ranked)
 
     return {
         "stock_value": stock_value,
         "stock_value_as_of": value_as_of,
-        "critical_count": plan["bucket_counts"]["critical"],
-        "watch_count": plan["bucket_counts"]["watch"],
-        "out_of_stock_count": plan["out_of_stock_count"],
-        "critical_items": [_for_report(i) for i in sorted(critical_items, key=lambda i: i["days_of_cover"] if i["days_of_cover"] is not None else 0)],
-        "watch_items": [_for_report(i) for i in sorted(watch_items, key=lambda i: i["days_of_cover"] if i["days_of_cover"] is not None else 0)],
-        "out_of_stock_items": [_for_report(i) for i in out_of_stock_items],
+        "critical_count": len(critical_ranked),
+        "watch_count": len(_not_negative([_for_report(i) for i in watch_items])),
+        "out_of_stock_count": len(oos_ranked),
+        "critical_items": critical_ranked[:CRITICAL_STOCK_LIST_CAP],
+        "watch_items": _by_urgency(_not_negative([_for_report(i) for i in watch_items]))[:CRITICAL_STOCK_LIST_CAP],
+        "out_of_stock_items": oos_ranked[:CRITICAL_STOCK_LIST_CAP],
+        "action_items": action_items[:CRITICAL_STOCK_LIST_CAP],
+        "action_items_total": len(action_items),
+        "action_items_not_shown": max(0, len(action_items) - CRITICAL_STOCK_LIST_CAP),
+        # Count only, deliberately no list (owner requirement).
+        "dead_stock_count": len(dead_out_of_stock),
+        "no_movement_count": len(dead),
         "negative_stock": negative_stock,
         "smart_stock_as_of": plan.get("data_as_of"),
+        # Kept unfiltered for the optional annex, so nothing is lost —
+        # it is simply not in Sir's two pages by default.
+        "all_items_for_annex": [_for_report(i) for i in _by_urgency(items)],
     }
 
 
@@ -450,7 +619,10 @@ def compute_approvals_and_quotations_section() -> dict[str, Any]:
         statuses = {s.quote_no: s.status for s in get_quotation_status_store().list_all()}
         pending_quotes = [q for q in quotes if statuses.get(q["quote_no"], PENDING) == PENDING]
         pending_quotes_sorted = sorted(pending_quotes, key=lambda q: q.get("grand_total") or 0, reverse=True)
-        quotations_top5 = [{"client": q.get("client", ""), "amount": q.get("grand_total")} for q in pending_quotes_sorted[:5]]
+        # Three, not five (owner requirement, 2026-12-08: two pages for
+        # Sir). The count tile above still reports the real total, so
+        # nothing is hidden - only the biggest three are itemised.
+        quotations_top5 = [{"client": q.get("client", ""), "amount": q.get("grand_total")} for q in pending_quotes_sorted[:3]]
         quotations_count = len(pending_quotes)
     except Exception:  # noqa: BLE001
         quotations_top5, quotations_count = [], NOT_AVAILABLE
@@ -514,14 +686,99 @@ def compute_todays_actions(ageing: dict[str, Any], stock: dict[str, Any], tender
 # ---------------------------------------------------------------------------
 
 
-def compute_data_notes(sales: dict[str, Any], stock: dict[str, Any], dispatch: dict[str, Any]) -> list[str]:
+# Owner requirement, 2026-12-08: anything older than ONE day is stale and
+# must be shouted about at the TOP of the report, not mentioned in a
+# footnote. The 2026-11-26 report carried 52-day-old sales data with the
+# only warning buried mid-page.
+STALENESS_THRESHOLD_DAYS = 1
+
+
+def _age_in_days(as_of: str | None, report_date: date_cls) -> int | None:
+    """Whole days between a source's own as-of date and the report date.
+    None when the source never reported a date at all — which is treated
+    as stale further down, because an undated figure is not evidence of
+    freshness."""
+    if not as_of:
+        return None
+    parsed = _parse_iso(str(as_of)[:10])
+    if parsed is None:
+        return None
+    return (report_date - parsed).days
+
+
+def compute_data_freshness(
+    sales: dict[str, Any],
+    outstanding: dict[str, Any],
+    stock: dict[str, Any],
+    dispatch: dict[str, Any],
+    report_date: date_cls,
+) -> dict[str, Any]:
+    """The red banner's data. Every source the report leads with is dated
+    and aged here; anything older than STALENESS_THRESHOLD_DAYS (or
+    carrying no date at all) is flagged.
+
+    Returns `is_stale` plus one line per stale source naming the figure
+    and the date it actually runs to, so Sir can see at a glance which
+    numbers are current and which are not."""
+    sources = [
+        ("Sales", sales.get("data_as_of")),
+        ("Outstanding", outstanding.get("data_as_of")),
+        ("Stock", (stock.get("stock_value_as_of") or "")[:10] or None),
+        ("Dispatch", dispatch.get("as_of_date")),
+    ]
+
+    rows: list[dict[str, Any]] = []
+    for name, as_of in sources:
+        age = _age_in_days(as_of, report_date)
+        # No date at all is stale: an undated figure cannot be shown as current.
+        stale = age is None or age > STALENESS_THRESHOLD_DAYS
+        rows.append({"source": name, "data_as_of": as_of, "age_days": age, "is_stale": stale})
+
+    stale_rows = [r for r in rows if r["is_stale"]]
+    lines: list[str] = []
+    for r in stale_rows:
+        if r["data_as_of"]:
+            lines.append(f"{r['source']}: data only up to {r['data_as_of']} ({r['age_days']} days old).")
+        else:
+            lines.append(f"{r['source']}: no data received — nothing to report.")
+
+    return {
+        "is_stale": bool(stale_rows),
+        "threshold_days": STALENESS_THRESHOLD_DAYS,
+        "sources": rows,
+        "stale_sources": [r["source"] for r in stale_rows],
+        "banner_title": (
+            f"STALE DATA — {len(stale_rows)} of {len(rows)} sources are not current"
+            if stale_rows
+            else "All data sources are current"
+        ),
+        "banner_lines": lines,
+    }
+
+
+def compute_data_notes(
+    sales: dict[str, Any],
+    stock: dict[str, Any],
+    dispatch: dict[str, Any],
+    freshness: dict[str, Any] | None = None,
+) -> list[str]:
+    """Owner requirement, 2026-12-08: say a missing-or-stale thing ONCE,
+    clearly. When the red banner at the top has already named a source as
+    stale, repeating its date down here is noise that also pushed the
+    report onto an extra page. A source that is CURRENT still gets its
+    note, because the banner says nothing about it.
+
+    `freshness` is optional purely so the existing callers and tests that
+    pass three arguments keep working unchanged."""
+    stale = set((freshness or {}).get("stale_sources") or [])
     notes: list[str] = []
-    if sales.get("data_as_of"):
+    if sales.get("data_as_of") and "Sales" not in stale and "Outstanding" not in stale:
         notes.append(f"Sales and outstanding: Tally data up to {sales['data_as_of']}.")
-    if stock.get("stock_value_as_of"):
+    if stock.get("stock_value_as_of") and "Stock" not in stale:
         notes.append(f"Stock value: Tally stock data refreshed on {stock['stock_value_as_of'][:10]}.")
     if dispatch.get("as_of_date"):
-        notes.append(f"Dispatch: stock manager's report of {dispatch['as_of_date']}.")
+        if "Dispatch" not in stale:
+            notes.append(f"Dispatch: stock manager's report of {dispatch['as_of_date']}.")
     elif dispatch.get("exception"):
         notes.append(f"Dispatch: {dispatch['exception']}")
 
@@ -564,10 +821,19 @@ def compute_report_v2(report_date: date_cls) -> dict[str, Any]:
 
     headline = compute_headline(sales, outstanding, collections, stock)
     actions = compute_todays_actions(collections, stock, tenders)
-    data_notes = compute_data_notes(sales, stock, dispatch)
+    # Owner requirements, 2026-12-08 — the staleness banner belongs at the
+    # TOP of the report, and the outstanding headline must be reconciled
+    # against the ageing buckets rather than printed above them silently.
+    freshness = compute_data_freshness(sales, outstanding, stock, dispatch, report_date)
+    outstanding_reconciliation = reconcile_outstanding(outstanding, collections)
+    # After freshness, so a stale source is stated once (in the banner)
+    # rather than twice (banner + footer).
+    data_notes = compute_data_notes(sales, stock, dispatch, freshness)
 
     return {
         "report_date": report_date.isoformat(),
+        "data_freshness": freshness,
+        "outstanding_reconciliation": outstanding_reconciliation,
         "headline": headline,
         "todays_actions": actions,
         "sales": sales,

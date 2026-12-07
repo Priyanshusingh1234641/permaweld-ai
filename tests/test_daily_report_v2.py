@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import sys
 from datetime import date
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -186,30 +187,65 @@ class TestOutstandingTotal:
 
 
 class TestAgeingAndOverdue:
-    def test_overdue_total_sums_only_the_90_plus_buckets(self, monkeypatch):
-        import pandas as pd
-        import utils.outstanding_loader as ol
+    """Repointed 2026-12-08. compute_ageing_and_overdue() used to read
+    utils.outstanding_loader.load_outstanding(), which sums the
+    append-only snapshot store across EVERY sync run and EVERY company.
+    Live, that made the daily report's ageing buckets total
+    Rs 3,84,97,946.31 against a true bill-register total of
+    Rs 1,23,89,053.08 — a Rs 2.61 crore overstatement in the report that
+    goes to Sir. It now reads the same snapshot-correct source
+    (agent_core.tally_history.bills_current) as the Outstanding page and
+    PermaBot, so the three can never disagree again.
 
-        df = pd.DataFrame([
-            {"client_name": "Acme", "days_0_30": 100.0, "days_90_180": 200.0, "days_180_360": 0.0, "days_360_plus": 0.0},
-        ])
-        monkeypatch.setattr(ol, "load_outstanding", lambda: {"sheet1": df})
+    These cases are the originals, re-expressed against that source."""
+
+    @staticmethod
+    def _snapshot(monkeypatch, buckets, parties):
+        import agent_core.tally_history.bills_current as bc
+
+        snap = SimpleNamespace(
+            available=True,
+            reason=None,
+            buckets=lambda: buckets,
+            by_party=lambda: parties,
+        )
+        monkeypatch.setattr(bc, "current_receivables", lambda *a, **k: snap)
+
+    def test_overdue_total_sums_only_the_90_plus_buckets(self, monkeypatch):
+        self._snapshot(
+            monkeypatch,
+            {"days_0_30": 100.0, "days_30_60": 0.0, "days_60_90": 0.0, "days_90_180": 200.0, "days_180_360": 0.0, "days_360_plus": 0.0},
+            [{"party": "Acme", "days_90_180": 200.0, "days_180_360": 0.0, "days_360_plus": 0.0}],
+        )
         _mock_data_as_of(monkeypatch, "2026-10-09")
 
         result = v2.compute_ageing_and_overdue(date(2026, 11, 25))
         assert result["overdue_total_90_plus"] == 200.0
         assert result["aging"]["0-30 days"] == 100.0
 
-    def test_top_overdue_customers_ranked_by_overdue_amount_with_the_worst_bucket_label(self, monkeypatch):
-        import pandas as pd
-        import utils.outstanding_loader as ol
+    def test_the_bucket_total_is_exposed_so_it_can_be_reconciled(self, monkeypatch):
+        # New 2026-12-08 — this is the field that caught the bug above.
+        self._snapshot(
+            monkeypatch,
+            {"days_0_30": 100.0, "days_30_60": 50.0, "days_60_90": 0.0, "days_90_180": 200.0, "days_180_360": 0.0, "days_360_plus": 0.0},
+            [],
+        )
+        _mock_data_as_of(monkeypatch, "2026-10-09")
 
-        df = pd.DataFrame([
-            {"client_name": "Small Overdue Co", "days_90_180": 100.0, "days_180_360": 0.0, "days_360_plus": 0.0},
-            {"client_name": "Big Old Overdue Co", "days_90_180": 0.0, "days_180_360": 0.0, "days_360_plus": 5000.0},
-            {"client_name": "Not Overdue Co", "days_90_180": 0.0, "days_180_360": 0.0, "days_360_plus": 0.0},
-        ])
-        monkeypatch.setattr(ol, "load_outstanding", lambda: {"sheet1": df})
+        result = v2.compute_ageing_and_overdue(date(2026, 11, 25))
+        assert result["aging_total"] == 350.0
+        assert result["aging_total"] == sum(result["aging"].values())
+
+    def test_top_overdue_customers_ranked_by_overdue_amount_with_the_worst_bucket_label(self, monkeypatch):
+        self._snapshot(
+            monkeypatch,
+            {"days_0_30": 0.0, "days_30_60": 0.0, "days_60_90": 0.0, "days_90_180": 100.0, "days_180_360": 0.0, "days_360_plus": 5000.0},
+            [
+                {"party": "Small Overdue Co", "days_90_180": 100.0, "days_180_360": 0.0, "days_360_plus": 0.0},
+                {"party": "Big Old Overdue Co", "days_90_180": 0.0, "days_180_360": 0.0, "days_360_plus": 5000.0},
+                {"party": "Not Overdue Co", "days_90_180": 0.0, "days_180_360": 0.0, "days_360_plus": 0.0},
+            ],
+        )
         _mock_data_as_of(monkeypatch, "2026-10-09")
 
         result = v2.compute_ageing_and_overdue(date(2026, 11, 25))
@@ -217,11 +253,31 @@ class TestAgeingAndOverdue:
         assert names == ["Big Old Overdue Co", "Small Overdue Co"]  # ranked by amount, non-overdue excluded
         assert result["top_overdue_customers"][0]["days_overdue_label"] == "360+ days"
 
-    def test_not_available_when_the_bill_wise_register_has_no_rows(self, monkeypatch):
-        import pandas as pd
-        import utils.outstanding_loader as ol
+    def test_the_shortlist_is_capped_at_five_with_the_real_count_kept(self, monkeypatch):
+        # Owner requirement, 2026-12-08: two pages for Sir.
+        parties = [
+            {"party": f"Co {i}", "days_90_180": float(100 - i), "days_180_360": 0.0, "days_360_plus": 0.0}
+            for i in range(9)
+        ]
+        self._snapshot(
+            monkeypatch,
+            {"days_0_30": 0.0, "days_30_60": 0.0, "days_60_90": 0.0, "days_90_180": 1.0, "days_180_360": 0.0, "days_360_plus": 0.0},
+            parties,
+        )
+        _mock_data_as_of(monkeypatch, "2026-10-09")
 
-        monkeypatch.setattr(ol, "load_outstanding", lambda: {"sheet1": pd.DataFrame()})
+        result = v2.compute_ageing_and_overdue(date(2026, 11, 25))
+        assert len(result["top_overdue_customers"]) == 5
+        assert result["overdue_party_count"] == 9
+        assert result["overdue_parties_not_shown"] == 4
+
+    def test_not_available_when_the_bill_wise_register_has_no_rows(self, monkeypatch):
+        import agent_core.tally_history.bills_current as bc
+
+        monkeypatch.setattr(
+            bc, "current_receivables",
+            lambda *a, **k: SimpleNamespace(available=False, reason="no snapshot on file", buckets=dict, by_party=list),
+        )
         _mock_data_as_of(monkeypatch, "2026-10-09")
 
         result = v2.compute_ageing_and_overdue(date(2026, 11, 25))
@@ -249,9 +305,12 @@ class TestStockSection:
             "out_of_stock_count": 1,
             "bucket_counts": {"critical": 2, "watch": 1},
             "items": [
-                {"product_name": "A", "status": "OUT_OF_STOCK", "current_stock": 0.0, "days_of_cover": 0.0, "reorder_qty": None},
-                {"product_name": "B", "status": "CRITICAL", "current_stock": 2.0, "days_of_cover": 1.5, "reorder_qty": 20.0},
-                {"product_name": "C", "status": "WATCH", "current_stock": 5.0, "days_of_cover": 6.0, "reorder_qty": 10.0},
+                # distinct_sale_days_in_window added 2026-12-08: only items
+                # with real demand in the last 90 days reach the critical
+                # list now (owner requirement). These three all move.
+                {"product_name": "A", "status": "OUT_OF_STOCK", "current_stock": 0.0, "days_of_cover": 0.0, "reorder_qty": None, "distinct_sale_days_in_window": 4},
+                {"product_name": "B", "status": "CRITICAL", "current_stock": 2.0, "days_of_cover": 1.5, "reorder_qty": 20.0, "distinct_sale_days_in_window": 6},
+                {"product_name": "C", "status": "WATCH", "current_stock": 5.0, "days_of_cover": 6.0, "reorder_qty": 10.0, "distinct_sale_days_in_window": 2},
             ],
         })
         _mock_store(monkeypatch, run_at_by_entity={"stock_item_current": "2026-11-09T18:55:49+00:00"})
@@ -259,7 +318,7 @@ class TestStockSection:
         result = v2.compute_stock_section()
         assert result["stock_value"] == 9378258.66
         assert result["stock_value_as_of"] == "2026-11-09T18:55:49+00:00"
-        assert result["critical_count"] == 2
+        assert result["critical_count"] == 1  # only B; counts are now the filtered lists
         assert result["watch_count"] == 1
         assert result["out_of_stock_count"] == 1
         assert [i["product_name"] for i in result["critical_items"]] == ["B"]

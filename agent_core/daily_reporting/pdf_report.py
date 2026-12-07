@@ -39,7 +39,7 @@ from reportlab.lib.enums import TA_CENTER, TA_LEFT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from utils.pdf_generator import (
     AMBER,
@@ -133,8 +133,8 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
             cell.setStyle(TableStyle([
                 ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F5F5F5")),
                 ("BOX", (0, 0), (-1, -1), 0.5, colors.lightgrey),
-                ("TOPPADDING", (0, 0), (-1, -1), 7),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
             ]))
             row.append(cell)
             if len(row) == cols:
@@ -171,14 +171,57 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
     def _no_data_line(self, text: str) -> Paragraph:
         return Paragraph(text, self.normal_style)
 
+    def _stale_banner(self, freshness: dict[str, Any]) -> Table:
+        """The red stale-data banner (owner requirement, 2026-12-08).
+
+        Sits above every figure in the report. The 2026-11-26 edition
+        led with a confident headline and disclosed 52-day-old sales
+        data only in a footnote, which is the wrong way round: a figure
+        Sir cannot trust should be flagged before he reads it, not
+        after he has acted on it.
+
+        Deliberately a filled red block rather than red text — this has
+        to survive being printed, forwarded and read on a phone."""
+        title = Paragraph(
+            f"<b>&#9888;&nbsp; {freshness.get('banner_title', 'STALE DATA')}</b>",
+            ParagraphStyle("stale_t", fontSize=11, textColor=WHITE, alignment=TA_LEFT, fontName="Helvetica-Bold", leading=14),
+        )
+        body_style = ParagraphStyle("stale_b", fontSize=8.5, textColor=WHITE, alignment=TA_LEFT, leading=11)
+        rows: list[list[Any]] = [[title]]
+        for line in freshness.get("banner_lines", []):
+            rows.append([Paragraph(f"&bull; {line}", body_style)])
+        rows.append([Paragraph(
+            "Figures below are the latest on file, not today's. Treat them as out of date until the sync catches up.",
+            ParagraphStyle("stale_f", fontSize=8, textColor=WHITE, alignment=TA_LEFT, leading=10),
+        )])
+        t = Table(rows, colWidths=[180 * mm])
+        t.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), RED),
+            ("BOX", (0, 0), (-1, -1), 1.0, RED),
+            ("LEFTPADDING", (0, 0), (-1, -1), 8),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ]))
+        return t
+
     # ── Main entry point ────────────────────────────────────────
 
-    def generate_daily_business_report(self, report: dict[str, Any], generated_at_ist: str) -> bytes:
+    def generate_daily_business_report(
+        self, report: dict[str, Any], generated_at_ist: str, include_annex: bool = False
+    ) -> bytes:
+        """`include_annex` defaults to False (owner requirement,
+        2026-12-08: "Target 2 pages max for Sir. Full stock list can be
+        an optional annex, off by default"). Every existing caller keeps
+        working unchanged and now gets the short report."""
         v2 = report["v2"]
         buffer = io.BytesIO()
         doc = SimpleDocTemplate(
             buffer, pagesize=A4,
-            leftMargin=15 * mm, rightMargin=15 * mm, topMargin=15 * mm, bottomMargin=18 * mm,
+            # Tightened 2026-12-08 for the two-page target. The page
+            # number sits at 10mm, so a 14mm bottom margin still clears
+            # it; nothing is clipped.
+            leftMargin=13 * mm, rightMargin=13 * mm, topMargin=12 * mm, bottomMargin=14 * mm,
         )
         elements: list[Any] = []
 
@@ -186,6 +229,16 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
             "DAILY BUSINESS REPORT",
             f"Report date: {v2['report_date']} (Asia/Kolkata) &middot; Generated: {generated_at_ist}",
         )
+
+        # ── STALE DATA BANNER ────────────────────────────────────
+        # Owner requirement, 2026-12-08. The 2026-11-26 report led with a
+        # confident headline and mentioned 52-day-old sales data only in
+        # a note further down. Anything not current now says so here,
+        # above every figure, before Sir reads a single number.
+        fresh = v2.get("data_freshness") or {}
+        if fresh.get("is_stale"):
+            elements.append(self._stale_banner(fresh))
+            elements.append(Spacer(1, 5))
 
         # ── Headline ─────────────────────────────────────────────
         h = v2["headline"]
@@ -199,27 +252,37 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
         ]
         elements += self._section_header("Headline", "\U0001F4CA")
         elements.append(self._headline_tiles(tiles))
-        elements.append(Spacer(1, 8))
+        elements.append(Spacer(1, 5))
 
-        # ── Today's 3 actions ────────────────────────────────────
-        elements += self._section_header("Today's 3 actions", "✅")
+        # ── Today's actions ──────────────────────────────────────
+        # The title now counts what is actually listed. It used to say
+        # "Today's 3 actions" over however many were found, including
+        # two, or one (owner requirement, 2026-12-08).
         actions = v2["todays_actions"]
+        elements += self._section_header(
+            f"Today's {len(actions)} action{'' if len(actions) == 1 else 's'}" if actions else "Today's actions",
+            "✅",
+        )
         if actions:
             for a in actions:
                 elements.append(Paragraph(f"&bull; <b>{a['action']}</b> &mdash; {a['why']}", self.normal_style))
         else:
             elements.append(self._no_data_line("No specific action items stand out today."))
-        elements.append(Spacer(1, 8))
+        elements.append(Spacer(1, 5))
 
         # ── Sales ────────────────────────────────────────────────
         s = v2["sales"]
         elements += self._section_header("Sales", "\U0001F4E6")
-        elements.append(self._headline_tiles([
-            ("Yesterday", _amount_or_na(s["yesterday"]["total"], s["yesterday"]["data_as_of"]), DARK_GREEN),
-            ("Month to date", _amount_or_na(s["month_to_date"]["total"], s["month_to_date"]["data_as_of"]), DARK_GREEN),
-            ("Financial year to date", _amount_or_na(s["fy_to_date"]["total"], s["fy_to_date"]["data_as_of"]), DARK_GREEN),
-        ]))
-        elements.append(Spacer(1, 6))
+        # Month-to-date and FY-to-date are ALREADY two of the six
+        # Headline tiles at the top of this page. Repeating them as tiles
+        # here said the same thing twice and cost a full tile row
+        # (owner requirements, 2026-12-08: say it once; two pages).
+        # Only "Yesterday" is new information, so it is a line.
+        elements.append(Paragraph(
+            f"Yesterday's sales: <b>{_amount_or_na(s['yesterday']['total'], s['yesterday']['data_as_of'])}</b>",
+            self.normal_style,
+        ))
+        elements.append(Spacer(1, 4))
         if s["top_customers"]:
             elements.append(Paragraph("Top 5 customers this month", self.subheading_style))
             elements.append(self._wrap_table(
@@ -236,8 +299,15 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
                 col_widths=[120 * mm, 60 * mm], left_align_cols={0},
             ))
         if not s["top_customers"] and not s["top_products"]:
-            elements.append(self._no_data_line(f"No sales recorded this month yet ({_amount_or_na(NOT_AVAILABLE, s['data_as_of']) if s['month_to_date']['total'] == NOT_AVAILABLE else 'Rs 0'})."))
-        elements.append(Spacer(1, 8))
+            # Said once, plainly. This used to read "No sales recorded
+            # this month yet (Not available as at 2026-10-05)." — two
+            # contradictory statements wrapped around each other: either
+            # there were no sales, or we do not know. Say which.
+            if s["month_to_date"]["total"] == NOT_AVAILABLE:
+                elements.append(self._no_data_line(f"Sales data has not been received for this month (latest data: {s['data_as_of'] or 'none on file'})."))
+            else:
+                elements.append(self._no_data_line("No sales recorded this month yet."))
+        elements.append(Spacer(1, 5))
 
         # ── Collections ──────────────────────────────────────────
         c = v2["collections"]
@@ -246,7 +316,7 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
             ("Receipts, last 7 days", _amount_or_na(c["receipts_last_7_days"]["total"], c["receipts_last_7_days"]["data_as_of"]), DARK_GREEN),
             ("Overdue &gt; 90 days", _amount_or_na(c["overdue_total_90_plus"], c["data_as_of"]), AMBER),
         ]))
-        elements.append(Spacer(1, 6))
+        elements.append(Spacer(1, 4))
         if c["aging"]:
             elements.append(Paragraph("Ageing summary", self.subheading_style))
             elements.append(self._wrap_table(
@@ -254,11 +324,41 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
                 [[bucket, _inr(amount)] for bucket, amount in c["aging"].items()],
                 col_widths=[90 * mm, 90 * mm],
             ))
+            # Owner requirement, 2026-12-08: the headline total must equal
+            # the buckets, or the report must say why not. It does not,
+            # for a real reason (two disagreeing Tally reports), so the
+            # relationship is stated here instead of left for Sir to
+            # notice that the column does not add to the tile above.
+            rec = v2.get("outstanding_reconciliation") or {}
+            if rec.get("reconciling_line"):
+                elements.append(Paragraph(f"<b>How this reconciles:</b> {rec['reconciling_line']}", self.normal_style))
+            if rec.get("headline_differs_from_bill_wise"):
+                elements.append(Paragraph(
+                    f"Headline (<b>{_inr(rec['headline_total'])}</b>, {rec.get('headline_source_label') or 'Tally'}) "
+                    f"vs bill register (<b>{_inr(rec['bill_wise_total'])}</b>). "
+                    f"The buckets above add to the bill register figure, not the headline.",
+                    self.normal_style,
+                ))
+                if rec.get("explanation"):
+                    elements.append(Paragraph(rec["explanation"], self.normal_style))
+            if rec.get("buckets_match_bill_wise") is False:
+                # This one IS a defect — same rows, so they must agree.
+                elements.append(Paragraph(
+                    f"DATA ERROR: the ageing buckets add to {_inr(rec['ageing_bucket_total'])}, "
+                    f"but the bill register totals {_inr(rec['bill_wise_total'])} "
+                    f"(difference {_inr(rec['buckets_vs_bill_wise_difference'])}).",
+                    self.alert_style,
+                ))
             elements.append(Spacer(1, 4))
         else:
             elements.append(self._no_data_line(f"Ageing summary is {_amount_or_na(NOT_AVAILABLE, c['data_as_of'])}."))
         if c["top_overdue_customers"]:
-            elements.append(Paragraph("Top 10 overdue customers", self.subheading_style))
+            shown = len(c["top_overdue_customers"])
+            total_parties = c.get("overdue_party_count", shown)
+            heading = f"Top {shown} overdue customers"
+            if c.get("overdue_parties_not_shown"):
+                heading += f" of {total_parties} — full list on the Outstanding page"
+            elements.append(Paragraph(heading, self.subheading_style))
             elements.append(self._wrap_table(
                 ["Customer", "Overdue amount", "Overdue by"],
                 [[o["client_name"], _inr(o["overdue_amount"]), o["days_overdue_label"]] for o in c["top_overdue_customers"]],
@@ -266,7 +366,7 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
             ))
         else:
             elements.append(self._no_data_line("No customers currently overdue by more than 90 days."))
-        elements.append(Spacer(1, 8))
+        elements.append(Spacer(1, 5))
 
         # ── Stock ────────────────────────────────────────────────
         st = v2["stock"]
@@ -276,28 +376,43 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
             ("Critical (&le; 3 days cover)", _count_or_na(st["critical_count"]), RED),
             ("Watch (&le; 7 days cover)", _count_or_na(st["watch_count"]), AMBER),
         ]))
-        elements.append(Spacer(1, 6))
+        elements.append(Spacer(1, 4))
 
         def _stock_rows(items: list[dict[str, Any]]) -> list[list[str]]:
             return [[i["product_name"], f"{i['current_stock']:.0f}", _days_or_na(i["days_of_cover"]), _days_or_na(i["reorder_qty"])] for i in items]
 
-        if st["critical_items"] or st["out_of_stock_items"]:
-            combined = st["out_of_stock_items"] + st["critical_items"]
-            elements.append(Paragraph(f"Critical and out-of-stock items ({len(combined)})", self.subheading_style))
+        # Owner requirement, 2026-12-08: only items with real demand in the
+        # last 90 days reach this list (the engine filters them), it is
+        # capped at the top 15 by urgency, and anything beyond that is a
+        # count. The old report listed every zero-stock catalogue entry,
+        # which is most of what made it six pages.
+        action_items = st.get("action_items") or []
+        if action_items:
+            total = st.get("action_items_total", len(action_items))
+            heading = f"Needs action &mdash; running out, with demand in the last 90 days ({total})"
+            if st.get("action_items_not_shown"):
+                heading += f" &mdash; top {len(action_items)} shown"
+            elements.append(Paragraph(heading, self.subheading_style))
             elements.append(self._wrap_table(
                 ["Item", "Current stock", "Days of cover", "Suggested reorder qty"],
-                _stock_rows(combined),
+                _stock_rows(action_items),
                 col_widths=[90 * mm, 30 * mm, 30 * mm, 30 * mm], left_align_cols={0},
             ))
+            if st.get("action_items_not_shown"):
+                elements.append(Paragraph(
+                    f"{st['action_items_not_shown']} more item(s) below these — see the annex.",
+                    self.normal_style,
+                ))
             elements.append(Spacer(1, 4))
         else:
-            elements.append(self._no_data_line("No items are currently critical or out of stock."))
-        if st["watch_items"]:
-            elements.append(Paragraph(f"Watch items ({len(st['watch_items'])})", self.subheading_style))
-            elements.append(self._wrap_table(
-                ["Item", "Current stock", "Days of cover", "Suggested reorder qty"],
-                _stock_rows(st["watch_items"]),
-                col_widths=[90 * mm, 30 * mm, 30 * mm, 30 * mm], left_align_cols={0},
+            elements.append(self._no_data_line("No moving item is critical or out of stock."))
+
+        # Dead stock: a single count, never a list (owner requirement).
+        dead = st.get("dead_stock_count")
+        if isinstance(dead, int) and dead > 0:
+            elements.append(Paragraph(
+                f"{dead} item(s) are at zero stock with no movement in 90 days — not listed, no action implied.",
+                self.normal_style,
             ))
             elements.append(Spacer(1, 4))
         if st["negative_stock"]:
@@ -309,7 +424,7 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
             ))
         if st.get("exception"):
             elements.append(Paragraph(st["exception"], self.alert_style))
-        elements.append(Spacer(1, 8))
+        elements.append(Spacer(1, 5))
 
         # ── Dispatch ─────────────────────────────────────────────
         d = v2["dispatch"]
@@ -324,7 +439,7 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
             ))
         else:
             elements.append(self._no_data_line(d.get("exception", "No dispatch data available.")))
-        elements.append(Spacer(1, 8))
+        elements.append(Spacer(1, 5))
 
         # ── Tenders ──────────────────────────────────────────────
         t = v2["tenders"]
@@ -348,16 +463,21 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
             ))
         else:
             elements.append(self._no_data_line("No new GeM leads."))
-        elements.append(Spacer(1, 8))
+        elements.append(Spacer(1, 5))
 
         # ── Approvals and quotations ─────────────────────────────
         aq = v2["approvals_and_quotations"]
         elements += self._section_header("Pending approvals and quotations", "\U0001F4CB")
-        elements.append(self._headline_tiles([
-            ("Pending approvals", _count_or_na(aq["pending_approvals_count"]), AMBER if (isinstance(aq["pending_approvals_count"], int) and aq["pending_approvals_count"] > 0) else DARK_GREEN),
-            ("Pending quotations", _count_or_na(aq["pending_quotations_count"]), AMBER if (isinstance(aq["pending_quotations_count"], int) and aq["pending_quotations_count"] > 0) else DARK_GREEN),
-        ]))
-        elements.append(Spacer(1, 6))
+        # Two numbers do not need two full tiles (owner requirement,
+        # 2026-12-08: two pages). A single line carries the same figures
+        # in a fifth of the vertical space, and this section was the one
+        # block tipping the report onto a third page.
+        elements.append(Paragraph(
+            f"<b>{_count_or_na(aq['pending_approvals_count'])}</b> approval(s) pending &nbsp;&middot;&nbsp; "
+            f"<b>{_count_or_na(aq['pending_quotations_count'])}</b> quotation(s) awaiting follow-up",
+            self.normal_style,
+        ))
+        elements.append(Spacer(1, 4))
         if aq["pending_approvals_top5"]:
             elements.append(Paragraph("Top pending approvals", self.subheading_style))
             elements.append(self._wrap_table(
@@ -375,7 +495,7 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
             ))
         if not aq["pending_approvals_top5"] and not aq["pending_quotations_top5"]:
             elements.append(self._no_data_line("Nothing pending approval or quotation follow-up."))
-        elements.append(Spacer(1, 8))
+        elements.append(Spacer(1, 5))
 
         # ── Data notes ───────────────────────────────────────────
         elements += self._section_header("Data notes", "ℹ")
@@ -383,6 +503,26 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
             elements.append(Paragraph(f"&bull; {note}", self.normal_style))
         if not v2["data_notes"]:
             elements.append(self._no_data_line("No data-freshness notes for this report."))
+
+        # ── ANNEX (opt-in only) ──────────────────────────────────
+        # Owner requirement, 2026-12-08: the full stock list is an annex,
+        # off by default, so Sir's copy stays short. Nothing is deleted —
+        # it simply is not printed unless asked for.
+        annex_items = (v2.get("stock") or {}).get("all_items_for_annex") or []
+        if include_annex and annex_items:
+            elements.append(PageBreak())
+            elements += self._section_header(f"Annex &mdash; full stock list ({len(annex_items)})", "\U0001F4CE")
+            elements.append(Paragraph(
+                "Every tracked item, including those with no movement in the last 90 days. "
+                "The Stock section above lists only items that are running out AND have real demand.",
+                self.normal_style,
+            ))
+            elements.append(Spacer(1, 4))
+            elements.append(self._wrap_table(
+                ["Item", "Current stock", "Days of cover", "Suggested reorder qty"],
+                [[i["product_name"], f"{i['current_stock']:.0f}", _days_or_na(i["days_of_cover"]), _days_or_na(i["reorder_qty"])] for i in annex_items],
+                col_widths=[90 * mm, 30 * mm, 30 * mm, 30 * mm], left_align_cols={0},
+            ))
 
         elements += self._footer()
 
