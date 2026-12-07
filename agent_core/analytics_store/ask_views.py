@@ -631,7 +631,7 @@ ASK_VIEWS: tuple[AskView, ...] = (
         notes=(
             "This is Tally's own Bills Receivable report, reduced to the latest sync of the CURRENT company — it ties back to that report to the paisa. There is no Excel source for outstanding and has not been since 2026-11-05.",
             "CURRENT position only, as of the last sync — overdue_days does not advance on its own and this cannot answer 'outstanding as of a past date'. Always state the sync date (see v_data_freshness).",
-            "Tally's own Balance Sheet 'Sundry Debtors' line is a separate figure and differs slightly (Rs 93,016.40, 0.76%, measured 2026-12-06). Use v_outstanding_reconciliation to show both rather than picking one.",
+            "THIS IS THE DETAIL, NOT THE HEADLINE (owner decision, 2026-12-07, until the accountant confirms). The headline outstanding figure is Tally's Balance Sheet ledger balance — see v_outstanding_reconciliation. Lead with that, then use these bills and their ageing as the breakdown beneath it.",
         ),
     ),
     AskView(
@@ -688,40 +688,60 @@ ASK_VIEWS: tuple[AskView, ...] = (
         },
         notes=(
             "This is Tally's own Bills Payable report, reduced to the latest sync of the CURRENT company — it ties back to that report to the paisa.",
-            "IMPORTANT, measured live 2026-12-06: this total (Rs 88,58,383.32) and Tally's own Balance Sheet 'Sundry Creditors' line (Rs 17,62,601.65) disagree by Rs 70,95,781.67. BOTH come straight from Tally; they disagree inside Tally, not in this app. Whenever you quote a payables total, say that the two Tally reports disagree and that the bill-register figure is the one shown. See v_outstanding_reconciliation.",
+            "THIS IS THE DETAIL, NOT THE HEADLINE (owner decision, 2026-12-07). The headline payables figure is Tally's Balance Sheet 'Sundry Creditors' line (Rs 17,62,601.65); this bill-register total (Rs 88,58,383.32) is several times larger. BOTH come straight from Tally and they disagree inside Tally, not in this app. Lead with the ledger balance from v_outstanding_reconciliation, show these bills as the detail, and always state the difference.",
             "CURRENT position only, as of the last sync.",
         ),
     ),
     AskView(
         name="v_outstanding_reconciliation",
         grain="one row per side (receivables, payables)",
-        purpose="The bill-wise total next to Tally's own Balance Sheet figure, so the difference is always visible instead of one number being silently chosen.",
-        requires=("outstanding", "payable"),
+        purpose="THE headline outstanding figure next to the bill-register figure, with the difference named. Use this for any 'what is our total outstanding / what do we owe' question.",
+        requires=("outstanding", "payable", "balance_sheet_totals"),
         sql="""
+        WITH bills AS (
+          SELECT 'Receivables' AS side, 'Bills Receivable' AS tally_report,
+                 'Sundry Debtors' AS balance_sheet_group,
+                 COUNT(*) AS bill_count,
+                 ROUND(SUM(ABS(COALESCE(pending, 0))), 2) AS bill_wise_total
+          FROM outstanding
+          UNION ALL
+          SELECT 'Payables', 'Bills Payable', 'Sundry Creditors',
+                 COUNT(*), ROUND(SUM(ABS(COALESCE(pending, 0))), 2)
+          FROM payable
+        ),
+        ledger AS (
+          SELECT group_name, ROUND(amount, 2) AS ledger_balance, synced_at
+          FROM balance_sheet_totals
+        )
         SELECT
-          'Receivables'                                   AS side,
-          'Bills Receivable'                              AS tally_report,
-          'Sundry Debtors'                                AS balance_sheet_group,
-          (SELECT COUNT(*) FROM outstanding)              AS bill_count,
-          (SELECT ROUND(SUM(ABS(COALESCE(pending, 0))), 2) FROM outstanding) AS bill_wise_total
-        UNION ALL
-        SELECT
-          'Payables',
-          'Bills Payable',
-          'Sundry Creditors',
-          (SELECT COUNT(*) FROM payable),
-          (SELECT ROUND(SUM(ABS(COALESCE(pending, 0))), 2) FROM payable)
+          b.side,
+          b.tally_report,
+          b.balance_sheet_group,
+          b.bill_count,
+          b.bill_wise_total,
+          l.ledger_balance,
+          ROUND(b.bill_wise_total - l.ledger_balance, 2) AS unadjusted_on_account,
+          l.ledger_balance                                AS headline_outstanding,
+          l.synced_at                                     AS ledger_synced_at
+        FROM bills b
+        LEFT JOIN ledger l ON l.group_name = b.balance_sheet_group
+        ORDER BY b.side DESC
         """,
         columns={
             "side": "'Receivables' (money owed to us) or 'Payables' (money we owe).",
             "tally_report": "Which Tally report the bill-wise figure comes from.",
-            "balance_sheet_group": "The Balance Sheet group to compare it against.",
-            "bill_count": "How many open bills Tally's report lists.",
-            "bill_wise_total": "The bill-wise total, in rupees. Exact to Tally's own report.",
+            "balance_sheet_group": "The Balance Sheet group the ledger balance comes from.",
+            "bill_count": "How many open bills Tally's bill register lists.",
+            "bill_wise_total": "The bill-register total, in rupees. Exact to Tally's own report. This is the DETAIL figure.",
+            "ledger_balance": "Tally's own Balance Sheet group total — each party ledger's net closing balance.",
+            "unadjusted_on_account": "bill_wise_total minus ledger_balance: money received or paid on account but not yet allocated against a specific bill (pending the accountant's confirmation).",
+            "headline_outstanding": "THE figure to lead with. Equals ledger_balance while the headline source is the ledger balance (owner decision, 2026-12-07).",
+            "ledger_synced_at": "When the Balance Sheet figure was last synced from Tally.",
         },
         notes=(
-            "The Balance Sheet figure itself is a LIVE Tally read and is not in this database — the assistant gets it from get_outstanding_intelligence, and the Outstanding page shows both side by side.",
-            "Receivables reconcile to within 0.76%. Payables do not (402% apart, measured 2026-12-06) — say so plainly rather than presenting either as settled.",
+            "HEADLINE RULE, owner decision 2026-12-07, until the accountant confirms: lead with headline_outstanding (the LEDGER BALANCE). Present bill_wise_total and the ageing as the DETAIL beneath it, never as the headline.",
+            "Whenever you give a total, show the reconciling line: 'Bill-wise pending <bill_wise_total> - unadjusted on-account/advances <unadjusted_on_account> = Ledger balance <ledger_balance>'.",
+            "Receivables reconcile to within about 0.8%. Payables do not — the bill register is several times the ledger balance (measured 2026-12-06). That is a real disagreement inside Tally's own reports, not an error in this app; say so whenever you quote a payables figure.",
         ),
     ),
     AskView(

@@ -115,10 +115,20 @@ def compute_outstanding_section(
     # headline closing figure.
     closing_total: Any = UNAVAILABLE
     closing_total_source: Any = UNAVAILABLE
+    # Added 2026-12-07 — the reconciling line the owner asked to appear
+    # "on every page, dashboard, PermaBot and the daily report", so the
+    # headline here never stands alone without the bill-wise figure it
+    # differs from.
+    closing_total_reconciling_line: Any = UNAVAILABLE
+    headline_source_label: Any = UNAVAILABLE
     try:
         from smart_accounts import calculate_outstanding_analysis
 
         canonical = calculate_outstanding_analysis()
+        recon = canonical.get("reconciliation") or {}
+        if recon.get("comparable"):
+            closing_total_reconciling_line = recon.get("reconciling_line")
+        headline_source_label = (canonical.get("headline_source") or {}).get("label", UNAVAILABLE)
         if canonical.get("total_outstanding") is not None:
             closing_total = round(_safe_float(canonical["total_outstanding"]), 2)
             closing_total_source = canonical.get("source")
@@ -186,6 +196,10 @@ def compute_outstanding_section(
     return {
         "closing_total": closing_total,
         "closing_total_source": closing_total_source,
+        # The headline figure never travels alone — see the
+        # reconciling-line comment where these are computed.
+        "headline_source_label": headline_source_label,
+        "closing_total_reconciling_line": closing_total_reconciling_line,
         "closing_by_customer": closing_by_customer,
         "bill_wise_total": bill_wise_total,
         "bill_wise_note": (

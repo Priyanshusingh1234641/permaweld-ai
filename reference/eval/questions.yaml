@@ -540,6 +540,35 @@ questions:
   # that reintroduced multi-company or multi-run stacking would show up
   # as a mismatch here AND as a changed total.
   # ---------------------------------------------------------------------
+  # The headline/detail split — owner decision 2026-12-07. These pin
+  # that the reconciliation view exposes BOTH Tally figures and the
+  # difference between them, so a regression that collapsed them into
+  # one number would fail here.
+  - id: outstanding_headline_is_the_ledger_balance
+    language: en
+    question: "What is our total outstanding right now?"
+    sql: "SELECT headline_outstanding FROM v_outstanding_reconciliation WHERE side = 'Receivables'"
+    check: {type: scalar, table: balance_sheet_totals, value: amount, where: {equals: {group_name: "Sundry Debtors"}}}
+
+  - id: payables_headline_is_the_ledger_balance
+    language: hinglish
+    question: "Hum suppliers ko total kitna dene hain?"
+    sql: "SELECT headline_outstanding FROM v_outstanding_reconciliation WHERE side = 'Payables'"
+    check: {type: scalar, table: balance_sheet_totals, value: amount, where: {equals: {group_name: "Sundry Creditors"}}}
+
+  - id: outstanding_reconciling_line_adds_up
+    language: en
+    question: "How does the bill-wise outstanding reconcile to the ledger balance?"
+    sql: "SELECT ROUND(bill_wise_total - unadjusted_on_account, 2) AS derived_ledger FROM v_outstanding_reconciliation WHERE side = 'Receivables'"
+    check: {type: scalar, table: balance_sheet_totals, value: amount, where: {equals: {group_name: "Sundry Debtors"}}}
+    note: "Pins the arithmetic of the reconciling line itself: bill-wise pending minus unadjusted on-account must equal the ledger balance exactly."
+
+  - id: payables_reconciling_line_adds_up
+    language: en
+    question: "How does the bill-wise payables figure reconcile to the ledger balance?"
+    sql: "SELECT ROUND(bill_wise_total - unadjusted_on_account, 2) AS derived_ledger FROM v_outstanding_reconciliation WHERE side = 'Payables'"
+    check: {type: scalar, table: balance_sheet_totals, value: amount, where: {equals: {group_name: "Sundry Creditors"}}}
+
   - id: outstanding_ageing_buckets
     language: en
     question: "Break our outstanding down by ageing bucket."

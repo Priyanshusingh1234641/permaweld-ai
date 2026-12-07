@@ -804,100 +804,117 @@ def _tally_group_outstanding_total(group_name: str) -> float | None:
 # measured live 2026-12-06) and that disagreement is Tally's own, so it
 # is surfaced rather than resolved here. See bills_current.reconciliation().
 def _bill_wise_section(entity_type: str) -> dict:
-    """One side's complete bill-wise answer: total, bills, parties, the
-    six ageing buckets, the top parties, and the Balance Sheet
-    cross-check. Always reports `available` honestly — a missing Tally
-    sync yields available=False with a reason, never a substitute."""
-    from agent_core.tally_history.bills_current import (
-        BUCKET_LABELS,
-        current_payables,
-        current_receivables,
-        reconciliation,
-    )
+    """One side's bill-wise DETAIL plus its headline — delegated to
+    agent_core.tally_history.bills_current.side_detail(), the one shared
+    implementation (agent_core/llm/tools.py needs the same composition
+    and may not import this module). Kept as a named function here
+    because several tests patch this exact seam."""
+    from agent_core.tally_history.bills_current import side_detail
 
-    snapshot = current_receivables() if entity_type == "outstanding" else current_payables()
-    section = snapshot.to_summary()
-    if not snapshot.available:
-        section["top_parties"] = []
-        section["reconciliation"] = {"comparable": False, "reason": snapshot.reason}
-        return section
-    section["top_parties"] = [
-        {
-            "client": party["party"],
-            "amount": party["total_outstanding"],
-            "bill_count": party["bill_count"],
-            "max_overdue_days": party["max_overdue_days"],
-            "aging_category": party["aging_category"],
-        }
-        for party in snapshot.by_party()[:10]
-    ]
-    section["aging"] = {BUCKET_LABELS[name]: value for name, value in snapshot.buckets().items()}
-    section["reconciliation"] = reconciliation(snapshot)
-    return section
+    return side_detail(entity_type)
+
+
+def _headline_section(entity_type: str) -> dict:
+    """The HEADLINE figure for one side, per the single setting — see
+    agent_core/outstanding_intelligence/headline_source.py for what the
+    setting is and how to switch it."""
+    from agent_core.tally_history.bills_current import headline_for
+
+    return headline_for(entity_type)
 
 
 def calculate_outstanding_analysis() -> dict:
+    """The one outstanding figure set every page, the dashboard, PermaBot
+    and the daily report read.
+
+    Shape, since 2026-12-07:
+      total_outstanding   the HEADLINE — Tally's Balance Sheet ledger
+                          balance by default, switchable to the bill
+                          register via one setting (headline_source).
+      aging / top_outstanding / overdue_count
+                          the bill-wise DETAIL. These describe the bill
+                          register and therefore do NOT sum to the
+                          headline while the two disagree — that is the
+                          point, and `reconciliation` states the
+                          difference explicitly rather than hiding it.
+      receivables/payables
+                          each side in full: headline, bill-wise detail,
+                          the reconciling line, and (where the gap is
+                          material) the parties it sits with.
+    """
     od_cfg = _get_od_settings()
     od_limit = od_cfg.get("od_limit", 2500000)
 
     receivables = _bill_wise_section("outstanding")
     payables = _bill_wise_section("payable")
+    headline = _headline_section("outstanding")
+    payables_headline = _headline_section("payable")
+    receivables["headline"] = headline
+    payables["headline"] = payables_headline
 
-    if not receivables["available"]:
-        # Owner requirement 3 — no Excel fallback, no ledger-level
-        # substitute, no prior company's books. "Not available", with the
-        # specific reason, and the caller shows the freshness warning.
+    if not headline["available"]:
+        # Owner requirement (2026-12-06, unchanged): no silent
+        # substitution. If the chosen headline source has nothing, say
+        # so — including when the OTHER source does have a figure, which
+        # is exactly when quietly swapping would be most tempting and
+        # most wrong.
         return {
             "status": "DATA_NOT_AVAILABLE",
-            "reason": receivables.get("reason"),
+            "reason": headline.get("reason"),
             "total_outstanding": None,
             "od_limit": od_limit, "od_pct": None, "od_free": None,
             "critical_amount": None, "critical_count": None, "overdue_count": None,
             "top_outstanding": [], "aging": {}, "ageing_available": False,
-            "source": "tally_bills_receivable",
+            "source": headline["source"],
+            "headline": headline,
+            "headline_source": headline["setting"],
             "receivables": receivables,
             "payables": payables,
         }
 
-    total_out = receivables["total"]
-    aging = receivables["aging"]
+    total_out = headline["amount"]
+    aging = receivables.get("aging", {}) if receivables["available"] else {}
     critical_amount = aging.get("360+", 0.0)
     critical_count = sum(
-        1 for party in receivables["top_parties"] if party["aging_category"].startswith("Critical")
+        1 for party in receivables.get("top_parties", []) if party["aging_category"].startswith("Critical")
     )
 
     return {
-        # The headline figure is now the bill-wise total — exact to
-        # Tally's own Bills Receivable report.
         "total_outstanding": total_out,
         "od_limit": od_limit,
         "od_pct": min(total_out / od_limit * 100, 100) if od_limit else 0,
         "od_free": max(od_limit - total_out, 0),
         "critical_amount": critical_amount,
         "critical_count": critical_count,
-        "overdue_count": receivables["bill_count"],
-        "top_outstanding": [{"client": p["client"], "amount": p["amount"]} for p in receivables["top_parties"]],
-        # Real ageing, for the first time — every rupee in exactly one
-        # of the six buckets, summing to total_outstanding.
+        "overdue_count": receivables.get("bill_count", 0),
+        "top_outstanding": [{"client": p["client"], "amount": p["amount"]} for p in receivables.get("top_parties", [])],
+        # Bill-wise ageing — real, every rupee in exactly one bucket, and
+        # summing to bill_wise_total rather than to the headline.
         "aging": aging,
-        "ageing_available": True,
-        "source": "tally_bills_receivable",
-        "synced_at": receivables.get("synced_at"),
-        "source_company": receivables.get("source_company"),
-        # Both sides in full, for any caller that wants party/bill detail
-        # or needs to show the Balance Sheet cross-check.
+        "ageing_available": bool(aging),
+        "source": headline["source"],
+        "synced_at": headline.get("synced_at"),
+        "source_company": headline.get("source_company"),
+        # The setting itself, so every surface can name which figure it
+        # is showing and the MD can see what to flip.
+        "headline": headline,
+        "headline_source": headline["setting"],
+        # The reconciling line the owner asked for, promoted to the top
+        # level for the receivables side (the figure the dashboard and
+        # Outstanding page lead with); payables' own line lives in its
+        # section below.
+        "reconciliation": receivables.get("reconciliation", {}),
         "receivables": receivables,
         "payables": payables,
-        # Kept under their long-standing names so existing consumers of
-        # the bill_wise_* fields keep working; they now describe the SAME
-        # figures as the headline above rather than a separate partial view.
-        "bill_wise_available": True,
-        "bill_wise_total": total_out,
-        "bill_wise_bill_count": receivables["bill_count"],
-        "bill_wise_aging": receivables["buckets"],
+        # Long-standing field names, unchanged for existing consumers.
+        # They have always meant "the bill register", and still do.
+        "bill_wise_available": receivables["available"],
+        "bill_wise_total": receivables.get("total"),
+        "bill_wise_bill_count": receivables.get("bill_count", 0),
+        "bill_wise_aging": receivables.get("buckets", {}),
         "bill_wise_top_customers": [
             {"client": p["client"], "amount": p["amount"], "aging_category": p["aging_category"]}
-            for p in receivables["top_parties"]
+            for p in receivables.get("top_parties", [])
         ],
     }
 

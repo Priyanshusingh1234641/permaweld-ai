@@ -379,6 +379,30 @@ def run_ingestion(from_date: str | None = None, to_date: str | None = None, forc
                 cursor_store.record_attempt(entity_type, status="error", to_date=None, duration_seconds=duration, error=str(e))
                 errors.append(f"{entity_type}: {type(e).__name__}: {e}")
 
+        # Balance Sheet group totals — added 2026-12-07, when the owner
+        # made the Balance Sheet ledger balance the HEADLINE outstanding
+        # figure pending the accountant's confirmation. A headline figure
+        # cannot be a live Tally call made on every page load, so it is
+        # synced here alongside the bills it sits beside and persisted
+        # with its own timestamp (see balance_sheet_totals.py). A failure
+        # here is recorded but never fails the sync: the previously
+        # stored value stays, and its `synced_at` makes the staleness
+        # visible rather than blanking the dashboard.
+        try:
+            from agent_core.tally_history.balance_sheet_totals import fetch_and_store as _fetch_balance_sheet
+
+            bs_result = _fetch_balance_sheet()
+            if bs_result.get("status") != "OK":
+                errors.append(f"balance_sheet_totals: {bs_result.get('reason')}")
+            by_entity.append({
+                "entity_type": "balance_sheet_totals",
+                "records_fetched": bs_result.get("groups_stored", 0),
+                "records_added": bs_result.get("groups_stored", 0),
+                "duplicates_skipped": 0,
+            })
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"balance_sheet_totals: {type(e).__name__}: {e}")
+
         # Tally AI Agent phase — receipts/payments/journal/contra/returns, all
         # voucher-shaped (same normalize_voucher_rows() as sales/purchase
         # above), each independently incremental + cursor-recorded via the

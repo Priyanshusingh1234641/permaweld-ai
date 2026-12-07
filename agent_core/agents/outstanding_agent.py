@@ -195,16 +195,37 @@ class OutstandingAgent(BaseAgent):
         if result.get("ageing_available") is False:
             return {"status": "DATA_NOT_AVAILABLE", "reason": "Tally bill-wise ageing is not available in this environment; ledger-level total_outstanding is the primary figure instead."}
         aging = result.get("aging", {})
+        # The ageing buckets describe the BILL REGISTER, so they must be
+        # reconciled against the bill-wise total — not against
+        # total_outstanding, which since 2026-12-07 is the HEADLINE and
+        # is Tally's Balance Sheet ledger balance by default (owner
+        # instruction; see agent_core/outstanding_intelligence/
+        # headline_source.py). Comparing buckets to the headline made the
+        # Outstanding page show "DATA RECONCILIATION ERROR — aging
+        # buckets do not sum to the authoritative total" for a difference
+        # that is expected, explained, and already reported on its own
+        # reconciling line. `reconciles_with_headline` keeps the
+        # headline comparison visible as its own, separate fact.
+        bill_wise_total = result.get("bill_wise_total")
+        reconcile_against = bill_wise_total if bill_wise_total is not None else result.get("total_outstanding")
+        headline_total = result.get("total_outstanding")
+        # bool(...) is required here: comparing numpy.float64 values (as
+        # calculate_outstanding_analysis()'s aging dict and
+        # total_outstanding both are) produces numpy.bool_, which
+        # FastAPI's jsonable_encoder cannot serialize (confirmed this
+        # session — a real 500 error, not a hypothetical one).
         return {
             "data_quality": "real",
-            "source": "smart_accounts.calculate_outstanding_analysis()['aging'] (Phase 3 aging-bucket fix applied)",
+            "source": "smart_accounts.calculate_outstanding_analysis()['aging'] — the bill register (Bills Receivable)",
             "buckets": aging,
-            # bool(...) is required here: comparing numpy.float64 values (as
-            # calculate_outstanding_analysis()'s aging dict and
-            # total_outstanding both are) produces numpy.bool_, which
-            # FastAPI's jsonable_encoder cannot serialize (confirmed this
-            # session — a real 500 error, not a hypothetical one).
-            "reconciles_with_total": bool(abs(sum(aging.values()) - result["total_outstanding"]) < 0.01),
+            "reconciles_with_total": bool(
+                reconcile_against is not None and abs(sum(aging.values()) - reconcile_against) < 0.01
+            ),
+            "reconciled_against": "bill_wise_total",
+            "reconciles_with_headline": bool(
+                headline_total is not None and abs(sum(aging.values()) - headline_total) < 0.01
+            ),
+            "headline_reconciliation": result.get("reconciliation") or {},
         }
 
     @staticmethod

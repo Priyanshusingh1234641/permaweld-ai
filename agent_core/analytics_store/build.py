@@ -65,6 +65,10 @@ _TABLE_LOADERS: list[tuple[str, str]] = [
     ("products", "load_products"),
     ("sales_tax", "load_sales_tax"),
     ("purchase_tax", "load_purchase_tax"),
+    # Added 2026-12-07 with the headline-source change: Tally's own
+    # Balance Sheet group totals, so the ledger balance and the bill
+    # register are queryable side by side in one place.
+    ("balance_sheet_totals", "load_balance_sheet_totals"),
 ]
 
 

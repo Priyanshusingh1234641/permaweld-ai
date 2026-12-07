@@ -69,16 +69,86 @@ export interface GstData {
 // substitute or average with the separate SQLite ForecastingAgent
 // trend_projection figure — that figure is not exposed by this endpoint
 // and must never be fetched or shown as if it were this one.
+// Added 2026-12-07 with the headline-source change (owner decision,
+// pending the accountant). Tally reports two different answers for what
+// is owed and they disagree; `total_outstanding` is now whichever one
+// the single setting names as the headline, and these fields say which
+// it is and how the other reconciles to it.
+export interface OutstandingReconciliation {
+  comparable: boolean;
+  reason?: string | null;
+  side?: string;
+  bill_wise_total?: number;
+  unadjusted_on_account?: number;
+  ledger_balance?: number;
+  /** "Bill-wise pending ₹X − unadjusted on-account/advances ₹Y = Ledger balance ₹Z" */
+  reconciling_line?: string;
+  difference?: number;
+  difference_pct?: number;
+  materially_different?: boolean;
+  note?: string | null;
+}
+
+/** One party's contribution to the bill-wise vs ledger gap — what the
+ *  accountant needs to fix the allocations in Tally. */
+export interface OutstandingGapParty {
+  party: string;
+  bill_wise_pending: number;
+  bill_count: number;
+  ledger_balance: number | null;
+  gap: number | null;
+  ledger_found: boolean;
+  oldest_overdue_days: number;
+}
+
+export interface OutstandingHeadlineSource {
+  source: "ledger_balance" | "bill_wise";
+  label: string;
+  explanation: string;
+  origin: "environment" | "stored" | "default";
+  changed_at?: string | null;
+  changed_by?: string | null;
+  note?: string | null;
+  other_source: string;
+}
+
+export interface OutstandingSideDetail {
+  available: boolean;
+  total?: number | null;
+  bill_count?: number;
+  party_count?: number;
+  synced_at?: string | null;
+  reason?: string | null;
+  aging?: Record<string, number>;
+  reconciliation?: OutstandingReconciliation;
+  gap_by_party?: OutstandingGapParty[];
+  headline?: { amount: number | null; source_label?: string; synced_at?: string | null };
+}
+
 export interface OutstandingData {
-  total_outstanding: number;
+  /** THE headline figure — the ledger balance by default since
+   *  2026-12-07. null when the chosen source has nothing synced, which
+   *  is reported as "Not available", never substituted. */
+  total_outstanding: number | null;
   od_limit: number;
-  od_pct: number;
-  od_free: number;
-  critical_amount: number;
-  critical_count: number;
-  overdue_count: number;
+  od_pct: number | null;
+  od_free: number | null;
+  critical_amount: number | null;
+  critical_count: number | null;
+  overdue_count: number | null;
   top_outstanding: { client: string; amount: number }[];
+  /** The BILL-WISE ageing. Sums to bill_wise_total, NOT to
+   *  total_outstanding, while the two Tally figures disagree. */
   aging: Record<string, number>;
+  status?: string;
+  reason?: string | null;
+  source?: string;
+  synced_at?: string | null;
+  headline_source?: OutstandingHeadlineSource;
+  reconciliation?: OutstandingReconciliation;
+  receivables?: OutstandingSideDetail;
+  payables?: OutstandingSideDetail;
+  bill_wise_total?: number | null;
 }
 
 export interface SalaryData {

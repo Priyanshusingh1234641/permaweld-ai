@@ -233,7 +233,19 @@ def compute_outstanding_total(report_date: date_cls) -> dict[str, Any]:
         total = canonical.get("total_outstanding")
         if total is None:
             return {"total": NOT_AVAILABLE, "data_as_of": as_of, "exception": "Tally's Balance Sheet Sundry Debtors total is not available."}
-        return {"total": round(_safe_float(total), 2), "data_as_of": as_of, "source": canonical.get("source")}
+        recon = canonical.get("reconciliation") or {}
+        return {
+            "total": round(_safe_float(total), 2),
+            "data_as_of": as_of,
+            "source": canonical.get("source"),
+            # Added 2026-12-07 — the headline is one of two Tally
+            # figures that disagree, so the daily report carries
+            # the reconciling line beside it rather than a bare
+            # number (owner instruction).
+            "headline_source_label": (canonical.get("headline_source") or {}).get("label"),
+            "reconciling_line": recon.get("reconciling_line"),
+            "bill_wise_total": canonical.get("bill_wise_total"),
+        }
     except Exception as exc:  # noqa: BLE001
         return {"total": NOT_AVAILABLE, "data_as_of": as_of, "exception": f"Could not be computed ({exc})."}
 

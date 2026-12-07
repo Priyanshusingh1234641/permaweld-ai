@@ -46,7 +46,7 @@ allowed or refused — is appended to
 ---
 
 
-_Generated 2026-12-06 — 22 tables available._
+_Generated 2026-12-07 — 22 tables available._
 
 ```
 TABLE v_customers — one row per real customer. The customer dimension. Join any voucher view to this on canonical_customer_id to get a real name.
@@ -229,7 +229,7 @@ TABLE v_outstanding_bills — one row per outstanding customer bill. THE receiva
   - ageing_sort: 1-6, matching ageing_bucket. ORDER BY this, never by the label (alphabetical order puts '0-30' after '180-360').
   NOTE: This is Tally's own Bills Receivable report, reduced to the latest sync of the CURRENT company — it ties back to that report to the paisa. There is no Excel source for outstanding and has not been since 2026-11-05.
   NOTE: CURRENT position only, as of the last sync — overdue_days does not advance on its own and this cannot answer 'outstanding as of a past date'. Always state the sync date (see v_data_freshness).
-  NOTE: Tally's own Balance Sheet 'Sundry Debtors' line is a separate figure and differs slightly (Rs 93,016.40, 0.76%, measured 2026-12-06). Use v_outstanding_reconciliation to show both rather than picking one.
+  NOTE: THIS IS THE DETAIL, NOT THE HEADLINE (owner decision, 2026-12-07, until the accountant confirms). The headline outstanding figure is Tally's Balance Sheet ledger balance — see v_outstanding_reconciliation. Lead with that, then use these bills and their ageing as the breakdown beneath it.
 
 TABLE v_outstanding_ledger — one row per customer ledger. Ledger-level receivables — broader coverage than bill-wise, but with no ageing.
   - customer_name: The customer's Tally ledger name.
@@ -249,17 +249,22 @@ TABLE v_payable_bills — one row per outstanding supplier bill. THE payables so
   - ageing_bucket: Same six bands as v_outstanding_bills.
   - ageing_sort: 1-6, matching ageing_bucket. ORDER BY this, never by the label.
   NOTE: This is Tally's own Bills Payable report, reduced to the latest sync of the CURRENT company — it ties back to that report to the paisa.
-  NOTE: IMPORTANT, measured live 2026-12-06: this total (Rs 88,58,383.32) and Tally's own Balance Sheet 'Sundry Creditors' line (Rs 17,62,601.65) disagree by Rs 70,95,781.67. BOTH come straight from Tally; they disagree inside Tally, not in this app. Whenever you quote a payables total, say that the two Tally reports disagree and that the bill-register figure is the one shown. See v_outstanding_reconciliation.
+  NOTE: THIS IS THE DETAIL, NOT THE HEADLINE (owner decision, 2026-12-07). The headline payables figure is Tally's Balance Sheet 'Sundry Creditors' line (Rs 17,62,601.65); this bill-register total (Rs 88,58,383.32) is several times larger. BOTH come straight from Tally and they disagree inside Tally, not in this app. Lead with the ledger balance from v_outstanding_reconciliation, show these bills as the detail, and always state the difference.
   NOTE: CURRENT position only, as of the last sync.
 
-TABLE v_outstanding_reconciliation — one row per side (receivables, payables). The bill-wise total next to Tally's own Balance Sheet figure, so the difference is always visible instead of one number being silently chosen.
+TABLE v_outstanding_reconciliation — one row per side (receivables, payables). THE headline outstanding figure next to the bill-register figure, with the difference named. Use this for any 'what is our total outstanding / what do we owe' question.
   - side: 'Receivables' (money owed to us) or 'Payables' (money we owe).
   - tally_report: Which Tally report the bill-wise figure comes from.
-  - balance_sheet_group: The Balance Sheet group to compare it against.
-  - bill_count: How many open bills Tally's report lists.
-  - bill_wise_total: The bill-wise total, in rupees. Exact to Tally's own report.
-  NOTE: The Balance Sheet figure itself is a LIVE Tally read and is not in this database — the assistant gets it from get_outstanding_intelligence, and the Outstanding page shows both side by side.
-  NOTE: Receivables reconcile to within 0.76%. Payables do not (402% apart, measured 2026-12-06) — say so plainly rather than presenting either as settled.
+  - balance_sheet_group: The Balance Sheet group the ledger balance comes from.
+  - bill_count: How many open bills Tally's bill register lists.
+  - bill_wise_total: The bill-register total, in rupees. Exact to Tally's own report. This is the DETAIL figure.
+  - ledger_balance: Tally's own Balance Sheet group total — each party ledger's net closing balance.
+  - unadjusted_on_account: bill_wise_total minus ledger_balance: money received or paid on account but not yet allocated against a specific bill (pending the accountant's confirmation).
+  - headline_outstanding: THE figure to lead with. Equals ledger_balance while the headline source is the ledger balance (owner decision, 2026-12-07).
+  - ledger_synced_at: When the Balance Sheet figure was last synced from Tally.
+  NOTE: HEADLINE RULE, owner decision 2026-12-07, until the accountant confirms: lead with headline_outstanding (the LEDGER BALANCE). Present bill_wise_total and the ageing as the DETAIL beneath it, never as the headline.
+  NOTE: Whenever you give a total, show the reconciling line: 'Bill-wise pending <bill_wise_total> - unadjusted on-account/advances <unadjusted_on_account> = Ledger balance <ledger_balance>'.
+  NOTE: Receivables reconcile to within about 0.8%. Payables do not — the bill register is several times the ledger balance (measured 2026-12-06). That is a real disagreement inside Tally's own reports, not an error in this app; say so whenever you quote a payables figure.
 
 TABLE v_stock — one row per stock item. Current stock position per item, with movement in and out derived from real vouchers.
   - product_name: Stock item name.

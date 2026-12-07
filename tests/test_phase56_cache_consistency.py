@@ -345,7 +345,25 @@ class TestPLGstSalaryFreshness:
                 "reconciliation": {"comparable": False, "reason": "not checked in this test"},
             }
 
+        def fake_headline(entity_type):
+            # Since 2026-12-07 the headline comes from its own seam (the
+            # ledger balance by default), separate from the bill-wise
+            # detail. Both move together here so the test still measures
+            # what it is about: a real source change showing through
+            # after reset_outstanding_cache(), never served stale.
+            return {
+                "available": True, "amount": current["total"],
+                "source": "tally_balance_sheet_ledger_balance",
+                "source_label": "Tally Balance Sheet ledger balance",
+                "source_explanation": "test", "group": "Sundry Debtors",
+                "synced_at": "2026-12-07T10:00:00+00:00", "source_company": "Test Co",
+                "reason": None,
+                "setting": {"source": "ledger_balance", "label": "Tally Balance Sheet ledger balance",
+                            "origin": "default", "other_source": "bill_wise"},
+            }
+
         monkeypatch.setattr(sa, "_bill_wise_section", fake_section)
+        monkeypatch.setattr(sa, "_headline_section", fake_headline)
         first = sa.calculate_outstanding_analysis()
         assert first["total_outstanding"] == 5000.0
 

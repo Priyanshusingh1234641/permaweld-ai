@@ -36,5 +36,6 @@ TABLES: dict[str, str] = {
     "products": "One row per real Tally stock item: product_group (Tally's own stock-group hierarchy), base_units, opening/closing quantity and value. The per-SKU dimension table.",
     "sales_tax": "One row per sales voucher: taxable_value, cgst/sgst/igst/cess amounts, voucher_total, place_of_supply — read straight off the voucher's own ledger_entries. Tally holds GST per VOUCHER, never per inventory line.",
     "purchase_tax": "One row per purchase voucher — same shape as sales_tax.",
+    "balance_sheet_totals": "Tally's own Balance Sheet group totals (Sundry Debtors / Sundry Creditors) per company, with the sync timestamp. Since 2026-12-07 the Sundry Debtors figure is the HEADLINE outstanding number.",
     "sync_freshness": "One row per table above: source, updated_at, row_count — the single place freshness badges read from.",
 }

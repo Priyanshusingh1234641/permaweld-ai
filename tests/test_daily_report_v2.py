@@ -160,7 +160,15 @@ class TestOutstandingTotal:
         _mock_data_as_of(monkeypatch, "2026-10-09")
 
         result = v2.compute_outstanding_total(date(2026, 11, 25))
-        assert result == {"total": 160000.0, "data_as_of": "2026-10-09", "source": "tally_balance_sheet_group"}
+        # Updated 2026-12-07: this section now also carries the headline
+        # source label, the reconciling line and the bill-wise total, so
+        # the daily report never prints the headline figure alone (owner
+        # instruction). Asserting the fields under test rather than an
+        # exact dict, which would break on every honest addition.
+        assert result["total"] == 160000.0
+        assert result["data_as_of"] == "2026-10-09"
+        assert result["source"] == "tally_balance_sheet_group"
+        assert "reconciling_line" in result
 
     def test_not_available_never_zero_when_the_canonical_source_has_no_figure(self, monkeypatch):
         import smart_accounts as sa

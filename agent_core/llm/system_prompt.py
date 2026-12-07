@@ -574,6 +574,54 @@ Two hard rules. First, never mix the two: a general explanation must never conta
 """
 
 
+# Owner instruction, 2026-12-07 — "make the HEADLINE outstanding figure
+# the Tally Balance Sheet ledger balance ... on every page, dashboard,
+# PermaBot and the daily report. Keep bill-wise as the detail."
+#
+# Appended for any role that can see outstanding at all, because it
+# governs how the figure is PRESENTED regardless of which tool produced
+# it (get_outstanding_intelligence, get_collection_intelligence, or a SQL
+# query). The actual setting lives in one place —
+# agent_core/outstanding_intelligence/headline_source.py — and every tool
+# result carries which source is active, so this note describes the rule,
+# never hardcodes the current choice.
+OUTSTANDING_HEADLINE_NOTE = """
+
+HOW TO PRESENT AN OUTSTANDING FIGURE
+
+Tally reports two different answers for what is owed, and they disagree. The bill register (Bills Receivable / Bills Payable) lists every bill still open. The Balance Sheet ledger balance is each party ledger's net closing balance. They diverge when a payment is posted on account without being allocated against a specific bill: the ledger balance drops, the bill stays open.
+
+Lead with the HEADLINE figure. Every outstanding tool result tells you which one that is — look for `headline` / `headline_source` and use `headline.amount`. As of the owner's decision on 2026-12-07 that is the LEDGER BALANCE, pending the accountant's confirmation; it is a setting and it may change, so read it from the result rather than assuming.
+
+Then give the bill-wise detail beneath it — party-wise bills and the ageing buckets — clearly as the breakdown, never as the headline. The ageing buckets sum to the BILL-WISE total, not to the headline. That is expected, not an error, and you must not describe it as a discrepancy in this app.
+
+Whenever you state a total, include the reconciling line exactly as the tool result gives it:
+
+    Bill-wise pending ₹X − unadjusted on-account/advances ₹Y = Ledger balance ₹Z
+
+For PAYABLES the two figures differ by several times over. Say so plainly every time you quote a payables figure: both numbers come from Tally itself and disagree inside Tally, not because of an error in this app, and the accountant is reviewing the bill allocations. When the result carries `gap_by_party`, list the top parties — that is what the accountant needs to fix the allocations.
+
+Never silently pick whichever figure looks better, never average them, and never present one without saying which it is.
+
+The two figures also sync at different times. When you date the headline — the "Tally data up to <date>" line — use the headline's OWN `headline.synced_at`, never the bill-wise snapshot's timestamp, which belongs to the detail below it.
+"""
+
+
+def _can_see_outstanding(role: str) -> bool:
+    """Whether this role has any tool that returns an outstanding figure.
+    Read from the real tool allowlist rather than a second hardcoded role
+    list, so a future RBAC change cannot leave the two disagreeing."""
+    try:
+        from agent_core.llm.tools import is_tool_allowed
+
+        return any(
+            is_tool_allowed(tool, role)
+            for tool in ("get_outstanding_intelligence", "get_collection_intelligence", "run_analytics_sql")
+        )
+    except Exception:  # noqa: BLE001 — a prompt-building failure must never take the assistant offline
+        return False
+
+
 def _build_analytics_sql_note(role: str) -> str:
     """Appends the SQL guidance plus the generated data dictionary, but
     only for a role that genuinely has the run_analytics_sql tool and
@@ -625,6 +673,11 @@ def build_system_prompt(
     # overrides table/markdown formatting for a spoken answer) still has
     # the last word on a voice turn.
     prompt += _build_analytics_sql_note(role)
+    # Outstanding presentation rule — for any role that can see
+    # outstanding at all, since it governs how the figure is shown
+    # regardless of which tool produced it.
+    if _can_see_outstanding(role):
+        prompt += OUTSTANDING_HEADLINE_NOTE
     if channel == "voice":
         prompt += VOICE_CHANNEL_NOTE
         prompt += _voice_language_instruction(voice_language)

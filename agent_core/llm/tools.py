@@ -658,7 +658,7 @@ def tool_get_outstanding_intelligence(args: dict[str, Any], role: str, username:
         }
 
     top_customers = sorted(result.get("customers") or [], key=lambda c: c.get("total_outstanding") or 0, reverse=True)[:10]
-    return {
+    payload = {
         "status": result.get("status"),
         "number_of_customers_with_outstanding": result.get("number_of_customers_with_outstanding"),
         "daily_status": result.get("daily_status"),
@@ -666,6 +666,60 @@ def tool_get_outstanding_intelligence(args: dict[str, Any], role: str, username:
         "alerts": (result.get("alerts") or [])[:10],
         "data_freshness": _outstanding_freshness(result.get("data_source")),
         "ui_action": build_ui_action("OPEN_OUTSTANDING", {}),
+    }
+    payload.update(_outstanding_headline_payload())
+    return payload
+
+
+def _outstanding_headline_payload() -> dict[str, Any]:
+    """The headline figure, which source it is, the reconciling line, and
+    - for payables - the parties the gap sits with.
+
+    Added 2026-12-07 (owner: "make the HEADLINE outstanding figure the
+    Tally Balance Sheet ledger balance ... on every page, dashboard,
+    PermaBot and the daily report"). Carried on the TOOL RESULT rather
+    than left to the system prompt alone: the prompt says how to present
+    the figure, but WHICH figure is the headline is a setting that can
+    change, so the answer has to read it from the data.
+
+    Composed from agent_core.tally_history.bills_current, deliberately
+    NOT from the legacy top-level finance hub. This module is held to a
+    real architectural guard
+    (tests/test_phase42_claude_reasoning_layer.py::TestNoDirectDbAccess)
+    which scans this file's own source text and forbids any mention of
+    raw data-access libraries or that hub, keeping the LLM tool layer a
+    thin wrapper over agent_core services. Fails soft: a problem
+    building this extra context degrades the context, never the real
+    outstanding answer."""
+    try:
+        from agent_core.tally_history.bills_current import PAYABLE, RECEIVABLE, headline_for, side_detail
+
+        headline = headline_for(RECEIVABLE)
+        receivables = side_detail(RECEIVABLE)
+        payables = side_detail(PAYABLE)
+    except Exception:  # noqa: BLE001
+        return {}
+
+    return {
+        "headline": {
+            "amount": headline.get("amount"),
+            "side": "receivables",
+            "source_label": headline.get("source_label"),
+            "explanation": headline.get("source_explanation"),
+            "synced_at": headline.get("synced_at"),
+            "available": headline.get("available"),
+            "reason": headline.get("reason"),
+        },
+        "headline_source": headline.get("setting"),
+        "receivables_reconciliation": receivables.get("reconciliation") or {},
+        "payables": {
+            "headline_amount": (payables.get("headline") or {}).get("amount"),
+            "bill_wise_total": payables.get("total"),
+            "bill_count": payables.get("bill_count"),
+            "reconciliation": payables.get("reconciliation") or {},
+            # What the accountant needs to fix the allocations in Tally.
+            "gap_by_party": (payables.get("gap_by_party") or [])[:10],
+        },
     }
 
 

@@ -129,142 +129,19 @@ class TestBuildLedgerLevelOutstandingGroupHierarchy(unittest.TestCase):
         self.assertEqual({r["ledger_name"] for r in rows}, {"Direct Co", "Nested Co", "Other Nested Co"})
 
 
-class TestCalculateOutstandingAnalysisIsBillWise(unittest.TestCase):
-    """REWRITTEN 2026-12-06. Owner instruction: outstanding everywhere
-    "must use ONLY the Tally-synced Bills Receivable / Bills Payable data
-    (party-wise, bill-wise, ageing buckets)".
+# RETIRED 2026-12-07: TestCalculateOutstandingAnalysisIsBillWise.
+#
+# That class was written on 2026-12-06, when bill-wise WAS the headline
+# outstanding figure. The owner changed that the next day — the headline
+# is now Tally's Balance Sheet ledger balance, pending the accountant's
+# confirmation, and which figure leads is a setting. Every assertion it
+# made is now covered, for BOTH settings, by
+# tests/test_outstanding_headline_source.py, which also pins the
+# reconciling line, the per-party payables gap, and the rule that a
+# missing headline is reported rather than filled in from the other
+# source. Keeping this class alongside it would have meant two suites
+# asserting different things about the same function.
 
-    What these used to pin, and why it changed. The old contract made the
-    LEDGER-level figure (or Tally's Balance Sheet group total) the
-    headline total_outstanding, left `aging` permanently empty with
-    ageing_available False, and carried bill-wise only as an additive,
-    explicitly-not-reconciling bill_wise_* block — because Tally's Bills
-    Receivable report was returning an empty envelope when that was
-    written. It no longer is: it returns 84 real bills for the current
-    company with Tally's own computed overdue days. So bill-wise IS the
-    figure now, ageing is real, and the Balance Sheet total is reported
-    beside it as a cross-check rather than as the answer.
-
-    The helpers these tests used to patch (_tally_ledger_level_outstanding,
-    _tally_bill_wise_outstanding, _tally_group_outstanding_total) went
-    with the old code path; the seam is now _bill_wise_section()."""
-
-    @staticmethod
-    def _section(total, bills=2, parties=1, available=True, reason=None):
-        if not available:
-            return {
-                "available": False, "status": "DATA_NOT_AVAILABLE", "reason": reason,
-                "entity_type": "outstanding", "total": None, "bill_count": 0,
-                "party_count": 0, "buckets": {}, "source": "tally_bills",
-                "top_parties": [], "reconciliation": {"comparable": False, "reason": reason},
-            }
-        buckets = {"days_0_30": total, "days_30_60": 0.0, "days_60_90": 0.0,
-                   "days_90_180": 0.0, "days_180_360": 0.0, "days_360_plus": 0.0}
-        return {
-            "available": True, "entity_type": "outstanding", "total": total,
-            "bill_count": bills, "party_count": parties, "buckets": buckets,
-            "aging": {"0-30": total, "30-60": 0.0, "60-90": 0.0,
-                      "90-180": 0.0, "180-360": 0.0, "360+": 0.0},
-            "source_company": "Permaweld Test Company 2026-27",
-            "synced_at": "2026-12-06T10:00:00+00:00", "source": "tally_bills",
-            "top_parties": [{"client": "Acme", "amount": total, "bill_count": bills,
-                             "max_overdue_days": 10, "aging_category": "Normal (<60 days)"}],
-            "reconciliation": {"comparable": True, "bill_wise_total": total,
-                               "balance_sheet_total": total, "balance_sheet_group": "Sundry Debtors",
-                               "difference": 0.0, "difference_pct": 0.0,
-                               "materially_different": False, "note": None},
-        }
-
-    def _both_sides(self):
-        return lambda entity_type: (
-            self._section(500.0) if entity_type == "outstanding" else self._section(300.0)
-        )
-
-    def test_the_headline_total_is_the_bill_wise_figure(self):
-        import smart_accounts
-
-        with patch.object(smart_accounts, "_bill_wise_section", side_effect=self._both_sides()):
-            result = smart_accounts.calculate_outstanding_analysis()
-
-        self.assertEqual(result["total_outstanding"], 500.0)
-        self.assertEqual(result["source"], "tally_bills_receivable")
-        self.assertEqual(result["overdue_count"], 2)
-        self.assertEqual(result["top_outstanding"][0]["client"], "Acme")
-
-    def test_ageing_is_real_and_sums_to_the_total(self):
-        """The invariant every downstream ageing consumer relies on:
-        every rupee in exactly one bucket. `aging` used to be empty with
-        ageing_available False."""
-        import smart_accounts
-
-        with patch.object(smart_accounts, "_bill_wise_section", side_effect=self._both_sides()):
-            result = smart_accounts.calculate_outstanding_analysis()
-
-        self.assertTrue(result["ageing_available"])
-        self.assertEqual(
-            sorted(result["aging"]),
-            sorted(["0-30", "30-60", "60-90", "90-180", "180-360", "360+"]),
-        )
-        self.assertAlmostEqual(sum(result["aging"].values()), result["total_outstanding"], places=2)
-
-    def test_payables_are_reported_alongside_receivables(self):
-        import smart_accounts
-
-        with patch.object(smart_accounts, "_bill_wise_section", side_effect=self._both_sides()):
-            result = smart_accounts.calculate_outstanding_analysis()
-
-        self.assertEqual(result["payables"]["total"], 300.0)
-        self.assertEqual(result["receivables"]["total"], 500.0)
-
-    def test_the_balance_sheet_cross_check_is_carried_not_substituted(self):
-        """The two Tally reports disagree (0.76% on receivables, 402% on
-        payables, measured live 2026-12-06). Both figures must stay
-        visible; neither may silently replace the other."""
-        import smart_accounts
-
-        section = self._section(500.0)
-        section["reconciliation"] = {
-            "comparable": True, "bill_wise_total": 500.0, "balance_sheet_total": 100.0,
-            "balance_sheet_group": "Sundry Debtors", "difference": 400.0,
-            "difference_pct": 400.0, "materially_different": True, "note": "they disagree",
-        }
-        with patch.object(smart_accounts, "_bill_wise_section", return_value=section):
-            result = smart_accounts.calculate_outstanding_analysis()
-
-        self.assertEqual(result["total_outstanding"], 500.0)
-        recon = result["receivables"]["reconciliation"]
-        self.assertTrue(recon["materially_different"])
-        self.assertEqual(recon["balance_sheet_total"], 100.0)
-
-    def test_no_tally_bills_reports_not_available_never_zero(self):
-        """Owner requirement 3. A missing sync must read as "Not
-        available" with a reason — never 0, and never a fallback to the
-        ledger-level figure or to any Excel file."""
-        import smart_accounts
-
-        unavailable = self._section(0.0, available=False, reason="never synced for the current company")
-        with patch.object(smart_accounts, "_bill_wise_section", return_value=unavailable):
-            result = smart_accounts.calculate_outstanding_analysis()
-
-        self.assertEqual(result["status"], "DATA_NOT_AVAILABLE")
-        self.assertIsNone(result["total_outstanding"])
-        self.assertEqual(result["aging"], {})
-        self.assertFalse(result["ageing_available"])
-        self.assertIn("never synced", result["reason"])
-
-    def test_the_legacy_bill_wise_fields_still_describe_the_same_figures(self):
-        """Existing consumers read bill_wise_total/bill_wise_aging. They
-        keep working, and now name the SAME numbers as the headline
-        rather than a separate partial view."""
-        import smart_accounts
-
-        with patch.object(smart_accounts, "_bill_wise_section", side_effect=self._both_sides()):
-            result = smart_accounts.calculate_outstanding_analysis()
-
-        self.assertTrue(result["bill_wise_available"])
-        self.assertEqual(result["bill_wise_total"], result["total_outstanding"])
-        self.assertEqual(result["bill_wise_bill_count"], result["overdue_count"])
-        self.assertEqual(result["bill_wise_aging"]["days_0_30"], 500.0)
 
 if __name__ == "__main__":
     unittest.main()

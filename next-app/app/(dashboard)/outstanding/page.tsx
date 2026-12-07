@@ -1,6 +1,7 @@
 "use client";
 import * as React from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import type { OutstandingGapParty } from "@/types/accounts";
 import { usePageHeader } from "@/hooks/use-page-header";
 import { RequireRole } from "@/components/shared/auth-guard";
 import { useAuthStore } from "@/stores/auth-store";
@@ -148,6 +149,18 @@ export function OutstandingContent() {
   }
   if (isError || !data) return <ErrorState description="Could not load outstanding data." onRetry={() => refetch()} />;
 
+  // Headline is nullable since 2026-12-07: when the chosen source has
+  // nothing synced we show "Not available" with the reason, never a
+  // substituted figure from the other source (owner requirement).
+  const headlineAvailable = data.total_outstanding !== null && data.total_outstanding !== undefined;
+  const headlineSource = data.headline_source;
+  const reconciliation = data.reconciliation;
+  // `payablesDetail` not `payables`: this page already has a `payables`
+  // useQuery result further down, and shadowing it silently broke that.
+  const payablesDetail = data.payables;
+  const payablesRecon = payablesDetail?.reconciliation;
+  const payablesGap: OutstandingGapParty[] = payablesDetail?.gap_by_party ?? [];
+
   const aging = sortedAgingEntries(data.aging);
   // Live-review fix — od_free/od_limit/od_pct are genuinely 0 in the real
   // data (no OD limit has ever been entered for this account, confirmed
@@ -164,12 +177,12 @@ export function OutstandingContent() {
   const attentionItems: AttentionItem[] = [
     {
       id: "overdue-risk",
-      severity: data.critical_amount > 0 ? "high" : data.overdue_count > 0 ? "medium" : "low",
+      severity: (data.critical_amount ?? 0) > 0 ? "high" : (data.overdue_count ?? 0) > 0 ? "medium" : "low",
       text:
-        data.critical_amount > 0
-          ? `${formatCompactInr(data.critical_amount)} across ${data.critical_count} bill(s) is overdue more than 360 days — the highest-risk collection priority.`
-          : data.overdue_count > 0
-            ? `${data.overdue_count} bill(s) are currently overdue, but none in the critical (>360 day) bracket.`
+        (data.critical_amount ?? 0) > 0
+          ? `${formatCompactInr(data.critical_amount ?? 0)} across ${data.critical_count ?? 0} bill(s) is overdue more than 360 days — the highest-risk collection priority.`
+          : (data.overdue_count ?? 0) > 0
+            ? `${data.overdue_count ?? 0} bill(s) are currently overdue, but none in the critical (>360 day) bracket.`
             : "No bills are currently overdue.",
       actionLabel: "Review",
       href: "#top-outstanding-clients",
@@ -199,12 +212,105 @@ export function OutstandingContent() {
       {/* Live-review fix — was "The sole authoritative outstanding
           figure system-wide" (developer-facing data-provenance wording);
           the plain business meaning instead. */}
+      {/* The headline names WHICH Tally figure it is. Tally reports two
+          different answers for what customers owe and they disagree, so
+          an unlabelled big number would be misleading however it was
+          chosen. Owner decision 2026-12-07, pending the accountant: the
+          Balance Sheet ledger balance leads; the bill register and its
+          ageing are the detail below. */}
       <HeadlineMetric
         label="Total Outstanding"
-        value={formatCompactInr(data.total_outstanding)}
-        tone={data.od_pct > 80 ? "danger" : data.od_pct > 60 ? "warning" : "neutral"}
-        caption="Total receivable from all customers."
+        value={headlineAvailable ? formatCompactInr(data.total_outstanding as number) : "Not available"}
+        tone={!headlineAvailable ? "warning" : (data.od_pct ?? 0) > 80 ? "danger" : (data.od_pct ?? 0) > 60 ? "warning" : "neutral"}
+        caption={
+          headlineAvailable
+            ? `Total receivable from all customers — ${headlineSource?.label ?? "Tally"}.`
+            : (data.reason ?? "This figure has not been synced from Tally yet.")
+        }
       />
+
+      {/* The reconciling line the owner asked for, verbatim:
+          "Bill-wise pending ₹X − unadjusted on-account/advances ₹Y
+           = Ledger balance ₹Z". Shown whenever both Tally figures are
+          available, so the difference is never silently absorbed. */}
+      {reconciliation?.comparable && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">How this reconciles</CardTitle>
+            <CardDescription>
+              Tally reports two figures for what customers owe. Both are shown; the headline above is the one
+              {" "}{headlineSource?.label ?? "currently selected"}.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <p className="text-xs text-muted-foreground">Bill-wise pending</p>
+                <p className="text-lg font-semibold tabular-nums">{formatInr(reconciliation.bill_wise_total ?? 0)}</p>
+                <p className="text-xs text-muted-foreground">{data.overdue_count ?? 0} open bill(s)</p>
+              </div>
+              <div>
+                <p className="text-xs text-muted-foreground">− Unadjusted on-account / advances</p>
+                <p className="text-lg font-semibold tabular-nums">{formatInr(reconciliation.unadjusted_on_account ?? 0)}</p>
+                <p className="text-xs text-muted-foreground">Received but not allocated to a bill</p>
+              </div>
+              <div>
+                <p className="text-xs text-muted-foreground">= Ledger balance</p>
+                <p className="text-lg font-semibold tabular-nums">{formatInr(reconciliation.ledger_balance ?? 0)}</p>
+                <p className="text-xs text-muted-foreground">Tally Balance Sheet, Sundry Debtors</p>
+              </div>
+            </div>
+            {reconciliation.note && <p className="text-xs text-muted-foreground">{reconciliation.note}</p>}
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Payables, with the parties the gap sits with. The owner asked
+          for this list by name so the accountant can fix the
+          allocations in Tally rather than hunt for them. */}
+      {payablesRecon?.comparable && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Payables — what we owe</CardTitle>
+            <CardDescription>{payablesRecon.reconciling_line}</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <p className="text-xs text-muted-foreground">Headline (ledger balance)</p>
+                <p className="text-lg font-semibold tabular-nums">{formatInr(payablesRecon.ledger_balance ?? 0)}</p>
+              </div>
+              <div>
+                <p className="text-xs text-muted-foreground">Bill-wise pending</p>
+                <p className="text-lg font-semibold tabular-nums">{formatInr(payablesRecon.bill_wise_total ?? 0)}</p>
+                <p className="text-xs text-muted-foreground">{payablesDetail?.bill_count ?? 0} open bill(s)</p>
+              </div>
+              <div>
+                <p className="text-xs text-muted-foreground">Difference to review</p>
+                <p className="text-lg font-semibold tabular-nums">{formatInr(payablesRecon.unadjusted_on_account ?? 0)}</p>
+              </div>
+            </div>
+            {payablesRecon.note && <p className="text-xs text-muted-foreground">{payablesRecon.note}</p>}
+            {payablesGap.length > 0 && (
+              <div>
+                <p className="mb-1 text-sm font-medium">Top parties contributing to the difference</p>
+                <p className="mb-2 text-xs text-muted-foreground">
+                  For the accountant: these ledgers have open bills in the bill register that their ledger balance no
+                  longer shows — most likely payments posted on account without being allocated against the bill.
+                </p>
+                <DataTable
+                  rows={payablesGap.map((g: OutstandingGapParty) => ({
+                    Party: fullNameTitleCase(g.party),
+                    "Open bills": formatInr(g.bill_wise_pending),
+                    "Ledger balance": g.ledger_found ? formatInr(g.ledger_balance ?? 0) : "Ledger not found",
+                    "To review": g.gap === null ? "—" : formatInr(g.gap),
+                  }))}
+                />
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {/* Live-review fix — the highlighted tile used to be "OD Free",
@@ -242,7 +348,7 @@ export function OutstandingContent() {
             value={data.overdue_count}
             numericValue={data.overdue_count}
             formatValue={(n) => n.toLocaleString("en-IN")}
-            tone={data.overdue_count > 0 ? "warning" : "success"}
+            tone={(data.overdue_count ?? 0) > 0 ? "warning" : "success"}
           />
         </Reveal>
       </div>
@@ -284,8 +390,8 @@ export function OutstandingContent() {
               {hasOdLimit ? (
                 <>
                   <AnimatedGauge
-                    value={Math.min(100, data.od_pct)}
-                    label={<span className="font-display text-xl font-semibold text-foreground">{data.od_pct.toFixed(0)}%</span>}
+                    value={Math.min(100, data.od_pct ?? 0)}
+                    label={<span className="font-display text-xl font-semibold text-foreground">{(data.od_pct ?? 0).toFixed(0)}%</span>}
                   />
                   <div className="mt-2 flex items-center justify-between text-xs text-muted-foreground">
                     <span>Limit {formatCompactInr(data.od_limit)}</span>
@@ -311,8 +417,8 @@ export function OutstandingContent() {
                 bills" (developer-facing wording); a plain, concrete
                 number says the same thing honestly. */}
             <CardDescription>
-              {data.overdue_count} bill{data.overdue_count === 1 ? "" : "s"} overdue
-              {data.critical_count > 0 ? ` · ${data.critical_count} critical (>360 days)` : ""}
+              {data.overdue_count ?? 0} bill{data.overdue_count === 1 ? "" : "s"} overdue
+              {(data.critical_count ?? 0) > 0 ? ` · ${data.critical_count} critical (>360 days)` : ""}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -396,7 +502,7 @@ export function OutstandingContent() {
         </Card>
       )}
 
-      {data.critical_amount > 0 && (
+      {(data.critical_amount ?? 0) > 0 && (
         <MetricCard
           label="Critical (>360 days)"
           value={formatCompactInr(data.critical_amount)}
@@ -408,7 +514,10 @@ export function OutstandingContent() {
       <Card>
         <CardHeader>
           <CardTitle>Aging Breakdown</CardTitle>
-          <CardDescription>Pending amount by days-overdue bucket.</CardDescription>
+          <CardDescription>
+                Pending amount by days-overdue bucket, from Tally&apos;s bill register. These sum to the bill-wise
+                pending figure above, not to the headline — see &quot;How this reconciles&quot;.
+              </CardDescription>
         </CardHeader>
         <CardContent>
           {aging.length === 0 ? (

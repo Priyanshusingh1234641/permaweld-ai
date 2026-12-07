@@ -264,6 +264,47 @@ def _load_current_bills_table(entity_type: str) -> tuple[list[dict], dict]:
     }
 
 
+def load_balance_sheet_totals() -> tuple[list[dict], dict]:
+    """Tally's own Balance Sheet group totals — Sundry Debtors and Sundry
+    Creditors — as synced by agent_core/tally_history/
+    balance_sheet_totals.py.
+
+    Added 2026-12-07, when the owner made the ledger balance the HEADLINE
+    outstanding figure pending the accountant's confirmation. It has to
+    be queryable alongside the bill register, or PermaBot could state the
+    bill-wise total and the ledger balance only by reaching outside SQL
+    for one of them — which is exactly how two figures drift apart in an
+    answer.
+
+    One row per (company, group). Empty until the first sync, which is
+    honest: build.py then creates no table and the view reports it
+    unavailable rather than inventing a zero."""
+    from agent_core.tally_history.balance_sheet_totals import DEFAULT_STORE_DIR, DEFAULT_STORE_FILE
+
+    path = os.path.join(str(DEFAULT_STORE_DIR), DEFAULT_STORE_FILE)
+    if not os.path.exists(path):
+        return [], {"source": "tally_balance_sheet", "updated_at": None}
+    try:
+        with open(path, encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except Exception:  # noqa: BLE001 — a corrupt file is "nothing synced yet", never a crash
+        return [], {"source": "tally_balance_sheet", "updated_at": None}
+
+    rows: list[dict] = []
+    for company, groups in (payload.get("companies") or {}).items():
+        for group, entry in (groups or {}).items():
+            if not isinstance(entry, dict) or entry.get("amount") is None:
+                continue
+            rows.append({
+                "source_company": company,
+                "group_name": group,
+                "amount": float(entry["amount"]),
+                "synced_at": entry.get("synced_at"),
+            })
+    updated = max((r["synced_at"] for r in rows if r.get("synced_at")), default=None)
+    return rows, {"source": "tally_balance_sheet", "updated_at": updated}
+
+
 def load_outstanding() -> tuple[list[dict], dict]:
     """Bill-wise outstanding — Tally's own "Bills Receivable" report,
     party-wise and bill-wise with Tally's own already-computed ageing."""

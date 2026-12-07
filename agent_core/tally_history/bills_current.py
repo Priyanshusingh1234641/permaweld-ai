@@ -370,30 +370,59 @@ _BALANCE_SHEET_GROUP = {RECEIVABLE: "Sundry Debtors", PAYABLE: "Sundry Creditors
 
 
 def balance_sheet_total(entity_type: str) -> float | None:
-    """Tally's own Balance Sheet group total, live. None when Tally is
-    unreachable — a missing cross-check must never block the real
-    bill-wise answer."""
+    """Tally's own Balance Sheet group total for this side.
+
+    Reads the SYNCED, persisted value (agent_core/tally_history/
+    balance_sheet_totals.py) rather than calling Tally directly —
+    changed 2026-12-07, when this figure became the HEADLINE rather than
+    a cross-check and therefore had to survive Tally being unreachable
+    and carry its own freshness date. That module still refreshes live
+    when its stored value is missing or stale.
+
+    None when it has never been synced — a missing figure must be
+    reported as missing, never substituted."""
     try:
-        from datetime import date as _date
+        from agent_core.tally_history.balance_sheet_totals import get_group_total
 
-        import tally_mcp
-
-        today = _date.today()
-        fy_start_year = today.year if today.month >= 4 else today.year - 1
-        result = tally_mcp.get_balance_sheet_group_totals(f"{fy_start_year}-04-01", today.strftime("%Y-%m-%d"))
-        if result.get("status") != "success":
-            return None
-        group = (result.get("groups") or {}).get(_BALANCE_SHEET_GROUP[entity_type])
-        return group["amount"] if group else None
+        total = get_group_total(_BALANCE_SHEET_GROUP[entity_type])
+        return total.amount if total.available else None
     except Exception:  # noqa: BLE001
         return None
 
 
+def balance_sheet_detail(entity_type: str):
+    """The same figure WITH its company and sync timestamp, for a caller
+    that has to show "as of" alongside the number — which, now that this
+    is the headline, is every caller that displays it."""
+    from agent_core.tally_history.balance_sheet_totals import get_group_total
+
+    return get_group_total(_BALANCE_SHEET_GROUP[entity_type])
+
+
+# The reconciling line the owner asked for, 2026-12-07, verbatim:
+#
+#     "Bill-wise pending Rs X - unadjusted on-account/advances Rs Y
+#      = Ledger balance Rs Z"
+#
+# Y is DERIVED (X - Z), not measured. That matters and is stated in the
+# text: Tally does not expose a figure called "unadjusted on-account
+# receipts", so this is the difference between two figures Tally does
+# report, labelled with the explanation the accountant is being asked to
+# confirm. If the accountant finds another cause, the arithmetic is
+# unchanged and only the label is wrong — which is why the label travels
+# with the caveat rather than standing alone.
+RECONCILING_LINE_TEMPLATE = (
+    "Bill-wise pending Rs {bill_wise:,.2f} - unadjusted on-account/advances Rs {unadjusted:,.2f} "
+    "= Ledger balance Rs {ledger:,.2f}"
+)
+
+
 def reconciliation(snapshot: BillsSnapshot, balance_sheet: float | None = None) -> dict[str, Any]:
-    """Compares a bill-wise snapshot against Tally's own Balance Sheet
-    group total and reports the difference explicitly. `balance_sheet` is
-    injectable so a caller that already has the figure (or a test) does
-    not trigger a live Tally call."""
+    """Both Tally figures for one side, with the difference named and
+    spelled out as a reconciling line.
+
+    `balance_sheet` is injectable so a caller that already has the
+    figure (or a test) does not trigger a fetch."""
     if not snapshot.available:
         return {"comparable": False, "reason": snapshot.reason}
     if balance_sheet is None:
@@ -401,24 +430,209 @@ def reconciliation(snapshot: BillsSnapshot, balance_sheet: float | None = None) 
     if balance_sheet is None:
         return {
             "comparable": False,
-            "reason": "Tally's Balance Sheet could not be read for a cross-check right now. The bill-wise figure itself is unaffected.",
+            "reason": (
+                "Tally's Balance Sheet has never been synced, so the ledger balance is not available. "
+                "The bill-wise detail below is unaffected."
+            ),
             "bill_wise_total": snapshot.total,
         }
-    difference = round(snapshot.total - balance_sheet, 2)
-    pct = abs(difference) / balance_sheet * 100 if balance_sheet else 0.0
+
+    bill_wise = snapshot.total
+    ledger = round(balance_sheet, 2)
+    unadjusted = round(bill_wise - ledger, 2)
+    pct = abs(unadjusted) / ledger * 100 if ledger else 0.0
+    material = pct > RECONCILIATION_TOLERANCE_PCT
+    side = "receivables" if snapshot.entity_type == RECEIVABLE else "payables"
+
     return {
         "comparable": True,
-        "bill_wise_total": snapshot.total,
-        "balance_sheet_total": round(balance_sheet, 2),
+        "side": side,
+        # The three figures of the reconciling line, each separately
+        # available so a caller can lay them out itself rather than
+        # parsing the sentence.
+        "bill_wise_total": bill_wise,
+        "unadjusted_on_account": unadjusted,
+        "ledger_balance": ledger,
+        "reconciling_line": RECONCILING_LINE_TEMPLATE.format(
+            bill_wise=bill_wise, unadjusted=unadjusted, ledger=ledger
+        ),
+        # Kept under their original names so existing consumers of the
+        # pre-2026-12-07 shape keep working unchanged.
+        "balance_sheet_total": ledger,
         "balance_sheet_group": _BALANCE_SHEET_GROUP[snapshot.entity_type],
-        "difference": difference,
+        "difference": unadjusted,
         "difference_pct": round(pct, 2),
-        "materially_different": pct > RECONCILIATION_TOLERANCE_PCT,
+        "materially_different": material,
         "note": (
             f"Tally's own {_report_name(snapshot.entity_type)} report and its own Balance Sheet "
-            f"'{_BALANCE_SHEET_GROUP[snapshot.entity_type]}' line disagree by "
-            f"{difference:,.2f} ({pct:.2f}%). Both figures come straight from Tally and are reported as-is. "
-            "The usual cause is payments posted on-account without being allocated against their bills, which "
-            "clears the ledger balance while leaving the bill open — one for the accountant to settle in Tally."
-        ) if pct > RECONCILIATION_TOLERANCE_PCT else None,
+            f"'{_BALANCE_SHEET_GROUP[snapshot.entity_type]}' line differ by Rs {unadjusted:,.2f} ({pct:.2f}%). "
+            "Both figures come straight from Tally. The difference is most likely payments posted on account "
+            "without being allocated against their bills, which clears the ledger balance while leaving the bill "
+            "open - for the accountant to confirm and settle in Tally."
+        ) if material else None,
     }
+
+
+# ---------------------------------------------------------------------------
+# Where the gap actually sits, party by party
+# ---------------------------------------------------------------------------
+# Owner instruction, 2026-12-07: "For payables, also list the top parties
+# contributing to the Rs 70.96L gap so the accountant can fix the
+# allocations in Tally."
+#
+# A total difference is not actionable; a ranked list of parties is. For
+# each party this compares what the bill register says is still open
+# against that party ledger's own closing balance, and ranks by the
+# difference. A party at the top of this list is where an unallocated
+# payment most likely sits.
+#
+# Both sides of each row come from Tally: the bill register (the synced
+# snapshot) and ledger_outstanding (each ledger's $ClosingBalance from
+# the same sync). Nothing is inferred.
+def gap_by_party(snapshot: BillsSnapshot, limit: int = 10) -> list[dict[str, Any]]:
+    """Parties ranked by how much their open bills exceed their ledger
+    balance. Empty when ledger-level data is unavailable — never a
+    guessed attribution."""
+    if not snapshot.available:
+        return []
+
+    ledger_balances = _ledger_balances_for(snapshot.entity_type)
+    if ledger_balances is None:
+        return []
+
+    rows: list[dict[str, Any]] = []
+    for party in snapshot.by_party():
+        name = party["party"]
+        # A party with no ledger row at all is reported with a None
+        # balance rather than an assumed zero: "we could not find this
+        # ledger" and "this ledger is settled" are different findings,
+        # and only one of them is the accountant's problem.
+        ledger = ledger_balances.get(name)
+        bill_wise = party["total_outstanding"]
+        gap = round(bill_wise - ledger, 2) if ledger is not None else None
+        rows.append({
+            "party": name,
+            "bill_wise_pending": bill_wise,
+            "bill_count": party["bill_count"],
+            "ledger_balance": ledger,
+            "gap": gap,
+            "ledger_found": ledger is not None,
+            "oldest_overdue_days": party["max_overdue_days"],
+        })
+
+    # Rank by gap, largest first; a party whose ledger could not be found
+    # sorts after every measured one rather than being dropped.
+    rows.sort(key=lambda r: (r["gap"] is None, -(r["gap"] or 0)))
+    return rows[:limit]
+
+
+def _ledger_balances_for(entity_type: str) -> dict[str, float] | None:
+    """Each party ledger's own closing balance on the relevant side,
+    from the same Tally sync. None when the analytics store has no
+    ledger-level data to compare against."""
+    bucket = _BALANCE_SHEET_GROUP[entity_type]
+    try:
+        from agent_core.analytics_store.build import get_connection
+
+        con = get_connection()
+        try:
+            existing = {row[0] for row in con.execute("SHOW TABLES").fetchall()}
+            if "ledger_outstanding" not in existing:
+                return None
+            rows = con.execute(
+                "SELECT name, ABS(COALESCE(closing_balance_value, 0)) "
+                "FROM ledger_outstanding WHERE debtor_creditor_bucket = ?",
+                [bucket],
+            ).fetchall()
+        finally:
+            con.close()
+    except Exception:  # noqa: BLE001 — no ledger data means no party-level gap, never a guess
+        return None
+    return {name: float(balance) for name, balance in rows if name}
+
+
+# ---------------------------------------------------------------------------
+# The composed headline + detail answer
+# ---------------------------------------------------------------------------
+# Lives here, in agent_core, rather than in smart_accounts, because
+# agent_core/llm/tools.py needs it too and is forbidden from importing
+# smart_accounts — a real architectural guard
+# (tests/test_phase42_claude_reasoning_layer.py::TestNoDirectDbAccess)
+# that keeps the LLM tool layer a thin wrapper over agent_core services
+# and out of the legacy pandas/Excel-era hub. Putting the composition
+# here means smart_accounts and the tool layer share ONE implementation
+# instead of drifting.
+def headline_for(entity_type: str) -> dict[str, Any]:
+    """The HEADLINE figure for one side, per the single setting.
+
+    Owner instruction, 2026-12-07: "make the HEADLINE outstanding figure
+    the Tally Balance Sheet ledger balance ... Make the headline source
+    a single setting so I can switch it after the accountant replies."
+
+    Reports which of the two Tally figures it is and when that source
+    was last synced. An unavailable headline is reported as unavailable
+    — never silently replaced by the other figure, which would defeat
+    the point of having a setting at all."""
+    from agent_core.outstanding_intelligence.headline_source import get_headline_source
+
+    setting = get_headline_source()
+    if setting.is_ledger_balance:
+        detail = balance_sheet_detail(entity_type)
+        return {
+            "available": detail.available,
+            "amount": detail.amount,
+            "source": "tally_balance_sheet_ledger_balance",
+            "source_label": setting.label,
+            "source_explanation": setting.explanation,
+            "group": detail.group,
+            "synced_at": detail.synced_at,
+            "source_company": detail.source_company,
+            "reason": detail.reason,
+            "setting": setting.to_dict(),
+        }
+
+    snapshot = current_receivables() if entity_type == RECEIVABLE else current_payables()
+    return {
+        "available": snapshot.available,
+        "amount": snapshot.total if snapshot.available else None,
+        "source": "tally_bills_register",
+        "source_label": setting.label,
+        "source_explanation": setting.explanation,
+        "group": None,
+        "synced_at": snapshot.synced_at,
+        "source_company": snapshot.source_company,
+        "reason": snapshot.reason,
+        "setting": setting.to_dict(),
+    }
+
+
+def side_detail(entity_type: str) -> dict[str, Any]:
+    """One side's complete bill-wise DETAIL: total, bills, parties, the
+    six ageing buckets, the reconciling line against the ledger balance,
+    and - where the two materially disagree - the parties the gap sits
+    with (what the accountant needs to fix the allocations in Tally)."""
+    snapshot = current_receivables() if entity_type == RECEIVABLE else current_payables()
+    section = snapshot.to_summary()
+    if not snapshot.available:
+        section["top_parties"] = []
+        section["reconciliation"] = {"comparable": False, "reason": snapshot.reason}
+        section["gap_by_party"] = []
+        section["headline"] = headline_for(entity_type)
+        return section
+
+    section["top_parties"] = [
+        {
+            "client": party["party"],
+            "amount": party["total_outstanding"],
+            "bill_count": party["bill_count"],
+            "max_overdue_days": party["max_overdue_days"],
+            "aging_category": party["aging_category"],
+        }
+        for party in snapshot.by_party()[:10]
+    ]
+    section["aging"] = {BUCKET_LABELS[name]: value for name, value in snapshot.buckets().items()}
+    recon = reconciliation(snapshot)
+    section["reconciliation"] = recon
+    section["gap_by_party"] = gap_by_party(snapshot) if recon.get("materially_different") else []
+    section["headline"] = headline_for(entity_type)
+    return section
