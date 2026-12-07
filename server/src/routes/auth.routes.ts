@@ -24,6 +24,7 @@ import { consumeBypassCode, hasActiveBypassCode } from "../auth/loginBypass";
 import { consumeRecoveryCode, generateRecoveryCodes, looksLikeRecoveryCode } from "../auth/recoveryCodes";
 import { alertMd, sendLoginCode } from "../services/notify";
 import { observeLoginCodeSend } from "../services/loginCodeObserver";
+import { resetLoginRateLimitForUsername } from "../middleware/loginRateLimit";
 import { canReceiveLoginCode } from "../services/liveSendGate";
 import { recordAudit } from "../services/auditLog";
 import { validate } from "../middleware/validate";
@@ -189,6 +190,12 @@ router.post("/login", validate(loginSchema), async (req, res) => {
     return res.status(401).json({ error: "Invalid username or password" });
   }
   clearFailedPassword(username);
+  // Owner request, 2026-12-07 — a correct password also clears the
+  // rate limiter's failed-attempt counter for this account, so a few
+  // mistypes followed by a success do not linger for the rest of the
+  // 15-minute window. Several staff share one desk login, which makes
+  // that sequence ordinary rather than suspicious.
+  resetLoginRateLimitForUsername(username);
 
   // RBAC audit fix (2026-11-19, Fix 2) — checked only AFTER the password
   // itself is confirmed correct, so a wrong-password guess never reveals
