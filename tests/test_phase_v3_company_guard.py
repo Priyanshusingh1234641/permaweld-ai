@@ -110,9 +110,21 @@ class TestVerifyTargetCompany(unittest.TestCase):
             self.assertEqual(result, "Permaweld Private Limited 2025-2026")
 
     def test_matching_is_whitespace_and_case_insensitive(self):
+        # Updated 2026-12-08. Matching is still whitespace- and
+        # case-insensitive; what changed is the RETURN value. It used to
+        # echo back whatever string Tally answered with, including its
+        # sloppy spacing — and callers record that as `source_company`
+        # on every ingested record. Two runs whose answers differed only
+        # in whitespace would therefore file the same company's data
+        # under two different names and split one FY's history.
+        #
+        # It now returns the CONFIGURED name, which is stable. The same
+        # change is what lets a restored company ("... (Schedule
+        # Backup)") keep one continuous history — see
+        # tests/test_tally_company_restore_rename.py.
         with patch.dict("os.environ", {"TALLY_COMPANY": "Permaweld Private Limited 2025-2026"}, clear=False):
             result = verify_target_company(lambda: "  permaweld   private limited 2025-2026 ")
-            self.assertEqual(result, "  permaweld   private limited 2025-2026 ")
+            self.assertEqual(result, "Permaweld Private Limited 2025-2026")
 
     def test_mismatched_company_raises(self):
         with patch.dict("os.environ", {"TALLY_COMPANY": "Permaweld Private Limited 2025-2026"}, clear=False):

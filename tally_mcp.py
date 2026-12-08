@@ -130,15 +130,37 @@ def _voucher_amount(voucher_element) -> float:
 # ════════════════════════════════════════════════════════════
 
 def get_sales_register(from_date: str = None, to_date: str = None,
-                       party_name: str = None) -> dict:
+                       party_name: str = None, limit: int | None = 50) -> dict:
     """
     Fetch Sales Register from Tally.
     Args:
         from_date: Start date (YYYY-MM-DD or YYYYMMDD). Default: financial year start.
         to_date:   End date. Default: today.
         party_name: Filter by specific party/client name (optional).
+        limit:     How many RECORD rows to return (default 50, as before).
+                   None returns every row. Never affects total_revenue /
+                   total_invoices, which cover the whole window.
     Returns:
         dict with total_revenue, total_invoices, records list, top_clients
+
+    REAL BUG FIX, 2026-12-08. Asked for a single day, this returned the
+    WHOLE financial year. Measured live: 2026-12-01 and 2026-12-02 each
+    correctly gave 0 invoices, but 2026-12-03 through 2026-12-08 each
+    returned 414 invoices / Rs 8,31,91,121.63 — the full FY-to-date
+    figure, reported as if it were that one day's sales.
+
+    The cause is on Tally's side: asked for a window at or beyond the
+    company's own period end, it ignores SVFROMDATE/SVTODATE and answers
+    for its default period instead. This function believed it.
+
+    Two changes. The request now sends TYPE="Date" on both variables
+    (what TallyPrime documents, and what every other working caller in
+    this codebase sends). More importantly the response is no longer
+    trusted blindly: every voucher is checked against the window that was
+    actually asked for, anything outside it is dropped, and the count of
+    dropped rows is returned as `out_of_window_dropped`. That makes the
+    totals correct whether or not Tally honours the range — and makes
+    the disagreement visible instead of silent.
     """
     if not from_date:
         from_date = f"{datetime.now().year if datetime.now().month >= 4 else datetime.now().year-1}0401"
@@ -153,8 +175,8 @@ def get_sales_register(from_date: str = None, to_date: str = None,
   <REPORTNAME>Voucher Register</REPORTNAME>
   <STATICVARIABLES>
     <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
-    <SVFROMDATE>{from_date}</SVFROMDATE>
-    <SVTODATE>{to_date}</SVTODATE>
+    <SVFROMDATE TYPE="Date">{from_date}</SVFROMDATE>
+    <SVTODATE TYPE="Date">{to_date}</SVTODATE>
     <VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>
   </STATICVARIABLES>
 </REQUESTDESC></EXPORTDATA></BODY>
@@ -164,6 +186,7 @@ def get_sales_register(from_date: str = None, to_date: str = None,
         resp  = _post_xml(xml)
         root  = ET.fromstring(_sanitize_xml(resp))
         rows  = []
+        dropped = 0
         for v in root.iter("VOUCHER"):
             vdate  = v.findtext("DATE","")
             vno    = v.findtext("VOUCHERNUMBER","")
@@ -174,6 +197,16 @@ def get_sales_register(from_date: str = None, to_date: str = None,
                     dt = datetime.strptime(vdate, "%Y%m%d")
                 except:
                     dt = None
+                # Trust the window that was ASKED for, not the one Tally
+                # decided to answer. See this function's own docstring:
+                # beyond the company's period end Tally silently answers
+                # for its default period, and the whole FY then gets
+                # reported as a single day's sales. A voucher with an
+                # unparseable date is kept — dropping it would hide a
+                # real sale over a formatting problem.
+                if dt is not None and not (from_date <= dt.strftime("%Y%m%d") <= to_date):
+                    dropped += 1
+                    continue
                 if party_name and party_name.lower() not in party.lower():
                     continue
                 rows.append({"date": dt.strftime("%d-%b-%Y") if dt else vdate,
@@ -192,7 +225,15 @@ def get_sales_register(from_date: str = None, to_date: str = None,
             "total_invoices": len(rows),
             "unique_clients": len(clients),
             "top_clients": [{"party": k, "revenue": v} for k,v in top],
-            "records": rows[:50],
+            # Display cap, not a data limit — the totals above always
+            # cover the whole window. Same opt-out as
+            # get_outstanding_bills(): `limit=None` returns every row.
+            "records": rows if limit is None else rows[:limit],
+            "records_truncated": limit is not None and len(rows) > limit,
+            # How many vouchers Tally returned that fall OUTSIDE the
+            # window asked for. Anything above zero means Tally ignored
+            # the range; the totals here have already excluded them.
+            "out_of_window_dropped": dropped,
         }
     except Exception as e:
         return {"status": "error", "message": str(e)}

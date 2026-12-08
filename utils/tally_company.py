@@ -217,6 +217,9 @@ def inject_current_company(xml_body: str, company: str | None = None) -> str:
         company = get_target_company()
     if not company:
         return xml_body
+    # Identity in, wire name out. After a restore these differ — see
+    # wire_company_name()'s own note. A no-op when they are the same.
+    company = wire_company_name(company) or company
     tag = f"<SVCURRENTCOMPANY>{escape(company)}</SVCURRENTCOMPANY>"
     return _STATIC_VARIABLES_OPEN_TAG.sub(lambda m: m.group(0) + tag, xml_body, count=1)
 
@@ -249,8 +252,94 @@ class CompanyMismatchError(Exception):
         super().__init__(message)
 
 
+# Suffixes Tally appends to a company's display name after a restore.
+# Confirmed live 2026-12-08: a restored company showed as
+# "Permaweld Private Limited 2026-27 (Schedule Backup)" while being the
+# same books, same FY, same data.
+#
+# Deliberately a WORD list, not "strip any trailing parenthetical" — one
+# of the real configured companies is
+# "Permaweld Private Limited (from 1-Apr-24)", whose parenthetical is
+# part of its actual identity and must never be stripped.
+_RESTORE_SUFFIX_WORDS = ("backup", "restore", "restored", "copy", "duplicate")
+
+_TRAILING_PAREN = re.compile(r"\s*\(([^()]*)\)\s*$")
+
+
+def canonical_company_name(name: str | None) -> str:
+    """The stable identity of a company's books, independent of whatever
+    Tally currently displays it as.
+
+    A restore renames the company in Tally's own display
+    ("... 2026-27 (Schedule Backup)") without changing the books. If that
+    display string were used as the identity, every restore would start a
+    SECOND history for the same financial year: vouchers already ingested
+    under the old name would stay counted alongside the same vouchers
+    re-ingested under the new one, and every cross-company dedup and
+    snapshot manifest would treat them as two companies. Hence one
+    canonical form, used for comparison and for the recorded
+    source_company everywhere.
+
+    Only a trailing parenthetical whose text mentions a backup/restore
+    word is removed, and only one of them, so a legitimate parenthetical
+    like "(from 1-Apr-24)" survives untouched."""
+    if not name:
+        return ""
+    out = " ".join(str(name).strip().split())
+    m = _TRAILING_PAREN.search(out)
+    if m and any(w in m.group(1).strip().lower() for w in _RESTORE_SUFFIX_WORDS):
+        out = _TRAILING_PAREN.sub("", out).strip()
+    return out
+
+
 def _normalize(name: str) -> str:
-    return " ".join(name.strip().split()).lower()
+    """Comparison form: canonical identity, case-folded."""
+    return canonical_company_name(name).lower()
+
+
+# Canonical identity -> the exact string Tally currently displays, learned
+# by verify_target_company() each time it successfully confirms a company.
+#
+# These two names come apart after a restore: the books are identified
+# canonically as "Permaweld Private Limited 2026-27" (what gets stored as
+# source_company, and what keeps one FY's history in one place), but the
+# only name Tally will answer to on the wire is its current display
+# string, "Permaweld Private Limited 2026-27 (Schedule Backup)".
+# Stamping the canonical name into SVCURRENTCOMPANY would match no
+# company at all — the silent zero-record sync already fixed once in
+# a76dd30. So identity and wire name are tracked separately, and the
+# translation happens here, at the one place the wire name is written.
+_raw_name_by_canonical: dict[str, str] = {}
+
+
+def remember_wire_company_name(canonical: str, raw: str) -> None:
+    """Record what Tally currently calls a company we have identified —
+    but ONLY when that is genuinely a different name.
+
+    Tally frequently answers with the same name differing in whitespace
+    or case ("  permaweld   private limited 2025-2026 "). That is not a
+    rename, and remembering it would mean every later request echoed
+    back Tally's own sloppy spacing instead of the clean configured
+    name, for no benefit. We register a wire name only when the
+    difference survives whitespace-collapsing and case-folding — which
+    is exactly the "(Schedule Backup)" case and nothing else."""
+    if not canonical or not raw:
+        return
+    tidy_raw = " ".join(str(raw).split())
+    if tidy_raw.lower() == " ".join(str(canonical).split()).lower():
+        return  # same name, just spelled untidily — nothing to translate
+    _raw_name_by_canonical[_normalize(canonical)] = tidy_raw
+
+
+def wire_company_name(name: str | None) -> str | None:
+    """The string to put in SVCURRENTCOMPANY for `name`.
+
+    Returns Tally's current display name when we have confirmed one for
+    these books, otherwise `name` unchanged — so behaviour is identical
+    to before whenever no restore-renaming is in play."""
+    if not name:
+        return name
+    return _raw_name_by_canonical.get(_normalize(name), name)
 
 
 def verify_target_company(get_company_name_fn) -> str:
@@ -279,6 +368,21 @@ def verify_target_company(get_company_name_fn) -> str:
     if not actual:
         raise CompanyMismatchError(configured_names, actual)
     actual_norm = _normalize(str(actual))
-    if not any(_normalize(c["name"]) == actual_norm for c in companies):
+    matched = next((c["name"] for c in companies if _normalize(c["name"]) == actual_norm), None)
+    if matched is None:
         raise CompanyMismatchError(configured_names, actual)
-    return actual
+    # Learn what Tally calls these books right now, so every subsequent
+    # request in this run is addressed to a name Tally will answer to.
+    remember_wire_company_name(matched, str(actual))
+    # Returns the CONFIGURED name, not Tally's current display string.
+    #
+    # Changed 2026-12-08. Callers record this as `source_company` on
+    # every record they ingest (ingestion.py, master_sync.py,
+    # voucher_detail_ingestion.py, tally_stock_reconciliation.py). After
+    # a restore Tally displays the same books as
+    # "... 2026-27 (Schedule Backup)"; returning that would file the
+    # re-ingested vouchers under a second company name, leaving the
+    # pre-restore copies counted alongside them and splitting one FY's
+    # history in two. The configured name is the stable identity and
+    # does not move when Tally's label does.
+    return matched
