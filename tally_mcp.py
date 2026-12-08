@@ -203,13 +203,18 @@ def get_sales_register(from_date: str = None, to_date: str = None,
 # ════════════════════════════════════════════════════════════
 
 def get_outstanding_bills(as_on_date: str = None, party_name: str = None,
-                          min_overdue_days: int = 0) -> dict:
+                          min_overdue_days: int = 0, limit: int | None = 30) -> dict:
     """
     Fetch outstanding bills receivable from Tally.
     Args:
         as_on_date:       Date to check outstanding as on (default: today).
         party_name:       Filter by specific party (optional).
         min_overdue_days: Only show bills overdue by at least N days (default: 0 = all).
+        limit:            How many bill ROWS to return (default 30, as
+                          before). Pass None for every row — needed for a
+                          per-customer reconciliation. Never affects
+                          `total_outstanding` / `total_bills`, which are
+                          always computed over the full set.
     Returns:
         dict with total_outstanding, bills list, overdue analysis
     """
@@ -327,7 +332,17 @@ def get_outstanding_bills(as_on_date: str = None, party_name: str = None,
             "critical_count": len(critical),
             "critical_amount": sum(r["amount"] for r in critical),
             "high_risk_count": len(high),
-            "bills": rows[:30],
+            # Display cap, not a data limit — `total_outstanding` and
+            # `total_bills` above are always the full figures.
+            #
+            # 2026-12-08: made opt-out. A per-customer reconciliation
+            # against Tally cannot be done through a 30-row window, and
+            # comparing the app's full party list against this truncated
+            # one produces 39 phantom "mismatches" that are really just
+            # the rows this cap withheld. `limit=None` returns every row;
+            # the default stays 30 so every existing caller is unchanged.
+            "bills": rows if limit is None else rows[:limit],
+            "bills_truncated": limit is not None and len(rows) > limit,
         }
     except Exception as e:
         return {"status": "error", "message": str(e)}
