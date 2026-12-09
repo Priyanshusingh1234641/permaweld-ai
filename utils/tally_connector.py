@@ -1262,7 +1262,10 @@ def _parse_vouchers(xml_text: str, vtype: str) -> pd.DataFrame:
         for voucher in root.iter("VOUCHER"):
             vdate  = voucher.findtext("DATE", "")
             vno    = voucher.findtext("VOUCHERNUMBER", "")
-            party  = voucher.findtext("PARTYLEDGERNAME", "")
+            # `or ""` so a present-but-empty <PARTYLEDGERNAME> is an empty
+            # string like an absent one -- party is now optional, so this
+            # value is used rather than being a drop condition.
+            party  = voucher.findtext("PARTYLEDGERNAME", "") or ""
             amount = 0.0
             party_line_amount = None
             fallback_sum = 0.0
@@ -1278,7 +1281,39 @@ def _parse_vouchers(xml_text: str, vtype: str) -> pd.DataFrame:
                     party_line_amount = amt_val
             amount = party_line_amount if party_line_amount is not None else (fallback_sum / 2)
 
-            if not party or amount == 0:
+            # Real bug, measured live 2026-12-09: this used to be
+            # `if not party or amount == 0`, which silently DROPPED every
+            # voucher with no <PARTYLEDGERNAME>.
+            #
+            # That condition is correct for the invoice-style types this
+            # parser was originally written for (Sales/Purchase always
+            # name a party), and it was never revisited when
+            # Receipt/Payment/Journal/Contra were routed through the same
+            # parser. A Journal is typically ledger-to-ledger with no
+            # party at all, so most of them vanished:
+            #
+            #   Tally FY2026-27 Journal vouchers  : 785
+            #   present in the historical store   : 256   (-529, 67% lost)
+            #
+            # Narrowed window for the same period: Tally has 7 journals
+            # over 1-5 Dec 2026, fetch_journal_live() returned 1 -- the
+            # only one with a party (Airtel). It is also why the store's
+            # journal max_date read 2026-12-01 while Tally's was
+            # 2026-12-03: both of the 3-Dec journals are party-less.
+            #
+            # Dropping a real voucher is never better than recording it
+            # with an empty party, so the party requirement is gone. Live
+            # impact on the types that DO name a party is nil-to-trivial:
+            # Purchase 34 detail rows / 34 parsed (0 dropped), Sales 430 /
+            # 429 (1), Contra 71 / 71 (0, already exact against the
+            # store) -- so revenue figures do not move materially, while
+            # Journal stops losing two thirds of its vouchers.
+            #
+            # The amount == 0 guard is deliberately KEPT: a summary-level
+            # register row with no monetary amount carries nothing this
+            # shape can represent, and _parse_voucher_details() (the
+            # line-level parser) already preserves those in full.
+            if amount == 0:
                 continue
 
             try:
