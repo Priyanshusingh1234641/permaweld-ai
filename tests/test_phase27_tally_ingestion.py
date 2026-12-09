@@ -274,6 +274,19 @@ class TestRunIngestion(unittest.TestCase):
 
         with (
             patch("utils.tally_connector.is_tally_running", return_value=True),
+            # Hermeticity fix (2026-12-09): run_ingestion() also refreshes
+            # Tally's Balance Sheet group totals. That call was never mocked
+            # here, so this test reached for a live Tally and depended on
+            # fetch_and_store() reporting a silent "OK" when it stored
+            # nothing. Now that a store-nothing refresh correctly reports
+            # FAILED (it is what left a stale receivables headline in place
+            # on 2026-12-09), the unmocked call would make every run here
+            # PARTIAL_ERROR. Stubbed so this test covers voucher ingestion,
+            # which is what it is about. groups_stored=0 keeps the balance
+            # sheet out of this test's record-count assertions (ingestion.py
+            # adds groups_stored into records_fetched/records_added).
+            patch("agent_core.tally_history.balance_sheet_totals.fetch_and_store",
+                  return_value={"status": "OK", "groups_stored": 0}),
             patch("utils.tally_connector.fetch_sales_live", return_value=sales_fixture),
             patch("utils.tally_connector.fetch_purchases_live", return_value=empty),
             patch("utils.tally_connector.fetch_stock_live", return_value=empty),
@@ -301,6 +314,19 @@ class TestRunIngestion(unittest.TestCase):
 
         with (
             patch("utils.tally_connector.is_tally_running", return_value=True),
+            # Hermeticity fix (2026-12-09): run_ingestion() also refreshes
+            # Tally's Balance Sheet group totals. That call was never mocked
+            # here, so this test reached for a live Tally and depended on
+            # fetch_and_store() reporting a silent "OK" when it stored
+            # nothing. Now that a store-nothing refresh correctly reports
+            # FAILED (it is what left a stale receivables headline in place
+            # on 2026-12-09), the unmocked call would make every run here
+            # PARTIAL_ERROR. Stubbed so this test covers voucher ingestion,
+            # which is what it is about. groups_stored=0 keeps the balance
+            # sheet out of this test's record-count assertions (ingestion.py
+            # adds groups_stored into records_fetched/records_added).
+            patch("agent_core.tally_history.balance_sheet_totals.fetch_and_store",
+                  return_value={"status": "OK", "groups_stored": 0}),
             patch("utils.tally_connector.fetch_sales_live", return_value=sales_fixture),
             patch("utils.tally_connector.fetch_purchases_live", return_value=empty),
             patch("utils.tally_connector.fetch_stock_live", return_value=empty),
@@ -323,6 +349,19 @@ class TestRunIngestion(unittest.TestCase):
         # remain exactly as it was.
         with (
             patch("utils.tally_connector.is_tally_running", return_value=True),
+            # Hermeticity fix (2026-12-09): run_ingestion() also refreshes
+            # Tally's Balance Sheet group totals. That call was never mocked
+            # here, so this test reached for a live Tally and depended on
+            # fetch_and_store() reporting a silent "OK" when it stored
+            # nothing. Now that a store-nothing refresh correctly reports
+            # FAILED (it is what left a stale receivables headline in place
+            # on 2026-12-09), the unmocked call would make every run here
+            # PARTIAL_ERROR. Stubbed so this test covers voucher ingestion,
+            # which is what it is about. groups_stored=0 keeps the balance
+            # sheet out of this test's record-count assertions (ingestion.py
+            # adds groups_stored into records_fetched/records_added).
+            patch("agent_core.tally_history.balance_sheet_totals.fetch_and_store",
+                  return_value={"status": "OK", "groups_stored": 0}),
             patch("utils.tally_connector.fetch_sales_live", return_value=empty),
             patch("utils.tally_connector.fetch_purchases_live", return_value=empty),
             patch("utils.tally_connector.fetch_stock_live", return_value=empty),
@@ -414,6 +453,9 @@ class TestIncrementalSyncCursor(unittest.TestCase):
         ]
         with ExitStack() as stack:
             stack.enter_context(patch("utils.tally_connector.is_tally_running", return_value=True))
+            # same hermeticity fix as above
+            stack.enter_context(patch("agent_core.tally_history.balance_sheet_totals.fetch_and_store",
+                                      return_value={"status": "OK", "groups_stored": 0}))
             if sales is None:
                 stack.enter_context(patch("utils.tally_connector.fetch_sales_live", return_value=self._empty))
             elif isinstance(sales, BaseException) or (isinstance(sales, type) and issubclass(sales, BaseException)):

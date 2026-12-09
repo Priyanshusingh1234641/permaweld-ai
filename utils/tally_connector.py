@@ -9,6 +9,7 @@ SETUP (one-time in Tally):
 Then this module pulls data directly from running Tally.
 """
 import re
+import time
 import requests
 import xml.etree.ElementTree as ET
 import pandas as pd
@@ -51,18 +52,44 @@ TIMEOUT = 10  # seconds
 # CONNECTION CHECK
 # ════════════════════════════════════════════════════════════
 
-def is_tally_running(host: str = None, port: int = None) -> bool:
-    """Check if Tally HTTP server is active"""
-    try:
-        if host:
-            h = host if host.startswith("http") else f"http://{host}"
-            url = f"{h}:{port or 9000}"
-        else:
-            url = _get_url()
-        r = requests.get(url, timeout=3)
-        return r.status_code == 200
-    except Exception:
-        return False
+def is_tally_running(host: str = None, port: int = None, attempts: int = 3) -> bool:
+    """Check if Tally HTTP server is active.
+
+    Retries a FAILED probe before reporting Tally down (2026-12-09). The
+    probe itself is unchanged — still a plain GET with timeout=3, and a
+    healthy Tally answers it on the first attempt (measured live: 8-28 ms
+    over 10 consecutive probes, so the 3 s timeout is generous), which is
+    why this stays `called_once` for a reachable server.
+
+    Why retry at all: TallyPrime's HTTP server is single-worker, so one
+    sufficiently busy moment makes this probe time out even though Tally
+    is perfectly healthy. Every caller treats a False here as "Tally is
+    down" and abandons the entire run — `master_sync.py` returns
+    TALLY_UNAVAILABLE and fetches nothing, then waits for tomorrow's
+    tick. Confirmed live on 2026-12-09: stock_master_sync started
+    05:00:00.78 UTC and gave up at 05:00:03.95 (i.e. exactly on the 3 s
+    timeout) reporting "Tally HTTP server is not reachable", while a
+    Balance Sheet request succeeded against that same Tally 12 seconds
+    later at 05:00:16 — Tally was never down. A whole day's stock and
+    outstanding snapshot was skipped because of one busy moment.
+
+    Three quick attempts cost ~17 ms against a healthy server and at most
+    ~9 s against a genuinely dead one, which no caller is sensitive to."""
+    if host:
+        h = host if host.startswith("http") else f"http://{host}"
+        url = f"{h}:{port or 9000}"
+    else:
+        url = _get_url()
+    for attempt in range(max(1, attempts)):
+        try:
+            r = requests.get(url, timeout=3)
+            if r.status_code == 200:
+                return True
+        except Exception:  # noqa: BLE001 — any failure is just "not yet"; retried below
+            pass
+        if attempt < max(1, attempts) - 1:
+            time.sleep(0.5)
+    return False
 
 
 def _post(xml_body: str, timeout: int = None, inject_company: bool = True) -> str:

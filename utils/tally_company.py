@@ -36,6 +36,7 @@ import contextvars
 import json
 import os
 import re
+import time
 from contextlib import contextmanager
 from xml.sax.saxutils import escape
 
@@ -342,7 +343,25 @@ def wire_company_name(name: str | None) -> str | None:
     return _raw_name_by_canonical.get(_normalize(name), name)
 
 
-def verify_target_company(get_company_name_fn) -> str:
+# utils/tally_connector.get_company_name() returns this literal string
+# for THREE different causes it cannot tell apart: Tally answered with a
+# <LINEERROR>, the name field came back empty, or the request raised at
+# all (timeout, connection reset, parse failure) — the bare `except
+# Exception: return "Unknown Company"` at the end of that function.
+#
+# It is therefore NOT a company name, and never a verdict about which
+# company is open. A transient timeout under load produces it just as
+# readily as a genuinely company-less Tally, which is why it is retried
+# below rather than treated as a definitive mismatch.
+_UNKNOWN_COMPANY_SENTINEL = "unknown company"
+
+# Three attempts, ~2 s apart. Enough to ride out one busy moment on
+# Tally's single HTTP worker without delaying a real failure for long.
+_VERIFY_ATTEMPTS = 3
+_VERIFY_RETRY_WAIT_SECONDS = 2.0
+
+
+def verify_target_company(get_company_name_fn, attempts: int = _VERIFY_ATTEMPTS) -> str:
     """Calls get_company_name_fn() — the caller's own, already-existing
     get_company_name() (injected rather than imported directly, so this
     module never grows a second, competing way to ask Tally who it is) —
@@ -361,10 +380,42 @@ def verify_target_company(get_company_name_fn) -> str:
     configured_names = [c["name"] for c in companies]
     if not companies:
         raise CompanyMismatchError(None, None)
-    try:
-        actual = get_company_name_fn()
-    except Exception as e:  # noqa: BLE001 — any fetch failure here is a verification failure, not a crash
-        raise CompanyMismatchError(configured_names, None) from e
+
+    # Retry ONLY the indistinguishable-transient cases: a raised
+    # exception, an empty answer, or the "Unknown Company" sentinel (see
+    # _UNKNOWN_COMPANY_SENTINEL above). A real, named company that simply
+    # isn't in the configured list is a genuine mismatch and fails
+    # immediately on the first attempt, exactly as before — retrying that
+    # would only delay a correct, actionable error.
+    #
+    # Real incident, 2026-12-09: reproduced twice, both on the first
+    # request of a freshly-started process while another Tally consumer
+    # was mid-run; an immediate 8-probe re-check succeeded 8/8. Without
+    # this, one such blip aborts a whole scheduled sync (ingestion.py,
+    # master_sync.py and voucher_detail_ingestion.py all treat
+    # CompanyMismatchError as "stop, write nothing") and the data stays
+    # stale until the next tick.
+    attempts = max(1, attempts)
+    actual = None
+    last_exc: Exception | None = None
+    for attempt in range(attempts):
+        last_exc = None
+        try:
+            actual = get_company_name_fn()
+        except Exception as e:  # noqa: BLE001 — a fetch failure is a verification failure, not a crash
+            actual, last_exc = None, e
+        transient = (
+            last_exc is not None
+            or not actual
+            or str(actual).strip().lower() == _UNKNOWN_COMPANY_SENTINEL
+        )
+        if not transient:
+            break
+        if attempt < attempts - 1:
+            time.sleep(_VERIFY_RETRY_WAIT_SECONDS)
+
+    if last_exc is not None:
+        raise CompanyMismatchError(configured_names, None) from last_exc
     if not actual:
         raise CompanyMismatchError(configured_names, actual)
     actual_norm = _normalize(str(actual))
