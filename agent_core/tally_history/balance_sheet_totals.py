@@ -144,15 +144,57 @@ def fetch_and_store(store_dir: Path | str | None = None) -> dict[str, Any]:
         companies = payload.setdefault("companies", {})
         entry = companies.setdefault(company or "", {})
         stored = 0
+        missing: list[str] = []
         for group in TRACKED_GROUPS:
             found = groups.get(group)
             if not found:
+                missing.append(group)
                 continue
             entry[group] = {"amount": found["amount"], "synced_at": synced_at}
             stored += 1
         payload["last_attempt_at"] = synced_at
         _write(payload, store_dir)
-    return {"status": "OK", "company": company, "groups_stored": stored, "synced_at": synced_at}
+
+    # A Balance Sheet that parsed fine but contained NONE of the tracked
+    # groups is a failure, not a success with nothing to do.
+    #
+    # Real incident, 2026-12-09: Tally intermittently answers
+    # get_company_name() with "Unknown Company" (reproduced live on this
+    # machine shortly after a restart, while the restored company was
+    # still settling). In that state the Balance Sheet request still
+    # returns a well-formed report with status "success" — just not this
+    # company's, so neither "Sundry Debtors" nor "Sundry Creditors"
+    # appears in it. The old code counted that as {"status": "OK",
+    # "groups_stored": 0}; ingestion.py only records an error when
+    # status != "OK", so the run reported success, stored nothing, and
+    # left the previous day's receivables HEADLINE in place — ₹1.23 Cr
+    # persisted while Tally's live figure was ₹1.39 Cr, with no error
+    # anywhere in the sync result, the logs, or the UI.
+    #
+    # Keeping the stale amounts is still right (stale-but-real beats
+    # blank, as the docstring says) — what was wrong is calling it OK.
+    # The caller now gets a reason it can surface.
+    if stored == 0:
+        return {
+            "status": "FAILED",
+            "reason": (
+                f"Tally's Balance Sheet parsed but contained none of the tracked groups "
+                f"({', '.join(missing)}) — {len(groups)} other group(s) were returned, which "
+                f"means the report was not for these books (Tally can answer as "
+                f"'Unknown Company' while a company is still loading). Previously stored "
+                f"values were left untouched and are now stale."
+            ),
+            "company": company,
+            "groups_stored": 0,
+            "synced_at": synced_at,
+        }
+    return {
+        "status": "OK",
+        "company": company,
+        "groups_stored": stored,
+        "groups_missing": missing,
+        "synced_at": synced_at,
+    }
 
 
 def get_group_total(group: str, store_dir: Path | str | None = None, allow_live_refresh: bool = True) -> BalanceSheetTotal:
