@@ -44,6 +44,43 @@ def _iso_date(value: Any) -> str | None:
     return ts.date().isoformat()
 
 
+def _num(value: Any) -> float | None:
+    """A JSON-safe number, or None.
+
+    Replaces the `float(x or 0) or None` idiom this module used in eight
+    places. That idiom silently let NaN through, because **NaN is truthy
+    in Python**: `float("nan") or 0` is NaN, not 0, and `NaN or None` is
+    NaN, not None. The `or None` only ever caught a real zero.
+
+    A pandas column with a blank cell yields NaN, so any such row put a
+    raw NaN straight into the API response, and json.dumps() rejects it:
+
+        ValueError: Out of range float values are not JSON compliant: nan
+
+    Confirmed live 2026-12-09: GET /customer-identity/360/
+    cust_0c6c93bbbb1a492b returned HTTP 500 for exactly this reason
+    (4 NaN values -- one products_purchased.total_quantity, one
+    recent_activity.quantity, two historical_activity_timeline.quantity),
+    which also broke the /learning-intelligence page. A different
+    customer with no blank quantities returned 200, which is why this
+    went unnoticed.
+
+    Infinity is rejected for the same reason -- json.dumps() emits the
+    non-standard `Infinity` literal, which strict JSON parsers reject.
+    Zero still becomes None, preserving the previous behaviour of these
+    call sites exactly (these fields mean "not recorded", and the
+    downstream aggregates already treat None that way)."""
+    if value is None:
+        return None
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    if out != out or out in (float("inf"), float("-inf")):  # NaN or +/-Inf
+        return None
+    return out or None
+
+
 def _matches(df: pd.DataFrame, name_col: str, customer_key: str) -> pd.Series:
     return df[name_col].astype(str).apply(lambda v: compute_customer_key(v) == customer_key)
 
@@ -65,13 +102,13 @@ def _sales_events(customer_key: str) -> list[dict[str, Any]]:
                     "source": "sales_data.xlsx",
                     "customer_key": customer_key,
                     "raw_name": str(row.get("client_name") or "") or None,
-                    "amount": float(row.get("gross_total") or 0) or None,
+                    "amount": _num(row.get("gross_total")),
                     "source_reference": str(row.get("voucher_no") or "") or None,
                     # Phase 29 Part 3 (PRODUCT RELATIONSHIP) — the sales
                     # register already has these columns; previously
                     # dropped here even though the raw row carries them.
                     "product": str(row.get("product") or "") or None,
-                    "quantity": float(row.get("quantity") or 0) or None,
+                    "quantity": _num(row.get("quantity")),
                 })
     except Exception:
         pass
@@ -111,7 +148,7 @@ def _invoice_events(customer_key: str) -> list[dict[str, Any]]:
                 "source": "billing_data.xlsx",
                 "customer_key": customer_key,
                 "raw_name": str(row.get("client_name") or "") or None,
-                "amount": float(row.get("invoice_amount") or 0) or None,
+                "amount": _num(row.get("invoice_amount")),
                 "source_reference": None,
                 "payment_status": row.get("payment_status") or None,
                 "product": str(row.get("product") or "") or None,
@@ -141,7 +178,7 @@ def _outstanding_events(customer_key: str) -> list[dict[str, Any]]:
                 "source": "outstanding_data.xlsx",
                 "customer_key": customer_key,
                 "raw_name": str(row.get("client_name") or "") or None,
-                "amount": float(row.get("total_outstanding") or 0) or None,
+                "amount": _num(row.get("total_outstanding")),
                 "source_reference": None,
             })
     except Exception:
@@ -182,7 +219,7 @@ def _quotation_events(customer_key: str) -> list[dict[str, Any]]:
                 "source": "quote_log.json",
                 "customer_key": customer_key,
                 "raw_name": row.get("client") or None,
-                "amount": float(row.get("grand_total") or 0) or None,
+                "amount": _num(row.get("grand_total")),
                 "source_reference": row.get("quote_no"),
             })
     except Exception:
@@ -207,7 +244,7 @@ def _tender_events(customer_key: str) -> list[dict[str, Any]]:
                 "source": "tender",
                 "customer_key": customer_key,
                 "raw_name": str(row.get("client_name") or "") or None,
-                "amount": float(row.get("tender_value") or 0) or None,
+                "amount": _num(row.get("tender_value")),
                 "source_reference": None,
             })
     except Exception:
@@ -288,7 +325,7 @@ def _tally_history_events(customer_key: str) -> list[dict[str, Any]]:
                     "source": "tally_history",
                     "customer_key": customer_key,
                     "raw_name": data.get("party") or None,
-                    "amount": float(data.get("amount") or 0) or None,
+                    "amount": _num(data.get("amount")),
                     "source_reference": data.get("voucher_no") or None,
                 })
         for record in store.list_all("outstanding"):
@@ -301,7 +338,7 @@ def _tally_history_events(customer_key: str) -> list[dict[str, Any]]:
                 "source": "tally_history",
                 "customer_key": customer_key,
                 "raw_name": data.get("party") or None,
-                "amount": float(data.get("pending") or 0) or None,
+                "amount": _num(data.get("pending")),
                 "source_reference": data.get("ref_no") or None,
             })
     except Exception:
