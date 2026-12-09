@@ -893,11 +893,46 @@ def get_stock_summary_total_value(from_date: str, to_date: str) -> dict:
     amount</DSPCLAMTA></DSPSTKCL></DSPSTKINFO> — one row per TOP-LEVEL
     stock group (no EXPLODEFLAG here; this call deliberately stays at
     the top-level group total, never drilled to item level, since only
-    the grand total is needed). Summing every DSPCLAMTA gives the full
-    stock-in-hand value; sign is Tally's own (confirmed negative here —
-    this function returns the absolute value).
+    the grand total is needed).
 
-    Returns {"status": "success"/"error"/"unavailable", "total_value": float}.
+    SIGN BUG, fixed 2026-12-09 — this is the real cause of the ~Rs 39.4 L
+    stock gap in the 7 PM Daily Business Report.
+
+    This function used to compute abs(sum(amounts)): it summed Tally's
+    SIGNED group amounts first and took the absolute value of the total.
+    The old docstring justified that with "sign is Tally's own (confirmed
+    negative here)" — one group's sign was checked and generalised to
+    all. That does not hold. Measured live on 2026-12-09, seven of the
+    eight stock groups come back negative and "Services" comes back
+    POSITIVE:
+
+        Finalloy    -3,65,600.00     Services   +39,44,564.20
+        MAGNA      -19,28,906.78     TLV Traps  -29,85,766.37
+        OMEGA      -60,97,249.75     VALVES      -8,96,856.30
+        VELPLEX       -59,940.00     ZETA LUBE     -90,587.83
+
+    so Services was SUBTRACTED instead of added:
+
+        abs(sum(...)) = 84,80,342.83   <- what the app reported
+        sum(abs(...)) = 1,63,69,471.23 <- correct
+        error         =   78,89,128.40 = 2 x Services (39,44,564.20)
+
+    sum(abs(...)) is independently corroborated: it equals the EXPLODED
+    report's own item-level total to the paisa (135 items summing exactly
+    to their 8 group headers, 1,63,69,471.23), and the StockItem object
+    field agrees item-for-item as well.
+
+    NOTE for callers deciding what "stock" means: `total_value` is every
+    stock group including "Services" (Rs 39,44,564.20), because that is
+    what Tally's own Stock Summary totals. A caller that wants PHYSICAL
+    stock only must exclude it explicitly — `by_group` is returned for
+    exactly that purpose rather than this function guessing. Physical-only
+    is 1,24,24,907.03. Tally's Balance Sheet "Closing Stock" line is a
+    third, still-unreconciled figure (1,09,90,460.93) — see
+    reference/TALLY_TRUTH_2026-12-09.md; it is not computed here.
+
+    Returns {"status": "success"/"error"/"unavailable", "total_value":
+    float, "by_group": {name: {"amount": abs, "raw_amount": signed}}}.
     """
     xml = f"""<ENVELOPE>
 <HEADER><TALLYREQUEST>Export Data</TALLYREQUEST></HEADER>
@@ -917,11 +952,27 @@ def get_stock_summary_total_value(from_date: str, to_date: str) -> dict:
     except Exception as e:
         return {"status": "error", "message": str(e), "from_date": from_date, "to_date": to_date}
 
-    amounts = [
-        _safe_float(node.text)
-        for node in root.iter("DSPCLAMTA")
-        if node.text and node.text.strip() != ""
-    ]
+    # Walk name/amount in pairs so each group's own signed amount can be
+    # reported in `by_group` -- the old code iterated DSPCLAMTA alone and
+    # so could not tell which group a sign belonged to, which is how the
+    # sign bug above stayed invisible.
+    by_group: dict[str, dict] = {}
+    amounts: list[float] = []
+    pending_name = None
+    for child in root:
+        if child.tag == "DSPACCNAME":
+            disp = child.find("DSPDISPNAME")
+            pending_name = (disp.text or "").strip() if disp is not None and disp.text else None
+        elif child.tag == "DSPSTKINFO" and pending_name:
+            closing = child.find("DSPSTKCL")
+            if closing is not None:
+                text = (closing.findtext("DSPCLAMTA") or "").strip()
+                if text != "":
+                    raw = _safe_float(text)
+                    amounts.append(raw)
+                    by_group[pending_name] = {"amount": abs(raw), "raw_amount": raw}
+            pending_name = None
+
     if not amounts:
         return {
             "status": "unavailable",
@@ -932,7 +983,10 @@ def get_stock_summary_total_value(from_date: str, to_date: str) -> dict:
     return {
         "status": "success",
         "from_date": from_date, "to_date": to_date,
-        "total_value": abs(sum(amounts)),
+        # sum of ABSOLUTE values, not abs() of the sum -- see the sign-bug
+        # note in this function's docstring.
+        "total_value": sum(abs(a) for a in amounts),
+        "by_group": by_group,
     }
 
 
