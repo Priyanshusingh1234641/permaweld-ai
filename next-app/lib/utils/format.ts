@@ -23,6 +23,26 @@ export function formatNumber(value: number | null | undefined): string {
   return new Intl.NumberFormat("en-IN").format(value);
 }
 
+/**
+ * A percentage, or "—" when the backend genuinely has no value.
+ *
+ * Added 2026-12-09 after a real outage: the P&L page called
+ * `data.collection_pct.toFixed(1)` directly, and in Tally-only mode the
+ * backend returns collection_pct as null (Tally has no equivalent, so
+ * smart_accounts.py sets None rather than guessing). That threw
+ * "TypeError: Cannot read properties of null (reading 'toFixed')"
+ * during render, which took the WHOLE page down — the MD saw only
+ * "This page couldn't load", not a single figure.
+ *
+ * Every other formatter here already null-guards; percentages were the
+ * one numeric shape without a helper, so each call site hand-rolled
+ * .toFixed() and inherited the crash. Same "—" convention as the rest.
+ */
+export function formatPct(value: number | null | undefined, digits = 1): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return "—";
+  return `${value.toFixed(digits)}%`;
+}
+
 export function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return "—";
   const d = new Date(iso);

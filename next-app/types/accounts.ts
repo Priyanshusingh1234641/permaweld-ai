@@ -20,18 +20,27 @@ export interface PlData {
   status?: "PROVISIONAL" | "ACCOUNTANT_CONFIRMED" | "ESTIMATED_FALLBACK";
   period?: string;
   pnl_confirmation?: PnlConfirmation | null;
+  // Fields the backend genuinely returns as null in Tally-only mode,
+  // because Tally has no equivalent for them — smart_accounts.py sets
+  // each one to None explicitly rather than guessing a value (see
+  // reference/TALLY_ONLY_MODE_PROGRESS.md). They were all typed as
+  // non-nullable `number`, which is what let the P&L page call
+  // `data.collection_pct.toFixed(1)` and crash the whole page with
+  // "TypeError: Cannot read properties of null (reading 'toFixed')" on
+  // 2026-12-09 — the type said it could never be null, so nothing
+  // guarded it.
   total_revenue: number;
-  billing_revenue: number;
+  billing_revenue: number | null;
   sales_revenue: number;
-  total_collected: number;
-  total_outstanding: number;
+  total_collected: number | null;
+  total_outstanding: number | null;
   cogs: number;
   gross_profit: number;
   gp_margin: number;
-  salaries_est: number;
-  rent_est: number;
-  admin_est: number;
-  travel_expenses: number;
+  salaries_est: number | null;
+  rent_est: number | null;
+  admin_est: number | null;
+  travel_expenses: number | null;
   total_opex: number;
   ebitda: number;
   ebitda_margin: number;
@@ -39,10 +48,10 @@ export interface PlData {
   net_profit: number;
   np_margin: number;
   monthly_revenue: Record<string, number>;
-  total_invoices: number;
-  emp_count: number;
-  rev_per_emp: number;
-  collection_pct: number;
+  total_invoices: number | null;
+  emp_count: number | null;
+  rev_per_emp: number | null;
+  collection_pct: number | null;
 }
 
 export interface CashflowData {

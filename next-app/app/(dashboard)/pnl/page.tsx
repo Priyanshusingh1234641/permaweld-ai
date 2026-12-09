@@ -11,7 +11,7 @@ import { Reveal } from "@/components/motion/stagger";
 import { ACCOUNTS_ROLES } from "@/lib/domain/roles";
 import { usePl } from "@/hooks/use-accounts";
 import { sortedMonthEntries } from "@/lib/domain/accounts";
-import { formatCompactInr, formatInr, formatNumber } from "@/lib/utils/format";
+import { formatCompactInr, formatInr, formatNumber, formatPct } from "@/lib/utils/format";
 
 // Port of web/src/pages/Accounts.tsx's PLTab — same 4 headline metrics
 // (Revenue, Gross Profit, EBITDA, Net Profit + margins), plus the real
@@ -55,7 +55,7 @@ export function PnlContent() {
         label="Net Profit"
         value={formatCompactInr(data.net_profit)}
         tone={data.net_profit >= 0 ? "success" : "danger"}
-        caption={`${data.np_margin.toFixed(1)}% net margin, on ${formatCompactInr(data.total_revenue)} total revenue`}
+        caption={`${formatPct(data.np_margin)} net margin, on ${formatCompactInr(data.total_revenue)} total revenue`}
         badge={
           data.status === "ACCOUNTANT_CONFIRMED" ? (
             <Badge variant="quality-high" title={data.pnl_confirmation?.confirmed_by ? `Confirmed by ${data.pnl_confirmation.confirmed_by} on ${data.pnl_confirmation.confirmed_on ?? "an unrecorded date"}` : undefined}>
@@ -79,7 +79,7 @@ export function PnlContent() {
             value={data.gross_profit}
             numericValue={data.gross_profit}
             formatValue={formatCompactInr}
-            hint={`${data.gp_margin.toFixed(1)}% GP margin`}
+            hint={`${formatPct(data.gp_margin)} GP margin`}
             tone="success"
           />
         </Reveal>
@@ -89,7 +89,7 @@ export function PnlContent() {
             value={data.ebitda}
             numericValue={data.ebitda}
             formatValue={formatCompactInr}
-            hint={`${data.ebitda_margin.toFixed(1)}% EBITDA margin`}
+            hint={`${formatPct(data.ebitda_margin)} EBITDA margin`}
             tone="warning"
           />
         </Reveal>
@@ -99,7 +99,7 @@ export function PnlContent() {
             value={data.net_profit}
             numericValue={data.net_profit}
             formatValue={formatCompactInr}
-            hint={`${data.np_margin.toFixed(1)}% net margin`}
+            hint={`${formatPct(data.np_margin)} net margin`}
             tone={data.net_profit >= 0 ? "success" : "danger"}
           />
         </Reveal>
@@ -117,7 +117,14 @@ export function PnlContent() {
             <Metric label="Total Invoices" value={formatNumber(data.total_invoices)} />
             <Metric label="Collected" value={formatInr(data.total_collected)} />
             <Metric label="Outstanding" value={formatInr(data.total_outstanding)} />
-            <Metric label="Collection Rate" value={`${data.collection_pct.toFixed(1)}%`} />
+            {/*
+              Tally-only mode returns collection_pct as null — Tally has no
+              equivalent, and smart_accounts.py sets it to None rather than
+              guessing. Calling .toFixed() on that crashed the entire P&L
+              page ("Cannot read properties of null") on 2026-12-09. Show
+              the honest "Not available" instead of a fabricated 0.0%.
+            */}
+            <Metric label="Collection Rate" value={formatPct(data.collection_pct)} />
           </CardContent>
         </Card>
       </Reveal>
