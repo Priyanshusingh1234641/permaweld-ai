@@ -585,6 +585,29 @@ export function OutstandingContent() {
                   <MetricCard label="Total Payables" value={payables.data.total_payables != null ? formatCompactInr(payables.data.total_payables) : null} tone="warning" />
                   <MetricCard label="Vendors" value={payables.data.total_vendors} />
                 </div>
+                {/*
+                  The headline is Tally's Balance Sheet Sundry Creditors total; the
+                  per-vendor rows below sum to a different figure. Stating the
+                  difference explicitly rather than showing two numbers that
+                  silently disagree — the same reconciling-line rule the
+                  receivables side already follows.
+                */}
+                {payables.data.total_payables == null && payables.data.total_payables_unavailable_reason && (
+                  <p className="mb-3 text-xs text-muted-foreground">
+                    Total not available: {payables.data.total_payables_unavailable_reason}
+                  </p>
+                )}
+                {payables.data.total_payables != null
+                  && payables.data.ledger_level_sum != null
+                  && payables.data.ledger_level_difference != null
+                  && Math.abs(payables.data.ledger_level_difference) >= 1 && (
+                  <p className="mb-3 text-xs text-muted-foreground">
+                    Vendor-wise balances {formatInr(payables.data.ledger_level_sum)} − unadjusted
+                    on-account/advances {formatInr(payables.data.ledger_level_difference)} = Tally
+                    Sundry Creditors {formatInr(payables.data.total_payables)}. The headline is
+                    Tally&apos;s own Balance Sheet group total; the vendor rows are the detail.
+                  </p>
+                )}
                 <DataTable
                   rows={payables.data.top_payables.map((r) => ({ Vendor: r.vendor, Amount: formatInr(r.amount) }))}
                   emptyLabel="No payables found."

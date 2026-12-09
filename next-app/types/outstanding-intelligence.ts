@@ -76,7 +76,24 @@ export interface PayablesRow {
 }
 
 export interface Payables {
+  /**
+   * Tally's own Balance Sheet "Sundry Creditors" group total — NOT the
+   * sum of `rows`. See the backend note in
+   * fastapi_service/routers/outstanding_intelligence.py: this used to be
+   * the ledger-level sum, which overstated payables by 81% on
+   * 2026-12-09 (30,92,575.53 vs Tally's 17,06,449.04). `null` means the
+   * headline is genuinely unavailable — read
+   * `total_payables_unavailable_reason` and show that, never
+   * `ledger_level_sum` as a stand-in.
+   */
   total_payables: number | null;
+  total_payables_source: string | null;
+  total_payables_synced_at: string | null;
+  total_payables_unavailable_reason: string | null;
+  /** Sum of `rows`' closing balances — the reconciling detail, not the total. */
+  ledger_level_sum: number | null;
+  /** ledger_level_sum − total_payables, for the reconciling line. */
+  ledger_level_difference: number | null;
   total_vendors: number | null;
   top_payables: { vendor: string; amount: number }[];
   rows: PayablesRow[];
