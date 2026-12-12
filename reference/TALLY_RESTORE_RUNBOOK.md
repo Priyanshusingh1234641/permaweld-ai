@@ -141,6 +141,25 @@ removal rather than doing part of it:
 which is only the right call if you are deliberately investigating them.
 To look before you leap, `--dry-run` reports exactly what would go.
 
+### If `keys.STABLE_FIELDS` ever changes again — migrate first
+
+Guard 1 above only reaches current-company records, which made this step
+nearly blind until `source_company` joined the voucher key on
+2026-12-12 (Tally had 436 FY sales vouchers; only 132 stored records
+carried the current company). If a key definition changes again:
+
+```
+python scripts/migrate_voucher_stable_keys.py --dry-run
+python scripts/migrate_voucher_stable_keys.py --backup-dir <dir holding a copy of the store>
+```
+
+**Back up the store first** — the script refuses to run without a
+backup directory and verifies the copy is byte-identical before touching
+anything. Skipping the migration means the next ingestion appends a
+second record for every voucher already stored. Afterwards, rebuild the
+analytics store **and restart FastAPI**, which otherwise keeps computing
+the old key from memory.
+
 ---
 
 ## 3. `verify-app` — app vs Tally
@@ -169,8 +188,8 @@ into a match:
 
 | Figure | Expected state | Reason |
 |---|---|---|
-| Bill-wise pending vs Sundry Debtors | ~₹59,860 apart | A stable unallocated-advance item in Tally. Constant to the paisa across three independent dates — not a parser bug. |
-| App FY sales vs Tally Sales Register | ~0.05% | Two independent computations of the same population. |
+| Bill-wise pending vs Sundry Debtors | a few ₹ lakh apart | Unallocated on-account receipts/advances. **Not a fixed amount** — ₹59,860 on the 7-Dec dataset, ₹2,00,517 on the 9-Dec one. It moves as receipts are entered; judge it as a proportion (~0.4%), never against a remembered rupee figure. |
+| App FY sales vs Tally Sales Register | **0.00% — they must tie exactly** | Was ~0.05% until 2026-12-12, when the last gap (₹42,480, one voucher) was traced and fixed. A gap here is now a real finding, not background noise — see `SALES_GAP_42480_ROOT_CAUSE.md`. |
 | Tally's own three closing-stock figures | ₹1.64 Cr / ₹1.24 Cr / ₹1.10 Cr | Stock Summary all-groups / physical-only / Balance Sheet. **Tally disagrees with itself**; the Balance Sheet line reconciles to neither. Compare against the Stock Summary all-groups total. |
 | Any historical "as on" figure | **untrustworthy** | See the EDU limitation below. |
 
@@ -288,6 +307,8 @@ reason.
 | Phase 3: app date ≠ Tally date | A voucher entity's fetch failed inside phase 2. Check `full_fy_ingestion.summary.by_entity` in the report for the entity with the error. |
 | Phase 3: a customer appears app-only | A stale record the reconciliation did not reach (wrong company tag, or dated outside the window). |
 | Phase 3: P&L `data_source` reads `heuristic_estimate` | **The figure is not real accounting data.** In Tally-only mode `calculate_pl()` tries Tally first and falls back to a labelled heuristic when Tally has no P&L for the period — which is also what happens when Tally is simply unreachable. Fix Tally, re-run. |
+| Phase 3: FY sales short by a round amount | A specific voucher is missing, not a rounding artifact. Diff Tally's full register against the app on (date, voucher_no) — `get_sales_register(limit=None)`; the default 50-row cap makes this look impossible. Two causes seen: a `_KNOWN_CROSS_COMPANY_DUPLICATES` entry whose counterpart the restore removed, and a voucher frozen under an older `source_company`. Both documented in `SALES_GAP_42480_ROOT_CAUSE.md`. |
+| Phase 2: ingestion `added` jumps into the thousands | Expected **once**, right after `source_company` joined the voucher key: every voucher Tally returns gets a fresh current-company record, and `resolve_voucher_overlap()` then removes the superseded old-company copies. Check raw-vs-deduped counts match and that analytics rows equal distinct (date\|vno\|type). If it repeats on a later run, the running FastAPI is still on the OLD key logic — restart it. |
 | Phase 4: eval below 110/110 | Check for duplicate vouchers first — see above. |
 
 ## What this runbook deliberately does **not** do

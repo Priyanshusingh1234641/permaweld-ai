@@ -68,18 +68,40 @@ _CROSS_COMPANY_DATE_WINDOW_DAYS = 60
 # vouchers elsewhere in the data. Each entry removes one specific
 # (source_company, date, voucher_no) record in favor of the OTHER
 # company's version of the same real transaction.
-_KNOWN_CROSS_COMPANY_DUPLICATES: frozenset[tuple[str, str, str]] = frozenset({
+#
+# STRUCTURE CHANGED 2026-12-12 — from a bare set of "delete this" keys to
+# a mapping that names, for each one, the counterpart it is deduplicating
+# AGAINST: (source_company, date, voucher_no) -> (counterpart_company,
+# counterpart_voucher_no). Each entry's comment below already stated its
+# counterpart in prose; this makes it data the code can check.
+#
+# Why it had to become checkable: a bare "delete this record" rule is
+# only correct while the counterpart exists. The 9-Dec Tally restore
+# removed PMB/26-27/CM-012's 2026-27 copy, and this pass then deleted the
+# LAST SURVIVING RECORD of a real voucher — the Rs 42,480 FY2026-27 sales
+# gap, misattributed on 8-Dec to "after the sync cutoff" (impossible for
+# a 5-May voucher).
+#
+# A structural counterpart test was tried first and does not work: these
+# four entries exist precisely BECAUSE their two copies disagree, and
+# they disagree on different dimensions each time — "172" vs
+# "PSI013017144" is a different voucher_no entirely, "117571" differs in
+# party and amount, "2026-27/JV/142" in date and amount. Nothing general
+# covers all four, so each one names its own counterpart explicitly.
+_KNOWN_CROSS_COMPANY_DUPLICATES: dict[tuple[str, str, str], tuple[str, str]] = {
     # "172" (2025-2026, Rs 36,37,410.73) duplicates "PSI013017144"
     # (2026-27, Rs 36,29,273.27) — same party (ITW PP AND F KOREA LTD.),
     # same date, Tally's own company-internal voucher number vs. the
     # supplier's invoice number used once each company recorded it.
-    ("Permaweld Private Limited 2025-2026", "2026-06-03", "172"),
+    ("Permaweld Private Limited 2025-2026", "2026-06-03", "172"):
+        ("Permaweld Private Limited 2026-27", "PSI013017144"),
     # "117571" recorded twice: 2025-2026 @ 2026-07-31 (Rs 8,50,548.00,
     # "VALV TECHNOLOGIES PRIVATE LIMITED") duplicates 2026-27 @
     # 2026-07-28 (Rs 8,32,299.30, "Valvtechnologies Inc.") — same
     # voucher_no, 3 days apart, small amount difference between the two
     # companies' own entry of the same invoice.
-    ("Permaweld Private Limited 2025-2026", "2026-07-31", "117571"),
+    ("Permaweld Private Limited 2025-2026", "2026-07-31", "117571"):
+        ("Permaweld Private Limited 2026-27", "117571"),
     # Found during the Credit Note/Journal sync pass (2026-12-05):
     # "PMB/26-27/CM-012" (Credit Note, MEDREICH LTD., Rs 42,480.00) —
     # same voucher_no AND same amount as 2026-27's own copy, but 87 days
@@ -88,15 +110,17 @@ _KNOWN_CROSS_COMPANY_DUPLICATES: frozenset[tuple[str, str, str]] = frozenset({
     # exclude ~1-2-year-apart coincidental repeats found in the same
     # data); added here explicitly rather than widening the general
     # window on the strength of one case.
-    ("Permaweld Private Limited 2025-2026", "2026-05-05", "PMB/26-27/CM-012"),
+    ("Permaweld Private Limited 2025-2026", "2026-05-05", "PMB/26-27/CM-012"):
+        ("Permaweld Private Limited 2026-27", "PMB/26-27/CM-012"),
     # "2026-27/JV/142" (Journal, CHANDRA CFS AND TERMINAL OPERATORS PVT
     # LTD) recorded twice: 2025-2026 @ 2026-06-02 (Rs 37,816.00)
     # duplicates 2026-27 @ 2026-09-30 (Rs 33,292.00) — same voucher_no,
     # 120 days apart AND a real amount difference, so neither Tier 2
     # dimension (date window or exact amount) could safely catch this
     # one either.
-    ("Permaweld Private Limited 2025-2026", "2026-06-02", "2026-27/JV/142"),
-})
+    ("Permaweld Private Limited 2025-2026", "2026-06-02", "2026-27/JV/142"):
+        ("Permaweld Private Limited 2026-27", "2026-27/JV/142"),
+}
 
 
 def _parse_date(value: Any) -> _date | None:
@@ -173,17 +197,56 @@ def _dedupe_near_date(records: list[dict[str, Any]], current_company_name: str |
 def _remove_known_cross_company_duplicates(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Tier 3: drops the exact, individually-documented records in
     _KNOWN_CROSS_COMPANY_DUPLICATES above — a confirmed duplicate that
-    neither Tier 1 nor Tier 2 can safely generalize to."""
+    neither Tier 1 nor Tier 2 can safely generalize to.
+
+    **A listed record is only dropped when the counterpart its own entry
+    names actually survives in `records`.** Every entry exists because
+    the voucher was seen twice; the entry means "prefer that other copy",
+    never "this voucher does not exist".
+
+    Real bug this fixes, 2026-12-12 — the ₹42,480 FY2026-27 sales gap.
+    `PMB/26-27/CM-012` (MEDREICH LTD., 2026-05-05) was listed on
+    2026-12-05, when the store genuinely held two copies: 2025-2026 @
+    2026-05-05 and 2026-27 @ 2026-07-31. The 9-Dec Tally restore no
+    longer contains the 2026-27 @ 2026-07-31 copy, so this pass was
+    deleting the **last surviving record of a real voucher** and the FY
+    sales total silently lost ₹42,480 — attributed on 8-Dec to "after
+    the sync cutoff", which was never possible for a 5-May voucher.
+
+    The counterpart is matched on (source_company, voucher_no) — NOT on
+    date or amount, because these four entries exist precisely because
+    their two copies disagree on those (see the list's own note), so
+    requiring them to match would make the test never fire and the list
+    a permanent no-op."""
     if not _KNOWN_CROSS_COMPANY_DUPLICATES:
         return records
+
     kept = []
     for record in records:
         data = record.get("data") or {}
         key = (data.get("source_company"), str(data.get("date"))[:10], data.get("voucher_no"))
-        if key in _KNOWN_CROSS_COMPANY_DUPLICATES:
+        counterpart = _KNOWN_CROSS_COMPANY_DUPLICATES.get(key)
+        if counterpart is not None and _counterpart_survives(counterpart, records, record):
             continue
         kept.append(record)
     return kept
+
+
+def _counterpart_survives(
+    counterpart: tuple[str, str],
+    records: list[dict[str, Any]],
+    listed_record: dict[str, Any],
+) -> bool:
+    """Is the specific (company, voucher_no) copy this entry defers to
+    still present? See _remove_known_cross_company_duplicates()."""
+    company, voucher_no = counterpart
+    for other in records:
+        if other is listed_record:
+            continue
+        data = other.get("data") or {}
+        if data.get("source_company") == company and data.get("voucher_no") == voucher_no:
+            return True
+    return False
 
 
 def dedupe_cross_company_voucher_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:

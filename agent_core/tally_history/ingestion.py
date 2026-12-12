@@ -123,16 +123,30 @@ def _ingest_batch(entity_type: str, normalized: list[dict[str, Any]], source_com
     """MASTER TASK v3 — company-targeting fix. `source_company` (the
     REAL company name verify_target_company() just confirmed Tally
     answered from, not merely the configured one) is stamped onto every
-    record as additive metadata — same convention as
-    canonical_customer_id above. For every entity type EXCEPT
-    "outstanding", it is never part of compute_stable_key()'s hash
-    (keys.py's STABLE_FIELDS doesn't list it there), so it cannot affect
-    dedup/append-only behavior for those. "outstanding" is the one
-    deliberate exception (Phase B, Tally Full Accuracy, 2026-12-05) —
-    see keys.py's own comment on that entry for the real bug this fixes
-    (a still-open bill carried forward across a company split could
-    never be re-tagged to the new current company, since its stable key
-    was identical either way).
+    record — and it is stamped BEFORE compute_stable_key() runs below,
+    which now matters: for the entity types whose key includes it,
+    computing the key first would produce a key that can never match
+    the stored one.
+
+    Which types those are has grown twice, both times for the same real
+    bug — a record carried forward across a company split hashes
+    IDENTICALLY under either company, so a later re-confirmation under
+    the NEW current company is skipped as an already-seen duplicate and
+    the record can never be re-tagged:
+
+      * "outstanding"/"payable" — Phase B, Tally Full Accuracy,
+        2026-12-05. 24 of 84 real open bills were stuck tagged to the
+        old company, undercounting current-company outstanding by ~29%.
+      * every SUMMARY VOUCHER type — 2026-12-12. Tally returned 436
+        FY2026-27 sales vouchers while only 132 stored records carried
+        the current company. See keys.py's own note on
+        _VOUCHER_STABLE_FIELDS for the two consequences this had
+        (reconciliation blind to other-company records, and the
+        Rs 42,480 FY sales gap).
+
+    The `*_detail` types still exclude it deliberately — derived records
+    reference them by `source_stable_key`. For master types the key is
+    the name alone, so there the stamp is pure metadata.
 
     SNAPSHOT MANIFEST, 2026-12-06. For a snapshot entity (Bills
     Receivable/Payable, stock, ledger balances) this now also records

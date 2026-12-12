@@ -7,10 +7,11 @@ right for a voucher register where a record once written never changes.
 A restored backup breaks that assumption in two specific ways, and
 neither was handled anywhere before this module:
 
-* **ALTERED.** A voucher's stable key includes `amount` and `party`
-  (keys.py's `_VOUCHER_STABLE_FIELDS`), so a voucher edited in Tally
-  hashes to a DIFFERENT key and `append_records()` writes a SECOND
-  record beside the old one. The store then holds two states of the
+* **ALTERED.** A voucher's stable key includes `amount`, `party` and
+  (since 2026-12-12) `source_company` — keys.py's
+  `_VOUCHER_STABLE_FIELDS` — so a voucher edited in Tally hashes to a
+  DIFFERENT key and `append_records()` writes a SECOND record beside
+  the old one. The store then holds two states of the
   same voucher and any consumer that sums both double-counts it.
   `cross_company_dedup.dedupe_cross_company_voucher_records()` does
   collapse that pair at READ time (its Tier-1 pass groups by date +
@@ -39,13 +40,23 @@ that no longer exists.
 Four deliberate narrowings, because this deletes real rows:
 
 1. **Same source company only.** A record tagged to a different company
-   is never touched. Those are the carried-over FY2026-27-dated records
-   from "Permaweld Private Limited 2025-2026" that
-   `VERIFICATION_2026-12-09.md` 8.2 describes; `company_merge.
-   resolve_voucher_overlap()` owns that case and deliberately leaves the
-   ones with no current-company counterpart alone. Deleting data
-   because the CURRENT company file lacks it is a different decision and
-   is not made here.
+   is never touched. `company_merge.resolve_voucher_overlap()` owns that
+   case and deliberately leaves the ones with no current-company
+   counterpart alone. Deleting data because the CURRENT company file
+   lacks it is a different decision and is not made here.
+
+   **This guard used to be a severe coverage limit, and no longer is.**
+   Until 2026-12-12 a voucher's stable key omitted `source_company`, so
+   a voucher carried forward across a company split could never be
+   re-tagged by a re-ingestion (`append_records()` skipped it as a
+   duplicate) — measured live, Tally returned 436 FY2026-27 sales
+   vouchers while only 132 stored records carried the current company,
+   so this guard was skipping the other ~70% and an altered or deleted
+   voucher among them went unreconciled. With `source_company` now in
+   the key (see keys.py), a re-ingestion files its own current-company
+   record for every voucher Tally returns, so the in-window set this
+   guard admits is the full current-company picture rather than a
+   frozen fraction of it.
 
 2. **Inside the fetched window only.** A record dated outside
    [from_date, to_date] was never in scope of the fetch, so the fetch

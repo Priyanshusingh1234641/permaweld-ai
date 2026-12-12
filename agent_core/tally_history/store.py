@@ -309,6 +309,92 @@ class TallyHistoricalStore:
             ) from e
         return corrected
 
+    def rekey_records(self, entity_types: tuple[str, ...], dry_run: bool = False) -> dict[str, Any]:
+        """Re-files every record of `entity_types` under the stable key
+        its CURRENT key definition produces. Same deliberate, narrow
+        exception to the append-only contract as remove_records() and
+        correct_canonical_customer_id() above — only ever called by a
+        one-off, backed-up migration, never by ordinary ingestion.
+
+        Needed when `keys.STABLE_FIELDS` gains a field for an entity type
+        that already has stored records (2026-12-12: `source_company`
+        added to the voucher types). Without a rekey, the next ingestion
+        computes the NEW key, does not find it, and appends a SECOND
+        record for every voucher already stored under its old key —
+        doubling the entity.
+
+        Nothing but the key changes: `data`, `ingested_at`, `source` and
+        `schema_version` are carried over exactly, so no record's content
+        or provenance is rewritten and nothing is double-counted.
+
+        A record whose key is unchanged is left alone. Adding a field to
+        a key only ever makes it MORE specific, so two distinct old keys
+        cannot collide into one new key; a collision would therefore mean
+        two records already held identical content, and the FIRST is kept
+        with the collision counted and reported rather than silently
+        overwritten.
+
+        `dry_run=True` computes and reports the whole plan, writing
+        nothing. Returns per-entity-type counts plus the totals."""
+        from agent_core.tally_history.keys import compute_stable_key
+
+        self._store_dir.mkdir(parents=True, exist_ok=True)
+        lock = FileLock(str(self._lock_path), timeout=APPEND_LOCK_TIMEOUT_SECONDS)
+        report: dict[str, Any] = {"by_entity_type": {}, "rekeyed": 0, "unchanged": 0, "collisions": 0, "dry_run": dry_run}
+        try:
+            with lock:
+                self._force_reload()
+                wanted = set(entity_types)
+                # Snapshot the items first: the loop rewrites self._records.
+                targets = [(k, r) for k, r in self._records.items() if r.get("entity_type") in wanted]
+                for entity_type in sorted(wanted):
+                    report["by_entity_type"][entity_type] = {"rekeyed": 0, "unchanged": 0, "collisions": 0, "total": 0}
+
+                moves: list[tuple[str, str, dict[str, Any]]] = []
+                for old_key, record in targets:
+                    entity_type = record["entity_type"]
+                    stats = report["by_entity_type"][entity_type]
+                    stats["total"] += 1
+                    new_key = compute_stable_key(entity_type, record.get("data") or {})
+                    if new_key == old_key:
+                        stats["unchanged"] += 1
+                        report["unchanged"] += 1
+                        continue
+                    moves.append((old_key, new_key, record))
+
+                claimed: set[str] = set()
+                for old_key, new_key, record in moves:
+                    entity_type = record["entity_type"]
+                    stats = report["by_entity_type"][entity_type]
+                    # Occupied by a record that is NOT one of the ones
+                    # moving out, or already claimed by an earlier move.
+                    occupied = new_key in claimed or (
+                        new_key in self._records
+                        and new_key not in {old for old, _new, _r in moves}
+                    )
+                    if occupied:
+                        stats["collisions"] += 1
+                        report["collisions"] += 1
+                        continue
+                    claimed.add(new_key)
+                    stats["rekeyed"] += 1
+                    report["rekeyed"] += 1
+                    if dry_run:
+                        continue
+                    moved = dict(record)
+                    moved["stable_record_key"] = new_key
+                    del self._records[old_key]
+                    self._records[new_key] = moved
+
+                if not dry_run:
+                    self._persist()
+        except FileLockTimeout as e:
+            raise TimeoutError(
+                f"Could not acquire {self._lock_path} within {APPEND_LOCK_TIMEOUT_SECONDS}s — "
+                "another process is likely mid-write. Never proceeded unprotected."
+            ) from e
+        return report
+
     def get_record(self, stable_key: str) -> dict[str, Any] | None:
         self._load()
         return self._records.get(stable_key)

@@ -41,7 +41,41 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-_VOUCHER_STABLE_FIELDS = ("date", "voucher_no", "party", "vch_type", "amount")
+# `source_company` added 2026-12-12 — the same fix already applied to
+# "outstanding"/"payable" below, for the same real bug, now confirmed to
+# bite vouchers too.
+#
+# Without it, a voucher carried forward across a company split hashes to
+# the IDENTICAL key under either company, so when a later full
+# re-ingestion re-confirms it under the NEW current company,
+# `append_records()` skips it as an already-seen duplicate and the record
+# can never be re-tagged. Measured live on 2026-12-12: Tally returned
+# 436 FY2026-27 sales vouchers while only 132 stored records carried the
+# current company — the rest were frozen under
+# "Permaweld Private Limited 2025-2026", which is why a full-FY pass
+# added 87 records against 2,851 "duplicates".
+#
+# Two things followed from that, both of them real:
+#   * `voucher_reconciliation.py` could only ever examine the
+#     current-company subset (its guard 1 skips other companies by
+#     design), so an altered or deleted voucher tagged to an older
+#     company was never reconciled.
+#   * `_KNOWN_CROSS_COMPANY_DUPLICATES`' entry for PMB/26-27/CM-012
+#     deleted the only surviving copy of a real voucher — the ₹42,480
+#     FY sales gap (see cross_company_dedup.py's own note).
+#
+# With it, the same voucher re-confirmed under a new current company gets
+# its own fresh record, and `dedupe_cross_company_voucher_records()`
+# collapses the resulting pair back to one at read time — exactly as it
+# already does for bills, and exactly as Tier 1 was always written to.
+#
+# NOT applied to the `*_detail` entity types below, deliberately:
+# `business_unit_classification` and `gst_detail` reference detail
+# records by `source_stable_key` (2,569 such references live in the store
+# on 2026-12-12), and rekeying detail records would orphan every one of
+# them. Verified first that NO derived record references a summary
+# voucher key, which is what makes the change safe here.
+_VOUCHER_STABLE_FIELDS = ("date", "voucher_no", "party", "vch_type", "amount", "source_company")
 
 # Complete TallyPrime Data Extraction phase — master-data entity types.
 # Unlike vouchers/bills/stock-snapshots above, a Tally MASTER object's
