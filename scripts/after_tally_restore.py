@@ -833,9 +833,25 @@ def phase_verify_app(runner: Runner, company: str, fy: str, tally_last_voucher: 
     from agent_core.tally_history.data_as_of import get_tally_data_as_of_date
 
     # ── Data-as-of date (app) vs Tally's own last voucher date.
+    #
+    # `tally_last_voucher` comes from phase 1 on a full run. On a
+    # standalone `--phase verify-app` there is no phase 1, and passing
+    # None straight through made this row read UNAVAILABLE — which then
+    # dragged the whole table's verdict to UNAVAILABLE even though every
+    # other figure matched (seen live, 2026-12-12). Measure it here
+    # instead when it was not handed in, so this phase is self-contained.
+    if tally_last_voucher is None:
+        per_type = _tally_last_voucher_dates(runner, company, fy)
+        details["tally_last_voucher_by_type"] = per_type
+        real = [d for d in per_type.values() if d]
+        tally_last_voucher = max(real) if real else None
     app_as_of = get_tally_data_as_of_date()
     details["app_data_as_of"] = app_as_of
-    rows.append(compare_exact("Last voucher date", app_as_of, tally_last_voucher))
+    details["tally_last_voucher_date"] = tally_last_voucher
+    rows.append(compare_exact(
+        "Last voucher date", app_as_of, tally_last_voucher,
+        note="max across every voucher type, both sides",
+    ))
 
     with target_company_context(company):
         # ── Outstanding headline + bill-wise, and every customer.
@@ -953,10 +969,23 @@ def phase_verify_app(runner: Runner, company: str, fy: str, tally_last_voucher: 
         details["tally_pnl"] = tally_pnl
         app_pnl = _app_pnl()
         details["app_pnl"] = app_pnl
+        # The app's P&L is itself a live Tally read in Tally-only mode
+        # (`smart_accounts._real_pl_from_tally()`), so agreement here is
+        # near-tautological — said plainly rather than presented as an
+        # independent confirmation. What this row DOES catch is the app
+        # having silently fallen back to the heuristic estimate, which is
+        # exactly what happens when Tally is unreachable: `data_source`
+        # then reads `heuristic_estimate` and the figure is not real.
+        pnl_source = app_pnl.get("data_source")
         rows.append(compare_row(
             "P&L net profit",
             app_pnl.get("net_profit"), (tally_pnl or {}).get("net_profit"),
             known_gap=True,
+            note=(
+                f"app source: {pnl_source}"
+                + (" — NOT real accounting data" if pnl_source == "heuristic_estimate" else "")
+                + "; the app reads Tally's own P&L here, so this row checks for a silent fallback"
+            ),
         ))
 
     details["rows"] = [r.to_dict() for r in rows]

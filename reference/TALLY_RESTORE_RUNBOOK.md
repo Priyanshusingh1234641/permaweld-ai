@@ -242,6 +242,31 @@ dead.
 **Known triggers:** a `TYPE>Company` collection request, especially with
 `SVCURRENTCOMPANY` stamped (2026-12-12 — wedged for 40+ minutes).
 
+### A restarted Tally that still cannot be reached — check the PID that owns 9000
+
+Restarting TallyPrime does **not** necessarily fix a wedged HTTP server,
+and the UI will not tell you. Confirmed 2026-12-12: after a full
+TallyPrime restart with the company reopened and the UI reporting
+`Server is Running`, nothing could reach port 9000 — because a
+**windowless `tally.exe` orphan from the previous session had never
+exited and was still holding the port**, so the new instance silently
+failed to bind it. "Server is Running" describes that instance's own
+intent, not a reachable listener.
+
+```powershell
+Get-NetTCPConnection -LocalPort 9000 -State Listen | Select OwningProcess
+Get-Process -Name tally | Select Id,StartTime,WorkingSet64,MainWindowTitle
+```
+
+The live instance is the one with a `MainWindowTitle` of `TallyPrime` and
+a large working set (~200 MB). An orphan has **no window title** and sits
+at ~15 MB. If the PID owning 9000 is not the live instance, kill the
+orphan(s) — `taskkill /PID <pid> /F` — and then **re-arm the HTTP server
+in the live instance** (F1 → Advanced Config, set `Client/Server` away
+from `Both` and back, or close and reopen TallyPrime now that the port is
+free). Freeing the port does not retroactively make the running instance
+bind it.
+
 Related but different: Tally intermittently answers the literal
 `'Unknown Company'` on the first request of a freshly-started process
 (reproduced twice on 2026-12-09, then 8/8 successes on immediate
@@ -262,6 +287,7 @@ reason.
 | Phase 2: reconciliation refused | Read its `refused_reason`. A >50% removal means something is wrong upstream — do not raise the ceiling to make it pass. |
 | Phase 3: app date ≠ Tally date | A voucher entity's fetch failed inside phase 2. Check `full_fy_ingestion.summary.by_entity` in the report for the entity with the error. |
 | Phase 3: a customer appears app-only | A stale record the reconciliation did not reach (wrong company tag, or dated outside the window). |
+| Phase 3: P&L `data_source` reads `heuristic_estimate` | **The figure is not real accounting data.** In Tally-only mode `calculate_pl()` tries Tally first and falls back to a labelled heuristic when Tally has no P&L for the period — which is also what happens when Tally is simply unreachable. Fix Tally, re-run. |
 | Phase 4: eval below 110/110 | Check for duplicate vouchers first — see above. |
 
 ## What this runbook deliberately does **not** do
