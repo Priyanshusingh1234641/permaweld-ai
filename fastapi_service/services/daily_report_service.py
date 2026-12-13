@@ -39,6 +39,12 @@ from __future__ import annotations
 from datetime import date as date_cls
 from typing import Any
 
+# This job's key in agent_core.operations.automation_config.KNOWN_JOB_KEYS,
+# and therefore the name the Kill Switch's per-job allow-list matches on.
+# Named here rather than inlined so the gate and the status payload below
+# can never drift apart, and so a rename shows up as one edit.
+DAILY_REPORT_JOB_KEY = "dailyReport"
+
 # Removed 2026-12-06: _LEGACY_SOURCES_FOR_DAILY_REPORT, which named
 # sales_data.xlsx / outstanding_data.xlsx / stock_data.xlsx. It had
 # already been dead since 2026-11-20 (kept only as a note of what this
@@ -235,6 +241,13 @@ def get_daily_report_status(role: str) -> dict[str, Any]:
         "recent_deliveries": recent_deliveries,
         "config": config.to_dict(),
         "kill_switch_active": get_kill_switch().is_active,
+        # 2026-12-13 — `kill_switch_active` alone is now misleading for
+        # this report: the switch can be ACTIVE while THIS job holds an
+        # explicit per-job exception (see kill_switch.py's own
+        # "PER-JOB ALLOW-LIST" note). Both are reported so the UI can say
+        # "automation off, daily report allowed" rather than implying the
+        # report is blocked.
+        "kill_switch_job_allowed": get_kill_switch().is_job_allowed(DAILY_REPORT_JOB_KEY),
         "today_ist": today_ist().isoformat(),
     }
 
@@ -269,7 +282,10 @@ def send_daily_report(
     delivery_store = get_delivery_log_store()
     results: dict[str, Any] = {"report_date": report_date_str, "channels": {}}
 
-    if get_kill_switch().is_active:
+    # 2026-12-13 — honours a per-job allow so the 7 PM daily report can
+    # run while the kill switch stays ACTIVE for every other automation.
+    # Owner request; granted explicitly and audit-logged, never implied.
+    if not get_kill_switch().is_job_allowed(DAILY_REPORT_JOB_KEY):
         for channel in channels or ["email"]:
             delivery_store.record(report_date_str, channel, recipients or [], "SKIPPED", "Automation kill switch is active.", username, is_test)
         return {**results, "status": "skipped", "reason": "Automation kill switch is active."}

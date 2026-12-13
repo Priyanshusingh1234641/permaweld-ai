@@ -248,3 +248,54 @@ def try_start_run(
     threading.Thread(target=_run, daemon=True, name=f"sync-run-{job_type}").start()
     acquired.wait(timeout=_LOCK_ANSWER_WAIT_SECONDS)
     return outcome["started"]
+
+
+def run_under_sync_lock(
+    job_type: str,
+    work_fn: Callable[[], dict[str, Any]],
+    status_store: SyncRunStatusStore | None = None,
+) -> tuple[bool, dict[str, Any] | None]:
+    """Synchronous twin of try_start_run(): runs `work_fn` INLINE on the
+    calling thread under the SAME shared cross-process lock, and returns
+    `(True, result)`. Returns `(False, None)` immediately if another sync
+    already holds the lock — the caller decides what to tell its client.
+
+    Added 2026-12-13. The synchronous POST /tally-connect/ingest-historical
+    route took no lock at all, so it could run concurrently with a
+    scheduled/background sync — or with another copy of itself — against
+    Tally's single HTTP worker and the same historical store. Hit for
+    real on 2026-12-13: a 10-minute client timeout on that route led to a
+    re-run while the first was still working server-side (the HTTP
+    client's timeout abandons the wait, it does not cancel the work), so
+    two full ingestions overlapped. Nothing was corrupted — store writes
+    hold their own file lock and are key-idempotent — but it is precisely
+    the overlap the lock exists to prevent.
+
+    Unlike try_start_run(), NO background thread is involved, because
+    acquire and release both happen here on one thread. That is required,
+    not incidental: `filelock`'s Windows backend does not fully release a
+    lock acquired on a different thread (see try_start_run()'s own
+    docstring for the wedge that causes). A synchronous caller is the one
+    case where same-thread acquire/release is naturally satisfied.
+
+    Status bookkeeping is identical to try_start_run()'s, so
+    /tally-connect/sync-status reports a synchronous run exactly as it
+    reports a background one."""
+    store = status_store or get_sync_run_status_store()
+    lock = FileLock(str(_lock_path()))
+    try:
+        lock.acquire(timeout=0)
+    except FileLockTimeout:
+        return False, None
+
+    started_at = _now()
+    store.mark_running(job_type, started_at)
+    try:
+        result = work_fn()
+        store.mark_completed(job_type, started_at, result)
+        return True, result
+    except Exception as exc:  # noqa: BLE001 — recorded, then re-raised for the caller's own error handling
+        store.mark_failed(job_type, started_at, f"{type(exc).__name__}: {exc}")
+        raise
+    finally:
+        lock.release()

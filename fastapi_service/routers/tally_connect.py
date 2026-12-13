@@ -100,44 +100,63 @@ def ingest_historical(body: IngestHistoricalRequest):
     that nothing previously called at all. This is the one endpoint the
     daily scheduler (server/src/services/tallyIngestionScheduler.ts)
     hits, so wiring detail ingestion in here is what actually makes it
-    run on a schedule rather than needing a second, separate cron entry."""
+    run on a schedule rather than needing a second, separate cron entry.
+
+    2026-12-13 — this route now takes the SAME shared cross-process sync
+    lock as the background routes below, via run_under_sync_lock(). It
+    previously took no lock at all, so it could overlap a scheduled or
+    background sync, or another copy of itself, against Tally's single
+    HTTP worker and the same historical store. That happened for real on
+    2026-12-13: a 10-minute client timeout on this route prompted a
+    re-run while the first was still working server-side (an HTTP
+    client's timeout abandons the wait, it does not cancel the work).
+    A refused run returns `already_running` with the job actually
+    holding the lock — the same honest shape the background routes
+    return — rather than queueing or silently proceeding."""
+    from agent_core.tally_history.sync_run_status import JOB_TALLY_INGESTION, run_under_sync_lock
     from agent_core.tally_history.voucher_detail_ingestion import run_scheduled_ingestion
 
-    if body.from_date is not None:
-        # An explicit from_date is a deliberate, specific-window request
-        # (e.g. a manual admin resync) — honor it exactly, bypassing the
-        # cursor for both legs, same as run_ingestion()'s own contract.
-        from agent_core.tally_history.ingestion import run_ingestion
-        from agent_core.tally_history.voucher_detail_ingestion import run_detail_ingestion
+    def _work() -> dict:
+        if body.from_date is not None:
+            # An explicit from_date is a deliberate, specific-window request
+            # (e.g. a manual admin resync) — honor it exactly, bypassing the
+            # cursor for both legs, same as run_ingestion()'s own contract.
+            from agent_core.tally_history.ingestion import run_ingestion
+            from agent_core.tally_history.voucher_detail_ingestion import run_detail_ingestion
 
-        summary_result = run_ingestion(body.from_date, body.to_date)
-        detail_result = run_detail_ingestion(body.from_date, body.to_date)
-        combined_errors = list(summary_result.get("errors", [])) + list(detail_result.get("errors", []))
-        # MASTER TASK v3 — company-targeting fix. Same priority as
-        # run_scheduled_ingestion()'s own status combination: a company
-        # mismatch must never be masked as a generic PARTIAL_ERROR.
-        statuses = {summary_result["status"], detail_result["status"]}
-        if "COMPANY_MISMATCH" in statuses:
-            combined_status = "COMPANY_MISMATCH"
-        elif combined_errors:
-            combined_status = "PARTIAL_ERROR"
-        else:
-            combined_status = "OK"
-        return {
-            "status": combined_status,
-            "started_at": summary_result["started_at"],
-            "completed_at": detail_result["completed_at"],
-            "records_fetched": summary_result["records_fetched"] + detail_result["records_fetched"],
-            "records_added": summary_result["records_added"] + detail_result["records_added"],
-            "duplicates_skipped": summary_result["duplicates_skipped"] + detail_result["duplicates_skipped"],
-            "errors": combined_errors,
-            "configured_company": summary_result.get("configured_company") or detail_result.get("configured_company"),
-            "actual_company": summary_result.get("actual_company") or detail_result.get("actual_company"),
-            "summary": summary_result,
-            "detail": detail_result,
-        }
+            summary_result = run_ingestion(body.from_date, body.to_date)
+            detail_result = run_detail_ingestion(body.from_date, body.to_date)
+            combined_errors = list(summary_result.get("errors", [])) + list(detail_result.get("errors", []))
+            # MASTER TASK v3 — company-targeting fix. Same priority as
+            # run_scheduled_ingestion()'s own status combination: a company
+            # mismatch must never be masked as a generic PARTIAL_ERROR.
+            statuses = {summary_result["status"], detail_result["status"]}
+            if "COMPANY_MISMATCH" in statuses:
+                combined_status = "COMPANY_MISMATCH"
+            elif combined_errors:
+                combined_status = "PARTIAL_ERROR"
+            else:
+                combined_status = "OK"
+            return {
+                "status": combined_status,
+                "started_at": summary_result["started_at"],
+                "completed_at": detail_result["completed_at"],
+                "records_fetched": summary_result["records_fetched"] + detail_result["records_fetched"],
+                "records_added": summary_result["records_added"] + detail_result["records_added"],
+                "duplicates_skipped": summary_result["duplicates_skipped"] + detail_result["duplicates_skipped"],
+                "errors": combined_errors,
+                "configured_company": summary_result.get("configured_company") or detail_result.get("configured_company"),
+                "actual_company": summary_result.get("actual_company") or detail_result.get("actual_company"),
+                "summary": summary_result,
+                "detail": detail_result,
+            }
 
-    return run_scheduled_ingestion(force_full=body.force_full)
+        return run_scheduled_ingestion(force_full=body.force_full)
+
+    ran, result = run_under_sync_lock(JOB_TALLY_INGESTION, _work)
+    if not ran:
+        return _already_running_response(JOB_TALLY_INGESTION)
+    return result
 
 
 # ════════════════════════════════════════════════════════════
@@ -204,23 +223,29 @@ def master_data_sync_background():
 
 
 def _background_start_response(job_type: str, started: bool) -> dict:
-    from agent_core.tally_history.sync_run_status import STATUS_RUNNING, get_sync_run_status_store
-
     if started:
         return {"status": "started"}
+    return _already_running_response(job_type)
 
-    # Real bug found live, 2026-11-25: the job that's ACTUALLY running
-    # may be a DIFFERENT job_type than the one this request tried to
-    # start (that's the whole point of the shared lock — e.g. a stock-
-    # master-sync request refused while a Tally ingestion holds it).
-    # Reporting `job_type`'s own (empty) status would show
-    # started_at=null and give no clue which real job is in progress.
+
+def _already_running_response(job_type: str) -> dict:
+    """The honest "someone else holds the lock" reply, shared by the
+    background routes and the synchronous /ingest-historical route.
+
+    Real bug found live, 2026-11-25: the job that's ACTUALLY running may
+    be a DIFFERENT job_type than the one this request tried to start
+    (that's the whole point of the shared lock — e.g. a stock-master-sync
+    request refused while a Tally ingestion holds it). Reporting
+    `job_type`'s own (empty) status would show started_at=null and give
+    no clue which real job is in progress."""
+    from agent_core.tally_history.sync_run_status import STATUS_RUNNING, get_sync_run_status_store
+
     all_statuses = get_sync_run_status_store().get_all()
     running_entry = next((v for v in all_statuses.values() if v.get("status") == STATUS_RUNNING), None)
     if running_entry is not None:
         running_job_type = next(k for k, v in all_statuses.items() if v is running_entry)
         return {"status": "already_running", "running_job_type": running_job_type, "started_at": running_entry.get("started_at")}
-    # The lock was held by something that finished between try_start_run()
+    # The lock was held by something that finished between the acquire
     # failing and this lookup (an extremely tight real race) — honest
     # "already_running, details unknown" rather than a fabricated guess.
     return {"status": "already_running", "running_job_type": None, "started_at": None}

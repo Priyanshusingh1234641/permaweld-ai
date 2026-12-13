@@ -714,11 +714,21 @@ class TestDeliveryOrchestration:
         return svc
 
     def test_send_is_skipped_when_kill_switch_is_active_never_bypassed(self, monkeypatch, tmp_path):
+        """Unchanged guarantee: switch ACTIVE and this job NOT allowed ->
+        skipped, email never attempted.
+
+        2026-12-13: the stub gained is_job_allowed() because the service
+        now asks that instead of reading is_active (the Kill Switch grew a
+        per-job allow-list). Returning False here is the no-exception
+        case, so this test still asserts exactly what it always did."""
         svc = self._setup(monkeypatch, tmp_path)
         from agent_core.operations import kill_switch as ks
 
         class FakeSwitch:
             is_active = True
+
+            def is_job_allowed(self, job_key):
+                return False
 
         monkeypatch.setattr(ks, "get_kill_switch", lambda: FakeSwitch())
         email_spy = []
@@ -729,12 +739,43 @@ class TestDeliveryOrchestration:
         assert "kill switch" in result["reason"].lower()
         assert email_spy == []  # never even attempted
 
+    def test_send_proceeds_when_the_switch_is_active_but_this_job_is_allowed(self, monkeypatch, tmp_path):
+        """The new path, 2026-12-13 (owner request): the 7 PM report runs
+        while the switch stays ACTIVE for everything else. Asserted HERE,
+        beside the skip case, so the two can never silently diverge."""
+        svc = self._setup(monkeypatch, tmp_path)
+        from agent_core.operations import kill_switch as ks
+
+        class FakeSwitch:
+            is_active = True
+
+            def is_job_allowed(self, job_key):
+                assert job_key == svc.DAILY_REPORT_JOB_KEY
+                return True
+
+        monkeypatch.setattr(ks, "get_kill_switch", lambda: FakeSwitch())
+        email_spy = []
+        monkeypatch.setattr(svc, "_send_email", lambda *a, **k: email_spy.append(1) or {"success": True})
+
+        # is_test=True so the *next* gate (reporting disabled in config)
+        # cannot mask the thing under test — this asserts the KILL SWITCH
+        # let it through, not that the whole pipeline is enabled.
+        result = svc.send_daily_report(
+            date(2026, 9, 30), "md", "md1",
+            recipients=["x@example.com"], channels=["email"], is_test=True,
+        )
+        assert result["status"] != "skipped", result
+        assert email_spy == [1]  # the allow actually let it through
+
     def test_send_is_skipped_when_disabled_and_not_a_test(self, monkeypatch, tmp_path):
         svc = self._setup(monkeypatch, tmp_path)
         from agent_core.operations import kill_switch as ks
 
         class FakeSwitch:
             is_active = False
+
+            def is_job_allowed(self, job_key):
+                return True  # switch off -> every job allowed
 
         monkeypatch.setattr(ks, "get_kill_switch", lambda: FakeSwitch())
         email_spy = []
@@ -751,6 +792,9 @@ class TestDeliveryOrchestration:
         class FakeSwitch:
             is_active = False
 
+            def is_job_allowed(self, job_key):
+                return True  # switch off -> every job allowed
+
         monkeypatch.setattr(ks, "get_kill_switch", lambda: FakeSwitch())
         monkeypatch.setattr(svc, "_send_email", lambda *a, **k: {"success": True, "message": "sent"})
 
@@ -764,6 +808,9 @@ class TestDeliveryOrchestration:
 
         class FakeSwitch:
             is_active = False
+
+            def is_job_allowed(self, job_key):
+                return True  # switch off -> every job allowed
 
         monkeypatch.setattr(ks, "get_kill_switch", lambda: FakeSwitch())
         monkeypatch.setattr(svc, "_send_email", lambda *a, **k: {"success": False, "message": "SMTP auth failed"})
@@ -779,6 +826,9 @@ class TestDeliveryOrchestration:
         class FakeSwitch:
             is_active = False
 
+            def is_job_allowed(self, job_key):
+                return True  # switch off -> every job allowed
+
         monkeypatch.setattr(ks, "get_kill_switch", lambda: FakeSwitch())
         monkeypatch.setattr(svc, "_send_whatsapp", lambda *a, **k: {"success": False, "message": "Twilio credentials not configured"})
 
@@ -791,6 +841,9 @@ class TestDeliveryOrchestration:
 
         class FakeSwitch:
             is_active = False
+
+            def is_job_allowed(self, job_key):
+                return True  # switch off -> every job allowed
 
         monkeypatch.setattr(ks, "get_kill_switch", lambda: FakeSwitch())
         send_calls = []
@@ -944,6 +997,9 @@ class TestStaleDataNeverSilentlyBlocksARealSend:
 
         class FakeSwitch:
             is_active = False
+
+            def is_job_allowed(self, job_key):
+                return True  # switch off -> every job allowed
 
         monkeypatch.setattr(ks, "get_kill_switch", lambda: FakeSwitch())
         return svc

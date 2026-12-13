@@ -37,6 +37,36 @@ is satisfied by the existing, unchanged md-only role gate on `/workflow/test`
 itself (Part 10/11's new endpoints do not add a way around the switch); once
 the switch is ON, the simplest and safest behavior is that it blocks
 everyone, including `md`, until an `md` user explicitly turns it back off.
+
+PER-JOB ALLOW-LIST — added 2026-12-13, owner request, and a deliberate
+narrowing of the paragraph above.
+
+The owner wanted the 7 PM daily business report to resume while every
+other automation stayed blocked. The only levers that existed were "all
+automation off" or "all automation on", so the real choice was between
+leaving a wanted report dead and turning the whole switch off — which
+would have silently re-enabled sixteen other jobs. `allowed_jobs` is the
+third option: an explicit, named, audited exception for ONE job key,
+with the switch itself still ACTIVE.
+
+What it is NOT:
+
+* not a global bypass — a job must be named individually, and
+  `KNOWN_JOB_KEYS` membership is enforced so a typo cannot quietly
+  create an allow that matches nothing;
+* not a way to re-enable automation wholesale — `check_automation_allowed()`
+  called with no `job_key` behaves exactly as before, so the orchestrator,
+  event processing and `scheduled_test_mode` are untouched;
+* not self-service — `allow_job()`/`disallow_job()` are gated on the same
+  `APPROVER_ROLES` as `activate()`/`deactivate()`, recorded in the same
+  history, and additionally written to the hash-chained audit log
+  (`kill_switch.job_allowed` / `kill_switch.job_disallowed`), so a
+  standing exception is always visible and attributable.
+
+The honest cost: the switch now has a surface where "ON" does not mean
+"nothing runs". Anyone reading `is_active` alone can be misled, which is
+why `status()` reports `allowed_jobs` alongside it and every consumer that
+cares about one job should ask `is_job_allowed(job_key)`, not `is_active`.
 """
 from __future__ import annotations
 
@@ -75,13 +105,25 @@ class AutomationDisabledError(Exception):
     every other guarded path in this codebase."""
 
 
+class UnknownAutomationJobError(Exception):
+    """Raised when an allow/disallow names a job key that does not exist.
+    Typo-proofing: an allow for "daily_report" instead of "dailyReport"
+    would otherwise sit in the state file matching nothing, and the job
+    would stay blocked with no indication why."""
+
+
 @dataclass
 class KillSwitchState:
     active: bool = False
+    # Per-job exceptions — see this module's own "PER-JOB ALLOW-LIST"
+    # note. A job named here runs even while `active` is True; every
+    # other job stays blocked. An explicit allow-LIST, never a
+    # "disable the switch for a while" flag.
+    allowed_jobs: list[str] = field(default_factory=list)
     history: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"active": self.active, "history": self.history}
+        return {"active": self.active, "allowed_jobs": self.allowed_jobs, "history": self.history}
 
 
 class AutomationKillSwitch:
@@ -103,7 +145,11 @@ class AutomationKillSwitch:
             try:
                 with open(path, encoding="utf-8") as f:
                     raw = json.load(f)
-                self._state = KillSwitchState(active=bool(raw.get("active", False)), history=list(raw.get("history", [])))
+                self._state = KillSwitchState(
+                    active=bool(raw.get("active", False)),
+                    allowed_jobs=list(raw.get("allowed_jobs", [])),
+                    history=list(raw.get("history", [])),
+                )
             except (json.JSONDecodeError, OSError):
                 self._state = KillSwitchState()
         else:
@@ -124,7 +170,22 @@ class AutomationKillSwitch:
     def status(self) -> dict[str, Any]:
         return self._load().to_dict()
 
-    def check_automation_allowed(self) -> None:
+    def is_job_allowed(self, job_key: str) -> bool:
+        """May THIS job run right now? True when the switch is off, or
+        when the switch is on and this job has an explicit exception.
+
+        A consumer that cares about one job should call this rather than
+        reading `is_active`, which cannot see the allow-list."""
+        state = self._load()
+        return (not state.active) or (job_key in state.allowed_jobs)
+
+    def check_automation_allowed(self, job_key: str | None = None) -> None:
+        """Unchanged for every existing caller: with no `job_key` this is
+        exactly the original all-or-nothing gate, so the orchestrator,
+        event processing and scheduled_test_mode keep their old behaviour.
+        Passing a `job_key` opts into the per-job allow-list."""
+        if job_key is not None and self.is_job_allowed(job_key):
+            return
         if self.is_active:
             raise AutomationDisabledError(
                 "Automation kill switch is ACTIVE — new automated workflows, event "
@@ -158,6 +219,64 @@ class AutomationKillSwitch:
 
     def deactivate(self, username: str, role: str, reason: str | None = None) -> dict[str, Any]:
         return self._change(username, role, False, reason)
+
+    # ------------------------------------------------------------------
+    def _change_job_allow(self, job_key: str, username: str, role: str, allow: bool, reason: str | None) -> dict[str, Any]:
+        """Shared by allow_job()/disallow_job(). Same role gate and same
+        history as activate()/deactivate(), plus a hash-chained audit-log
+        line so a standing exception is attributable long after the fact."""
+        from agent_core.operations.automation_config import KNOWN_JOB_KEYS
+
+        if role not in APPROVER_ROLES:
+            raise UnauthorizedKillSwitchChangeError(
+                f"role {role!r} does not have operational authority to change the kill switch"
+            )
+        if job_key not in KNOWN_JOB_KEYS:
+            raise UnknownAutomationJobError(
+                f"unknown automation job {job_key!r} — must be one of {', '.join(sorted(KNOWN_JOB_KEYS))}"
+            )
+
+        state = self._load()
+        previously_allowed = job_key in state.allowed_jobs
+        if allow and not previously_allowed:
+            state.allowed_jobs.append(job_key)
+        elif not allow and previously_allowed:
+            state.allowed_jobs.remove(job_key)
+
+        entry = {
+            "action": "allow_job" if allow else "disallow_job",
+            "job_key": job_key,
+            "changed_by": username,
+            "role": role,
+            "previous_value": previously_allowed,
+            "new_value": allow,
+            "kill_switch_active": state.active,
+            "reason": reason,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+        state.history.append(entry)
+        state.history = state.history[-MAX_HISTORY_KEPT:]
+        self._persist()
+
+        try:
+            from agent_core.integrations.audit_log import get_audit_log
+
+            get_audit_log().append(
+                actor=username,
+                action="kill_switch.job_allowed" if allow else "kill_switch.job_disallowed",
+                details={"job_key": job_key, "reason": reason, "kill_switch_active": state.active},
+            )
+        except Exception:  # noqa: BLE001 — never block the change over its own audit line
+            pass
+        return entry
+
+    def allow_job(self, job_key: str, username: str, role: str, reason: str | None = None) -> dict[str, Any]:
+        """Let ONE job run while the switch stays ACTIVE. Idempotent."""
+        return self._change_job_allow(job_key, username, role, True, reason)
+
+    def disallow_job(self, job_key: str, username: str, role: str, reason: str | None = None) -> dict[str, Any]:
+        """Revoke one job's exception. Idempotent."""
+        return self._change_job_allow(job_key, username, role, False, reason)
 
     def reset(self) -> None:
         """Test/utility helper — not used by production code paths. Resets
