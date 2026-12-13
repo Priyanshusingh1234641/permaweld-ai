@@ -363,6 +363,7 @@ def _email_body_text(v2: dict[str, Any], report_date_str: str) -> str:
     """Plain-text fallback part of the email (every real mail client
     renders body_html below; this is only for a client that can't)."""
     from agent_core.daily_reporting.pdf_report import _amount_or_na, _count_or_na
+    from agent_core.daily_reporting.report_engine_v2 import todays_actions_heading
 
     h = v2["headline"]
     lines = [
@@ -373,7 +374,10 @@ def _email_body_text(v2: dict[str, Any], report_date_str: str) -> str:
         f"Overdue > 90 days: {_amount_or_na(h['overdue_90_plus'], h['outstanding_data_as_of'])}",
         f"Stock value: {_amount_or_na(h['stock_value'], h['stock_value_as_of'])}",
         f"Critical stock items: {_count_or_na(h['critical_stock_items'])}", "",
-        "Today's 3 actions:",
+        # REAL BUG FIX, 2026-12-13 (owner report): this said "Today's 3
+        # actions:" over however many the engine actually found — two, in
+        # the 13-Dec report. Same shared heading function the PDF uses.
+        f"{todays_actions_heading(v2['todays_actions'])}:",
     ]
     if v2["todays_actions"]:
         lines.extend(f"- {a['action']} — {a['why']}" for a in v2["todays_actions"])
@@ -391,6 +395,7 @@ def _email_body_html(v2: dict[str, Any], report_date_str: str) -> str:
     attached PDF — the full detail stays in the PDF, never duplicated
     here."""
     from agent_core.daily_reporting.pdf_report import _amount_or_na, _count_or_na
+    from agent_core.daily_reporting.report_engine_v2 import todays_actions_heading
 
     h = v2["headline"]
     tiles = [
@@ -429,7 +434,7 @@ def _email_body_html(v2: dict[str, Any], report_date_str: str) -> str:
 </div>
 <div style="padding:20px;border:1px solid #e0e0e0;border-top:none;border-radius:0 0 8px 8px;">
   <table style="width:100%;border-collapse:collapse;">{tile_rows}</table>
-  <h3 style="font-size:14px;color:#1A237E;margin:18px 0 8px;">Today's 3 actions</h3>
+  <h3 style="font-size:14px;color:#1A237E;margin:18px 0 8px;">{todays_actions_heading(v2["todays_actions"])}</h3>
   <ul style="font-size:13px;color:#424242;padding-left:20px;margin:0;">{actions_html}</ul>
   <p style="font-size:13px;color:#424242;margin-top:18px;">Full report attached.</p>
   <hr style="border:none;border-top:1px solid #e0e0e0;margin:16px 0;">

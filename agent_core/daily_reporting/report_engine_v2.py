@@ -76,6 +76,27 @@ def _safe_float(value: Any, default: float = 0.0) -> float:
         return default
 
 
+def _inr_text(value: Any, decimals: int = 0) -> str:
+    """Indian lakh/crore grouping for a figure this module bakes into a
+    SENTENCE.
+
+    Real bug fix, 2026-12-13: pdf_report._inr() already groups every
+    figure the PDF lays out itself, but the two strings composed HERE —
+    today's actions and the outstanding reconcile lines — went out with
+    plain Western grouping ("Rs 444,208", "Rs 12,105,264.51") beside
+    correctly grouped tiles in the very same report. Same shared helper
+    (agent_core.llm.system_prompt.apply_indian_number_grouping) every
+    other money-formatting site in this app already uses — never a
+    second grouping implementation.
+    """
+    from agent_core.llm.system_prompt import apply_indian_number_grouping
+
+    try:
+        return apply_indian_number_grouping(f"Rs {float(value):,.{decimals}f}")
+    except (TypeError, ValueError):
+        return "Not available"
+
+
 def _parse_iso(value: str | None) -> date_cls | None:
     if not value:
         return None
@@ -391,12 +412,22 @@ def reconcile_outstanding(outstanding: dict[str, Any], ageing: dict[str, Any]) -
         out["headline_vs_bill_wise_difference"] = gap
         out["headline_differs_from_bill_wise"] = abs(gap) > AGEING_RECONCILIATION_TOLERANCE
         if out["headline_differs_from_bill_wise"]:
-            out["explanation"] = (
-                "The headline is Tally's Balance Sheet ledger balance. The ageing buckets below are "
-                "summed from Tally's bill register, which totals a different figure because some "
-                "payments are posted on account without being allocated to a bill. Both come from "
-                "Tally; the allocation is with the accountant."
-            )
+            # TWO short lines, and "above" — owner report, 2026-12-13.
+            # This block used to emit three paragraphs (the bills_current
+            # reconciling_line, a headline-vs-register sentence, then a
+            # four-line explanation) and the explanation said "the ageing
+            # buckets BELOW", while the PDF prints them ABOVE it. Both the
+            # length and the direction were wrong; the figures are
+            # unchanged.
+            #
+            # Composed here, not in the PDF, so the email and anything
+            # else reading the persisted record show the same two lines.
+            out["summary_lines"] = [
+                f"Headline {_inr_text(headline, 2)} is Tally's Balance Sheet ledger balance; "
+                f"the ageing buckets above are Tally's bill register and add to {_inr_text(bill_wise, 2)}.",
+                f"Difference {_inr_text(gap, 2)} = customer payments on account, "
+                "not allocated to bills in Tally.",
+            ]
     else:
         out["headline_vs_bill_wise_difference"] = None
         out["headline_differs_from_bill_wise"] = None
@@ -454,7 +485,8 @@ def compute_stock_section() -> dict[str, Any]:
     if plan.get("status") != "OK":
         return {
             "stock_value": stock_value, "stock_value_as_of": value_as_of,
-            "critical_count": NOT_AVAILABLE, "watch_count": NOT_AVAILABLE, "out_of_stock_count": NOT_AVAILABLE,
+            "critical_count": NOT_AVAILABLE, "low_cover_count": NOT_AVAILABLE,
+            "watch_count": NOT_AVAILABLE, "out_of_stock_count": NOT_AVAILABLE,
             "critical_items": [], "watch_items": [], "out_of_stock_items": [],
             # Same keys as the OK path — a consumer must never have to
             # branch on which shape it got (the class of bug that made
@@ -518,10 +550,37 @@ def compute_stock_section() -> dict[str, Any]:
     # slice and says how many more there are, instead of pages of rows.
     action_items = _by_urgency(oos_ranked + critical_ranked)
 
+    # REAL BUG FIX, 2026-12-13 (owner report): the headline said "1
+    # Critical stock item" while the Stock section below it listed 14
+    # items needing action, 13 of them at ZERO stock with real demand in
+    # the last 90 days. The headline was counting only status==CRITICAL
+    # (1-3 days of cover) and silently dropping every OUT_OF_STOCK item,
+    # so the one number Sir reads first contradicted the list under it.
+    #
+    # Owner's rule, stated directly: "0 stock + demand = critical". That
+    # is ALSO this app's own long-standing classification —
+    # smart_stock_calculator.bucket_for_item() already folds
+    # OUT_OF_STOCK into BUCKET_CRITICAL with the comment "zero stock is
+    # never merely a 'watch' item". This report was the one consumer
+    # that disagreed with it.
+    #
+    # So `critical_count` now means exactly what the list shows: zero
+    # stock OR <= 3 days of cover, with demand in the last 90 days —
+    # identical by construction to `action_items_total`, because it is
+    # the same list. `low_cover_count` keeps the narrower
+    # status==CRITICAL figure available for anyone who needs the split.
+    critical_count = len(action_items)
+
     return {
         "stock_value": stock_value,
         "stock_value_as_of": value_as_of,
-        "critical_count": len(critical_ranked),
+        # Zero stock OR <= 3 days cover, with demand — the same items the
+        # "needs action" list below prints. See the note above.
+        "critical_count": critical_count,
+        # The narrower status==CRITICAL slice (has stock, but <= 3 days of
+        # it), kept so the split is still available and so nothing that
+        # wants the old meaning has to re-derive it.
+        "low_cover_count": len(critical_ranked),
         "watch_count": len(_not_negative([_for_report(i) for i in watch_items])),
         "out_of_stock_count": len(oos_ranked),
         "critical_items": critical_ranked[:CRITICAL_STOCK_LIST_CAP],
@@ -611,25 +670,84 @@ def compute_approvals_and_quotations_section() -> dict[str, Any]:
     except Exception:  # noqa: BLE001
         approvals_top5, approvals_count = [], NOT_AVAILABLE
 
+    # REAL BUG FIX, 2026-12-13 (owner report: "98 awaiting follow-up looks
+    # too high, and top pending shows CPCL Rs 1.02 Cr").
+    #
+    # It WAS too high. This read quote_log.json directly and counted a
+    # quotation as pending unless the follow-up overlay held an explicit
+    # non-PENDING record for it — so 98 of the 111 quotations ever
+    # written were "awaiting follow-up", including a Rs 1.02 Cr CPCL
+    # quotation from 15 July (151 days old, long past its own printed
+    # 30-day validity) sitting at the top of the list.
+    #
+    # The app already had the correct rule, in ONE place:
+    # followup_engine.build_followup_dashboard() — the same function the
+    # Quotation Follow-up page and Business Performance already use. This
+    # report simply never called it and hand-rolled a weaker filter
+    # instead. Now it calls it, so the report and that page cannot
+    # disagree.
+    #
+    # THE RULE, in full (what "really open" means here):
+    #   1. Not a duplicate re-issue of the same (client, date) — the
+    #      earliest of each group stays, the rest are excluded.
+    #   2. Not already AWARDED / LOST / CANCELLED, by either real signal:
+    #      the Portal `status` on the quote_log record, or an `offer_no`
+    #      match in data/awarded.json (followup_engine.closed_quote_nos()).
+    #   3. No human decision recorded in the follow-up overlay
+    #      (ACCEPTED / REJECTED / EXPIRED / CONVERTED all close it).
+    #   4. AGE CUTOFF: still inside its own validity — quotation date +
+    #      FollowUpConfig.default_validity_days, which is 30 days, the
+    #      same 30 days every generated quotation's own terms print
+    #      ("Prices are valid for 30 days"). Past that it is EXPIRED, not
+    #      pending. This is the cutoff that drops CPCL.
     try:
-        from agent_core.quotation_followup.quotation_source import load_quotations
-        from agent_core.quotation_followup.quotation_status_store import PENDING, get_quotation_status_store
+        from agent_core.daily_reporting.report_store import today_ist
+        from agent_core.quotation_followup.followup_config_store import get_followup_config_store
+        from agent_core.quotation_followup.followup_engine import build_followup_dashboard
+        from agent_core.quotation_followup.followup_task_store import get_followup_task_store
+        from agent_core.quotation_followup.quotation_status_store import get_quotation_status_store
 
-        quotes = load_quotations()
-        statuses = {s.quote_no: s.status for s in get_quotation_status_store().list_all()}
-        pending_quotes = [q for q in quotes if statuses.get(q["quote_no"], PENDING) == PENDING]
-        pending_quotes_sorted = sorted(pending_quotes, key=lambda q: q.get("grand_total") or 0, reverse=True)
+        dashboard = build_followup_dashboard(
+            get_followup_config_store().get(), today_ist(),
+            get_quotation_status_store(), get_followup_task_store(),
+        )
+        open_quotes = dashboard["pending"]
+        open_sorted = sorted(open_quotes, key=lambda q: q.get("grand_total") or 0, reverse=True)
         # Three, not five (owner requirement, 2026-12-08: two pages for
-        # Sir). The count tile above still reports the real total, so
+        # Sir). The count line above still reports the real total, so
         # nothing is hidden - only the biggest three are itemised.
-        quotations_top5 = [{"client": q.get("client", ""), "amount": q.get("grand_total")} for q in pending_quotes_sorted[:3]]
-        quotations_count = len(pending_quotes)
+        quotations_top5 = [
+            {
+                "client": q.get("client_name") or "",
+                "amount": q.get("grand_total"),
+                # Added 2026-12-13 so "really open" is checkable on the
+                # page rather than taken on trust.
+                "quote_no": q.get("quote_no"),
+                "quote_date": q.get("date"),
+                "days_to_expiry": q.get("days_to_expiry"),
+            }
+            for q in open_sorted[:3]
+        ]
+        quotations_count = len(open_quotes)
+        quotations_basis = (
+            "Open = not awarded/lost/cancelled, no follow-up decision recorded, not a duplicate, "
+            f"and within {get_followup_config_store().get().default_validity_days} days of the quotation date."
+        )
+        quotations_excluded = {
+            "expired_past_validity": len(dashboard.get("expired_unresolved") or []),
+            "awarded_lost_or_cancelled": dashboard.get("excluded_closed_count", 0),
+            "duplicate_reissues": dashboard.get("excluded_duplicate_count", 0),
+            "accepted_awaiting_conversion": len(dashboard.get("accepted_awaiting_conversion") or []),
+        }
     except Exception:  # noqa: BLE001
         quotations_top5, quotations_count = [], NOT_AVAILABLE
+        quotations_basis, quotations_excluded = None, {}
 
     return {
         "pending_approvals_count": approvals_count, "pending_approvals_top5": approvals_top5,
         "pending_quotations_count": quotations_count, "pending_quotations_top5": quotations_top5,
+        "pending_quotations_basis": quotations_basis,
+        "pending_quotations_excluded": quotations_excluded,
     }
 
 
@@ -753,7 +871,9 @@ def compute_todays_actions(ageing: dict[str, Any], stock: dict[str, Any], tender
         c = top_overdue[0]
         actions.append({
             "action": f"Chase payment from {c['client_name']}",
-            "why": f"Rs {c['overdue_amount']:,.0f} overdue, {c['days_overdue_label']}.",
+            # Indian grouping — see _inr_text(). This line read
+            # "Rs 444,208 overdue" beside correctly grouped tiles.
+            "why": f"{_inr_text(c['overdue_amount'])} overdue, {c['days_overdue_label']}.",
         })
 
     runout_candidates = [i for i in (stock.get("out_of_stock_items") or []) + (stock.get("critical_items") or [])]
@@ -771,6 +891,22 @@ def compute_todays_actions(ageing: dict[str, Any], stock: dict[str, Any], tender
         })
 
     return actions[:3]
+
+
+def todays_actions_heading(actions: list[dict[str, str]]) -> str:
+    """The one place the actions heading is worded.
+
+    REAL BUG FIX, 2026-12-13 (owner report): the PDF counted what it was
+    about to print, but BOTH email bodies hard-coded "Today's 3 actions"
+    and then listed however many there actually were — two, in the 13-Dec
+    report. The PDF's own correct logic lived inline in pdf_report.py
+    where the email could not reach it, so the two drifted the moment one
+    was fixed. Now there is one function and three callers (the PDF, the
+    plain-text email part, the HTML email part), so the heading can never
+    disagree with the list again — in either channel."""
+    if not actions:
+        return "Today's actions"
+    return f"Today's {len(actions)} action{'' if len(actions) == 1 else 's'}"
 
 
 # ---------------------------------------------------------------------------

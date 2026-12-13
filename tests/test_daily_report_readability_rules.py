@@ -6,11 +6,22 @@ fed fixture dicts, no Tally, no store, no network, no file writes.
 """
 from __future__ import annotations
 
+import re
+import sys
 from datetime import date
+from pathlib import Path
 
 import pytest
 
-from agent_core.daily_reporting import report_engine_v2 as v2
+# Same two-entry path setup every other test touching fastapi_service
+# uses (FastAPI runs with cwd=fastapi_service/, so `services.*` is a
+# top-level package there).
+REPO_ROOT = Path(__file__).resolve().parent.parent
+for _p in (str(REPO_ROOT), str(REPO_ROOT / "fastapi_service")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from agent_core.daily_reporting import report_engine_v2 as v2  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -139,12 +150,46 @@ class TestOutstandingReconciles:
         assert rec["headline_differs_from_bill_wise"] is True
         assert rec["bill_wise_total"] == 8858383.32
         assert rec["headline_total"] == 1762601.65
-        assert "ledger balance" in rec["explanation"].lower()
+        assert "ledger balance" in " ".join(rec["summary_lines"]).lower()
+
+    def test_the_reconcile_text_is_exactly_two_short_lines(self):
+        """Owner requirement, 2026-12-13. This block used to emit three
+        paragraphs (a reconciling line, a headline-vs-register sentence,
+        and a four-line explanation) for one relationship."""
+        rec = v2.reconcile_outstanding(
+            {"total": 1762601.65, "bill_wise_total": 8858383.32},
+            {"aging_total": 8858383.32},
+        )
+        assert len(rec["summary_lines"]) == 2
+        for line in rec["summary_lines"]:
+            assert len(line) <= 180, line
+
+    def test_the_reconcile_text_points_at_the_buckets_above_it_not_below(self):
+        """Owner report, 2026-12-13: it said "the ageing buckets below"
+        about the table the PDF prints directly ABOVE it."""
+        rec = v2.reconcile_outstanding(
+            {"total": 1762601.65, "bill_wise_total": 8858383.32},
+            {"aging_total": 8858383.32},
+        )
+        text = " ".join(rec["summary_lines"]).lower()
+        assert "buckets above" in text
+        assert "below" not in text
+
+    def test_the_reconcile_text_is_indian_grouped_never_western(self):
+        rec = v2.reconcile_outstanding(
+            {"total": 1762601.65, "bill_wise_total": 8858383.32},
+            {"aging_total": 8858383.32},
+        )
+        text = " ".join(rec["summary_lines"])
+        assert "Rs 88,58,383.32" in text
+        assert "Rs 17,62,601.65" in text
+        assert "Rs 70,95,781.67" in text  # the difference, also grouped
+        assert re.search(r"Rs \d{1,2},\d{3},\d{3}(?!\d)", text) is None
 
     def test_no_explanation_is_invented_when_they_agree(self):
         rec = v2.reconcile_outstanding({"total": 100.0, "bill_wise_total": 100.0}, {"aging_total": 100.0})
         assert rec["headline_differs_from_bill_wise"] is False
-        assert "explanation" not in rec
+        assert "summary_lines" not in rec
 
     def test_a_missing_figure_is_never_guessed(self):
         rec = v2.reconcile_outstanding({"total": v2.NOT_AVAILABLE, "bill_wise_total": None}, {"aging_total": v2.NOT_AVAILABLE})
@@ -252,8 +297,16 @@ def _stock_section(monkeypatch, items, negative=None):
 
 class TestTheActionsHeadingIsHonest:
     def _heading(self, n: int) -> str:
+        """Calls the REAL heading function, not a copy of it.
+
+        This test used to re-implement the f-string inline, which is
+        exactly why it passed all the way through 2026-12-13 while the
+        EMAIL body still hard-coded "Today's 3 actions" over a list of
+        two: there was nothing asserting that the shipped code and this
+        rule were the same code. They are now one function
+        (report_engine_v2.todays_actions_heading) with three callers."""
         actions = [{"action": f"a{i}", "why": "w"} for i in range(n)]
-        return f"Today's {len(actions)} action{'' if len(actions) == 1 else 's'}" if actions else "Today's actions"
+        return v2.todays_actions_heading(actions)
 
     def test_two_actions_are_not_announced_as_three(self):
         # The 2026-11-26 report said "Today's 3 actions" over however
@@ -265,6 +318,34 @@ class TestTheActionsHeadingIsHonest:
 
     def test_three_actions_read_as_three(self):
         assert self._heading(3) == "Today's 3 actions"
+
+    def test_no_actions_reads_without_a_count(self):
+        assert v2.todays_actions_heading([]) == "Today's actions"
+
+    def test_every_channel_uses_the_same_heading_function(self):
+        """The PDF, the plain-text email part and the HTML email part
+        must all read the heading from the one function — the 2026-12-13
+        bug was two of the three carrying their own copy."""
+        import inspect
+
+        from agent_core.daily_reporting import pdf_report
+        from services import daily_report_service as svc
+
+        def _code_only(fn) -> str:
+            """Comments are prose about the bug, not shipped text."""
+            return "\n".join(
+                line for line in inspect.getsource(fn).splitlines()
+                if not line.lstrip().startswith("#")
+            )
+
+        sources = {
+            "pdf": _code_only(pdf_report.DailyBusinessReportPDF.generate_daily_business_report),
+            "email text": _code_only(svc._email_body_text),
+            "email html": _code_only(svc._email_body_html),
+        }
+        for name, src in sources.items():
+            assert "todays_actions_heading(" in src, f"{name} does not use the shared heading"
+            assert "Today's 3 action" not in src, f"{name} still hard-codes a count"
 
     def test_the_engine_never_returns_more_than_three(self):
         ageing = {"top_overdue_customers": [{"client_name": "A", "overdue_amount": 1.0, "days_overdue_label": "90-180 days"}]}

@@ -80,6 +80,22 @@ def _inr(value: Any) -> str:
         return "Not available"
 
 
+def _inr_paise(value: Any) -> str:
+    """To the paise. Used only where the reader is being asked to
+    RECONCILE two figures (the outstanding and payables difference
+    lines): a claim that A - B = C has to be checkable against Tally,
+    and three independently rounded rupees need not add up. Every
+    headline tile and table stays on _inr()'s whole rupees."""
+    if value == NOT_AVAILABLE or value is None:
+        return "Not available"
+    try:
+        from agent_core.llm.system_prompt import apply_indian_number_grouping
+
+        return apply_indian_number_grouping(f"Rs {float(value):,.2f}")
+    except (TypeError, ValueError):
+        return "Not available"
+
+
 def _amount_or_na(value: Any, as_of: str | None) -> str:
     """Sentence-case, human-dated unavailability — never '0' and never
     the developer word NOT_AVAILABLE (owner's explicit Section B.2)."""
@@ -283,14 +299,15 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
         elements.append(Spacer(1, 5))
 
         # ── Today's actions ──────────────────────────────────────
-        # The title now counts what is actually listed. It used to say
-        # "Today's 3 actions" over however many were found, including
-        # two, or one (owner requirement, 2026-12-08).
+        # The title counts what is actually listed (owner requirement,
+        # 2026-12-08) and the wording now comes from report_engine_v2.
+        # todays_actions_heading() — the ONE place it is worded, shared
+        # with both email bodies, which until 2026-12-13 carried their
+        # own hard-coded count and announced three over a list of two.
+        from agent_core.daily_reporting.report_engine_v2 import todays_actions_heading
+
         actions = v2["todays_actions"]
-        elements += self._section_header(
-            f"Today's {len(actions)} action{'' if len(actions) == 1 else 's'}" if actions else "Today's actions",
-            "✅",
-        )
+        elements += self._section_header(todays_actions_heading(actions), "✅")
         if actions:
             for a in actions:
                 elements.append(Paragraph(f"&bull; <b>{a['action']}</b> &mdash; {a['why']}", self.normal_style))
@@ -358,17 +375,13 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
             # relationship is stated here instead of left for Sir to
             # notice that the column does not add to the tile above.
             rec = v2.get("outstanding_reconciliation") or {}
-            if rec.get("reconciling_line"):
-                elements.append(Paragraph(f"<b>How this reconciles:</b> {rec['reconciling_line']}", self.normal_style))
-            if rec.get("headline_differs_from_bill_wise"):
-                elements.append(Paragraph(
-                    f"Headline (<b>{_inr(rec['headline_total'])}</b>, {rec.get('headline_source_label') or 'Tally'}) "
-                    f"vs bill register (<b>{_inr(rec['bill_wise_total'])}</b>). "
-                    f"The buckets above add to the bill register figure, not the headline.",
-                    self.normal_style,
-                ))
-                if rec.get("explanation"):
-                    elements.append(Paragraph(rec["explanation"], self.normal_style))
+            # TWO short lines, composed in report_engine_v2.reconcile_
+            # outstanding() so the email shows the same text. This used to
+            # print three paragraphs, the last of which said "the ageing
+            # buckets BELOW" about the table directly ABOVE it (owner
+            # report, 2026-12-13).
+            for line in rec.get("summary_lines") or []:
+                elements.append(Paragraph(line, self.normal_style))
             if rec.get("buckets_match_bill_wise") is False:
                 # This one IS a defect — same rows, so they must agree.
                 elements.append(Paragraph(
@@ -407,16 +420,25 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
                 self.normal_style,
             ))
         if pay.get("top_suppliers"):
-            billwise = ""
+            # Owner requirement, 2026-12-13: the Balance Sheet figure is
+            # THE headline (the "We owe (Sundry Creditors)" tile above),
+            # and the bill-wise figure is a ONE-LINE note underneath with
+            # the difference named. It previously read as two competing
+            # totals with no statement of which one leads.
             if pay.get("bill_wise_total") not in (None, NOT_AVAILABLE):
-                billwise = (
-                    f" Bill-wise {_inr(pay['bill_wise_total'])} over "
-                    f"{_count_or_na(pay.get('bill_count'))} bills; the tile above is Tally's group balance."
+                note = (
+                    f"<b>Payables</b> &mdash; the headline above is Tally's Balance Sheet Sundry Creditors "
+                    f"balance ({_inr_paise(pay.get('total'))}). Bill-wise register: "
+                    f"{_inr_paise(pay['bill_wise_total'])} across {_count_or_na(pay.get('bill_count'))} bills "
+                    f"from {_count_or_na(pay.get('supplier_count'))} suppliers. "
+                    "Difference = supplier payments on account, not allocated to bills in Tally."
                 )
-            elements.append(Paragraph(
-                f"<b>Payables</b> &mdash; {_count_or_na(pay.get('supplier_count'))} suppliers with open bills.{billwise}",
-                self.normal_style,
-            ))
+            else:
+                note = (
+                    f"<b>Payables</b> &mdash; {_count_or_na(pay.get('supplier_count'))} suppliers with open "
+                    "bills. Tally's bill-wise register is not available."
+                )
+            elements.append(Paragraph(note, self.normal_style))
             elements.append(self._wrap_table(
                 ["Top suppliers by open amount", "Open amount", "Bills", "Oldest"],
                 [[sup["name"], _inr(sup["amount"]), str(sup["bill_count"]), _days_or_na(sup["max_overdue_days"])]
@@ -432,7 +454,11 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
         elements += self._section_header("Stock", "\U0001F4E6")
         elements.append(self._headline_tiles([
             ("Stock value", _amount_or_na(st["stock_value"], st["stock_value_as_of"]), DARK_BLUE),
-            ("Critical (&le; 3 days cover)", _count_or_na(st["critical_count"]), RED),
+            # Label corrected 2026-12-13 with the count itself: critical
+            # now means zero stock OR <= 3 days of cover (with demand in
+            # the last 90 days), which is exactly the "needs action" list
+            # printed below and exactly the Headline tile at the top.
+            ("Critical (0 stock or &le; 3 days cover)", _count_or_na(st["critical_count"]), RED),
             ("Watch (&le; 7 days cover)", _count_or_na(st["watch_count"]), AMBER),
         ]))
         elements.append(Spacer(1, 4))
@@ -533,9 +559,17 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
         # block tipping the report onto a third page.
         elements.append(Paragraph(
             f"<b>{_count_or_na(aq['pending_approvals_count'])}</b> approval(s) pending &nbsp;&middot;&nbsp; "
-            f"<b>{_count_or_na(aq['pending_quotations_count'])}</b> quotation(s) awaiting follow-up",
+            f"<b>{_count_or_na(aq['pending_quotations_count'])}</b> quotation(s) open and awaiting follow-up",
             self.normal_style,
         ))
+        # Owner requirement, 2026-12-13: say what "open" means, in one
+        # line, rather than leaving a count the reader cannot sanity-check
+        # (the 13-Dec report claimed 98 of 111 quotations ever written).
+        if aq.get("pending_quotations_basis"):
+            elements.append(Paragraph(
+                f'<font size="7.5" color="#757575">{aq["pending_quotations_basis"]}</font>',
+                self.normal_style,
+            ))
         elements.append(Spacer(1, 4))
         if aq["pending_approvals_top5"]:
             elements.append(Paragraph("Top pending approvals", self.subheading_style))
@@ -546,11 +580,12 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
             ))
             elements.append(Spacer(1, 4))
         if aq["pending_quotations_top5"]:
-            elements.append(Paragraph("Top pending quotations", self.subheading_style))
+            elements.append(Paragraph("Top open quotations", self.subheading_style))
             elements.append(self._wrap_table(
-                ["Client", "Quotation amount"],
-                [[q["client"], _inr(q["amount"])] for q in aq["pending_quotations_top5"]],
-                col_widths=[120 * mm, 60 * mm], left_align_cols={0},
+                ["Client", "Quotation amount", "Quoted on", "Days left"],
+                [[q["client"], _inr(q["amount"]), _pretty_date(q.get("quote_date")) or "&mdash;",
+                  _count_or_na(q.get("days_to_expiry"))] for q in aq["pending_quotations_top5"]],
+                col_widths=[85 * mm, 45 * mm, 28 * mm, 22 * mm], left_align_cols={0},
             ))
         if not aq["pending_approvals_top5"] and not aq["pending_quotations_top5"]:
             elements.append(self._no_data_line("Nothing pending approval or quotation follow-up."))

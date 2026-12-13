@@ -318,9 +318,16 @@ class TestStockSection:
         result = v2.compute_stock_section()
         assert result["stock_value"] == 9378258.66
         assert result["stock_value_as_of"] == "2026-11-09T18:55:49+00:00"
-        assert result["critical_count"] == 1  # only B; counts are now the filtered lists
+        # Changed 2026-12-13 (owner report): "critical" now means what
+        # the report's own list means -- zero stock OR <= 3 days of
+        # cover, with demand -- so A (OUT_OF_STOCK) and B (CRITICAL) both
+        # count. The headline said "1 Critical stock item" over a list of
+        # 14 before this. `low_cover_count` keeps the narrower figure.
+        assert result["critical_count"] == 2
+        assert result["low_cover_count"] == 1  # only B has stock at all
         assert result["watch_count"] == 1
         assert result["out_of_stock_count"] == 1
+        assert result["critical_count"] == result["action_items_total"]
         assert [i["product_name"] for i in result["critical_items"]] == ["B"]
         assert [i["product_name"] for i in result["watch_items"]] == ["C"]
         assert [i["product_name"] for i in result["out_of_stock_items"]] == ["A"]
@@ -336,6 +343,7 @@ class TestStockSection:
 
         result = v2.compute_stock_section()
         assert result["critical_count"] == "NOT_AVAILABLE"
+        assert result["low_cover_count"] == "NOT_AVAILABLE"
         assert "exception" in result
 
 

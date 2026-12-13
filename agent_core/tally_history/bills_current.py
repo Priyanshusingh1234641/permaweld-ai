@@ -417,6 +417,27 @@ RECONCILING_LINE_TEMPLATE = (
 )
 
 
+def _indian(text: str) -> str:
+    """Indian lakh/crore grouping for the money inside a sentence this
+    module composes.
+
+    Real bug fix, 2026-12-13 (owner report): the reconciling line went
+    into the 7 PM report reading "Rs 12,105,264.51" — Western grouping,
+    beside tiles in the same report that correctly read
+    "Rs 1,21,05,264.51". Every figure this app shows a human is
+    Indian-grouped through the one shared helper; these two strings were
+    built with a bare f-string and missed it. Applied here, at the single
+    place the text is built, so every consumer (the 7 PM report, the
+    Outstanding page, PermaBot) gets the same grouping rather than each
+    re-formatting a sentence it was handed.
+
+    Figures under 5 integer digits are left exactly as they were — see
+    apply_indian_number_grouping()'s own documented behaviour."""
+    from agent_core.llm.system_prompt import apply_indian_number_grouping
+
+    return apply_indian_number_grouping(text)
+
+
 def reconciliation(snapshot: BillsSnapshot, balance_sheet: float | None = None) -> dict[str, Any]:
     """Both Tally figures for one side, with the difference named and
     spelled out as a reconciling line.
@@ -453,8 +474,8 @@ def reconciliation(snapshot: BillsSnapshot, balance_sheet: float | None = None) 
         "bill_wise_total": bill_wise,
         "unadjusted_on_account": unadjusted,
         "ledger_balance": ledger,
-        "reconciling_line": RECONCILING_LINE_TEMPLATE.format(
-            bill_wise=bill_wise, unadjusted=unadjusted, ledger=ledger
+        "reconciling_line": _indian(
+            RECONCILING_LINE_TEMPLATE.format(bill_wise=bill_wise, unadjusted=unadjusted, ledger=ledger)
         ),
         # Kept under their original names so existing consumers of the
         # pre-2026-12-07 shape keep working unchanged.
@@ -463,7 +484,7 @@ def reconciliation(snapshot: BillsSnapshot, balance_sheet: float | None = None) 
         "difference": unadjusted,
         "difference_pct": round(pct, 2),
         "materially_different": material,
-        "note": (
+        "note": _indian(
             f"Tally's own {_report_name(snapshot.entity_type)} report and its own Balance Sheet "
             f"'{_BALANCE_SHEET_GROUP[snapshot.entity_type]}' line differ by Rs {unadjusted:,.2f} ({pct:.2f}%). "
             "Both figures come straight from Tally. The difference is most likely payments posted on account "
