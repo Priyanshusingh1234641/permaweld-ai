@@ -51,8 +51,15 @@ class TestMatchingTiers(unittest.TestCase):
 
     def test_tier4_fuzzy_candidate_never_auto_merges(self):
         resolve_or_create_canonical_customer("Zeta Traders Private Limited", "sales", self.store)
-        # Close but not exact — must be offered for review, never merged.
-        result = match_customer("Zeta Traders Private Limitedd", self.store)
+        # Fixture RE-CALIBRATED 2026-12-13. The near-miss used to be a
+        # doubled letter on the legal form ("Limitedd"); once "Private
+        # Limited" canonicalises to "pvt ltd" and "Limitedd" does not,
+        # the two strings diverge far more than one character and the
+        # similarity fell to 0.889 — below the review threshold, so the
+        # case silently stopped exercising tier 4 at all. The typo now
+        # sits in the NAME, which is both more realistic and stable
+        # under normalization (0.950). Behaviour under test unchanged.
+        result = match_customer("Zeta Tradars Private Limited", self.store)
         self.assertEqual(result.status, REVIEW_REQUIRED)
         self.assertIsNotNone(result.candidate_canonical_id)
         # Critically: no VERIFIED status and no silent canonical_customer_id assignment.
@@ -77,12 +84,40 @@ class TestNoSilentMerge(unittest.TestCase):
         self.store, self._tmp = _store()
         self.addCleanup(self._tmp.cleanup)
 
-    def test_review_required_does_not_create_a_canonical_record(self):
-        resolve_or_create_canonical_customer("Alpha Engineering Works", "sales", self.store)
+    def test_review_required_gets_its_own_identity_and_is_never_merged_in(self):
+        """CONTRACT CHANGE, 2026-12-13 — renamed from
+        test_review_required_does_not_create_a_canonical_record.
+
+        It used to assert that an uncertain name produced NO canonical
+        record at all. That was the stated safety property, but its real
+        effect was that the party's vouchers were written with
+        canonical_customer_id=None and vanished from every
+        customer-level answer: 557 of 1,678 sales vouchers (33.2%),
+        Rs 9.5 crore, with HINDALCO INDUSTRIES LTD. reported as a lost
+        customer while actively buying.
+
+        The genuine safety property — an uncertain name is NEVER
+        absorbed into the candidate it resembles — is unchanged and is
+        what this asserts now. The newcomer gets its OWN separate
+        identity, and the candidate is left completely untouched.
+        """
+        original = resolve_or_create_canonical_customer("Alpha Engineering Works", "sales", self.store)
         result = resolve_or_create_canonical_customer("Alpha Engineering Workss", "outstanding", self.store)
         self.assertEqual(result["status"], "MATCH_REVIEW_REQUIRED")
-        # Only the original canonical customer exists — nothing new was merged in.
-        self.assertEqual(len(self.store.list_all_canonical()), 1)
+
+        # Two separate customers, not one merged one.
+        self.assertEqual(len(self.store.list_all_canonical()), 2)
+        self.assertIsNotNone(result["canonical_customer_id"])
+        self.assertNotEqual(result["canonical_customer_id"], original["canonical_customer_id"])
+
+        # Nothing was merged IN: the candidate gained no alias and no
+        # extra source record from the uncertain name.
+        candidate = self.store.get_canonical(original["canonical_customer_id"])
+        self.assertEqual(candidate.aliases, [])
+        self.assertEqual([s.source_system for s in candidate.source_records], ["sales"])
+
+        # And a human still has the decision to make.
+        self.assertEqual(len(self.store.list_pending_reviews()), 1)
 
     def test_repeated_uncertain_ingestion_does_not_create_duplicate_reviews(self):
         resolve_or_create_canonical_customer("Alpha Engineering Works", "sales", self.store)

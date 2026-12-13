@@ -309,6 +309,56 @@ class TallyHistoricalStore:
             ) from e
         return corrected
 
+    def set_canonical_customer_ids(self, assignments: dict[str, str | None]) -> int:
+        """SETS canonical_customer_id on already-stored voucher records.
+
+        The same deliberate, narrow exception to this store's append-only
+        contract that remove_records() and correct_canonical_customer_id()
+        above already are, and held to the same discipline: cross-process
+        file lock, fresh re-read, every other field untouched, only ever
+        called by a one-off backed-up migration script, never by ordinary
+        ingestion.
+
+        Added 2026-12-13 for the customer-identity mapping fix.
+        correct_canonical_customer_id() above could only ever null an id
+        out (it exists to UN-attribute bank/cash ledgers), and the fix
+        needs the opposite: 557 sales vouchers whose party is a real
+        customer were stored with None because the identity was parked in
+        a review queue, and they need their real id written in.
+
+        `assignments`: {stable_record_key: canonical_customer_id or None}.
+        A key not present in the store is silently skipped; a record
+        whose id already equals the assignment is skipped without being
+        counted. Setting an id also clears any identity_excluded_reason
+        left by a previous correction, so a record cannot claim both to
+        have an identity and to have been excluded from having one.
+        Returns how many records actually changed.
+        """
+        self._store_dir.mkdir(parents=True, exist_ok=True)
+        lock = FileLock(str(self._lock_path), timeout=APPEND_LOCK_TIMEOUT_SECONDS)
+        try:
+            with lock:
+                self._force_reload()
+                changed = 0
+                for key, canonical_id in assignments.items():
+                    record = self._records.get(key)
+                    if record is None:
+                        continue
+                    data = record.get("data", {})
+                    if data.get("canonical_customer_id") == canonical_id:
+                        continue
+                    data["canonical_customer_id"] = canonical_id
+                    if canonical_id is not None:
+                        data.pop("identity_excluded_reason", None)
+                    changed += 1
+                self._persist()
+        except FileLockTimeout as e:
+            raise TimeoutError(
+                f"Could not acquire {self._lock_path} within {APPEND_LOCK_TIMEOUT_SECONDS}s — "
+                "another process is likely mid-write. Never proceeded unprotected."
+            ) from e
+        return changed
+
     def rekey_records(self, entity_types: tuple[str, ...], dry_run: bool = False) -> dict[str, Any]:
         """Re-files every record of `entity_types` under the stable key
         its CURRENT key definition produces. Same deliberate, narrow

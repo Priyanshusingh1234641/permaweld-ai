@@ -1028,3 +1028,127 @@ questions:
         product_group_in: ["OMEGA", "MAGNA"]
         zero_or_null: closing_qty
     note: "The stock-out signal from step 3, scoped to the two groups carrying the largest share of sales — a product that sold well and is now at zero is a supply problem, not a demand problem, and the answer must not call it lost demand."
+
+  # =====================================================================
+  # CUSTOMER IDENTITY — the mapping fix, 2026-12-13.
+  #
+  # Before the fix, 89 of 372 distinct sales party names (557 vouchers,
+  # 33.2%, Rs 9,49,88,488 — 32.5% of all sales) carried NO
+  # canonical_customer_id at all. They were pure spelling variants
+  # ("LTD." vs "LTD.,", "PVT" vs "PRIVATE", "L & T" vs "L&T") that the
+  # matcher scored above its review threshold but below an automatic
+  # merge, so they sat in a review queue while the ingestion caller
+  # wrote None onto every one of their vouchers.
+  #
+  # WHY THESE CASES ARE NOT TAUTOLOGIES. A case that counted NULL ids on
+  # both sides would compare the same stored field with itself and pass
+  # no matter how wrong the mapping was. Instead every case below runs
+  # SQL that groups by canonical_customer_id, while the independent
+  # pandas side recomputes the same cohort by RESOLVED CUSTOMER NAME,
+  # through the customers dimension, with its own merge. They agree only
+  # if the id mapping and the name mapping genuinely say the same thing
+  # — which IS the owner's acceptance criterion: "which customers did we
+  # lose / gain must give the same answer regardless of spelling".
+  #
+  # A regression that reintroduced NULL ids, or that merged two
+  # customers who should be distinct, breaks the id side while leaving
+  # the name side intact, and these fail.
+  # =====================================================================
+
+  - id: identity_lost_customers_matched_by_id
+    language: en
+    question: "Which customers did we lose this year? (resolved by customer identity, not by spelling)"
+    sql: |
+      SELECT s.customer_name, SUM(s.sales_value) AS prior_year_value
+      FROM v_sales_vouchers s
+      WHERE s.fiscal_year = '2025-26'
+        AND NOT EXISTS (SELECT 1 FROM v_sales_vouchers c
+                        WHERE c.fiscal_year = '2026-27'
+                          AND c.canonical_customer_id = s.canonical_customer_id)
+      GROUP BY 1 ORDER BY prior_year_value DESC LIMIT 5
+    check:
+      type: ranking
+      table: sales
+      key: customer
+      value: amount
+      abs: true
+      top: 5
+      where:
+        fiscal_year: "2025-26"
+        absent_in: {column: customer, where: {fiscal_year: "2026-27"}}
+    note: "THE acceptance criterion. The SQL resolves the cohort by canonical_customer_id; the independent side resolves it by name. Before the fix these disagreed badly — an id-based cohort reported 132 lost customers against the name-based 96, because a NULL id never equals another NULL id, so every unresolved customer looked lost. HINDALCO INDUSTRIES LTD. appeared in the id-based list with Rs 51.2 lakh of CURRENT-year sales."
+
+  - id: identity_new_customers_matched_by_id
+    language: hinglish
+    question: "Is saal kaun se naye customers aaye? (identity se, spelling se nahi)"
+    sql: |
+      SELECT s.customer_name, SUM(s.sales_value) AS new_customer_value
+      FROM v_sales_vouchers s
+      WHERE s.fiscal_year = '2026-27'
+        AND NOT EXISTS (SELECT 1 FROM v_sales_vouchers c
+                        WHERE c.fiscal_year = '2025-26'
+                          AND c.canonical_customer_id = s.canonical_customer_id)
+      GROUP BY 1 ORDER BY new_customer_value DESC LIMIT 5
+    check:
+      type: ranking
+      table: sales
+      key: customer
+      value: amount
+      abs: true
+      top: 5
+      where:
+        fiscal_year: "2026-27"
+        absent_in: {column: customer, where: {fiscal_year: "2025-26"}}
+    note: "The other half of the cohort. A customer who merely changed spelling between the two years must appear in NEITHER the lost nor the gained list."
+
+  - id: identity_lost_customer_value_matched_by_id
+    language: hi
+    question: "Jo customers chhut gaye, unka pichle saal ka total business kitna tha?"
+    sql: |
+      SELECT COALESCE(SUM(s.sales_value), 0) AS lost_value
+      FROM v_sales_vouchers s
+      WHERE s.fiscal_year = '2025-26'
+        AND NOT EXISTS (SELECT 1 FROM v_sales_vouchers c
+                        WHERE c.fiscal_year = '2026-27'
+                          AND c.canonical_customer_id = s.canonical_customer_id)
+    check:
+      type: scalar
+      table: sales
+      value: amount
+      abs: true
+      where:
+        fiscal_year: "2025-26"
+        absent_in: {column: customer, where: {fiscal_year: "2026-27"}}
+    note: "The rupee figure an owner would actually act on. The id-based and name-based cohorts must total the same amount, not merely contain the same count of customers."
+
+  - id: identity_top_customers_grouped_by_id
+    language: en
+    question: "Who are our top 5 customers across all years?"
+    sql: |
+      SELECT customer_name, SUM(sales_value) AS total_sales
+      FROM v_sales_vouchers
+      GROUP BY canonical_customer_id, customer_name
+      ORDER BY total_sales DESC LIMIT 5
+    check: {type: ranking, table: sales, key: customer, value: amount, abs: true, top: 5}
+    note: "Grouping by canonical_customer_id must produce the same ranking as the independent name-based grouping. Before the fix a customer whose vouchers split across a resolved id and a NULL id was double-counted as two different rows in an id-based ranking."
+
+  - id: identity_sales_total_is_unchanged_by_identity_work
+    language: hinglish
+    question: "Total sales kitni hai? (identity fix ke baad bhi wahi honi chahiye)"
+    sql: "SELECT SUM(sales_value) AS total_sales FROM v_sales_vouchers"
+    check: {type: scalar, table: sales, value: amount, abs: true}
+    note: "A guard, not a new fact: assigning customer identities must never move a single rupee of the sales total. If identity work ever changes this figure, something is being double-counted or dropped and every other case here is suspect."
+
+  - id: identity_branch_locations_are_separate_customers
+    language: en
+    question: "How much did we sell to the Bharat Petroleum Kerala site?"
+    sql: |
+      SELECT SUM(sales_value) AS kerala_sales FROM v_sales_vouchers
+      WHERE customer_name = 'BHARAT PETROLEUM CORPORATION LIMITED - KERALA'
+    check:
+      type: scalar
+      table: sales
+      value: amount
+      abs: true
+      where: {equals: {party: "BHARAT PETROLEUM CORPORATION LIMITED - KERALA"}}
+    note: "The limit on the normalization, pinned. Legal-form spellings are folded together but a LOCATION suffix is never removed: this site must stay a separate customer from the Mumbai site, the Uran plant and the unsuffixed parent, or 'who is our biggest customer' silently changes meaning. Four Bharat Petroleum names still resolve to four distinct identities after the fix."

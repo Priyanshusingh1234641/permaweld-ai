@@ -249,12 +249,29 @@ class TestCustomerIdentitySafetyAndHistoryLinkage(_IsolatedStoresMixin, unittest
     RECEIPT/PAYMENT/SALES_RETURN/PURCHASE_RETURN event types."""
 
     def test_ambiguous_party_on_a_receipt_never_auto_attaches(self):
-        resolve_or_create_canonical_customer("Anand Traders And Company", "seed", self.identity_store)
-        resolve_or_create_canonical_customer("Anand Agencies And Company", "seed", self.identity_store)
-        receipt_fixture = pd.DataFrame([{"date": pd.Timestamp("2026-04-01"), "voucher_no": "R-1", "party": "Anand Tragies And Company", "vch_type": "Receipt", "amount": 1000.0}])
+        """CONTRACT CHANGE, 2026-12-13. The assertion was
+        `assertIsNone(canonical_customer_id)`; an ambiguous party now
+        gets its OWN identity instead of none, because writing None onto
+        the voucher is what cost 557 sales vouchers (33%, Rs 9.5 crore)
+        their customer entirely. The test's own name is still exactly
+        right — "never auto attaches" — and that is what it asserts now:
+        the receipt is filed under a THIRD identity, never absorbed into
+        either seeded candidate.
+
+        Fixture names re-calibrated alongside the other CONFLICT
+        fixtures (see test_phase28c_conflict_identity.py): "... And
+        Company" now normalizes to the shorter "... and co", which moved
+        every similarity ratio these synthetic names were chosen for.
+        """
+        a = resolve_or_create_canonical_customer("Anand Traders And Associates", "seed", self.identity_store)
+        b = resolve_or_create_canonical_customer("Anand Agencies And Associates", "seed", self.identity_store)
+        receipt_fixture = pd.DataFrame([{"date": pd.Timestamp("2026-04-01"), "voucher_no": "R-1", "party": "Anand Tragies And Associates", "vch_type": "Receipt", "amount": 1000.0}])
         self._run_ingestion(receipts=receipt_fixture)
         stored = self.tally_store.list_all("receipt")[0]
-        self.assertIsNone(stored["data"]["canonical_customer_id"])
+        stored_id = stored["data"]["canonical_customer_id"]
+        self.assertIsNotNone(stored_id)
+        self.assertNotEqual(stored_id, a["canonical_customer_id"])
+        self.assertNotEqual(stored_id, b["canonical_customer_id"])
         self.assertEqual(len(self.identity_store.list_pending_reviews()), 1)
 
     def test_receipt_and_payment_become_real_customer_history_events(self):

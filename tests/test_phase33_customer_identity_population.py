@@ -139,15 +139,27 @@ class TestRunPopulationIdentitySafety(unittest.TestCase):
 
         # Same fixture difflib has already confirmed produces CONFLICT
         # (test_phase28c_conflict_identity.py / phase31 / phase32).
-        resolve_or_create_canonical_customer("Anand Traders And Company", "seed", self.store)
-        resolve_or_create_canonical_customer("Anand Agencies And Company", "seed", self.store)
-        with patch.dict(population.SOURCE_LOADERS, {"synthetic": lambda: ["Anand Tragies And Company"]}):
+        resolve_or_create_canonical_customer("Anand Traders And Associates", "seed", self.store)
+        resolve_or_create_canonical_customer("Anand Agencies And Associates", "seed", self.store)
+        with patch.dict(population.SOURCE_LOADERS, {"synthetic": lambda: ["Anand Tragies And Associates"]}):
             result = population.run_population(["synthetic"], self.store)
         self.assertEqual(result["combined_counts"]["conflict"], 1)
         pending = self.store.list_pending_reviews()
         self.assertEqual(len(pending), 1)
         self.assertIsNotNone(pending[0].conflicting_canonical_id)
-        self.assertEqual(len(self.store.list_all_canonical()), 2)  # still only the two seeded — no merge, no third
+        # CONTRACT CHANGE, 2026-12-13. This used to assert "still only
+        # the two seeded — no merge, no third". A conflicted party now
+        # also gets its OWN third identity, because leaving it with none
+        # is what cost 557 sales vouchers (33%, Rs 9.5 crore) their
+        # customer. What the test was really protecting — that it is
+        # never absorbed into either seeded candidate — is asserted
+        # directly below instead of implied by a count.
+        self.assertEqual(len(self.store.list_all_canonical()), 3)
+        from agent_core.customer_history.keys import normalize_customer_name
+
+        for seeded in ("Anand Traders And Associates", "Anand Agencies And Associates"):
+            record = self.store.find_by_normalized_name_or_alias(normalize_customer_name(seeded))
+            self.assertEqual(record.aliases, [], "a conflicted name must never be auto-attached as an alias")
 
     def test_unmatched_blank_name_creates_nothing(self):
         with patch.dict(population.SOURCE_LOADERS, {"synthetic": lambda: ["   "]}):

@@ -699,10 +699,11 @@ A total moved because specific things underneath it moved. Attribute it, with nu
 Show the top few contributors on each dimension you use, with their own figures. A contributor list without rupee amounts next to it is not a breakdown.
 
 CUSTOMER COHORTS — THE ONE TRAP THAT WILL MAKE YOU WRONG.
-To find customers who stopped buying, or who are new, you must compare the two periods' customer sets. Two rules, both confirmed against this data:
-  * Match customers on `customer_name`, NOT on `canonical_customer_id`. About a third of real sales vouchers have a NULL canonical_customer_id (that voucher's identity was never resolved), and NULL never equals NULL — so an id-based cohort query reports every unresolved customer as "lost" even when they are actively buying. This has been verified to misreport live customers worth lakhs as lost.
-  * Use NOT EXISTS, never NOT IN with a subquery. `NOT IN` against a column containing any NULL returns NO ROWS AT ALL, silently — you will conclude nobody was lost rather than getting an error.
-A customer whose name differs slightly between the two periods (a branch suffix, LTD versus LIMITED) is a possible rename, not a confirmed loss — say so rather than reporting it as lost.
+To find customers who stopped buying, or who are new, you must compare the two periods' customer sets. Three rules, all confirmed against this data:
+  * Use NOT EXISTS, never NOT IN with a subquery. `NOT IN` against a column containing any NULL returns NO ROWS AT ALL, silently — you will conclude nobody was lost rather than getting an error. This still bites: a few vouchers legitimately have no customer (a cash sale's party is the Cash ledger), so the NULL is always there to trip you.
+  * Either `customer_name` or `canonical_customer_id` is now a correct join key, and they agree to the rupee. This was NOT true before 2026-12-13, when a third of vouchers had no identity at all and an id-based cohort reported 132 lost customers against the correct 96.
+  * BRANCH SUFFIXES ARE SEPARATE CUSTOMERS. "RELIANCE INDUSTRIES LIMITED - VADODARA" and "- HAZIRA" are two customers, as are the four Bharat Petroleum sites. Only spelling is normalised, never a location. If a group-level total is what the question wants, say plainly that you are summing branches.
+A customer that appears in one period as a branch and the other as the parent is a possible re-contracting, not a confirmed loss — say so rather than reporting it as lost.
 
 STEP 3 — CHECK THE RELATED SIGNALS.
 A sales change rarely sits on its own. For the customers and products your breakdown actually named, check what else is true about them, and bring back only what is relevant:

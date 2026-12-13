@@ -17,12 +17,41 @@ import type { VoiceIntent, VoiceMatch } from "@/types/voice";
 // transcript without a fabricated ambiguity. If two or more DIFFERENT
 // intents tie at the same longest length, the result is genuinely
 // ambiguous and is never resolved by guessing.
+// Unicode-aware since 2026-12-13. This previously stripped punctuation
+// with `[^\w\s']`, and JavaScript's `\w` is ASCII-only — so it deleted
+// every Devanagari character, and a Hindi transcript normalized to a
+// single space:
+//
+//   normalizeTranscript("पिछले साल के मुकाबले सेल्स क्यों कम हुई")  ===  " "
+//
+// It had never surfaced, because all 436 trigger literals in
+// command-intents.ts are plain ASCII (its Hindi triggers are written in
+// Latin script — "pnl dikhao", "gst batao"), so there was no Devanagari
+// string for the matcher to fail to match. It became a real bug the
+// moment anything else wanted to read a normalized transcript: the voice
+// question-router had to carry its own duplicate normalizer to avoid it.
+//
+// `\p{L}\p{N}\p{M}` with the `u` flag keeps letters, digits and combining
+// marks in ANY script — Devanagari matras are combining marks, so `\p{M}`
+// is what stops "सेल्स" losing its vowel signs — while still dropping the
+// punctuation the matcher relies on being gone.
+//
+// Verified safe for the existing intent set rather than assumed. The old
+// `\w` also kept `_`, which this drops: no trigger contains one (the
+// underscores in that file are intent IDs, not triggers). Hyphens are
+// still stripped, which command-intents.ts explicitly depends on ("fast
+// moving products" is written without one for this reason). The
+// apostrophe is still kept explicitly — 5 real triggers need it
+// ("what's our outstanding", "today's business summary").
+const NON_WORD_UNICODE = /[^\p{L}\p{N}\p{M}\s']/gu;
+
 export function normalizeTranscript(text: string): string {
-  return text
+  return (text || "")
     .toLowerCase()
     .trim()
-    .replace(/[^\w\s']/g, "")
-    .replace(/\s+/g, " ");
+    .replace(NON_WORD_UNICODE, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function escapeRegExp(value: string): string {

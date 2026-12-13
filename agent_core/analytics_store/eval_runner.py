@@ -183,6 +183,13 @@ def _apply_where(frame: Any, where: dict[str, Any], frames: dict[str, Any]) -> A
             result = result[result[value].fillna(0) != 0]
         elif key == "zero_or_null":
             result = result[result[value].fillna(0) == 0]
+        elif key == "isnull":
+            # Customer-identity mapping fix, 2026-12-13. The inverse of
+            # `notnull`, added so the eval can pin "no sales voucher is
+            # left without a customer identity" as a standing regression
+            # guard — the condition that was true for 33% of vouchers
+            # before that fix.
+            result = result[result[value].isna()]
         elif key == "notnull":
             result = result[result[value].notna()]
         elif key == "exclude_cancelled_via":

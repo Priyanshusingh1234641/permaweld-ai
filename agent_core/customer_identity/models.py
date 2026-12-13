@@ -56,6 +56,23 @@ class CanonicalCustomerRecord:
     # existing record (and every dict missing this key) reads as a real
     # customer, exactly as before this field existed.
     record_type: str = "customer"  # "customer" | "internal"
+    # Customer-identity mapping fix, 2026-12-13. Set to the SURVIVING
+    # canonical_customer_id when this record was found to be an
+    # orthographic duplicate of another (e.g. "APOLLO TYRES LIMITED" and
+    # "APOLLO TYRES LTD." normalizing identically once the normalizer was
+    # strengthened — see agent_core/customer_history/keys.py).
+    #
+    # The record is kept rather than deleted, for two reasons: a stored
+    # voucher somewhere may still reference this id and must keep
+    # resolving to a real record, and the merge stays visible and
+    # reversible in the audit trail. A record with this set is excluded
+    # from matching and from customer listings, so it can never be
+    # returned as a live customer or matched against again.
+    #
+    # None (the default) means "not merged", which is every pre-existing
+    # record and every dict missing this key — backward-compatible by
+    # construction, same pattern record_type above already uses.
+    merged_into: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -70,6 +87,7 @@ class CanonicalCustomerRecord:
             "match_confidence": self.match_confidence,
             "history": self.history,
             "record_type": self.record_type,
+            "merged_into": self.merged_into,
         }
 
     @staticmethod
@@ -86,6 +104,7 @@ class CanonicalCustomerRecord:
             match_confidence=float(raw.get("match_confidence", 1.0)),
             history=list(raw.get("history", [])),
             record_type=raw.get("record_type", "customer"),
+            merged_into=raw.get("merged_into"),
         )
 
 

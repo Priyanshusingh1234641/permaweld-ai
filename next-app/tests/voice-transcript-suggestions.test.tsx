@@ -15,7 +15,13 @@ import type { Role } from "@/types/auth";
 describe("VoiceTranscript — role-aware suggestions on an unrecognized command", () => {
   it("shows desk1 a Sales-related suggestion, never the md-only Dashboard command", () => {
     render(<VoiceTranscript state="unknown" transcript="asdf" lastResult={null} role={"desk1" as Role} />);
-    expect(screen.getByText(/sales/i)).toBeInTheDocument();
+    // getAllByText, not getByText: desk1's real permitted intents now
+    // include more than one Sales-related suggestion ("Open Sales" and
+    // "Open Sales Intelligence"), so the singular getter throws
+    // "found multiple elements" before it can assert anything. The test
+    // only ever cared that AT LEAST ONE appears. Pre-existing failure,
+    // fixed 2026-12-13 while working nearby.
+    expect(screen.getAllByText(/sales/i).length).toBeGreaterThan(0);
     expect(screen.queryByText(/^"Dashboard"$|Open Dashboard/i)).not.toBeInTheDocument();
   });
 

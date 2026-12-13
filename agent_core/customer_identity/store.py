@@ -144,6 +144,15 @@ class CustomerIdentityStore:
         human-verified aliases."""
         self._load()
         for record in self._canonical.values():
+            # Customer-identity mapping fix, 2026-12-13 — a record that
+            # was absorbed into another as an orthographic duplicate is
+            # kept (so stored references to its id still resolve via
+            # get_canonical) but must never be MATCHED against again, or
+            # a new voucher would be filed under the dead id instead of
+            # the survivor. Its name now lives on as one of the
+            # survivor's aliases, so the lookup below still succeeds.
+            if record.merged_into:
+                continue
             if record.normalized_customer_name == normalized_name or normalized_name in record.aliases:
                 return record
         return None
@@ -160,7 +169,11 @@ class CustomerIdentityStore:
         deliberately still returns every record (including internal ones)
         for lower-level matching/dedup code that needs to see them."""
         self._load()
-        return [r for r in self._canonical.values() if r.record_type != "internal"]
+        # Also excludes records absorbed as orthographic duplicates
+        # (merged_into set) — a merged record is not a second customer
+        # and must never appear in a customer list or a top-customer
+        # ranking alongside its survivor.
+        return [r for r in self._canonical.values() if r.record_type != "internal" and not r.merged_into]
 
     def save_canonical(self, record: CanonicalCustomerRecord) -> None:
         self._load()

@@ -202,31 +202,66 @@ class TestTallyIngestionCustomerIdentityLinkage(_IsolatedStoresMixin, unittest.T
         canonical = self.identity_store.get_canonical(stored["data"]["canonical_customer_id"])
         self.assertEqual(canonical.normalized_customer_name, compute_customer_key("Brand New Customer Ltd"))
 
-    def test_ambiguous_party_gets_no_canonical_id_and_creates_a_pending_review(self):
-        resolve_or_create_canonical_customer("Zeta Traders Private Limited", "sales", self.identity_store)
+    def test_ambiguous_party_gets_its_own_canonical_id_and_creates_a_pending_review(self):
+        """CONTRACT CHANGE, 2026-12-13 — renamed from
+        test_ambiguous_party_gets_no_canonical_id_and_creates_a_pending_review.
+
+        An ambiguous party used to have canonical_customer_id=None
+        written onto its voucher. That is precisely what cost 557 of
+        1,678 sales vouchers (33.2%, Rs 9.5 crore) their customer: a
+        voucher with no identity does not merely fail to merge, it drops
+        out of every customer-level answer.
+
+        It now gets its OWN identity — never the candidate's — and the
+        review is still raised for a human. Both halves are asserted.
+
+        Fixture also re-calibrated: the old near-miss doubled the final
+        letter of the legal form ("Limitedd"), which stopped scoring
+        above the review threshold once "Private Limited" canonicalises
+        to "pvt ltd" while "Limitedd" does not. The typo now sits in the
+        name instead.
+        """
+        existing = resolve_or_create_canonical_customer("Zeta Traders Private Limited", "sales", self.identity_store)
         sales_fixture = pd.DataFrame([
-            {"date": pd.Timestamp("2026-04-01"), "voucher_no": "S-3", "party": "Zeta Traders Private Limitedd", "vch_type": "Sales", "amount": 3000.0},
+            {"date": pd.Timestamp("2026-04-01"), "voucher_no": "S-3", "party": "Zeta Tradars Private Limited", "vch_type": "Sales", "amount": 3000.0},
         ])
         self._run_ingestion(sales=sales_fixture)
 
         stored = self.tally_store.list_all("sales")[0]
-        self.assertIsNone(stored["data"]["canonical_customer_id"])
+        stored_id = stored["data"]["canonical_customer_id"]
+        self.assertIsNotNone(stored_id, "a real party on a real invoice must never be left without a customer")
+        self.assertNotEqual(stored_id, existing["canonical_customer_id"], "and it must never be merged into the candidate")
+
         pending = self.identity_store.list_pending_reviews()
         self.assertEqual(len(pending), 1)
         self.assertEqual(pending[0].conflicting_canonical_id, None)  # single-candidate MATCH_REVIEW_REQUIRED, not a CONFLICT
 
-    def test_conflict_between_two_close_canonical_customers_leaves_canonical_id_unset(self):
+    def test_conflict_between_two_close_canonical_customers_gets_a_third_identity(self):
+        """CONTRACT CHANGE, 2026-12-13 — renamed from
+        test_conflict_between_two_close_canonical_customers_leaves_canonical_id_unset.
+        Same reasoning as the ambiguous-party test above: a CONFLICT means
+        "we cannot tell WHICH of these two it is", not "this is nobody".
+
+        The safety property this was really protecting is unchanged and
+        is asserted below: the party is never absorbed into EITHER
+        candidate, and a human still has to choose.
+        """
         # Same fixture difflib has already confirmed produces CONFLICT
-        # (see test_phase28c_conflict_identity.py).
-        resolve_or_create_canonical_customer("Anand Traders And Company", "sales", self.identity_store)
-        resolve_or_create_canonical_customer("Anand Agencies And Company", "sales", self.identity_store)
+        # (see test_phase28c_conflict_identity.py), re-calibrated there
+        # for the 2026-12-13 normalizer and mirrored here.
+        a = resolve_or_create_canonical_customer("Anand Traders And Associates", "sales", self.identity_store)
+        b = resolve_or_create_canonical_customer("Anand Agencies And Associates", "sales", self.identity_store)
         sales_fixture = pd.DataFrame([
-            {"date": pd.Timestamp("2026-04-01"), "voucher_no": "S-4", "party": "Anand Tragies And Company", "vch_type": "Sales", "amount": 4000.0},
+            {"date": pd.Timestamp("2026-04-01"), "voucher_no": "S-4", "party": "Anand Tragies And Associates", "vch_type": "Sales", "amount": 4000.0},
         ])
         self._run_ingestion(sales=sales_fixture)
 
         stored = self.tally_store.list_all("sales")[0]
-        self.assertIsNone(stored["data"]["canonical_customer_id"])
+        stored_id = stored["data"]["canonical_customer_id"]
+        self.assertIsNotNone(stored_id)
+        self.assertNotEqual(stored_id, a["canonical_customer_id"])
+        self.assertNotEqual(stored_id, b["canonical_customer_id"])
+
         pending = self.identity_store.list_pending_reviews()
         self.assertEqual(len(pending), 1)
         self.assertIsNotNone(pending[0].conflicting_canonical_id)

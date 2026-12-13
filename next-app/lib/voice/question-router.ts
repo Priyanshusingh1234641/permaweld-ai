@@ -1,3 +1,5 @@
+import { normalizeTranscript } from "./command-matcher";
+
 // PermaBot analyst mode, 2026-12-13 — THE VOICE BUG FIX.
 //
 // THE BUG. Typed questions were answered properly and spoken ones were
@@ -104,40 +106,15 @@ const COMMAND_PREFIXES = [
   "dikhao", "dikhaiye", "kholo", "khol",
 ];
 
-// This module deliberately does NOT reuse command-matcher.ts's own
-// normalizeTranscript(), and the reason is a real, verified bug there
-// rather than a style preference.
+// Normalization is command-matcher.ts's own normalizeTranscript(), so
+// the two layers can never disagree about what the words are.
 //
-// That function strips punctuation with `.replace(/[^\w\s']/g, "")`, and
-// JavaScript's `\w` is ASCII-only — so it deletes every Devanagari
-// character. Measured 2026-12-13:
-//
-//   normalizeTranscript("पिछले साल के मुकाबले सेल्स क्यों कम हुई")  ===  " "
-//
-// It has never mattered for the matcher itself: command-intents.ts
-// contains zero Devanagari triggers (checked — all its Hindi triggers
-// are written in Latin script, "pnl dikhao", "gst batao"), so there was
-// never a Devanagari string for it to fail to match. It matters a great
-// deal here, because a Hindi question asked in Devanagari is exactly the
-// case this router has to catch, and reusing that normalizer would hand
-// this function an empty string and silently classify every Hindi
-// question as "not a question" — the original bug, in a new place.
-//
-// So: a Unicode-aware normalizer, using \p{L}/\p{N}/\p{M} with the `u`
-// flag to keep letters, digits and combining marks in ANY script while
-// dropping the punctuation. The matcher's own normalizer is left alone;
-// changing it would alter command matching for every existing intent,
-// which is well outside this task.
-const NON_WORD_UNICODE = /[^\p{L}\p{N}\p{M}\s']/gu;
-
-function normalizeForQuestionShape(text: string): string {
-  return (text || "")
-    .toLowerCase()
-    .trim()
-    .replace(NON_WORD_UNICODE, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
+// This module briefly carried a duplicate of it. That was a workaround
+// for a real bug in the shared one — it stripped punctuation with
+// ASCII-only `\w`, which deleted every Devanagari character and
+// normalized a Hindi question to a single space. That has since been
+// fixed at the source (see that function's own comment), so the
+// duplicate is gone and there is one normalizer again.
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -173,7 +150,7 @@ export interface QuestionShape {
  * (a speech recognizer frequently returns no punctuation at all).
  */
 export function classifyQuestionShape(rawTranscript: string): QuestionShape {
-  const transcript = normalizeForQuestionShape(rawTranscript);
+  const transcript = normalizeTranscript(rawTranscript);
   if (!transcript) return { isQuestion: false, signals: [] };
 
   // A leading "open"/"show"/"dikhao" is an instruction about the UI. The
