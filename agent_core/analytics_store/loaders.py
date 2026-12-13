@@ -317,11 +317,39 @@ def load_payable() -> tuple[list[dict], dict]:
     return _load_current_bills_table("payable")
 
 
+def _current_snapshot_records(entity_type: str):
+    """The records the LATEST sync of a snapshot entity actually returned,
+    falling back to every record when no manifest exists yet.
+
+    Added 2026-12-13 for the SAME bug the 7 PM report had: `stock_item_
+    current` is keyed by `name` alone and the store is append-only, so an
+    item RENAMED in Tally leaves its pre-rename record behind and gets
+    counted twice. Measured live — "JF5X-8-25MM  REPAIR KIT" renamed to
+    "JF5X-8-25MM  REPAIR KIT( Without Orifice)", both rows holding 15
+    No's / Rs 69,830.42, so TLV Traps read Rs 30,55,596.79 against
+    Tally's Rs 29,85,766.37.
+
+    Fixing only agent_core/tally_history/stock_summary.py would have left
+    PermaBot and every analytics-store stock figure still double-counting
+    while the PDF report read correctly — two sources of truth
+    disagreeing by Rs 69,830.42, which is worse than one wrong number.
+
+    The fallback matters: an empty snapshot must never be mistaken for
+    "the business holds no stock"."""
+    from agent_core.tally_history.bills_current import latest_snapshot_records
+    from agent_core.tally_history.snapshot_manifest import SNAPSHOT_ENTITY_TYPES
+
+    store = get_tally_historical_store()
+    if entity_type not in SNAPSHOT_ENTITY_TYPES:
+        return store.list_all(entity_type)
+    records, _company, _synced_at = latest_snapshot_records(entity_type, store=store)
+    return records or store.list_all(entity_type)
+
+
 def _flatten_stock(entity_type: str, balance_field: str) -> tuple[list[dict], dict]:
     from agent_core.tally_history.cross_company_dedup import dedupe_cross_company_ledger_records
 
-    store = get_tally_historical_store()
-    records = dedupe_cross_company_ledger_records(store.list_all(entity_type))
+    records = dedupe_cross_company_ledger_records(_current_snapshot_records(entity_type))
     rows = []
     for rec in records:
         d = dict(rec["data"])
@@ -551,7 +579,7 @@ def load_products() -> tuple[list[dict], dict]:
     from agent_core.tally_history.cross_company_dedup import dedupe_cross_company_ledger_records
 
     store = get_tally_historical_store()
-    current = dedupe_cross_company_ledger_records(store.list_all("stock_item_current"))
+    current = dedupe_cross_company_ledger_records(_current_snapshot_records("stock_item_current"))
     master = dedupe_cross_company_ledger_records(store.list_all("stock_item_master"))
 
     opening_index: dict[str, dict[str, Any]] = {}

@@ -89,6 +89,25 @@ def _amount_or_na(value: Any, as_of: str | None) -> str:
     return _inr(value)
 
 
+
+def _vs_last_month(h: dict[str, Any]) -> str:
+    """The "vs same days last month" half of headline tile 1, with the
+    real delta and percentage. Owner request, 2026-12-13: the tile
+    already showed both figures side by side and left the reader to do
+    the subtraction. Returns "" when last month's figure is unavailable
+    -- never a fabricated 0% against an unknown base."""
+    last = (h.get("sales_same_days_last_month") or {}).get("total")
+    this = (h.get("sales_month_to_date") or {}).get("total")
+    if last == NOT_AVAILABLE or last is None:
+        return ""
+    out = f"<br/>vs {_inr(last)}"
+    if this == NOT_AVAILABLE or this is None or not last:
+        return out
+    delta = this - last
+    pct = (delta / abs(last)) * 100
+    colour = "#2E7D32" if delta >= 0 else "#C62828"
+    return out + f' <font color="{colour}">({"+" if delta >= 0 else ""}{pct:.0f}%)</font>'
+
 def _count_or_na(value: Any) -> str:
     if value == NOT_AVAILABLE or value is None:
         return "Not available"
@@ -242,13 +261,22 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
 
         # ── Headline ─────────────────────────────────────────────
         h = v2["headline"]
+        pay = v2.get("payables") or {}
+        pnl = v2.get("pnl") or {}
         tiles = [
-            ("Sales this month (vs same days last month)", f"{_amount_or_na(h['sales_month_to_date']['total'], h['sales_month_to_date']['data_as_of'])}" + (f"<br/>vs {_inr(h['sales_same_days_last_month']['total'])}" if h["sales_same_days_last_month"]["total"] != NOT_AVAILABLE else ""), DARK_GREEN),
+            ("Sales this month (vs same days last month)", f"{_amount_or_na(h['sales_month_to_date']['total'], h['sales_month_to_date']['data_as_of'])}" + _vs_last_month(h), DARK_GREEN),
             ("Sales FY to date (vs last FY same period)", f"{_amount_or_na(h['sales_fy_to_date']['total'], h['sales_fy_to_date']['data_as_of'])}" + (f"<br/>vs {_inr(h['sales_last_fy_same_period']['total'])}" if h["sales_last_fy_same_period"]["total"] != NOT_AVAILABLE else ""), DARK_GREEN),
             ("Outstanding total", _amount_or_na(h["outstanding_total"], h["outstanding_data_as_of"]), DARK_BLUE if h["outstanding_total"] != NOT_AVAILABLE else RED),
             ("Overdue &gt; 90 days", _amount_or_na(h["overdue_90_plus"], h["outstanding_data_as_of"]), AMBER if (isinstance(h["overdue_90_plus"], (int, float)) and h["overdue_90_plus"] > 0) else DARK_GREEN),
             ("Stock value", _amount_or_na(h["stock_value"], h["stock_value_as_of"]), DARK_BLUE),
             ("Critical stock items", _count_or_na(h["critical_stock_items"]), RED if (isinstance(h["critical_stock_items"], int) and h["critical_stock_items"] > 0) else DARK_GREEN),
+            # Owner request, 2026-12-13 -- what we OWE and whether we are
+            # PROFITABLE. Put here, in the existing tile grid, rather than
+            # in a section of their own: the report already filled the
+            # owner's three-page budget, and a new tile row plus a new
+            # section header cost most of a page between them.
+            ("We owe (Sundry Creditors)", _amount_or_na(pay.get("total"), pay.get("data_as_of")), RED),
+            ("Net profit (FY to date)", _amount_or_na(pnl.get("net_profit"), None), DARK_BLUE),
         ]
         elements += self._section_header("Headline", "\U0001F4CA")
         elements.append(self._headline_tiles(tiles))
@@ -369,6 +397,37 @@ class DailyBusinessReportPDF(PermaweldPDFGenerator):
         elements.append(Spacer(1, 5))
 
         # ── Stock ────────────────────────────────────────────────
+        # Payables detail -- owner request, 2026-12-13. The two headline
+        # figures are tiles above; only what a tile cannot carry lives
+        # here, and it is kept to one line plus one table to stay inside
+        # the owner's three-page budget.
+        if pay.get("data_source_warning_needed") or (pnl.get("data_source") and not pnl.get("is_real_tally_data")):
+            elements.append(Paragraph(
+                f'<font color="#C62828"><b>P&amp;L basis: {pnl.get("data_source")} &mdash; NOT real accounting data.</b></font>',
+                self.normal_style,
+            ))
+        if pay.get("top_suppliers"):
+            billwise = ""
+            if pay.get("bill_wise_total") not in (None, NOT_AVAILABLE):
+                billwise = (
+                    f" Bill-wise {_inr(pay['bill_wise_total'])} over "
+                    f"{_count_or_na(pay.get('bill_count'))} bills; the tile above is Tally's group balance."
+                )
+            elements.append(Paragraph(
+                f"<b>Payables</b> &mdash; {_count_or_na(pay.get('supplier_count'))} suppliers with open bills.{billwise}",
+                self.normal_style,
+            ))
+            elements.append(self._wrap_table(
+                ["Top suppliers by open amount", "Open amount", "Bills", "Oldest"],
+                [[sup["name"], _inr(sup["amount"]), str(sup["bill_count"]), _days_or_na(sup["max_overdue_days"])]
+                 for sup in pay["top_suppliers"]],
+                col_widths=[85 * mm, 45 * mm, 20 * mm, 30 * mm], left_align_cols={0},
+            ))
+            elements.append(Spacer(1, 5))
+        elif pay.get("total") == NOT_AVAILABLE:
+            elements.append(self._no_data_line("Payables data has not been received from Tally."))
+            elements.append(Spacer(1, 5))
+
         st = v2["stock"]
         elements += self._section_header("Stock", "\U0001F4E6")
         elements.append(self._headline_tiles([

@@ -638,6 +638,98 @@ def compute_approvals_and_quotations_section() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def compute_payables_section() -> dict[str, Any]:
+    """What WE owe — owner request, 2026-12-13. The report covered
+    receivables in detail and payables not at all.
+
+    `total` is Tally's own Sundry Creditors Balance-Sheet group total, the
+    same figure and the same source as the Outstanding page's payables
+    headline (bills_current.headline_for(PAYABLE)) — deliberately NOT a
+    sum of the bill register, because the two disagree and the group
+    total is the one the owner treats as authoritative. The bill-wise
+    total is reported alongside so the difference is visible rather than
+    hidden, exactly as the receivables side already does.
+
+    Top suppliers come from the bill register (the group total has no
+    party breakdown), so they will not add up to `total`. Said plainly in
+    `top_suppliers_basis` rather than left for the reader to trip over."""
+    from agent_core.tally_history.bills_current import (
+        PAYABLE,
+        current_payables,
+        headline_for,
+        snapshot_is_exact,
+    )
+
+    try:
+        headline = headline_for(PAYABLE)
+        snapshot = current_payables()
+    except Exception as exc:  # noqa: BLE001 — a section must never crash the report
+        return {
+            "total": NOT_AVAILABLE, "total_source": None, "data_as_of": None,
+            "bill_wise_total": NOT_AVAILABLE, "bill_count": NOT_AVAILABLE,
+            "supplier_count": NOT_AVAILABLE, "top_suppliers": [],
+            "top_suppliers_basis": None, "exception": str(exc),
+        }
+
+    total = headline.get("amount") if headline.get("available") else NOT_AVAILABLE
+    top_suppliers: list[dict[str, Any]] = []
+    if snapshot.available:
+        top_suppliers = [
+            {"name": p["party"], "amount": p["total_outstanding"], "bill_count": p["bill_count"],
+             "max_overdue_days": p["max_overdue_days"]}
+            for p in snapshot.by_party()[:5]
+        ]
+
+    return {
+        "total": total if total is not None else NOT_AVAILABLE,
+        "total_source": headline.get("source_label"),
+        "data_as_of": headline.get("synced_at"),
+        "bill_wise_total": snapshot.total if snapshot.available else NOT_AVAILABLE,
+        "bill_count": snapshot.bill_count if snapshot.available else NOT_AVAILABLE,
+        "supplier_count": snapshot.party_count if snapshot.available else NOT_AVAILABLE,
+        "top_suppliers": top_suppliers,
+        "top_suppliers_basis": "Tally Bills Payable register (party-wise); the total above is Tally's Sundry Creditors group balance, so the two need not agree.",
+        "snapshot_is_exact": snapshot_is_exact(PAYABLE),
+    }
+
+
+def compute_pnl_section() -> dict[str, Any]:
+    """FY-to-date profitability — owner request, 2026-12-13.
+
+    Reads `smart_accounts.calculate_pl()`, which is EXACTLY what the P&L
+    page serves (fastapi_service/routers/accounts.py's /accounts/pl), so
+    the report and that page can never disagree.
+
+    `data_source` is carried through and must be shown. In Tally-only
+    mode calculate_pl() reads Tally's own P&L; if Tally has no P&L for
+    the period — or is simply unreachable — it falls back to a labelled
+    HEURISTIC ESTIMATE. That fallback is real accounting-shaped output
+    with a fabricated basis, so a reader has to be told which one they
+    are looking at. Observed live on 2026-12-12 returning
+    `heuristic_estimate` with net profit -Rs 1,80,000 while Tally was
+    down; the figure looked plausible and was meaningless."""
+    try:
+        from smart_accounts import calculate_pl
+
+        pl = calculate_pl() or {}
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "net_profit": NOT_AVAILABLE, "revenue": NOT_AVAILABLE, "gross_profit": NOT_AVAILABLE,
+            "data_source": None, "is_real_tally_data": False, "exception": str(exc),
+        }
+
+    source = pl.get("data_source")
+    return {
+        "net_profit": pl.get("net_profit", NOT_AVAILABLE),
+        "revenue": pl.get("total_revenue", pl.get("billing_revenue", NOT_AVAILABLE)),
+        "gross_profit": pl.get("gross_profit", NOT_AVAILABLE),
+        "np_margin": pl.get("np_margin"),
+        "data_source": source,
+        # The one thing a reader must not have to infer.
+        "is_real_tally_data": source == "tally",
+    }
+
+
 def compute_headline(sales: dict[str, Any], outstanding: dict[str, Any], ageing: dict[str, Any], stock: dict[str, Any]) -> dict[str, Any]:
     return {
         "sales_month_to_date": sales["month_to_date"],
@@ -818,6 +910,10 @@ def compute_report_v2(report_date: date_cls) -> dict[str, Any]:
     dispatch = compute_dispatch_section()
     tenders = compute_tenders_section(report_date)
     approvals_quotations = compute_approvals_and_quotations_section()
+    # Owner request, 2026-12-13 — the report had receivables in detail
+    # and neither payables nor profitability at all.
+    payables = compute_payables_section()
+    pnl = compute_pnl_section()
 
     headline = compute_headline(sales, outstanding, collections, stock)
     actions = compute_todays_actions(collections, stock, tenders)
@@ -838,6 +934,8 @@ def compute_report_v2(report_date: date_cls) -> dict[str, Any]:
         "todays_actions": actions,
         "sales": sales,
         "collections": collections,
+        "payables": payables,
+        "pnl": pnl,
         "stock": stock,
         "dispatch": dispatch,
         "tenders": tenders,

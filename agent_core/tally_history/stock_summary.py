@@ -97,23 +97,49 @@ def build_stock_summary(stock_item_current_records: list[dict[str, Any]], stock_
 
 
 def build_stock_summary_from_store(store: Any = None) -> dict[str, Any]:
-    """Read-only convenience wrapper — calls list_all("stock_item_
-    current")/("stock_item_master") and hands the result to
-    build_stock_summary() above. `store` is injectable for tests;
-    defaults to the real singleton.
+    """Read-only convenience wrapper feeding build_stock_summary() above.
+    `store` is injectable for tests; defaults to the real singleton.
 
     dedupe_cross_company_ledger_records() — real bug found live,
     2026-12-02 (MD-priority reconciliation pass): the same stock item
     can be synced under more than one company; see that function's own
-    docstring (written for the identical ledger_outstanding case)."""
+    docstring (written for the identical ledger_outstanding case).
+
+    SNAPSHOT MANIFEST, 2026-12-13 — the item rows now come from
+    `latest_snapshot_records("stock_item_current")`, i.e. only the keys
+    the LATEST sync actually returned, instead of `list_all()`.
+
+    The real bug: `stock_item_current` is keyed by `name` alone and the
+    store is append-only, so an item RENAMED in Tally leaves its
+    pre-rename record behind forever and this function counted the item
+    twice. Measured live — "JF5X-8-25MM  REPAIR KIT" was renamed to
+    "JF5X-8-25MM  REPAIR KIT( Without Orifice)" between the 8-Dec and
+    13-Dec syncs, both records holding 15 No's / Rs 69,830.42, so TLV
+    Traps read Rs 30,55,596.79 against Tally's Rs 29,85,766.37. That
+    Rs 69,830.42 was the 7 PM report's entire stock variance.
+
+    `stock_item_master` deliberately still uses `list_all()`: it is only
+    read to build the name -> stock-group index, where a leftover entry
+    for a renamed-away item is harmless (nothing iterates it), and
+    narrowing it would risk losing the group for an item whose master
+    sync and current-balance sync disagree."""
+    from agent_core.tally_history.bills_current import latest_snapshot_records
     from agent_core.tally_history.cross_company_dedup import dedupe_cross_company_ledger_records
 
     if store is None:
         from agent_core.tally_history.store import get_tally_historical_store
 
         store = get_tally_historical_store()
+
+    current_records, _company, _synced_at = latest_snapshot_records("stock_item_current", store=store)
+    if not current_records:
+        # No manifest AND no current-company rows — fall back to the old
+        # behaviour rather than silently reporting zero stock. An empty
+        # snapshot must never be mistaken for "the business holds nothing".
+        current_records = store.list_all("stock_item_current")
+
     return build_stock_summary(
-        dedupe_cross_company_ledger_records(store.list_all("stock_item_current")),
+        dedupe_cross_company_ledger_records(current_records),
         dedupe_cross_company_ledger_records(store.list_all("stock_item_master")),
     )
 

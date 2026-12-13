@@ -53,7 +53,28 @@ DEFAULT_STORE_FILE = "snapshot_manifests.json"
 
 # Entity types whose sync is a full current-state snapshot. Only these
 # get a manifest; a voucher register neither needs nor gets one.
-SNAPSHOT_ENTITY_TYPES: tuple[str, ...] = ("outstanding", "payable", "stock", "ledger_outstanding")
+#
+# `stock_item_current` added 2026-12-13 — it had every property this
+# module exists for and none of the protection. Keyed by `name` alone
+# (keys.py's _MASTER_NAME_ONLY) and append-only, so when an item is
+# RENAMED in Tally the new name lands as a new record and the old one
+# lingers forever; `build_stock_summary_from_store()` summed both and
+# counted the item twice.
+#
+# Found live: "JF5X-8-25MM  REPAIR KIT" was renamed to
+# "JF5X-8-25MM  REPAIR KIT( Without Orifice)" in Tally between the
+# 8-Dec and 13-Dec syncs. Both records carried 15 No's / Rs 69,830.42,
+# so the app's TLV Traps total read Rs 30,55,596.79 against Tally's
+# Rs 29,85,766.37 — over by exactly one copy, Rs 69,830.42, which is
+# the stock variance the 7 PM report carried since 8-Dec.
+#
+# A rename is indistinguishable from "a new item plus a deleted one" in
+# Tally's XML feed (no GUID is exposed — see keys.py), so no key change
+# can fix this. A manifest can: it records which keys the fetch actually
+# returned, so the renamed-away name simply stops being current.
+SNAPSHOT_ENTITY_TYPES: tuple[str, ...] = (
+    "outstanding", "payable", "stock", "ledger_outstanding", "stock_item_current",
+)
 
 # How many manifests to keep per (entity_type, company). Enough to see
 # recent history and debug a bad sync, bounded so the file cannot grow
