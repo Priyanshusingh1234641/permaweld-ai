@@ -106,12 +106,30 @@ computed both ways, by name and by canonical id:
 
 | cohort | by name | by canonical id |
 |---|---|---|
-| LOST (2025-26, not 2026-27) | 96 customers, ₹1,75,81,933 | 96 customers, ₹1,75,81,933 |
-| GAINED (2026-27, not 2025-26) | 76 customers, ₹2,47,77,651 | 76 customers, ₹2,47,77,651 |
+| LOST (2025-26, not 2026-27) | 96 customers, ₹1,75,81,933.36 | 96 customers, ₹1,75,81,933.36 |
+| GAINED (2026-27, not 2025-26) | 76 customers, ₹2,47,77,651.13 | 75 customers, ₹2,47,72,695.13 |
 
-Identical, to the rupee. Before the fix the id-based cohort reported
-**132** lost against the correct 96 — 36 live customers wrongly declared
-lost.
+LOST is identical to the paisa. Before the fix the id-based cohort
+reported **132** lost against the correct 96 — 36 live customers wrongly
+declared lost.
+
+**GAINED differs by exactly one entry, and the id-based side is the
+correct one** (re-measured 2026-12-14; an earlier version of this table
+reported 76/₹2,47,77,651 on both sides, which was wrong). The difference
+is ₹4,956 — the single `Cash` voucher described above. Grouping by
+*name* treats the string `Cash` as a customer that first appears in
+2026-27 and therefore counts it as newly gained; grouping by canonical
+id correctly leaves it out, because a cash ledger has no customer
+identity by design. So the two groupings agree on every real customer
+and disagree only about whether a cash ledger is one.
+
+That is the honest statement of the acceptance criterion: **spelling no
+longer changes the answer** — which is what was broken — but a
+name-grouped cohort query still has a separate, pre-existing flaw of its
+own, in that it cannot tell a ledger from a customer. A cohort question
+should be grouped by `canonical_customer_id`, with `NOT EXISTS` (never
+`NOT IN`); that guidance is in the data dictionary and the analysis
+prompt.
 
 **"Must match Tally ledger-wise sales"** — grand total ₹29,21,35,189.33;
 summed per canonical id ₹29,21,35,189.33; summed per ledger name
@@ -159,6 +177,52 @@ that "a third of vouchers have a NULL id" was removed from both.
   its whole 8 MB JSON on every record save, and the migration saves
   ~1,100 times. Fine for a one-off, but a batched save would be worth
   adding before anyone runs it routinely.
+
+## Follow-up, 2026-12-14 — two entity types the backfill never covered
+
+Re-verifying the above against the live store found one more record with
+a NULL id that should have had one: `ADITYA INTERNATIONAL CO.`, a real
+supplier, on its single Debit Note — while the same party carried
+`cust_8bf989f65e12a562` correctly on all 12 of its `purchase` vouchers.
+
+Cause: `scripts/migrate_customer_identity_normalization.py`'s
+`VOUCHER_ENTITY_TYPES` listed nine entity types, but
+`agent_core/tally_history/ingestion.py` tags eleven — `purchase_return`
+and `contra` were missing, so the 2026-12-13 backfill examined neither
+and left both on their pre-fix ids. `contra` turned out to have no
+affected rows (all 194 are bank/cash transfers, correctly excluded);
+`purchase_return` had the one.
+
+Both types were added to the list and the migration re-run. It is
+idempotent: step 1 reported 0 re-normalizations and 0 merges (the
+2026-12-13 run had converged) and the backfill changed exactly 1 record.
+The analytics store was rebuilt afterwards.
+
+The list and ingestion's tagging scope are now pinned together by
+`tests/test_customer_identity_normalization.py::
+TestBackfillCoversEveryTaggedEntityType`, which fails with the exact
+missing type names if they ever drift apart again (mutation-verified).
+`stock` stays deliberately out of the list and has its own assertion.
+
+### Unmapped rows that remain, by table (after this follow-up)
+
+| table | rows | no id | why |
+|---|---|---|---|
+| sales | 1,678 | **1** | the ₹4,956 `Cash` sale |
+| purchase | 108 | 0 | — |
+| sales_return | 29 | 0 | — |
+| purchase_return | 2 | **0** | was 1 before this follow-up |
+| receipt | 1,667 | 95 | all bank/cash/suspense ledgers |
+| payment | 3,501 | 2,495 | all bank/cash ledgers |
+| journal | 1,868 | 556 | 543 have no party at all; the rest are cash/internal |
+| sales_tax | 1,685 | 8 | 7 have no party; 1 is the `Cash` sale |
+
+Checked directly rather than assumed: **zero** of the unmapped parties in
+`receipt` or `journal` belong to a Tally Debtors group — i.e. not one of
+them is a customer. `quotations` (10) and `tenders` (28) still carry
+unmapped rows; those come from the desk Excel/JSON sources, resolve
+read-only via `loaders._canonical_id_for()` (which by design never
+creates an identity on a rebuild), and are out of scope here.
 
 ## Backup
 

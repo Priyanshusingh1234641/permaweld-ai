@@ -303,5 +303,56 @@ class TestReviewResolutionAfterTheFix(_StoreTest):
         self.assertEqual(len(self.store.list_customers()), 2, "both remain live customers")
 
 
+class TestBackfillCoversEveryTaggedEntityType(unittest.TestCase):
+    """The migration's backfill list and ingestion's tagging scope have to
+    agree. They did not: `purchase_return` and `contra` were tagged at
+    ingestion but absent from VOUCHER_ENTITY_TYPES, so the 2026-12-13
+    backfill never re-resolved them and one real supplier (ADITYA
+    INTERNATIONAL CO., already holding an id on its 12 `purchase`
+    vouchers) kept a stale NULL on its debit note.
+
+    Hermetic: reads the two module-level declarations, touches no store.
+    """
+
+    def test_every_ingestion_tagged_entity_type_is_in_the_backfill_list(self):
+        import importlib.util
+        import sys
+        from pathlib import Path
+
+        from agent_core.tally_history.ingestion import _VOUCHER_ENTITY_FETCHERS
+
+        spec = importlib.util.spec_from_file_location(
+            "_migrate_cin",
+            Path(__file__).resolve().parents[1] / "scripts" / "migrate_customer_identity_normalization.py",
+        )
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["_migrate_cin"] = module
+        spec.loader.exec_module(module)
+
+        tagged = {entity for entity, _fetcher in _VOUCHER_ENTITY_FETCHERS}
+        missing = sorted(tagged - set(module.VOUCHER_ENTITY_TYPES))
+        self.assertEqual(
+            missing,
+            [],
+            "these entity types get a canonical_customer_id at ingestion but the "
+            f"migration would never re-resolve them: {missing}",
+        )
+
+    def test_stock_is_still_deliberately_excluded(self):
+        """The one type that must NOT be in the list — it has no party."""
+        import importlib.util
+        import sys
+        from pathlib import Path
+
+        spec = importlib.util.spec_from_file_location(
+            "_migrate_cin2",
+            Path(__file__).resolve().parents[1] / "scripts" / "migrate_customer_identity_normalization.py",
+        )
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["_migrate_cin2"] = module
+        spec.loader.exec_module(module)
+        self.assertNotIn("stock", module.VOUCHER_ENTITY_TYPES)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -60,11 +60,19 @@ from agent_core.customer_identity.models import CanonicalCustomerRecord
 from agent_core.customer_identity.store import CustomerIdentityStore, get_customer_identity_store
 
 # Voucher entity types that carry a `party` and therefore an identity.
+# Kept in step with agent_core/tally_history/ingestion.py's own tagging
+# scope: every entity type _attach_canonical_identity() tags must appear
+# here, or the backfill silently leaves that type on its pre-fix ids.
+# `purchase_return` and `contra` were missing on the 2026-12-13 run and
+# were added 2026-12-14 after one real party (ADITYA INTERNATIONAL CO.,
+# a live supplier already carrying cust_8bf989f65e12a562 on its 12
+# `purchase` vouchers) was found still NULL on its single debit note.
 # "stock" has no customer field at all and is deliberately absent, the
-# same exclusion agent_core/tally_history/ingestion.py makes.
+# same exclusion ingestion makes.
 VOUCHER_ENTITY_TYPES = (
     "sales", "sales_detail", "purchase", "purchase_detail",
     "receipt", "payment", "journal", "outstanding", "sales_return",
+    "purchase_return", "contra",
 )
 
 SOURCE_SYSTEM = "tally_history"
