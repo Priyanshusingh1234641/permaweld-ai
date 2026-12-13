@@ -900,6 +900,10 @@ def ai_chat(body: AiChatRequest) -> dict[str, Any]:
             "duration_ms": None,
             "request_id": None,
             "ui_actions": [],
+            # PermaBot analyst mode, 2026-12-13 — same "present on every
+            # response shape" convention as ui_actions above. A turn that
+            # failed before reaching the model drew no chart.
+            "charts": [],
             "speech_text": None,
         }
 

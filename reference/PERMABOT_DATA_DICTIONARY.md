@@ -46,7 +46,7 @@ allowed or refused — is appended to
 ---
 
 
-_Generated 2026-12-07 — 22 tables available._
+_Generated 2026-12-13 — 22 tables available._
 
 ```
 TABLE v_customers — one row per real customer. The customer dimension. Join any voucher view to this on canonical_customer_id to get a real name.
@@ -106,8 +106,8 @@ TABLE v_sales_vouchers — one row per sales voucher (invoice). THE authoritativ
   - month: Calendar month, 'YYYY-MM'.
   - voucher_no: Tally invoice/voucher number.
   - voucher_type: Tally voucher type, e.g. 'Sales'.
-  - customer_name: The customer's real name.
-  - canonical_customer_id: Join key only — never shown to the user.
+  - customer_name: The customer's real name. ALWAYS populated — it falls back to the voucher's own party name when identity matching found nothing, so this is the column to group and match customers on.
+  - canonical_customer_id: Join key only — never shown to the user. NULL on about a third of real vouchers (identity never resolved) — see the cohort NOTE below before matching customers on it.
   - customer_state: Customer's state, where known.
   - sales_value: Invoice value in rupees, positive. This is the figure that matches Tally's own Sales Register.
   - taxable_value: Taxable value of this voucher; NULL when the voucher has no detail record.
@@ -118,6 +118,8 @@ TABLE v_sales_vouchers — one row per sales voucher (invoice). THE authoritativ
   - place_of_supply: State of supply recorded on the voucher.
   NOTE: sales_value was independently verified live against Tally's own Sales Register (2026-12-02) and matches exactly for a given period/customer/state.
   NOTE: This view has NO product breakdown — for product questions use v_sales_lines.
+  NOTE: CUSTOMER COHORTS (lost / new / reduced customers) — MATCH ON customer_name, NOT canonical_customer_id. Measured 2026-12-13: 557 of 1,678 sales vouchers (33%) carry a NULL canonical_customer_id because identity matching never resolved them. Since NULL never equals NULL, a cohort query joined on that id reports EVERY unresolved customer as 'lost' even while they are actively buying — verified live: HINDALCO INDUSTRIES LTD. (all 30 vouchers NULL-id) was reported lost despite Rs 51.2 lakh of sales in the later period. customer_name is always populated and gives the right answer.
+  NOTE: CUSTOMER COHORTS, second trap: use NOT EXISTS, never NOT IN (SELECT ...). NOT IN against a column holding any NULL returns ZERO ROWS, silently — the query looks like it ran and proves nobody was lost. Verified 2026-12-13 on this exact data.
   NOTE: Sales returns (credit notes) are NOT deducted here. v_sales_returns holds them separately.
   NOTE: The tax columns here (taxable_value, cgst/sgst/igst, gst_amount, place_of_supply) are joined from the voucher's detail record and are NULL for a voucher that has none — so a GST TOTAL built from this view is incomplete. Use v_sales_tax for any GST figure; these columns are here only so a per-invoice answer can show tax alongside the invoice value.
 

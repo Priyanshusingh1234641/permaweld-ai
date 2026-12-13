@@ -24,6 +24,7 @@ import threading
 from typing import Any, Callable, Iterator
 
 from agent_core.llm.client import ChatResult, ClaudeUnavailableError, regenerate_speech_text, run_chat
+from agent_core.llm.analysis_mode import classify_analysis_question
 from agent_core.llm.config import get_llm_config
 from agent_core.llm.context_resolution import classify_reference
 from agent_core.llm.conversation_context import ACTION_TYPE_TO_VIEW, get_conversation_context_store
@@ -42,6 +43,7 @@ from agent_core.llm.system_prompt import (
     parse_voice_response,
     redact_sensitive_numbers_for_speech,
     speech_text_matches_language_rule,
+    strip_unspeakable_markup,
 )
 from agent_core.llm.telemetry import AiChatTelemetry, get_ai_chat_telemetry
 from agent_core.llm.tools import AGENT_CORE_TOOL_EXECUTORS, is_tool_allowed, tool_schemas_for_channel
@@ -245,6 +247,9 @@ def _unavailable_result(reason: str) -> dict[str, Any]:
         # Phase 72 — present on every response shape so the frontend type
         # never needs an optional/undefined check for this field.
         "ui_actions": [],
+        # PermaBot analyst mode, 2026-12-13 — same reasoning as ui_actions
+        # above. A failed turn drew no chart, by construction.
+        "charts": [],
         # Phase 83B — same reasoning as ui_actions above.
         "active_context": None,
         # Generative JARVIS Voice — same reasoning as ui_actions above;
@@ -321,14 +326,50 @@ def _finalize_voice_speech(display_text_raw: str, voice_language: str | None, co
     run_chat() tool_result bug it found during its own verification."""
     display_text, speech_text = parse_voice_response(display_text_raw)
 
-    if voice_language == "english":
-        speech_text = None
-    elif speech_text and not speech_text_matches_language_rule(speech_text, voice_language):
-        regenerated = regenerate_speech_text(display_text, voice_language, config=config)
-        speech_text = regenerated if regenerated and speech_text_matches_language_rule(regenerated, voice_language) else None
+    # PermaBot analyst mode, 2026-12-13 — the English branch below USED to
+    # discard Claude's SPEECH half entirely and speak display_text, which
+    # was safe and simpler while both halves said the same thing in 2-3
+    # sentences (see the docstring above: "English needs no script
+    # transformation at all"). It is no longer safe. The owner's
+    # 2026-12-13 instruction splits the two halves: DISPLAY now carries
+    # the COMPLETE answer, markdown table and all, while SPEECH is a 2-4
+    # sentence spoken summary (system_prompt.py's VOICE_CHANNEL_NOTE). On
+    # an English turn, speaking display_text would now read a pipe table
+    # and a "How calculated" line aloud.
+    #
+    # So English now keeps Claude's SPEECH half too — but it is still
+    # SCRIPT-CHECKED, which is the safety property the old
+    # discard-it-entirely branch was really providing ("zero risk of
+    # Claude drifting into Devanagari on an english turn"). That check
+    # does have an English rule: speech_text_matches_language_rule()
+    # returns False for any Devanagari in an "english" turn. So the two
+    # paths below differ only in what happens on failure:
+    #
+    #   english  — discard and fall back to display_text. Never
+    #              regenerate: an English turn has never made a second
+    #              Claude call here and must not start making one.
+    #   hindi/hinglish — one regeneration attempt, then the same
+    #              fall back to display_text. Unchanged.
+    #
+    # A missing or malformed DISPLAY/SPEECH block still falls back to
+    # display_text below, exactly as before.
+    if speech_text and not speech_text_matches_language_rule(speech_text, voice_language):
+        if voice_language == "english":
+            speech_text = None
+        else:
+            regenerated = regenerate_speech_text(display_text, voice_language, config=config)
+            speech_text = regenerated if regenerated and speech_text_matches_language_rule(regenerated, voice_language) else None
 
+    # PermaBot analyst mode, 2026-12-13 — strip markdown BEFORE the
+    # existing redact-then-group pipeline. Order matters for the same
+    # reason the redact/group order does: stripping first means a figure
+    # inside a bolded phrase (**Rs 86,391,585**) reaches the redaction
+    # and grouping steps as a bare number, in the contiguous-digit shape
+    # their own patterns expect. See strip_unspeakable_markup()'s
+    # docstring for what live verification found this turn.
+    speakable = strip_unspeakable_markup(speech_text if speech_text is not None else display_text)
     speech_text = apply_indian_number_grouping(
-        redact_sensitive_numbers_for_speech(speech_text if speech_text is not None else display_text, voice_language)
+        redact_sensitive_numbers_for_speech(speakable, voice_language)
     )
     return display_text, speech_text
 
@@ -406,15 +447,31 @@ def ask_business_question(
         return masked
     masked_message, masked_history, masked_snapshot, masking_session = masked
 
+    # PermaBot analyst mode, 2026-12-13 — classified from the user's OWN
+    # words (deterministic, hermetic, no model call: see
+    # agent_core/llm/analysis_mode.py). Deliberately classified on the
+    # UNMASKED original message, not masked_message: masking replaces
+    # customer/person names with tokens, and a token can neither create
+    # nor destroy a why/how/compare signal, so the two would classify
+    # identically — but reading the real message keeps the classifier's
+    # own tests independent of masking being on or off.
+    is_analysis, _analysis_signals = classify_analysis_question(message)
     system_prompt = build_system_prompt(
         role,
         channel=channel,
         context_snapshot=masked_snapshot,
         current_screen=current_screen,
         voice_language=voice_language,
+        is_analysis=is_analysis,
     )
     if masking_session is not None:
         system_prompt += MASKING_SYSTEM_PROMPT_NOTE
+
+    # The larger tool-call budget and the wall-clock deadline apply to an
+    # analysis turn ONLY — a lookup turn keeps exactly the config it had
+    # before this existed, with no deadline at all.
+    effective_config = config.for_analysis() if is_analysis else config
+    deadline_seconds = config.analysis_deadline_seconds if is_analysis else None
 
     try:
         chat_result: ChatResult = run_chat(
@@ -424,11 +481,12 @@ def ask_business_question(
             tool_schemas=tool_schemas_for_channel(channel),
             tool_executors=executors,
             is_tool_allowed=is_tool_allowed,
-            config=config,
+            config=effective_config,
             history=masked_history,
             username=username,
             masking_session=masking_session,
             channel=channel,
+            deadline_seconds=deadline_seconds,
         )
     except ClaudeUnavailableError as exc:
         result = _unavailable_result(str(exc))
@@ -500,6 +558,7 @@ def _prepare_call(
             "duration_ms": None,
             "request_id": None,
             "ui_actions": [],
+            "charts": [],
             "active_context": existing_context.snapshot() if existing_context else None,
             "speech_text": None,
         }
@@ -685,6 +744,11 @@ def _finalize_chat_result(
     # Owner requirement 6, 2026-12-06 — present (as None) on every
     # response shape, so the frontend never needs an undefined check for
     # these fields; same reasoning as ui_actions/active_context above.
+    # PermaBot analyst mode, 2026-12-13 — present (as an empty list) on
+    # every response shape, same "the frontend never needs an undefined
+    # check" convention ui_actions/active_context already follow. Already
+    # populated for a real answered turn by ChatResult.to_dict().
+    result.setdefault("charts", [])
     result.setdefault("error_category", None)
     result.setdefault("error_label", None)
     result.setdefault("error_detail", None)
@@ -729,9 +793,26 @@ class _StreamSplitter:
     original can safely be spoken ahead of it. Those two languages keep
     today's whole-utterance behavior: only the final "done" event (see
     ask_business_question_stream()) carries their speech_text. English
-    needs no such gate (speech_text is skipped and display_text is used
-    directly for "english" — see _finalize_voice_speech()), so it is the
-    one case where speaking the stream live is also safe. A malformed
+    needs no such gate — speech_text_matches_language_rule() has no
+    English rule to apply, so there is never a regeneration that could
+    invalidate an already-spoken sentence — making it the one case where
+    speaking the stream live is also safe.
+
+    PermaBot analyst mode, 2026-12-13 — WHAT this splits is unchanged (it
+    has always read forward from the SPEECH: marker, never from
+    DISPLAY:), but WHEN the first sentence arrives has changed, and
+    honestly so. DISPLAY now carries the complete answer rather than 2-3
+    sentences, so the SPEECH: marker — and therefore the first spoken
+    sentence — arrives only after the whole display answer has been
+    generated. On a long analysis turn that is several seconds of no
+    audio after the immediate client-side acknowledgement. It is a
+    deliberate trade for the owner's own requirement ("speak a short
+    spoken summary while the full answer + chart shows on screen"): the
+    user is not waiting on a blank screen, because the display_delta
+    events above stream the real answer in live the whole time. Emitting
+    SPEECH before DISPLAY would restore the old audio latency, but the
+    block order is load-bearing for parse_voice_response() and its tests,
+    so it is left alone rather than changed under this task. A malformed
     answer that never produces a DISPLAY:/SPEECH: block at all (same
     tolerant case parse_voice_response() already handles) simply never
     emits any live event — no crash, just no streaming benefit for that
@@ -804,8 +885,16 @@ class _StreamSplitter:
                 # can insert commas into a phone/account number, which
                 # then no longer matches the redaction patterns' bare-
                 # digit shape).
-                cleaned = apply_indian_number_grouping(redact_sensitive_numbers_for_speech(sentence, self._voice_language))
-                self._queue.put({"type": "speech_sentence", "text": cleaned})
+                # PermaBot analyst mode, 2026-12-13 — the same markdown
+                # strip _finalize_voice_speech() applies, so a sentence
+                # spoken LIVE can never differ from the same sentence
+                # spoken from the final speech_text. A sentence that is
+                # nothing but table markup strips to empty and is
+                # skipped rather than queued as silence.
+                speakable = strip_unspeakable_markup(sentence)
+                cleaned = apply_indian_number_grouping(redact_sensitive_numbers_for_speech(speakable, self._voice_language))
+                if cleaned.strip():
+                    self._queue.put({"type": "speech_sentence", "text": cleaned})
 
 
 def ask_business_question_stream(
@@ -864,15 +953,26 @@ def ask_business_question_stream(
         return
     masked_message, masked_history, masked_snapshot, masking_session = masked
 
+    # PermaBot analyst mode, 2026-12-13 — the SAME classification, the
+    # SAME widened budget, and the SAME prompt section as the non-
+    # streaming entrypoint above. Owner instruction, 2026-12-13: "Voice
+    # must use the SAME pipeline and answer as text" — a spoken
+    # "why did sales drop" must get the analyst treatment, not a shorter
+    # version of it, so this must never be left out of the voice path.
+    is_analysis, _analysis_signals = classify_analysis_question(message)
     system_prompt = build_system_prompt(
         role,
         channel=channel,
         context_snapshot=masked_snapshot,
         current_screen=current_screen,
         voice_language=voice_language,
+        is_analysis=is_analysis,
     )
     if masking_session is not None:
         system_prompt += MASKING_SYSTEM_PROMPT_NOTE
+
+    effective_config = config.for_analysis() if is_analysis else config
+    deadline_seconds = config.analysis_deadline_seconds if is_analysis else None
 
     event_queue: "queue.Queue[tuple[str, Any] | dict[str, Any]]" = queue.Queue()
     splitter = _StreamSplitter(voice_language=voice_language, event_queue=event_queue)
@@ -886,12 +986,13 @@ def ask_business_question_stream(
                 tool_schemas=tool_schemas_for_channel(channel),
                 tool_executors=executors,
                 is_tool_allowed=is_tool_allowed,
-                config=config,
+                config=effective_config,
                 history=masked_history,
                 username=username,
                 on_text_delta=splitter.on_delta,
                 masking_session=masking_session,
                 channel=channel,
+                deadline_seconds=deadline_seconds,
             )
             event_queue.put(("__result__", chat_result))
         except ClaudeUnavailableError as exc:

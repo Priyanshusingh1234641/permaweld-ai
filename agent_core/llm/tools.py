@@ -67,6 +67,13 @@ TOOL_ROLE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "record_task_progress": ("md", "desk1", "desk2", "desk3", "desk4"),  # Phase 92 — pure bookkeeping (agent_core/llm/conversation_context.py's TaskProgress, scoped to THIS conversation only), never a business-data lookup — same "any authenticated role" convention as get_conversation_memory/get_preferences (Phase 66).
     "get_daily_briefing": ("md",),  # Phase 94 — matches /daily-summary's own existing role gate and get_recommendations' own md-only restriction (same 4-agent dispatch). Executor lives in fastapi_service/routers/ai_chat.py (layering — see that file's own docstring), same as get_recommendations/get_collection_intelligence/get_financial_summary.
     "query_metric": ("md",),  # MASTER TASK v3 Part 3 — the Data Analyst AI's general metrics tool spans every business domain (sales/purchase/outstanding/stock across any customer/product/state), broader than any single desk's own scope — same md-only gate as get_business_intelligence/get_tally_intelligence, the closest existing precedent for a cross-cutting data tool.
+    # PermaBot analyst mode, 2026-12-13 — a chart only ever RESTATES figures
+    # the same turn already obtained from a tool, so it can never widen what
+    # a role can see: whichever data tool produced those rows already applied
+    # its own gate. Scoped to the roles that have a data tool capable of
+    # producing a chartable result at all (md for the SQL/metric tools) so a
+    # role is never told about a tool whose input it cannot generate.
+    "render_chart": ("md",),
     "run_analytics_sql": ("md",),  # PermaBot ask-anything, 2026-12-06 — spans every business domain in one query (it can join sales to customers to products to outstanding), so it is at least as broad as query_metric and gets the exact same md-only gate, for the same reason. Read-only by construction (see agent_core/analytics_store/sql_tool.py's six independent layers) — it is not write-capable and is deliberately NOT in WRITE_CAPABLE_TOOL_NAMES.
     "describe_analytics_tables": ("md",),  # PermaBot ask-anything, 2026-12-06 — returns only this app's OWN data dictionary (table/column descriptions), no business rows at all; gated with run_analytics_sql so the two are always available together.
     # Unify-the-assistant, Step 2 — four new read-only domain tools, each
@@ -1459,6 +1466,53 @@ def tool_run_analytics_sql(args: dict[str, Any], role: str, username: str = "") 
     )
 
 
+def tool_render_chart(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    """PermaBot analyst mode, 2026-12-13 — the safe chart tool.
+
+    Owner requirement: "PermaBot returns a chart spec (type bar/line/pie,
+    title, labels, values, units) built ONLY from query results; the
+    frontend renders it with recharts inside the chat bubble."
+
+    This executor validates and nothing else. It performs no computation
+    on the figures (see agent_core/llm/charts.py's own docstring for why
+    that is the whole point) and reads no data source — a chart is a
+    restatement of rows a data tool in this same turn already returned,
+    never a new lookup. The validated spec is attached under the
+    "_chart_spec" key, which agent_core/llm/client.py pops out before the
+    result is sent back to Claude (the exact same pop-before-send pattern
+    ui_action and _context_update already use), so the spec is never
+    echoed into the model's context as content for it to read or repeat.
+
+    The value RETURNED to Claude is deliberately a bare acknowledgement
+    with no figures in it: the model needs to know the chart was accepted
+    (or exactly what was wrong with it), not to re-read its own numbers."""
+    from agent_core.llm.charts import ChartSpecError, validate_chart_spec
+
+    try:
+        spec = validate_chart_spec(
+            {
+                "chart_type": args.get("chart_type"),
+                "title": args.get("title"),
+                "unit": args.get("unit"),
+                "labels": args.get("labels"),
+                "values": args.get("values"),
+                "series_label": args.get("series_label"),
+                "source": args.get("source"),
+            }
+        )
+    except ChartSpecError as exc:
+        # A rejected spec is a fixable mistake, phrased for the model the
+        # same way a refused SQL query is — it is expected to correct and
+        # call again, not to abandon the chart or tell the user.
+        return {"status": "error", "message": f"{exc} Fix the chart and call again, or answer without one."}
+
+    return {
+        "status": "success",
+        "message": f"Chart accepted and shown to the user: a {spec['chart_type']} chart titled '{spec['title']}' with {len(spec['labels'])} points.",
+        "_chart_spec": spec,
+    }
+
+
 def tool_describe_analytics_tables(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
     """PermaBot ask-anything, 2026-12-06 — the data dictionary, on demand.
 
@@ -1533,6 +1587,7 @@ AGENT_CORE_TOOL_EXECUTORS: dict[str, Callable[[dict[str, Any], str, str], dict[s
     "query_metric": tool_query_metric,
     "run_analytics_sql": tool_run_analytics_sql,
     "describe_analytics_tables": tool_describe_analytics_tables,
+    "render_chart": tool_render_chart,
     "get_dispatch_info": tool_get_dispatch_info,
     "get_tender_status": tool_get_tender_status,
     "get_visit_schedule": tool_get_visit_schedule,
@@ -2154,6 +2209,67 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "description": "Optional — only these tables. Omit for every available table.",
                 },
             },
+        },
+    },
+    # PermaBot analyst mode, 2026-12-13 — charts in chat. The spec shape
+    # here MUST stay in step with agent_core/llm/charts.py's
+    # validate_chart_spec(), which is the real gate; this schema only
+    # tells the model what to send. Both are covered by
+    # tests/test_permabot_charts.py.
+    {
+        "name": "render_chart",
+        "description": (
+            "Show the user a chart of figures you have ALREADY obtained from a data tool in this same turn. "
+            "The chart appears inside your answer in the chat, under your text. "
+            "\n\nUse one when a chart genuinely reads better than the table does: a trend over months or years "
+            "(line), a ranking of customers/products/suppliers (bar), a change broken down by contributor (bar), "
+            "or a share-of-total split with a handful of parts (pie). Do not chart a single figure, and do not "
+            "chart the same table twice. One chart per answer is usually right; two at most. "
+            "\n\nHARD RULE: every value you pass must be a figure a tool actually returned to you in this turn, "
+            "passed through unchanged. Never compute, round, scale, smooth, fill in, or estimate a value to make a "
+            "chart look better, and never chart a figure your answer text does not also state. Inventing a number "
+            "here is exactly as serious as inventing one in your text. Your answer text must still contain the "
+            "figures in words/table — the chart supplements the answer, it never replaces it. "
+            "\n\nThe chart is validated in code: an unknown type, a non-numeric value, a label/value length "
+            "mismatch, or too many points is refused with a message saying what to fix."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "chart_type": {
+                    "type": "string",
+                    "enum": ["bar", "line", "pie"],
+                    "description": "bar for a ranking or a comparison of categories; line for a trend over time (months, years); pie for a share-of-total with at most 8 parts.",
+                },
+                "title": {
+                    "type": "string",
+                    "description": "A short, specific title a business owner would read, naming what and over what period — e.g. 'Sales by month, FY 2026-27'. Max 120 characters, one line.",
+                },
+                "unit": {
+                    "type": "string",
+                    "enum": ["rupees", "quantity", "count", "percent", "days"],
+                    "description": "What the values are. 'rupees' is formatted in Indian style by the UI; 'quantity' must only ever be used for figures in ONE unit of measure (never quantities summed across different base_units).",
+                },
+                "labels": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "The category or period for each point, in the order to plot them — e.g. ['2026-04','2026-05',...] or customer names. For a time series, order them chronologically, not by value. Max 60 characters each.",
+                },
+                "values": {
+                    "type": "array",
+                    "items": {"type": "number"},
+                    "description": "The figure for each label, in the SAME order and the SAME length as labels. Plain numbers only — no currency symbols, no commas, no strings.",
+                },
+                "series_label": {
+                    "type": "string",
+                    "description": "Optional — what the values are called, for the axis/tooltip, e.g. 'Sales' or 'Amount pending'.",
+                },
+                "source": {
+                    "type": "string",
+                    "description": "Optional but preferred — one short line naming where these figures came from, e.g. 'v_sales_vouchers, FY 2026-27, grouped by month'. Shown under the chart so the user can trace it.",
+                },
+            },
+            "required": ["chart_type", "title", "unit", "labels", "values"],
         },
     },
     # Unify-the-assistant, Step 2 — six new read-only domain tools closing

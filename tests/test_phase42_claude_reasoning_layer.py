@@ -25,7 +25,7 @@ from agent_core.customer_identity.models import CanonicalCustomerRecord
 from agent_core.customer_identity.store import CustomerIdentityStore
 from agent_core.llm import client as llm_client
 from agent_core.llm import tools as llm_tools
-from agent_core.llm.config import LlmConfig, get_llm_config
+from agent_core.llm.config import DEFAULT_MAX_TOOL_CALLS, LlmConfig, get_llm_config
 from agent_core.llm.service import ask_business_question
 
 
@@ -108,7 +108,13 @@ class TestClientInitialization(unittest.TestCase):
                 os.environ.pop(var, None)
             config = get_llm_config()
         self.assertEqual(config.model, "claude-sonnet-5")
-        self.assertEqual(config.max_tool_calls, 6)
+        # Stale assertion fixed 2026-12-13: this read `6` until now, but
+        # the default was deliberately raised to 12 on 2026-12-06 (see
+        # agent_core/llm/config.py's DEFAULT_MAX_TOOL_CALLS and its own
+        # comment on why a SQL-writing turn needs more). Asserted against
+        # the constant rather than a literal, so a future deliberate
+        # change to the default does not leave this test red again.
+        self.assertEqual(config.max_tool_calls, DEFAULT_MAX_TOOL_CALLS)
 
     def test_model_configurable_via_env(self):
         with patch.dict("os.environ", {"ANTHROPIC_MODEL": "claude-sonnet-5-preview"}):
@@ -143,7 +149,19 @@ class TestMissingApiKey(unittest.TestCase):
         with patch("agent_core.llm.service.get_llm_config", return_value=_config(api_key=None)):
             result = ask_business_question("How is business?", "md", "priya")
         self.assertEqual(result["status"], "unavailable")
-        self.assertIn("temporarily unavailable", result["answer"])
+        # Stale assertion fixed 2026-12-13: this looked for the old
+        # generic "temporarily unavailable" wording, which owner
+        # requirement 6 (2026-12-06) replaced with a per-category message
+        # ("never 'Could not reach the AI assistant' without a reason —
+        # show a clear category"). For a MISSING API KEY the category is
+        # not_configured, so that is what this now asserts, along with
+        # the turn being marked non-retryable — a retry cannot conjure a
+        # key. The other assertion of the old wording (in the router
+        # test below) still passes, because that path is a genuine
+        # unexpected error rather than a configuration problem.
+        self.assertEqual(result["error_category"], "not_configured")
+        self.assertIn("not configured", result["answer"])
+        self.assertIs(result["retryable"], False)
 
 
 # ===========================================================================

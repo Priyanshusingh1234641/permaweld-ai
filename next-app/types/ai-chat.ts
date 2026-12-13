@@ -73,6 +73,22 @@ export interface AiChatResult {
   duration_ms: number | null;
   request_id: string | null;
   ui_actions: UiAction[];
+  // PermaBot analyst mode, 2026-12-13 — validated chart specs for this
+  // turn (agent_core/llm/charts.py), empty for every turn that drew no
+  // chart. Deliberately typed `unknown[]`, not ChartSpec[]: these arrive
+  // as JSON over the network and are re-validated on this side by
+  // lib/charts/chart-spec.ts's parseChartSpec() before anything renders,
+  // so typing them as already-valid here would assert exactly the thing
+  // that gate exists to check.
+  //
+  // Optional, for the same reason error_category and friends below are:
+  // the backend does send it on every response shape
+  // (agent_core/llm/service.py sets it, or defaults it to [], on every
+  // exit path), but a fixture written before this field existed
+  // legitimately has no such key. Consumers must treat a missing value
+  // as [] — both renderers do, since AnswerCharts takes `unknown` and
+  // Array.isArray-guards it.
+  charts?: unknown[];
   active_context: ActiveContextSnapshot | null;
   // Generative JARVIS Voice — present (possibly null) on every response
   // shape, mirroring agent_core/llm/service.py's own "always include the

@@ -102,12 +102,22 @@ class TestWriteToolsNeverProduceAUiAction(unittest.TestCase):
         #   describe_analytics_tables  returns only this app's own data
         #                           dictionary; it reads no business row
         #                           at all.
+        #   render_chart            (PermaBot analyst mode, 2026-12-13)
+        #                           reads nothing whatsoever. It
+        #                           validates a chart spec built from
+        #                           figures a data tool already returned
+        #                           in this same turn, does no arithmetic
+        #                           on them, and touches no store, file
+        #                           or business record. It also never
+        #                           attaches a ui_action, which is what
+        #                           THIS test class is guarding.
         # This guard still fails loudly on any OTHER unexplained name.
         other_documented_non_business_tools = {
             "record_task_progress",
             "query_metric",
             "run_analytics_sql",
             "describe_analytics_tables",
+            "render_chart",
         }
         non_read_only_looking = all_tools - get_prefixed_or_generate - write_tools - other_documented_non_business_tools
         self.assertEqual(non_read_only_looking, set(), f"Unexpected tool name(s) that are neither get_/generate_/a documented write tool: {non_read_only_looking} — update this guard if intentional.")

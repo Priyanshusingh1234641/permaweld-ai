@@ -4,6 +4,8 @@ import type { Role } from "@/types/auth";
 import { getAvailableVoiceIntents } from "@/lib/voice/command-intents";
 import { isValidUiAction } from "@/lib/actions/action-registry";
 import { UiActionCard } from "@/components/chat/ui-action-card";
+import { AnswerBody } from "@/components/chat/answer-body";
+import { AnswerCharts } from "@/components/chat/answer-chart";
 
 // Phase 16 — role-aware failure-state suggestions. Previously this showed
 // a static, hardcoded 5-item list identical for every role (removed in
@@ -57,6 +59,18 @@ export function VoiceTranscript({
 }) {
   const copy = STATE_COPY[state];
   const Icon = copy.icon;
+  // PermaBot analyst mode, 2026-12-13 — a PermaBot-answered turn (as
+  // opposed to a navigation/permission/blocked outcome) now carries the
+  // COMPLETE answer, with its table and suggestions, because the owner's
+  // instruction is that a spoken question shows the same full answer on
+  // screen as a typed one while only the SPOKEN half is short (see
+  // agent_core/llm/system_prompt.py's VOICE_CHANNEL_NOTE). That no
+  // longer fits in the one-line status span below, which is sized for
+  // "Opening Sales..." — so an answered turn renders through the SAME
+  // AnswerBody the text panel uses, and the span falls back to a plain
+  // "Answered" label.
+  const answeredResult = lastResult?.executionKind === "answered" ? lastResult : null;
+  const answerText = answeredResult?.aiChatResult?.answer ?? answeredResult?.responseText ?? "";
   const suggestions = getAvailableVoiceIntents(role)
     .slice(0, 5)
     .map((intent) => titleCase(intent.triggers[0]));
@@ -65,8 +79,18 @@ export function VoiceTranscript({
     <div className="space-y-2 rounded-[var(--radius-control)] border border-accent/20 bg-surface-muted/40 p-4">
       <div className={`flex items-center gap-2 text-sm font-medium ${copy.tone}`}>
         <Icon className={state === "processing" ? "size-4 animate-spin" : state === "speaking" ? "size-4 animate-pulse" : "size-4"} />
-        <span>{copy.label || lastResult?.responseText}</span>
+        <span>{copy.label || (answeredResult ? "Answered" : lastResult?.responseText)}</span>
       </div>
+
+      {answeredResult && answerText ? (
+        <div className="space-y-1.5 rounded-[var(--radius-control)] border border-border bg-card/40 px-3 py-2">
+          <AnswerBody text={answerText} />
+          {/* Same placement rule as the text panel: charts go UNDER the
+              answer text, never instead of it. Each spec is re-validated
+              inside AnswerCharts before rendering. */}
+          <AnswerCharts charts={answeredResult.aiChatResult?.charts} />
+        </div>
+      ) : null}
 
       {transcript && (
         <p className="text-xs text-muted-foreground">

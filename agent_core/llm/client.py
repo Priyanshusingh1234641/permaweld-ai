@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from agent_core.llm.actions import is_valid_ui_action
+from agent_core.llm.charts import is_valid_chart_spec, unmask_chart_spec, validate_chart_spec
 from agent_core.llm.config import LlmConfig, get_llm_config
 from agent_core.llm.masking import MaskingSession, StreamingUnmasker, get_masked_payload_debug_log, mask_tool_result_or_withhold
 
@@ -97,6 +98,14 @@ class ChatResult:
     # the loop below, via is_valid_ui_action(), never set directly from a
     # tool's raw payload.
     ui_actions: list[dict[str, Any]] = field(default_factory=list)
+    # PermaBot analyst mode, 2026-12-13 — validated chart specs a tool
+    # attached to its own payload (agent_core/llm/charts.py). Popped out
+    # of the payload the same way ui_action already is (so Claude never
+    # re-reads its own spec as content), independently re-validated here
+    # before being attached, and unmasked for display at the same
+    # boundary the answer text is. Empty for every turn that drew no
+    # chart, which is most of them.
+    charts: list[dict[str, Any]] = field(default_factory=list)
     # Phase 83B — structured conversation-context updates a tool attached
     # to its own payload (agent_core/llm/conversation_context.py). Popped
     # out the exact same way ui_action already is — never sent to Claude,
@@ -118,6 +127,7 @@ class ChatResult:
             "duration_ms": round(self.duration_ms, 1),
             "request_id": self.request_id,
             "ui_actions": self.ui_actions,
+            "charts": self.charts,
         }
 
 
@@ -208,6 +218,7 @@ def run_chat(
     on_text_delta: Callable[[str], None] | None = None,
     masking_session: MaskingSession | None = None,
     channel: str = "text",
+    deadline_seconds: float | None = None,
 ) -> ChatResult:
     """The controlled tool-calling loop (Requirement 9). Never runs more
     than config.max_tool_calls tool executions total across the whole
@@ -296,6 +307,7 @@ def run_chat(
     messages: list[dict[str, Any]] = [*(history or []), {"role": "user", "content": message}]
     tool_calls: list[ToolCallRecord] = []
     ui_actions: list[dict[str, Any]] = []
+    charts: list[dict[str, Any]] = []
     context_updates: list[dict[str, Any]] = []
     total_input_tokens = 0
     total_output_tokens = 0
@@ -327,6 +339,36 @@ def run_chat(
     effective_on_text_delta = streaming_unmasker.feed if streaming_unmasker is not None else on_text_delta
 
     while True:
+        # PermaBot analyst mode, 2026-12-13 — the wall-clock ceiling an
+        # ANALYSIS turn runs under (agent_core/llm/config.py's
+        # analysis_deadline_seconds; None for every ordinary turn, which
+        # therefore behaves byte-identically to before this existed).
+        # Checked HERE, before spending another API call, rather than
+        # mid-tool: a tool already running is cheap and read-only, while
+        # the next model call is the expensive thing worth not starting.
+        # Reuses the existing "limited" status and its own honest message
+        # rather than inventing a new failure mode — from the user's side
+        # "I ran out of room on this question" is the same situation
+        # whether the budget that ran out was calls or seconds.
+        if deadline_seconds is not None and (time.monotonic() - started) >= deadline_seconds:
+            return ChatResult(
+                answer=(
+                    "This analysis is taking longer than the time allowed for one question. "
+                    "Please ask it again with a narrower scope — a single period, or a single "
+                    "customer or product group — and I'll go deeper on that."
+                ),
+                status="limited",
+                tool_calls=tool_calls,
+                model=config.model,
+                input_tokens=total_input_tokens or None,
+                output_tokens=total_output_tokens or None,
+                duration_ms=(time.monotonic() - started) * 1000,
+                request_id=request_id,
+                ui_actions=ui_actions,
+                charts=charts,
+                context_updates=context_updates,
+            )
+
         if masking_session is not None:
             try:
                 get_masked_payload_debug_log().record(system_prompt, messages, channel)
@@ -380,6 +422,7 @@ def run_chat(
                 duration_ms=(time.monotonic() - started) * 1000,
                 request_id=request_id,
                 ui_actions=ui_actions,
+                charts=charts,
                 context_updates=context_updates,
             )
 
@@ -474,6 +517,22 @@ def run_chat(
                     candidate = payload.pop("ui_action", None)
                     if candidate is not None and is_valid_ui_action(candidate):
                         ui_actions.append(candidate)
+                    # PermaBot analyst mode, 2026-12-13 — a tool MAY attach
+                    # one validated chart spec to its own payload
+                    # (agent_core/llm/charts.py). Popped BEFORE the
+                    # masking step below, exactly like ui_action above,
+                    # because a spec is a structural UI signal rather
+                    # than business content for Claude to read back — and
+                    # re-validated here as the second independent gate, so
+                    # a malformed spec is dropped rather than reaching the
+                    # browser. Unmasked for display at this same point,
+                    # the one-way boundary the answer text also crosses.
+                    chart_candidate = payload.pop("_chart_spec", None)
+                    if chart_candidate is not None and is_valid_chart_spec(chart_candidate):
+                        chart = validate_chart_spec(chart_candidate)
+                        if masking_session is not None:
+                            chart = unmask_chart_spec(chart, masking_session)
+                        charts.append(chart)
                     # Phase 83B — same pop-before-send pattern as ui_action
                     # above: an internal, never-sent-to-Claude structural
                     # hint a tool MAY attach to its own successful result,
@@ -539,6 +598,7 @@ def run_chat(
                 duration_ms=(time.monotonic() - started) * 1000,
                 request_id=request_id,
                 ui_actions=ui_actions,
+                charts=charts,
                 context_updates=context_updates,
             )
 

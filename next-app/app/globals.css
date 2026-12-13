@@ -17,6 +17,31 @@
   --accent-foreground: #2a1d15;
   --accent-soft: #f1e4d3;
 
+  /* PermaBot analyst mode, 2026-12-13 — the categorical palette the chat
+   * answer's PIE chart uses (components/chat/answer-chart.tsx). Declared
+   * as tokens here, rather than as hex in the component, so it follows
+   * this app's existing `.dark` CLASS theming the same way --accent does
+   * — Tailwind v4's own `dark:` variant keys off prefers-color-scheme,
+   * not the .dark class this app actually toggles, so a `dark:[fill:...]`
+   * utility would have followed the OS instead of the app's theme.
+   *
+   * These eight hues are NOT the app's existing --accent family and NOT
+   * lib/utils/chart-colors.ts's CHART_CATEGORICAL, deliberately. That
+   * sequence fails a colourblind-safety check (measured: worst adjacent
+   * pair ΔE 3.6 under deuteranopia, and a normal-vision floor of 12.6 —
+   * two slices even a full-colour reader cannot reliably separate). This
+   * set was validated in both modes: lightness band, chroma floor, CVD
+   * separation and normal-vision floor all pass. Scoped to the chat pie
+   * only, so no chart already on any page changes appearance. */
+  --chat-chart-1: #2a78d6;
+  --chat-chart-2: #eb6834;
+  --chat-chart-3: #1baf7a;
+  --chat-chart-4: #eda100;
+  --chat-chart-5: #e87ba4;
+  --chat-chart-6: #008300;
+  --chat-chart-7: #4a3aa7;
+  --chat-chart-8: #e34948;
+
   /* Permaweld AI brand accent — the floating VoiceCommandButton lives
    * OUTSIDE the .ai-workspace scope (it's mounted on every page, not just
    * Command Deck/the voice dialog), so it can't pick up .ai-workspace's
@@ -494,6 +519,17 @@
   --accent: #c89b6e;
   --accent-foreground: #17120e;
   --accent-soft: #3a2c1e;
+
+  /* The dark-mode steps of the same validated set — re-stepped against
+   * the dark surface, never an automatic flip of the light values. */
+  --chat-chart-1: #3987e5;
+  --chat-chart-2: #d95926;
+  --chat-chart-3: #199e70;
+  --chat-chart-4: #c98500;
+  --chat-chart-5: #d55181;
+  --chat-chart-6: #008300;
+  --chat-chart-7: #9085e9;
+  --chat-chart-8: #e66767;
 
   --foreground: #f3ece3;
   --muted-foreground: #a99c8c;

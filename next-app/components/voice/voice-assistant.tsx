@@ -16,6 +16,8 @@ import { useWakeWord } from "@/hooks/use-wake-word";
 import { getAvailableVoiceIntents } from "@/lib/voice/command-intents";
 import { isValidUiAction } from "@/lib/actions/action-registry";
 import { UiActionCard } from "@/components/chat/ui-action-card";
+import { AnswerBody } from "@/components/chat/answer-body";
+import { AnswerCharts } from "@/components/chat/answer-chart";
 import { AssistantAvatar, TypingDotsBubble } from "@/components/chat/assistant-avatar";
 import { AiOrb, deriveOrbState } from "./ai-orb";
 import { VoiceCommandButton } from "./voice-command-button";
@@ -495,7 +497,7 @@ export function VoiceAssistant() {
                         return (
                           <React.Fragment key={entry.id}>
                             <UserBubble text={entry.transcript} />
-                            <AssistantBubble text={entry.resultSummary}>
+                            <AssistantBubble text={entry.resultSummary} charts={lastResult?.aiChatResult?.charts}>
                               {lastResult && (
                                 <>
                                   {lastResultActions.length > 0 && (
@@ -1072,12 +1074,38 @@ function UserBubble({ text }: { text: string }) {
   );
 }
 
-function AssistantBubble({ text, children }: { text: string; children?: React.ReactNode }) {
+// PermaBot analyst mode, 2026-12-13 — this rendered `<p>{text}</p>`, a
+// bare text node, which was correct while a voice answer was 2-3 spoken
+// sentences. It is not correct now: the owner's instruction is that a
+// spoken question shows the SAME full answer on screen as a typed one
+// (agent_core/llm/system_prompt.py's VOICE_CHANNEL_NOTE), so this bubble
+// receives markdown tables, bullet lists and bold — which a plain text
+// node renders as a wall of literal `|` pipes and `**` asterisks.
+//
+// Found by the Playwright spec, not by a unit test: the sibling
+// components/voice/voice-transcript.tsx had already been fixed, and this
+// one — the floating dock, which is what a user actually sees for voice
+// on every route — had been missed.
+//
+// AnswerBody is the text panel's OWN renderer (components/chat/
+// answer-body.tsx), imported rather than reimplemented, so the two
+// surfaces cannot drift. `charts` is optional: only an answered turn
+// with a validated chart spec has any, and AnswerCharts re-validates
+// each one before rendering.
+function AssistantBubble({ text, charts, children }: { text: string; charts?: unknown; children?: React.ReactNode }) {
+  const hasChart = Array.isArray(charts) && charts.length > 0;
   return (
     <div className="flex items-start gap-2">
       <AssistantAvatar />
-      <div className="max-w-[85%] space-y-1.5 rounded-2xl rounded-tl-sm border border-border bg-surface-muted/60 px-3 py-2">
-        <p className="text-sm text-foreground">{text}</p>
+      {/* A charted answer gets the full bubble width — 85% of a 380px
+          dock is too narrow for an axis plus its tick labels. */}
+      <div
+        className={`space-y-1.5 rounded-2xl rounded-tl-sm border border-border bg-surface-muted/60 px-3 py-2 ${
+          hasChart ? "w-full" : "max-w-[85%]"
+        }`}
+      >
+        <AnswerBody text={text} />
+        {hasChart && <AnswerCharts charts={charts} />}
         {children}
       </div>
     </div>

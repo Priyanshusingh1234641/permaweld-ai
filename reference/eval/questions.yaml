@@ -789,3 +789,242 @@ questions:
     question: "What was our average invoice value in FY 2024-25?"
     sql: "SELECT AVG(sales_value) AS avg_invoice FROM v_sales_vouchers WHERE fiscal_year = '2024-25'"
     check: {type: scalar, table: sales, value: amount, agg: mean, abs: true, where: {fiscal_year: "2024-25"}}
+
+  # =====================================================================
+  # ANALYSIS QUESTIONS — PermaBot analyst mode, 2026-12-13.
+  #
+  # Owner requirement: "Add 15 analysis questions to reference/eval
+  # (en/hi/hinglish), e.g. sales drop reasons, top customers lost, best
+  # products this quarter, month trend, collection risk. Check numbers
+  # match Tally/DuckDB."
+  #
+  # These differ from every case above in WHAT they pin. A lookup case
+  # pins one figure. An analysis case pins one STEP of the four-step
+  # method in agent_core/llm/system_prompt.py's ANALYSIS_MODE_NOTE — the
+  # like-for-like comparison, the contributor breakdown, the customer
+  # cohorts, the related signals — so that when the model follows the
+  # method, each step's query is independently verified to return the
+  # right number. Together they cover every dimension the method names.
+  #
+  # The cohort cases (analysis_lost_* / analysis_new_* /
+  # analysis_retained_*) are the most important in the whole suite, and
+  # the reason the eval DSL gained its absent_in/present_in clauses.
+  # Measured live on this data, 2026-12-13, the three ways to write
+  # "which customers did we lose" give three different answers:
+  #
+  #   NOT IN (SELECT canonical_customer_id ...)   ->   0 customers
+  #   NOT EXISTS on canonical_customer_id         -> 132 customers
+  #   NOT EXISTS on customer_name                 ->  96 customers   <- correct
+  #
+  # The first is the SQL NULL trap: 557 of 1,678 sales vouchers (33%)
+  # have a NULL canonical_customer_id, and NOT IN against a column
+  # holding any NULL returns no rows at all, silently — the query looks
+  # like it ran and "proves" nobody was lost. The second over-reports by
+  # 36 live customers, because an unresolved identity never equals
+  # itself across two periods; HINDALCO INDUSTRIES LTD. (all 30 of its
+  # vouchers NULL-id) is reported as lost despite Rs 51.2 lakh of sales
+  # in the later period. Only the name-based form is right, and the
+  # independent pandas side here resolves the name the same way the view
+  # does rather than re-running the same SQL.
+  # =====================================================================
+
+  # --- Step 1: the facts, on a like-for-like basis ---------------------
+  # The current FY is INCOMPLETE (data to 9 Dec 2026), so "this year vs
+  # last year" has to mean the same dates in both years. These two cases
+  # pin both halves of that comparison; each half is a separate case so
+  # neither number rests on the other.
+  - id: analysis_sales_like_for_like_current
+    language: en
+    question: "Why did sales drop compared to last year? Compare this FY to date against the same days last FY."
+    sql: |
+      SELECT CASE WHEN sale_date <= '2025-12-09' THEN 'Apr-9Dec 2025' ELSE 'Apr-9Dec 2026' END AS period,
+             SUM(sales_value) AS total_sales
+      FROM v_sales_vouchers
+      WHERE sale_date BETWEEN '2025-04-01' AND '2025-12-09'
+         OR sale_date BETWEEN '2026-04-01' AND '2026-12-09'
+      GROUP BY 1 ORDER BY 1
+    check:
+      type: scalar
+      row_label: "Apr-9Dec 2026"
+      table: sales
+      value: amount
+      abs: true
+      where: {date_between: ["2026-04-01", "2026-12-09"]}
+    note: "The premise of this question is FALSE on today's data and the answer must say so first: like-for-like sales ROSE from Rs 7,97,81,222 to Rs 8,63,91,585 (+8.3%). Pinned deliberately — a method that only knows how to explain a decline would invent one."
+
+  - id: analysis_sales_like_for_like_prior
+    language: hi
+    question: "Pichle saal isi tarikh tak kitni sales hui thi?"
+    sql: "SELECT SUM(sales_value) AS total_sales FROM v_sales_vouchers WHERE sale_date BETWEEN '2025-04-01' AND '2025-12-09'"
+    check: {type: scalar, table: sales, value: amount, abs: true, where: {date_between: ["2025-04-01", "2025-12-09"]}}
+
+  # --- Step 2: break the change down by month, product, customer -------
+  - id: analysis_month_trend_fy2026_27
+    language: hinglish
+    question: "Is saal mahine-wise sales ka trend kaisa raha hai?"
+    sql: "SELECT month, SUM(sales_value) AS total_sales FROM v_sales_vouchers WHERE fiscal_year = '2026-27' GROUP BY 1 ORDER BY 1"
+    check: {type: grouping, table: sales, key: month, value: amount, abs: true, where: {fiscal_year: "2026-27"}}
+    note: "Where in the period the change happened. A drop concentrated in one month is a different story from a steady drift, and the answer is required to say which."
+
+  - id: analysis_lost_customers_top5
+    language: en
+    question: "Which customers did we lose this year — who bought last FY and has not bought at all this FY?"
+    sql: |
+      SELECT s.customer_name, SUM(s.sales_value) AS prior_year_value
+      FROM v_sales_vouchers s
+      WHERE s.fiscal_year = '2025-26'
+        AND NOT EXISTS (SELECT 1 FROM v_sales_vouchers c
+                        WHERE c.fiscal_year = '2026-27' AND c.customer_name = s.customer_name)
+      GROUP BY 1 ORDER BY prior_year_value DESC LIMIT 5
+    check:
+      type: ranking
+      table: sales
+      key: customer
+      value: amount
+      abs: true
+      top: 5
+      where:
+        fiscal_year: "2025-26"
+        absent_in: {column: customer, where: {fiscal_year: "2026-27"}}
+    note: "THE cohort case. The independent side computes the set difference in pandas, resolving each customer's name through the customers dimension exactly as the view does — so an id-based or NOT IN regression in the view layer shows up here as a mismatch, not as a plausible-looking answer."
+
+  - id: analysis_lost_customers_total_value
+    language: hi
+    question: "Jo customers is saal chhut gaye, pichle saal unka kitna business tha?"
+    sql: |
+      SELECT COALESCE(SUM(s.sales_value), 0) AS lost_customer_value
+      FROM v_sales_vouchers s
+      WHERE s.fiscal_year = '2025-26'
+        AND NOT EXISTS (SELECT 1 FROM v_sales_vouchers c
+                        WHERE c.fiscal_year = '2026-27' AND c.customer_name = s.customer_name)
+    check:
+      type: scalar
+      table: sales
+      value: amount
+      abs: true
+      where:
+        fiscal_year: "2025-26"
+        absent_in: {column: customer, where: {fiscal_year: "2026-27"}}
+
+  - id: analysis_new_customers_top5
+    language: hinglish
+    question: "Is saal kaun se naye customers aaye hain aur unka business kitna hai?"
+    sql: |
+      SELECT s.customer_name, SUM(s.sales_value) AS new_customer_value
+      FROM v_sales_vouchers s
+      WHERE s.fiscal_year = '2026-27'
+        AND NOT EXISTS (SELECT 1 FROM v_sales_vouchers c
+                        WHERE c.fiscal_year = '2025-26' AND c.customer_name = s.customer_name)
+      GROUP BY 1 ORDER BY new_customer_value DESC LIMIT 5
+    check:
+      type: ranking
+      table: sales
+      key: customer
+      value: amount
+      abs: true
+      top: 5
+      where:
+        fiscal_year: "2026-27"
+        absent_in: {column: customer, where: {fiscal_year: "2025-26"}}
+    note: "The other side of the cohort. A 'why did sales change' answer that lists only the losses is half an answer."
+
+  - id: analysis_retained_customers_count
+    language: en
+    question: "How many of last year's customers bought again this year?"
+    sql: |
+      SELECT COUNT(DISTINCT s.customer_name) AS retained_customers
+      FROM v_sales_vouchers s
+      WHERE s.fiscal_year = '2026-27'
+        AND EXISTS (SELECT 1 FROM v_sales_vouchers c
+                    WHERE c.fiscal_year = '2025-26' AND c.customer_name = s.customer_name)
+    check:
+      type: scalar
+      table: sales
+      value: party
+      agg: count_distinct
+      where:
+        fiscal_year: "2026-27"
+        present_in: {column: customer, where: {fiscal_year: "2025-26"}}
+    note: "Counts distinct customers on both sides. The independent side counts distinct raw `party` values within the name-resolved retained cohort; the two agree because every voucher in this cohort was matched BY NAME in the first place, so each distinct resolved name has exactly one distinct party spelling here."
+
+  - id: analysis_best_products_this_quarter
+    language: en
+    question: "What are our best-selling products this quarter?"
+    sql: |
+      SELECT product_name, SUM(line_value) AS product_value FROM v_sales_lines
+      WHERE sale_date BETWEEN '2026-09-01' AND '2026-12-09'
+      GROUP BY 1 ORDER BY product_value DESC LIMIT 5
+    check:
+      type: ranking
+      table: sales_detail_lines
+      key: stock_item_name
+      value: amount
+      abs: true
+      top: 5
+      where: {exclude_cancelled_via: sales_tax, date_between: ["2026-09-01", "2026-12-09"]}
+
+  # Both halves of the product-group comparison, so a "which families
+  # grew and which shrank" answer is verified on both sides of the change
+  # rather than only on the current one.
+  - id: analysis_product_group_mix_current
+    language: hinglish
+    question: "Is saal kaun se product group badhe aur kaun se ghate?"
+    sql: "SELECT product_group, SUM(line_value) AS group_value FROM v_sales_lines WHERE fiscal_year = '2026-27' GROUP BY 1 ORDER BY 1"
+    check: {type: grouping, table: sales_detail_lines, key: product_group, value: amount, abs: true, where: {exclude_cancelled_via: sales_tax, fiscal_year: "2026-27"}}
+
+  - id: analysis_product_group_mix_prior
+    language: hi
+    question: "Pichle saal product group wise sales kya thi?"
+    sql: "SELECT product_group, SUM(line_value) AS group_value FROM v_sales_lines WHERE fiscal_year = '2025-26' GROUP BY 1 ORDER BY 1"
+    check: {type: grouping, table: sales_detail_lines, key: product_group, value: amount, abs: true, where: {exclude_cancelled_via: sales_tax, fiscal_year: "2025-26"}}
+
+  # --- Step 3: the related signals -------------------------------------
+  - id: analysis_collection_risk_total
+    language: en
+    question: "How much of our outstanding is a real collection risk — pending beyond 90 days?"
+    sql: "SELECT COALESCE(SUM(amount_pending), 0) AS at_risk FROM v_outstanding_bills WHERE overdue_days >= 90"
+    check: {type: scalar, table: outstanding, value: pending, abs: true, where: {min: {overdue_days: 90}}}
+
+  - id: analysis_collection_risk_top_customers
+    language: hinglish
+    question: "90 din se zyada purana bakaya kis customer ka sabse zyada hai?"
+    sql: |
+      SELECT customer_name, SUM(amount_pending) AS at_risk FROM v_outstanding_bills
+      WHERE overdue_days >= 90 GROUP BY 1 ORDER BY at_risk DESC LIMIT 5
+    check: {type: ranking, table: outstanding, key: customer, value: pending, abs: true, top: 5, where: {min: {overdue_days: 90}}}
+    note: "Step 3 of the method pairs this with the customer breakdown from step 2 — a customer who stopped buying AND owes money overdue is a different problem from one who simply did not order."
+
+  - id: analysis_collection_risk_by_bucket
+    language: hi
+    question: "90 din se upar ka bakaya kis-kis ageing bucket mein pada hai?"
+    sql: |
+      SELECT ageing_bucket, SUM(amount_pending) AS pending FROM v_outstanding_bills
+      WHERE overdue_days >= 90 GROUP BY 1, ageing_sort ORDER BY ageing_sort
+    check:
+      type: grouping
+      table: outstanding
+      key: ageing_bucket_from_overdue_days
+      value: pending
+      abs: true
+      where: {min: {overdue_days: 90}}
+
+  - id: analysis_collections_trend_fy2026_27
+    language: en
+    question: "Are collections keeping pace this year? Show the month-wise trend."
+    sql: "SELECT month, SUM(receipt_value) AS collected FROM v_receipts WHERE fiscal_year = '2026-27' GROUP BY 1 ORDER BY 1"
+    check: {type: grouping, table: receipt, key: month, value: amount, abs: true, where: {fiscal_year: "2026-27"}}
+    note: "Read alongside analysis_month_trend_fy2026_27 — sales and collections moving apart is the signal, and neither month series means much without the other."
+
+  - id: analysis_omega_magna_stockouts
+    language: hinglish
+    question: "Hamare top product group OMEGA aur MAGNA mein kitne items abhi out of stock hain?"
+    sql: "SELECT COUNT(*) AS omega_magna_out_of_stock FROM v_products WHERE product_group IN ('OMEGA','MAGNA') AND COALESCE(closing_qty, 0) = 0"
+    check:
+      type: scalar
+      table: products
+      value: product_name
+      agg: count
+      where:
+        product_group_in: ["OMEGA", "MAGNA"]
+        zero_or_null: closing_qty
+    note: "The stock-out signal from step 3, scoped to the two groups carrying the largest share of sales — a product that sold well and is now at zero is a supply problem, not a demand problem, and the answer must not call it lost demand."

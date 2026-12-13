@@ -156,6 +156,11 @@ def _apply_where(frame: Any, where: dict[str, Any], frames: dict[str, Any]) -> A
     """The closed set of filters a check may apply, each implemented
     directly in pandas."""
     result = frame
+    # The UNFILTERED base table, kept for the cohort clauses below —
+    # `absent_in`/`present_in` have to look at the whole table to decide
+    # which keys appear in the other period, not at whatever the clauses
+    # before them have already filtered it down to.
+    base = frame
     for key, value in (where or {}).items():
         if key == "date_between":
             start, end = value
@@ -198,6 +203,33 @@ def _apply_where(frame: Any, where: dict[str, Any], frames: dict[str, Any]) -> A
         elif key == "min":
             for column, threshold in value.items():
                 result = result[result[column].fillna(0) >= threshold]
+        elif key in ("absent_in", "present_in"):
+            # PermaBot analyst mode, 2026-12-13 — CUSTOMER COHORTS.
+            #
+            # "Which customers did we lose?" is a set difference between
+            # two periods of the SAME table, and it is the single most
+            # error-prone query in the whole analysis method (see
+            # agent_core/analytics_store/ask_views.py's cohort NOTEs and
+            # the two traps they name). An eval that cannot check it
+            # cannot protect the one answer most likely to be
+            # confidently wrong, so the DSL gained this clause rather
+            # than the question being left out of the set.
+            #
+            # Shape: {column: <key name>, where: {<the other period>}}.
+            # `column` goes through _key_series(), so "customer"
+            # resolves the SAME way the view does (the customers
+            # dimension, falling back to the voucher's own party name) —
+            # which is exactly what makes this a real check of the
+            # name-based cohort rule rather than a restatement of it.
+            spec = value or {}
+            column = spec.get("column")
+            if not column:
+                raise EvalSpecError(f"{key} needs a 'column'")
+            other = _apply_where(base, spec.get("where") or {}, frames)
+            other_keys = set(_key_series(other, column, frames).dropna().astype(str))
+            this_keys = _key_series(result, column, frames).astype(str)
+            mask = this_keys.isin(other_keys)
+            result = result[~mask] if key == "absent_in" else result[mask]
         else:
             raise EvalSpecError(f"unknown where clause {key!r}")
     return result
@@ -301,6 +333,15 @@ def compute_expected(check: dict[str, Any], con: Any) -> Any:
     where_spec = check.get("where") or {}
     if check.get("key") == "customer":
         needed.add("customers")
+    # A cohort clause resolves its own key through _key_series() too, so
+    # it needs whichever dimension table that key depends on — the same
+    # reason the `key == "customer"` line above exists.
+    for cohort_clause in ("absent_in", "present_in"):
+        cohort_column = (where_spec.get(cohort_clause) or {}).get("column")
+        if cohort_column == "customer":
+            needed.add("customers")
+        elif cohort_column == "product_group":
+            needed.add("products")
     if check.get("key") == "product_group" or "product_group_in" in where_spec:
         needed.add("products")
     if "exclude_cancelled_via" in where_spec:

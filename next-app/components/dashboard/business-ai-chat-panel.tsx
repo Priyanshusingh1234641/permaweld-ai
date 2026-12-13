@@ -12,6 +12,8 @@ import { isValidUiAction } from "@/lib/actions/action-registry";
 import { normalizeScreenContext } from "@/lib/screen-context";
 import { UiActionCard } from "@/components/chat/ui-action-card";
 import { AssistantAvatar, TypingDotsBubble } from "@/components/chat/assistant-avatar";
+import { AnswerCharts } from "@/components/chat/answer-chart";
+import { AnswerBody } from "@/components/chat/answer-body";
 import { Reveal } from "@/components/motion/stagger";
 import type { AiChatResult } from "@/types/ai-chat";
 
@@ -123,144 +125,6 @@ function FeedbackControls({ turn, onSubmit }: { turn: Turn; onSubmit: (category:
 // avatar.tsx (shared with the restyled VoiceAssistant panel); byte-
 // identical markup, just relocated.
 
-// Verified bug fix — the backend's grounded answer text legitimately
-// contains `**bold**` markdown (Claude's own formatting), which was
-// rendered completely literally (asterisks and all) since this was a
-// plain `{turn.result.answer}` text node. Intentionally NOT a markdown
-// library (no new dependency, no change to the AI response itself or how
-// it's fetched) — just a minimal, dependency-free `**bold**` splitter for
-// the one real pattern actually observed in live answers. Any other
-// markdown syntax (lists, headers, links) is left as literal text, same
-// as before this fix.
-function FormattedAnswerText({ text }: { text: string }) {
-  const parts = text.split(/(\*\*[^*]+\*\*)/g);
-  return (
-    <>
-      {parts.map((part, i) => {
-        const match = /^\*\*([^*]+)\*\*$/.exec(part);
-        return match ? <strong key={i}>{match[1]}</strong> : <span key={i}>{part}</span>;
-      })}
-    </>
-  );
-}
-
-// PermaBot ask-anything, 2026-12-06 — the backend now asks for a specific
-// answer shape (direct answer, a small table, one or two insights, and a
-// "How calculated" line — see agent_core/llm/system_prompt.py's
-// ANSWER_FORMAT_NOTE), and answers really do come back with markdown
-// tables and bullet lists in them. Rendered through FormattedAnswerText
-// alone, a table arrived as a wall of literal `|` pipes and `---`
-// separators: unreadable, and exactly the kind of thing that makes a
-// correct answer look broken.
-//
-// Deliberately still NOT a markdown library: this handles the three
-// block shapes the backend actually asks for — pipe tables, `-`/`*`
-// bullet lists, and paragraphs — reusing FormattedAnswerText for inline
-// bold inside each. Anything else degrades to a plain paragraph, exactly
-// as it did before. Same reasoning as the original `**bold**` splitter's
-// own note above: handle the real observed patterns, add no dependency.
-const TABLE_ROW_RE = /^\s*\|.*\|\s*$/;
-const TABLE_SEPARATOR_RE = /^\s*\|[\s:|-]+\|\s*$/;
-
-function splitTableRow(line: string): string[] {
-  return line
-    .trim()
-    .replace(/^\|/, "")
-    .replace(/\|$/, "")
-    .split("|")
-    .map((cell) => cell.trim());
-}
-
-function AnswerTable({ lines }: { lines: string[] }) {
-  const rows = lines.filter((line) => !TABLE_SEPARATOR_RE.test(line)).map(splitTableRow);
-  if (rows.length === 0) return null;
-  const [header, ...body] = rows;
-  return (
-    // Wide tables scroll inside their own container rather than widening
-    // the chat bubble (which would push the whole panel sideways).
-    <div className="overflow-x-auto">
-      <table className="w-full border-collapse text-xs">
-        <thead>
-          <tr>
-            {header.map((cell, i) => (
-              <th key={i} className="border-b border-border px-2 py-1 text-left font-semibold text-muted-foreground">
-                <FormattedAnswerText text={cell} />
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {body.map((row, r) => (
-            <tr key={r}>
-              {row.map((cell, c) => (
-                <td key={c} className="border-b border-border/50 px-2 py-1 align-top tabular-nums">
-                  <FormattedAnswerText text={cell} />
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function AnswerBody({ text }: { text: string }) {
-  const lines = (text || "").split("\n");
-  const blocks: React.ReactNode[] = [];
-  let paragraph: string[] = [];
-
-  const flushParagraph = () => {
-    if (paragraph.length === 0) return;
-    blocks.push(
-      <p key={`p${blocks.length}`} className="whitespace-pre-wrap text-sm text-foreground">
-        <FormattedAnswerText text={paragraph.join("\n")} />
-      </p>
-    );
-    paragraph = [];
-  };
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    if (TABLE_ROW_RE.test(line)) {
-      flushParagraph();
-      const tableLines: string[] = [];
-      while (i < lines.length && TABLE_ROW_RE.test(lines[i])) {
-        tableLines.push(lines[i]);
-        i += 1;
-      }
-      i -= 1;
-      blocks.push(<AnswerTable key={`t${blocks.length}`} lines={tableLines} />);
-      continue;
-    }
-    if (/^\s*[-*]\s+/.test(line)) {
-      flushParagraph();
-      const items: string[] = [];
-      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
-        items.push(lines[i].replace(/^\s*[-*]\s+/, ""));
-        i += 1;
-      }
-      i -= 1;
-      blocks.push(
-        <ul key={`l${blocks.length}`} className="list-disc space-y-0.5 pl-5 text-sm text-foreground">
-          {items.map((item, n) => (
-            <li key={n}>
-              <FormattedAnswerText text={item} />
-            </li>
-          ))}
-        </ul>
-      );
-      continue;
-    }
-    if (!line.trim()) {
-      flushParagraph();
-      continue;
-    }
-    paragraph.push(line);
-  }
-  flushParagraph();
-  return <div className="space-y-2">{blocks}</div>;
-}
 
 // Owner requirement 6, 2026-12-06 — "never 'Could not reach the AI
 // assistant' without a reason — show a clear category (AI timeout / data
@@ -335,8 +199,22 @@ function TurnView({
       {turn.result && turn.result.status !== "unavailable" && (
         <div className="flex items-start gap-2">
           <AssistantAvatar />
-          <div className="max-w-[85%] space-y-1.5 rounded-2xl rounded-tl-sm border border-border bg-surface-muted/60 px-3 py-2">
+          {/* A charted answer gets the full bubble width — 85% of a chat
+              column is too narrow for an axis plus its tick labels. */}
+          <div
+            className={`space-y-1.5 rounded-2xl rounded-tl-sm border border-border bg-surface-muted/60 px-3 py-2 ${
+              Array.isArray(turn.result.charts) && turn.result.charts.length > 0 ? "w-full" : "max-w-[85%]"
+            }`}
+          >
             <AnswerBody text={turn.result.answer} />
+            {/* PermaBot analyst mode, 2026-12-13 — the turn's charts, under
+                the answer text and above the tool badges. Placed AFTER the
+                text on purpose: the text is the answer and must be
+                readable on its own (a chart can be scrolled out of view,
+                or read aloud not at all), the chart only restates it. Each
+                spec is re-validated inside AnswerCharts before it renders;
+                an invalid one draws nothing. */}
+            <AnswerCharts charts={turn.result.charts} />
             <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
               {/* "unavailable" is rendered by ErrorBubble above and can
                   never reach here, so this badge is only ever success

@@ -43,3 +43,9 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Playwright run artifacts (traces, failure contexts). The screenshots the
+# specs deliberately keep go to reference/screenshots/permabot_analyst/
+# and ARE committed; everything here is per-run noise.
+/test-results/
+/playwright-report/

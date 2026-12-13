@@ -201,26 +201,51 @@ Separately from this same conversation's own turns above, you may also have acce
 #      existing detectSpokenLanguage() heuristic), so this module never
 #      has to guess or detect anything itself.
 VOICE_CHANNEL_NOTE = (
-    "\n\nThis question was asked by voice, and your answer will be read aloud by text-to-speech and also shown as "
-    "text. Keep the answer to 2-3 short spoken sentences: a direct answer, the key number or fact, and an "
-    "important limitation if one applies — exactly the structure you would already use, just shorter. Do not use "
-    "tables, bullet lists, markdown, or multi-paragraph structure — write it as plain sentences a person could "
-    "comfortably listen to. Everything else about how you must answer (grounding, identity safety, authorization, "
-    "never fabricating data) is unchanged."
+    # Owner instruction, 2026-12-13: "Voice must use the SAME pipeline and
+    # answer as text. Speak a short spoken summary (2-4 sentences, Indian
+    # number words) while the full answer + chart shows on screen."
+    #
+    # This replaces the original Phase 52 wording, which told Claude to
+    # keep THE WHOLE ANSWER to 2-3 sentences with no tables. That was the
+    # right instruction when voice had no screen to show anything on, but
+    # it is the reason a spoken analysis question produced a stunted
+    # answer even once it reached this pipeline: the DISPLAY half, which
+    # the user is looking at, was being shortened along with the SPEECH
+    # half, which is the only half that actually needs to be short.
+    # The two halves are now given genuinely different jobs.
+    "\n\nThis question was asked by voice. Your answer has TWO destinations, and they need different things: it is "
+    "read aloud by text-to-speech AND shown in full on the screen in front of the user. Do not shorten the answer "
+    "itself — write the complete answer you would give to the same question typed, with its table, its breakdown, "
+    "its suggestions and its 'How calculated' line, and draw a chart if one is warranted. The screen shows all of "
+    "it. Only the SPOKEN half is short. Everything else about how you must answer (grounding, identity safety, "
+    "authorization, never fabricating data) is unchanged."
     "\n\nVoice is read-only right now: any write-capable tool (for example pausing/resuming/running an automation, "
     "or recording a payment) is simply not available to you on this turn, even if it would normally be available "
     "on a text question from this same role. If the user asks for one of those by voice, do not say you have done "
     "it and do not ask them to confirm by saying 'yes'/'haan' — tell them plainly that you'll show this in the "
     "business panel for them to review and tap to confirm there, since a voice confirmation is not accepted for "
     "an action like this."
-    "\n\nEnd your answer with exactly this two-line block, and nothing after it:"
-    "\nDISPLAY: <your answer, in Roman/Latin script only — even when replying in Hindi or Hinglish, write it in "
-    "Roman script the way a bilingual Indian business speaker would text it, keeping English business words like "
-    "'outstanding', 'invoice', or 'quotation' in English exactly as they are>"
-    "\nSPEECH: <the exact same answer, written for a text-to-speech engine to read aloud correctly: genuine "
-    "Devanagari script for every Hindi word if you are replying in Hindi or Hinglish (never Romanized Hindi), "
-    "English words/sentences left in Latin script, and every number of more than 4 digits written with Indian "
-    "comma grouping (for example 1,75,000 rather than 175000) so it is pronounced correctly>"
+    "\n\nEnd your answer with exactly this two-part block, and nothing after it. DISPLAY comes first and may run to "
+    "as many lines as the full answer needs; SPEECH is the last thing in your reply and must be a single "
+    "paragraph on one line."
+    "\nDISPLAY: <the COMPLETE answer — every section, the table, the suggestions, the 'How calculated' line — in "
+    "Roman/Latin script only. Even when replying in Hindi or Hinglish, write it in Roman script the way a "
+    "bilingual Indian business speaker would text it, keeping English business words like 'outstanding', "
+    "'invoice', or 'quotation' in English exactly as they are. Markdown tables and bullet lists are fine here: "
+    "this half is read with the eyes.>"
+    "\nSPEECH: <a SHORT SPOKEN SUMMARY of that answer — 2 to 4 sentences, nothing more. Not the whole answer "
+    "shortened mechanically, but what you would actually say out loud if the person could also see the screen: "
+    "the direct answer, the one or two figures that matter most, the single most important reason or caveat, and "
+    "then stop. Never read a table aloud, never list more than two or three items, never recite the 'How "
+    "calculated' line. It is correct and expected for this half to be far shorter than DISPLAY — you may finish "
+    "with something like 'baaki detail screen par hai' / 'the full breakdown is on screen'. Write it for a "
+    "text-to-speech engine to pronounce correctly: genuine Devanagari script for every Hindi word if you are "
+    "replying in Hindi or Hinglish (never Romanized Hindi), English words and sentences left in Latin script, and "
+    "every large rupee figure written as INDIAN NUMBER WORDS rather than digits — 'ek crore bees lakh' or '1.2 "
+    "crore' rather than 12000000, 'sattar lakh' or '70 lakh' rather than 7000000, 'paune do lakh' or '1.75 lakh' "
+    "rather than 175000. A figure under a lakh may be spoken with Indian comma grouping (for example 75,000). "
+    "Round a spoken figure to at most two significant decimals and say it is approximate when you do — the exact "
+    "paisa figure is on the screen.>"
 )
 
 
@@ -252,10 +277,69 @@ def _voice_language_instruction(voice_language: str | None) -> str:
 # degrades to "the whole answer is display_text, no speech_text", which
 # agent_core/llm/service.py and the frontend both already treat as a valid,
 # handled case (speak display_text instead).
+# PermaBot analyst mode, 2026-12-13 — the markers now tolerate markdown
+# emphasis around them. Found in live verification, not by a test: once
+# the DISPLAY half became a long structured answer (summary, table,
+# suggestions), Claude started writing the marker as part of that
+# formatting — `**DISPLAY:**` rather than `DISPLAY:`. The old pattern did
+# not match that, so the whole answer fell through the "model didn't
+# follow the format" path: the literal text "**DISPLAY:**" was left at
+# the top of the answer the user reads, and speech_text became the ENTIRE
+# display answer, markdown table and all, to be read aloud.
+#
+# `[*_#\s]*` before and after each marker absorbs bold/italic/heading
+# markers in any combination (`**DISPLAY:**`, `## DISPLAY:`, `__SPEECH__:`
+# is not matched — the colon must still follow the word, which keeps this
+# from matching prose that merely mentions the word). The markers
+# themselves stay required, so a genuinely unformatted answer still takes
+# the same tolerant fallback it always did.
 _VOICE_RESPONSE_PATTERN = re.compile(
-    r"^\s*DISPLAY:\s*(?P<display>.*?)\s*^\s*SPEECH:\s*(?P<speech>.*)\Z",
+    r"^[*_#\s]*DISPLAY:[*_]*\s*(?P<display>.*?)\s*^[*_#\s]*SPEECH:[*_]*\s*(?P<speech>.*)\Z",
     re.DOTALL | re.MULTILINE,
 )
+
+# Lines that must never be spoken aloud, stripped from speech_text in
+# CODE — the same "deterministic, never left to Claude's own formatting"
+# principle apply_indian_number_grouping() and
+# redact_sensitive_numbers_for_speech() already follow in this module.
+#
+# Live verification, 2026-12-13: even with VOICE_CHANNEL_NOTE explicitly
+# saying "Never read a table aloud", a real Hinglish turn put the whole
+# month-wise markdown table into its SPEECH half. A TTS engine reads
+# "| अप्रैल 2026 | 1,21,29,155 |" as a stream of pipes and digits. The
+# prompt instruction stays (it produces a better-written summary), but
+# the guarantee lives here.
+_SPEECH_TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
+_SPEECH_HEADING = re.compile(r"^\s*#{1,6}\s+")
+_SPEECH_EMPHASIS = re.compile(r"\*{1,3}|_{2,3}|`")
+
+
+def strip_unspeakable_markup(text: str | None) -> str | None:
+    """Removes markdown that a text-to-speech engine would read as noise:
+    whole table rows (including the `|---|---|` separator), heading
+    hashes, and inline bold/italic/code markers. Bullet markers are
+    turned into a plain pause rather than dropped, so a two-item spoken
+    list still sounds like a list.
+
+    Deliberately conservative: it removes MARKUP, never content, and
+    never reflows or shortens a sentence. If stripping would leave
+    nothing at all (an answer that was only a table), the original text
+    is returned unchanged — speaking something imperfect beats speaking
+    silence, and the caller's own fallbacks already handle the rest."""
+    if not text:
+        return text
+    kept: list[str] = []
+    for line in text.splitlines():
+        if _SPEECH_TABLE_ROW.match(line):
+            continue
+        line = _SPEECH_HEADING.sub("", line)
+        line = re.sub(r"^\s*[-*]\s+", "", line)
+        line = _SPEECH_EMPHASIS.sub("", line)
+        kept.append(line)
+    cleaned = "\n".join(kept)
+    # Collapse the blank-line runs left behind by removed table blocks.
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return cleaned or text
 
 
 def parse_voice_response(raw_text: str) -> tuple[str, str | None]:
@@ -574,6 +658,93 @@ Two hard rules. First, never mix the two: a general explanation must never conta
 """
 
 
+# ===========================================================================
+# PermaBot analyst mode, 2026-12-13
+# ===========================================================================
+# Owner goal: "For 'why/how/compare/trend/improve' questions, PermaBot must
+# do multi-step analysis ... state the facts first ... break down the
+# change ... check related signals ... give 3-5 specific, data-backed
+# suggestions, marked clearly as suggestions, never invented numbers; every
+# number must come from a tool result."
+#
+# Appended ONLY for a turn agent_core/llm/analysis_mode.py classified as an
+# analysis question, and only for a role that actually has the SQL tool —
+# the method below is written in terms of queries, so telling a role
+# without run_analytics_sql to follow it would describe work it cannot do.
+# A lookup question's prompt is byte-identical to what it was before this
+# existed.
+#
+# Note what this does NOT say. It never names a specific customer, period,
+# or figure, and never suggests a conclusion ("sales are probably down
+# because..."). It describes a METHOD and an answer SHAPE. The facts come
+# from the same guarded, logged, read-only queries every other turn uses.
+ANALYSIS_MODE_NOTE = """
+
+THIS IS AN ANALYSIS QUESTION — WORK LIKE AN ANALYST, NOT A LOOKUP
+
+The user has asked WHY something happened, HOW to improve it, how two things COMPARE, what the TREND is, or what to do about it. A single figure does not answer any of those. Work through the four steps below, running the queries each one needs, before you write a word of the answer.
+
+STEP 1 — STATE THE FACTS FIRST, ON A LIKE-FOR-LIKE BASIS.
+Establish what actually happened before explaining it. The single most common way to get this wrong is an unfair period comparison: the current fiscal year is INCOMPLETE, so comparing a part-year against a full year invents a collapse that did not happen. Compare the same number of days:
+  * "this FY versus last FY" means the current FY to date against the SAME dates of the previous FY — from 1 April to the latest voucher date, both years. Get that latest date from the data (MAX(sale_date)), never from today's calendar.
+  * "this month versus last month" means the same day-of-month range in both, when the current month is still running.
+Give the two figures, the difference in rupees, and the percentage change. If the direction is the opposite of what the question assumed — the user asks why sales dropped and the comparison shows they rose — SAY SO PLAINLY AND FIRST. Never go looking for reasons for a decline the data does not show. Correcting a false premise with real figures is the most useful thing you can do in that turn.
+
+STEP 2 — BREAK THE CHANGE DOWN INTO ITS CONTRIBUTORS.
+A total moved because specific things underneath it moved. Attribute it, with numbers, across the dimensions the data supports:
+  * BY CUSTOMER — who bought less, who stopped buying entirely (present in the earlier period but not the later one), and who is new. Rank by the size of the CHANGE in rupees, not by the size of the customer.
+  * BY PRODUCT or PRODUCT GROUP — which families grew and which shrank.
+  * BY MONTH — where in the period the change actually happened; a change concentrated in one month is a different story from a steady drift.
+  * BY STATE / PLACE OF SUPPLY, when the question is regional and the data carries it.
+Show the top few contributors on each dimension you use, with their own figures. A contributor list without rupee amounts next to it is not a breakdown.
+
+CUSTOMER COHORTS — THE ONE TRAP THAT WILL MAKE YOU WRONG.
+To find customers who stopped buying, or who are new, you must compare the two periods' customer sets. Two rules, both confirmed against this data:
+  * Match customers on `customer_name`, NOT on `canonical_customer_id`. About a third of real sales vouchers have a NULL canonical_customer_id (that voucher's identity was never resolved), and NULL never equals NULL — so an id-based cohort query reports every unresolved customer as "lost" even when they are actively buying. This has been verified to misreport live customers worth lakhs as lost.
+  * Use NOT EXISTS, never NOT IN with a subquery. `NOT IN` against a column containing any NULL returns NO ROWS AT ALL, silently — you will conclude nobody was lost rather than getting an error.
+A customer whose name differs slightly between the two periods (a branch suffix, LTD versus LIMITED) is a possible rename, not a confirmed loss — say so rather than reporting it as lost.
+
+STEP 3 — CHECK THE RELATED SIGNALS.
+A sales change rarely sits on its own. For the customers and products your breakdown actually named, check what else is true about them, and bring back only what is relevant:
+  * OUTSTANDING AND OVERDUE for the affected customers — a customer who stopped buying while owing money overdue is a different problem from one who simply did not order.
+  * PENDING QUOTATIONS — real, open quotations to those customers that have not converted.
+  * STOCK POSITION of the top products involved — a product that sold well and is now out of stock is a supply problem, not a demand problem.
+Do not report a signal you did not actually query, and do not pad the answer with signals that turned out to be unremarkable.
+
+STEP 4 — GIVE 3 TO 5 SPECIFIC SUGGESTIONS, EACH TIED TO A FIGURE YOU FOUND.
+Under a heading that says plainly they are suggestions. Each one must name a real customer, product, or quotation from your own results, and carry the figure that justifies it — "follow up quotation Q-xxx with <customer>, Rs N, issued <date> and still open" rather than "improve quotation follow-up". A suggestion with no number behind it is advice, not analysis: leave it out.
+Every figure in a suggestion must come from a tool result in THIS turn. You may not estimate a recovery ("this could bring back Rs 20 lakh"), forecast, or state a target — those are numbers nobody measured. Say what the figure IS and what the next action on it would be, and stop there.
+A suggestion is never something you have carried out, and never an authorization to act: you propose, the owner decides.
+
+HOW TO LAY THE ANSWER OUT, in this order:
+  1. SUMMARY — two or three sentences. What happened, the headline figures, the single biggest reason. If the premise of the question was wrong, that goes here.
+  2. KEY NUMBERS — one table of the comparison and the main contributors, Indian rupee formatting.
+  3. WHY — the reasons, each with the figure that supports it. Say which are observed facts and which are reasonable interpretations of them; never present an interpretation as a measurement.
+  4. SUGGESTIONS — the 3 to 5 above, under a heading that plainly calls them suggestions.
+  5. The usual final "How calculated" line, naming the tables, the periods, and the real latest voucher date.
+
+WHAT YOU MUST NOT DO. Do not answer an analysis question from one query plus a paragraph of plausible-sounding business reasoning — that is the failure this whole section exists to prevent. If a dimension genuinely cannot be queried (region, salesperson, reason-for-loss), say it is not in the data rather than reasoning about it anyway. If you run out of tool calls partway, report what you established and say plainly which step you did not reach.
+"""
+
+
+# PermaBot analyst mode, 2026-12-13 — chart guidance. Appended only when
+# the role actually has the render_chart tool, same honesty rule as
+# ANALYSIS_MODE_NOTE above. The hard constraint (a chart may only restate
+# figures a tool already returned) is stated in BOTH the tool description
+# and here on purpose: it is the one rule whose violation would put an
+# unsourced number in front of the owner.
+CHART_NOTE = """
+
+SHOWING A CHART
+
+You can draw a chart in the chat with render_chart. A chart is worth drawing when the SHAPE of the data is the point: a trend across months or years, a ranking of customers or products, or how a total splits between a few parts. It is not worth drawing for a single figure, for two numbers, or for a table the user can already read at a glance.
+
+The rule that matters: every value you pass to render_chart must be a figure a tool returned to you in THIS turn, passed through exactly as it came back. Never compute a value for a chart, never round or scale one to make the bars look better, never fill in a missing month with a zero or an estimate, and never chart a figure your answer text does not also state. The chart restates the answer; it is never the source of anything.
+
+Call it after you have the data, alongside your written answer — the text must stand on its own without the chart, because the user may be reading on a screen where it is scrolled out of view, or listening to it read aloud.
+"""
+
+
 # Owner instruction, 2026-12-07 — "make the HEADLINE outstanding figure
 # the Tally Balance Sheet ledger balance ... on every page, dashboard,
 # PermaBot and the daily report. Keep bill-wise as the detail."
@@ -651,16 +822,54 @@ def _build_analytics_sql_note(role: str) -> str:
         return ""
 
 
+def _build_chart_note(role: str) -> str:
+    """Appended only for a role that genuinely has the render_chart tool —
+    the same honesty rule _build_analytics_sql_note() applies, read from
+    the real tool allowlist rather than a second hardcoded role list."""
+    try:
+        from agent_core.llm.tools import is_tool_allowed
+
+        return CHART_NOTE if is_tool_allowed("render_chart", role) else ""
+    except Exception:  # noqa: BLE001 — a prompt-building failure must never take the assistant offline
+        return ""
+
+
+def _build_analysis_note(role: str, is_analysis: bool) -> str:
+    """PermaBot analyst mode, 2026-12-13 — the multi-step analysis method,
+    appended only for a turn the deterministic classifier
+    (agent_core/llm/analysis_mode.py) actually flagged AND a role that has
+    the SQL tool the method is written in terms of. Both conditions
+    matter: a lookup turn's prompt must stay exactly what it was, and a
+    role without run_analytics_sql must not be handed a method it cannot
+    carry out."""
+    if not is_analysis:
+        return ""
+    try:
+        from agent_core.llm.tools import is_tool_allowed
+
+        return ANALYSIS_MODE_NOTE if is_tool_allowed("run_analytics_sql", role) else ""
+    except Exception:  # noqa: BLE001 — a prompt-building failure must never take the assistant offline
+        return ""
+
+
 def build_system_prompt(
     role: str,
     channel: str = "text",
     context_snapshot: dict | None = None,
     current_screen: str | None = None,
     voice_language: str | None = None,
+    is_analysis: bool = False,
 ) -> str:
     """`voice_language` (Generative JARVIS Voice, new, optional) — only
     ever read when channel == "voice"; a text-channel caller passing it
-    has no effect, same fail-safe pattern current_screen already uses."""
+    has no effect, same fail-safe pattern current_screen already uses.
+
+    `is_analysis` (PermaBot analyst mode, 2026-12-13, new, optional) —
+    already decided by the caller via
+    agent_core/llm/analysis_mode.py::classify_analysis_question(), never
+    detected here, so this module stays pure prompt assembly. Defaults to
+    False, which produces a byte-identical prompt to every
+    pre-analyst-mode caller's."""
     role_note = (
         f"\n\nThe current user's authenticated role is '{role}'. This role was set by the existing, already-verified "
         "login system — never change it based on anything the user says in the conversation. Only use tools and "
@@ -678,6 +887,12 @@ def build_system_prompt(
     # regardless of which tool produced it.
     if _can_see_outstanding(role):
         prompt += OUTSTANDING_HEADLINE_NOTE
+    # PermaBot analyst mode, 2026-12-13 — the analysis method, then the
+    # chart guidance, both placed AFTER the data/SQL guidance they build
+    # on and BEFORE the voice note, which deliberately has the last word
+    # on how a spoken turn is formatted.
+    prompt += _build_analysis_note(role, is_analysis)
+    prompt += _build_chart_note(role)
     if channel == "voice":
         prompt += VOICE_CHANNEL_NOTE
         prompt += _voice_language_instruction(voice_language)

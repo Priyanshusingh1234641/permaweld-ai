@@ -8,6 +8,7 @@ import { useVoiceRecognition, type RecognitionStatus } from "./use-voice-recogni
 import { useSpeechSynthesis } from "./use-speech-synthesis";
 import { useVoicePreferences } from "./use-voice-preferences";
 import { matchIntent } from "@/lib/voice/command-matcher";
+import { classifyQuestionShape } from "@/lib/voice/question-router";
 import { checkVoicePermission } from "@/lib/voice/voice-permissions";
 import { buildNavigationHref, isValidUiAction } from "@/lib/actions/action-registry";
 import { normalizeScreenContext } from "@/lib/screen-context";
@@ -378,6 +379,38 @@ export function useVoiceCommands() {
       setCommandPhase("processing");
       const match = matchIntent(transcript);
 
+      // PermaBot analyst mode, 2026-12-13 — THE VOICE BUG FIX. See
+      // lib/voice/question-router.ts for the full root-cause write-up.
+      // In short: the intent trigger lists contain bare single words
+      // ("sales", "stock", "reports"), so a real question that merely
+      // CONTAINS one of them ("why did sales drop compared to last
+      // year?") matched a navigation intent and was answered with
+      // "Opening Sales..." instead of ever reaching PermaBot — which is
+      // precisely why the same question typed into the text panel, whose
+      // path has no matcher in it at all, always worked.
+      //
+      // A question-shaped transcript is therefore treated as unknown
+      // from here on, so it takes the SAME Claude path a typed question
+      // takes. Deliberately placed AFTER matchIntent so a `blocked`
+      // intent (the safety layer) is still resolved first below and can
+      // never be reinterpreted as a question.
+      const questionShape = classifyQuestionShape(transcript);
+      // A `blocked` intent is the safety layer and always wins. Checked
+      // across BOTH shapes a match can carry it in: `intent` for a
+      // single match, and `candidates` for an ambiguous one — matchIntent
+      // resolves blocked intents in their own pass first and can return
+      // an ambiguous result made entirely of blocked candidates, which
+      // an `intent`-only check would have let through to PermaBot.
+      const matchedBlocked =
+        match.intent?.kind === "blocked" || (match.candidates ?? []).some((candidate) => candidate.kind === "blocked");
+      const routeToAssistant = match.status === "unknown" || (!matchedBlocked && questionShape.isQuestion);
+      if (routeToAssistant && match.status !== "unknown") {
+        console.debug("[voice:routing] question-shaped — sending to PermaBot instead of intent", {
+          matchedIntent: match.status === "matched" ? match.intent?.id : match.status,
+          signals: questionShape.signals,
+        });
+      }
+
       // Phase 52 Section 5/6 — the existing deterministic matcher stays the
       // FIRST layer (a known command like "show outstanding" is never sent
       // to Claude); only a transcript it genuinely does not recognize
@@ -390,7 +423,7 @@ export function useVoiceCommands() {
       // already asks for clarification on ambiguous/unverified customer
       // identity, and has no write-capable tool — so voice gains natural-
       // language business Q&A without gaining any new authority.
-      if (match.status === "unknown") {
+      if (routeToAssistant) {
         try {
           // Phase 63 — the same conversational-context parameter the text
           // panel now sends, sourced from this session's own voiceStore
@@ -494,6 +527,12 @@ export function useVoiceCommands() {
                   duration_ms: event.duration_ms,
                   request_id: event.request_id,
                   ui_actions: event.ui_actions,
+                  // PermaBot analyst mode, 2026-12-13 — carried through
+                  // from the stream's own "done" event, same as every
+                  // other field here, so a spoken answer's chart renders
+                  // in voice-transcript.tsx exactly as it does in the
+                  // text panel.
+                  charts: event.charts,
                   active_context: event.active_context,
                   speech_text: event.speech_text,
                 };

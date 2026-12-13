@@ -251,6 +251,13 @@ class TestActionBoundaryRegressionGuard(unittest.TestCase):
         # record (agent_core/llm/conversation_context.py), never to any
         # business record.
         "record_task_progress",
+        # PermaBot analyst mode, 2026-12-13. Reads NOTHING at all — it
+        # validates a chart spec the model composed from figures a data
+        # tool already returned in this same turn, and performs no
+        # arithmetic on them (see agent_core/llm/charts.py's own
+        # docstring). It touches no store, no file and no business
+        # record, so it is the most read-only tool in this list.
+        "render_chart",
     }
 
     def test_no_unaccounted_for_non_get_tool_has_been_added(self):
