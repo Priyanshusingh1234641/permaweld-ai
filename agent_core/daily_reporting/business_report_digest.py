@@ -136,15 +136,28 @@ def build_extended_daily_report(
     dispatch_rows: list[dict[str, Any]],
     dispatch_as_of_date: str | None,
     recommendation_feed: list[dict[str, Any]],
+    team_activity: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Combines build_daily_briefing()'s own sections dict with the five
-    new ones into one shape, same "dict[str, list[str]]" convention."""
+    new ones into one shape, same "dict[str, list[str]]" convention.
+
+    `team_activity` (the MD's brief, 2026-12-14) is OPTIONAL and defaults
+    to absent, so every existing caller keeps the exact report it already
+    produces. Pass the dict from
+    agent_core.daily_reporting.team_activity.build_team_activity() to add
+    the section; see that module for why it is derived only from records
+    the app already writes.
+    """
     sections = dict(briefing.get("sections") or {})
     sections["collections"] = build_collections_section(outstanding_data)
     sections["dispatch_where"] = build_dispatch_where_section(dispatch_rows, dispatch_as_of_date)
     sections["tenders"] = build_tenders_section(tender_summary)
     sections["approvals"] = build_approvals_section(pending_approval_reasons)
     sections["kal_ke_3_kaam"] = build_top_3_tasks_section(recommendation_feed)
+    if team_activity is not None:
+        from agent_core.daily_reporting.team_activity import build_team_activity_section
+
+        sections["team_activity"] = build_team_activity_section(team_activity)
     return {"generated_by": briefing.get("generated_by", "deterministic template composition"), "sections": sections}
 
 
@@ -156,6 +169,7 @@ _SECTION_TITLES = {
     "dispatch_where": "DISPATCH",
     "tenders": "TENDERS",
     "approvals": "APPROVALS",
+    "team_activity": "TEAM ACTIVITY TODAY (MD ONLY)",
     "risks": "TOP RISKS",
     "actions": "RECOMMENDED ACTIONS",
     "kal_ke_3_kaam": "KAL KE 3 KAAM (TOMORROW'S TOP 3 TASKS)",

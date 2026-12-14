@@ -115,9 +115,18 @@ def build_contribution_payload(
     if view == "summary":
         base.update({
             "totals": totals,
+            # By CONTRIBUTION, not by sales. data["products"] arrives
+            # sorted by sales_value (right for "what do we sell most of"),
+            # and taking its first five here would have labelled a
+            # high-turnover, near-zero-margin product a "top
+            # contributor" — the exact mistake this whole page exists to
+            # stop the MD making.
             "top_contributors": [
                 {k: r[k] for k in ("product_name", "product_group", "sales_value", "contribution", "contribution_pct", "cost_method")}
-                for r in data["products"] if r["contribution"] is not None
+                for r in sorted(
+                    (r for r in data["products"] if r["contribution"] is not None),
+                    key=lambda r: r["contribution"], reverse=True,
+                )
             ][:5],
             "lowest_contributors": [
                 {k: r[k] for k in ("product_name", "product_group", "sales_value", "contribution", "contribution_pct", "cost_method")}

@@ -251,6 +251,27 @@ class TestPayloadHonesty(_Hermetic):
         self.assertEqual(p["lowest_contributors"][0]["product_name"], "TESTPROD A")
         self.assertEqual(p["top_contributors"][0]["product_name"], "TESTPROD A")
 
+    def test_top_contributors_is_ranked_by_contribution_not_by_sales(self):
+        """A high-turnover, near-zero-margin product must not be called a
+        top contributor — which is what happened when this list was the
+        first five of a sales-ranked array. Real data made it obvious: a
+        product with Rs 10.3 lakh of sales and Rs 3,329 of contribution
+        (0.32%) sat third in 'top contributors'."""
+
+        def two_products(start, end, *, label=None, as_of=None, **_):
+            base = _fake_period(start, end, label=label, as_of=as_of)
+            base["products"] = [
+                {**base["products"][0], "product_name": "BIG SALES THIN MARGIN",
+                 "sales_value": 1_000_000.0, "contribution": 3_000.0, "contribution_pct": 0.3},
+                {**base["products"][0], "product_name": "SMALL SALES FAT MARGIN",
+                 "sales_value": 200_000.0, "contribution": 90_000.0, "contribution_pct": 45.0},
+            ]
+            return base
+
+        p = build_contribution_payload("summary", period_builder=two_products)
+        self.assertEqual(p["top_contributors"][0]["product_name"], "SMALL SALES FAT MARGIN")
+        self.assertEqual(p["lowest_contributors"][0]["product_name"], "BIG SALES THIN MARGIN")
+
     def test_input_status_travels_with_every_view(self):
         for view in VIEWS:
             self.assertIn("inputs", self.payload(view), view)
