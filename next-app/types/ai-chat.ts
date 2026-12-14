@@ -63,6 +63,26 @@ export interface ActiveContextSnapshot {
   active_view: string | null;
 }
 
+// PermaBot upgrade Phase 1, 2026-12-14 — see agent_core/llm/provenance.py.
+// `data_as_of` is the EARLIEST as-of date across the sources behind this
+// answer, because an answer is only as current as its oldest input; when
+// the sources disagree, `as_of_conflict` is true and each source keeps
+// its own date in `sources` so the breakdown can be shown. Either date
+// field may be null — meaning "no source reported one", never today.
+export interface AnswerProvenanceSource {
+  source: string;
+  label: string;
+  tools: string[];
+  data_as_of: string | null;
+}
+
+export interface AnswerProvenance {
+  sources: AnswerProvenanceSource[];
+  data_as_of: string | null;
+  as_of_conflict: boolean;
+  tool_count: number;
+}
+
 export interface AiChatResult {
   answer: string;
   status: AiChatStatus;
@@ -89,6 +109,17 @@ export interface AiChatResult {
   // as [] — both renderers do, since AnswerCharts takes `unknown` and
   // Array.isArray-guards it.
   charts?: unknown[];
+  // PermaBot upgrade Phase 1, 2026-12-14 — "every answer shows source +
+  // data up to <date>". Built in code from the real tool payloads
+  // (agent_core/llm/provenance.py) and validated there; null for a turn
+  // that called no tool at all, since such an answer has no data behind
+  // it and so carries no source claim.
+  //
+  // Typed concretely (unlike `charts` above) because this block is
+  // composed entirely server-side from a closed vocabulary and is never
+  // model-authored — there is no equivalent browser-side re-validation
+  // gate for it to pre-empt.
+  provenance?: AnswerProvenance | null;
   active_context: ActiveContextSnapshot | null;
   // Generative JARVIS Voice — present (possibly null) on every response
   // shape, mirroring agent_core/llm/service.py's own "always include the

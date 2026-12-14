@@ -40,6 +40,17 @@ from typing import Any, Callable
 # ---------------------------------------------------------------------------
 TOOL_ROLE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "get_customer_360": ("md",),
+    # PermaBot upgrade Phase 1, 2026-12-14 — the analytics-store-backed
+    # Customer 360 ("tell me everything about <customer>"). Reads sales,
+    # outstanding and quotations for ONE customer, so its gate is the
+    # UNION of what a role would need to see those three separately:
+    # get_sales_intelligence is ("md","desk1"), get_outstanding_
+    # intelligence is ("md","desk3") and get_quotation_by_reference is
+    # ("md","desk1","desk2"). A desk that may already see a slice sees
+    # only its own slice here too — enforced in the executor by
+    # OVERVIEW_SECTION_ROLES below, not by this allowlist, which only
+    # decides who may call the tool at all.
+    "get_customer_overview": ("md", "desk1", "desk2", "desk3"),
     "get_sales_intelligence": ("md", "desk1"),
     "get_outstanding_intelligence": ("md", "desk3"),
     "get_inventory_intelligence": ("md", "desk4"),
@@ -391,6 +402,110 @@ def tool_get_customer_360(args: dict[str, Any], role: str, username: str = "") -
             }
         },
     }
+
+
+# PermaBot upgrade Phase 1, 2026-12-14 — which ROLE may see which section
+# of the Customer 360 answer.
+#
+# The tool allowlist above decides who may call get_customer_overview at
+# all; this decides what comes back. Each section's role list is copied
+# from the gate that already governs that same data elsewhere, so a
+# Customer 360 call can never become a way around an existing
+# restriction:
+#
+#   sales / trend / products / last order  -> get_sales_intelligence     ("md","desk1")
+#   outstanding + ageing                   -> get_outstanding_intelligence ("md","desk3")
+#   quotations                             -> get_quotation_by_reference  ("md","desk1","desk2")
+#
+# A withheld section is reported as withheld, by name, with the role that
+# would be needed — never silently omitted, which would read to both the
+# user and the model as "this customer has none".
+OVERVIEW_SECTION_ROLES: dict[str, tuple[str, ...]] = {
+    "sales_trend_monthly": ("md", "desk1"),
+    "sales_by_fiscal_year": ("md", "desk1"),
+    "sales_change": ("md", "desk1"),
+    "lifetime_sales": ("md", "desk1"),
+    "lifetime_invoices": ("md", "desk1"),
+    "first_order_date": ("md", "desk1"),
+    "last_order_date": ("md", "desk1"),
+    "last_order": ("md", "desk1"),
+    "top_products": ("md", "desk1"),
+    "outstanding_ageing": ("md", "desk3"),
+    "outstanding_total": ("md", "desk3"),
+    "recent_quotations": ("md", "desk1", "desk2"),
+    "quotation_summary": ("md", "desk1", "desk2"),
+}
+
+# A chart only ever restates figures from the sales trend, so it must be
+# withheld exactly when that section is.
+_CHART_SECTION = "sales_trend_monthly"
+
+
+def filter_overview_for_role(payload: dict[str, Any], role: str) -> dict[str, Any]:
+    """Strip every section this role may not see, and say so.
+
+    Applied to the real payload before it is returned, so the model never
+    receives a figure the caller's role is not allowed to see — the
+    restriction is enforced here in the backend, not by asking the model
+    to be discreet.
+    """
+    withheld: list[dict[str, str]] = []
+    filtered = dict(payload)
+    for section, allowed_roles in OVERVIEW_SECTION_ROLES.items():
+        if section not in filtered:
+            continue
+        if role in allowed_roles:
+            continue
+        filtered.pop(section, None)
+        withheld.append({"section": section, "requires_one_of": ", ".join(allowed_roles)})
+    if withheld:
+        filtered["withheld_sections"] = withheld
+        filtered["withheld_note"] = (
+            "Some sections are not included because this user's role may not see that data. "
+            "They are listed in withheld_sections. Say plainly that the information exists but is "
+            "not available to this user — never state or imply that the customer has none."
+        )
+        if _CHART_SECTION not in filtered:
+            filtered.pop("_chart_spec", None)
+    return filtered
+
+
+def tool_get_customer_overview(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    """Customer 360 from the analytics store — see
+    agent_core/llm/customer_overview.py's own docstring for why this is a
+    separate tool from get_customer_360 and what each section is read
+    from."""
+    identity = _resolve_customer_identity(args.get("customer_name"), args.get("canonical_customer_id"))
+    if not identity["resolved"]:
+        return {"status": identity["status"], "reason": identity["reason"]}
+
+    from agent_core.llm.customer_overview import build_customer_overview
+
+    payload = build_customer_overview(
+        identity["canonical_customer_id"],
+        identity["display_name"],
+        requested_by=username or role,
+    )
+    payload = filter_overview_for_role(payload, role)
+
+    # Same already-verified identity the resolver returned — never the
+    # raw customer_name argument. Identical to get_customer_360's own
+    # handling of both of these.
+    from agent_core.llm.actions import build_ui_action
+
+    payload["ui_action"] = build_ui_action(
+        "OPEN_CUSTOMER",
+        {"canonical_customer_id": identity["canonical_customer_id"], "display_name": identity["display_name"]},
+    )
+    payload["_context_update"] = {
+        "active_customer": {
+            "customer_name": identity["display_name"],
+            "canonical_customer_id": identity["canonical_customer_id"],
+            "confidence": "VERIFIED",
+            "source": "get_customer_overview",
+        }
+    }
+    return payload
 
 
 def tool_get_sales_intelligence(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
@@ -1568,6 +1683,7 @@ def tool_describe_analytics_tables(args: dict[str, Any], role: str, username: st
 # ---------------------------------------------------------------------------
 AGENT_CORE_TOOL_EXECUTORS: dict[str, Callable[[dict[str, Any], str, str], dict[str, Any]]] = {
     "get_customer_360": tool_get_customer_360,
+    "get_customer_overview": tool_get_customer_overview,
     "get_sales_intelligence": tool_get_sales_intelligence,
     "get_outstanding_intelligence": tool_get_outstanding_intelligence,
     "get_inventory_intelligence": tool_get_inventory_intelligence,
@@ -1609,6 +1725,33 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "observation, not always a live current total — check outstanding_history_caveat in the result, and "
             "prefer get_outstanding_intelligence (with this customer's name) when the user needs today's current "
             "outstanding position specifically."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "customer_name": {"type": "string", "description": "The customer's name as mentioned by the user."},
+                "canonical_customer_id": {"type": "string", "description": "A canonical customer id, if already known."},
+            },
+        },
+    },
+    {
+        "name": "get_customer_overview",
+        "description": (
+            "CUSTOMER 360 — use this for 'tell me everything about <customer>', 'customer 360', or any question "
+            "asking for a full picture of ONE customer. Returns, each from its own guarded query against the "
+            "analytics store: the month-by-month sales trend (with a line chart), sales by fiscal year and the "
+            "latest-vs-previous change, lifetime sales, the last order (date, invoice number, value), current "
+            "outstanding with Tally's own ageing buckets, the top products that customer buys, and recent "
+            "quotations. Figures tie back to Tally's Sales Register and Bills Receivable report. "
+            "Provide customer_name as the user said it, or canonical_customer_id if a previous tool already "
+            "resolved one. An unverified or ambiguous name returns an explanation instead of data. "
+            "A branch or location site is a SEPARATE customer by design — this covers that one site, not a group "
+            "total; say so if the user may have meant the parent company. "
+            "Prefer this over get_customer_360 for any 'everything about' / trend / ageing / last order / top "
+            "products question; get_customer_360 reads this app's own observation timeline instead and its "
+            "outstanding figure is a last-observation value, not a current total. "
+            "Some sections may come back withheld for a role that may not see that data — if withheld_sections "
+            "is present, say the information exists but is not available to this user, and never imply there is none."
         ),
         "input_schema": {
             "type": "object",

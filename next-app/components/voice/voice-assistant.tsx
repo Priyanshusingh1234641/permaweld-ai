@@ -1,4 +1,5 @@
 "use client";
+import type { AnswerProvenance } from "@/types/ai-chat";
 import * as React from "react";
 import { usePathname } from "next/navigation";
 import { Mic, MicOff, RotateCw, Send, Settings, Square, Volume2, VolumeX, X } from "lucide-react";
@@ -497,7 +498,7 @@ export function VoiceAssistant() {
                         return (
                           <React.Fragment key={entry.id}>
                             <UserBubble text={entry.transcript} />
-                            <AssistantBubble text={entry.resultSummary} charts={lastResult?.aiChatResult?.charts}>
+                            <AssistantBubble text={entry.resultSummary} charts={lastResult?.aiChatResult?.charts} provenance={lastResult?.aiChatResult?.provenance}>
                               {lastResult && (
                                 <>
                                   {lastResultActions.length > 0 && (
@@ -1092,7 +1093,7 @@ function UserBubble({ text }: { text: string }) {
 // surfaces cannot drift. `charts` is optional: only an answered turn
 // with a validated chart spec has any, and AnswerCharts re-validates
 // each one before rendering.
-function AssistantBubble({ text, charts, children }: { text: string; charts?: unknown; children?: React.ReactNode }) {
+function AssistantBubble({ text, charts, provenance, children }: { text: string; charts?: unknown; provenance?: AnswerProvenance | null; children?: React.ReactNode }) {
   const hasChart = Array.isArray(charts) && charts.length > 0;
   return (
     <div className="flex items-start gap-2">
@@ -1104,7 +1105,7 @@ function AssistantBubble({ text, charts, children }: { text: string; charts?: un
           hasChart ? "w-full" : "max-w-[85%]"
         }`}
       >
-        <AnswerBody text={text} />
+        <AnswerBody text={text} provenance={provenance} />
         {hasChart && <AnswerCharts charts={charts} />}
         {children}
       </div>

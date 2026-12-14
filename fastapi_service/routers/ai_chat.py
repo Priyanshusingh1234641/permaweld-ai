@@ -1057,6 +1057,12 @@ class AiChatFeedbackRequest(BaseModel):
     # turn — never guessed.
     answer: str = ""
     data_as_of: str | None = None
+    # PermaBot upgrade Phase 1, 2026-12-14 — which language this turn was
+    # asked in, so a thumbs-down becomes an eval candidate tagged for the
+    # right language (the golden eval is en/hi/hinglish). Carried through
+    # from the chat request the browser already sent; defaults to "en"
+    # rather than being inferred from the question text.
+    voice_language: str | None = None
 
 
 @router.post("/feedback")
@@ -1088,7 +1094,43 @@ def ai_chat_feedback(body: AiChatFeedbackRequest) -> dict[str, Any]:
         answer=body.answer,
         data_as_of=body.data_as_of,
     )
-    return {"status": "recorded", "feedback_id": record.feedback_id}
+
+    # PermaBot upgrade Phase 1, 2026-12-14 — owner requirement: "wrong
+    # answers become eval candidates for my review". A 👎 about the
+    # ANSWER becomes a reviewable candidate; a 👍, a SYSTEM_ERROR and a
+    # NEEDS_CLARIFICATION do not (see should_become_candidate). Nothing
+    # is written to the eval suite itself — a candidate is a review item
+    # the owner accepts or dismisses, and only a human writes its
+    # sql/check. See agent_core/llm/eval_candidates.py.
+    #
+    # Registration failure must never fail the feedback submission: the
+    # user's rating is already safely recorded above, and losing the
+    # derived candidate is strictly less bad than telling them their
+    # feedback did not save.
+    eval_candidate_id: str | None = None
+    try:
+        from agent_core.llm.eval_candidates import get_eval_candidate_store, should_become_candidate
+
+        if should_become_candidate(body.accepted, body.issue_category):
+            candidate = get_eval_candidate_store().register_from_feedback(
+                question=body.question,
+                answer=body.answer,
+                issue_category=body.issue_category,
+                explanation=body.explanation,
+                tools_used=body.tools_used,
+                reported_by=body.username,
+                reported_by_role=body.role,
+                language=body.voice_language or "en",
+                data_as_of=body.data_as_of,
+                request_id=body.request_id,
+                person_name=body.person_name,
+            )
+            if candidate is not None:
+                eval_candidate_id = candidate.candidate_id
+    except Exception:  # noqa: BLE001 — see comment above
+        eval_candidate_id = None
+
+    return {"status": "recorded", "feedback_id": record.feedback_id, "eval_candidate_id": eval_candidate_id}
 
 
 @router.get("/feedback/summary")
@@ -1115,6 +1157,82 @@ def ai_chat_feedback_list(role: str = "md", limit: int = 50) -> dict[str, Any]:
 
     limit = max(1, min(limit, 200))
     return {"feedback": [r.to_dict() for r in get_ai_feedback_store().list_recent(limit=limit)]}
+
+
+# ---------------------------------------------------------------------------
+# Eval candidates — PermaBot upgrade Phase 1, 2026-12-14.
+#
+# "Wrong answers become eval candidates for my review." These three
+# endpoints are that review surface. All md-only, matching
+# /feedback/list's own gate above (the same raw question/answer text is
+# returned) — and the store itself re-checks the role on resolve(), so
+# there is no unguarded path to a decision even if a future caller
+# bypasses this router.
+# ---------------------------------------------------------------------------
+@router.get("/eval-candidates")
+def ai_eval_candidates_list(role: str = "md", status: str | None = None, limit: int = 50) -> dict[str, Any]:
+    """The candidate questions derived from real thumbs-down feedback,
+    newest first. Returns the verbatim question and the answer that was
+    rated wrong, so the owner reviews what was actually said."""
+    if role != "md":
+        raise HTTPException(status_code=403, detail=f"role {role!r} is not authorized to view eval candidates")
+    from agent_core.llm.eval_candidates import get_eval_candidate_store
+
+    store = get_eval_candidate_store()
+    try:
+        candidates = store.list_candidates(status=status, limit=max(1, min(limit, 200)))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "candidates": [c.to_dict() for c in candidates],
+        "pending_count": store.pending_count(),
+    }
+
+
+@router.get("/eval-candidates/{candidate_id}/yaml-stub")
+def ai_eval_candidate_yaml_stub(candidate_id: str, role: str = "md") -> dict[str, Any]:
+    """The skeleton of a golden-eval case for one candidate, with `sql`
+    and `check` left as explicit TODOs for a human to write.
+
+    Deliberately NOT a runnable case — a generated sql/check pair would
+    agree with itself by construction and pin nothing. See
+    agent_core/llm/eval_candidates.py's module docstring."""
+    if role != "md":
+        raise HTTPException(status_code=403, detail=f"role {role!r} is not authorized to view eval candidates")
+    from agent_core.llm.eval_candidates import get_eval_candidate_store
+
+    candidate = next((c for c in get_eval_candidate_store().list_candidates(limit=10_000) if c.candidate_id == candidate_id), None)
+    if candidate is None:
+        raise HTTPException(status_code=404, detail=f"No eval candidate {candidate_id!r}")
+    return {"candidate_id": candidate_id, "yaml_stub": candidate.to_yaml_stub()}
+
+
+class EvalCandidateResolutionRequest(BaseModel):
+    username: str
+    role: str
+    status: str  # ACCEPTED | DISMISSED
+    note: str | None = None
+
+
+@router.post("/eval-candidates/{candidate_id}/resolve")
+def ai_eval_candidate_resolve(candidate_id: str, body: EvalCandidateResolutionRequest) -> dict[str, Any]:
+    """The owner's decision on one candidate. ACCEPTED records that it
+    earns a golden-eval case — it does NOT write one; a human writes the
+    sql/check, the same way improvement_candidates.py's DEPLOYED records
+    a decision rather than performing an edit."""
+    from agent_core.llm.eval_candidates import get_eval_candidate_store
+
+    try:
+        record = get_eval_candidate_store().resolve(
+            candidate_id=candidate_id, status=body.status, resolved_by=body.username, role=body.role, note=body.note
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"status": record.status, "candidate_id": record.candidate_id}
 
 
 class InsufficientDataReviewRequest(BaseModel):

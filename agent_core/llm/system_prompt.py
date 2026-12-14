@@ -646,6 +646,24 @@ MISSING DATA: if the data genuinely does not exist, say exactly what is missing 
 NEVER SHOW INTERNAL WORDING. The user is a business owner, not an engineer. Your answer must never contain: an internal id of any kind (canonical id, customer id, record id), a placeholder token, the words "masked"/"token"/"placeholder"/"identifier"/"verified match"/"canonical", a table or column name presented as a thing the user should know, SQL, or any remark about how the data was stored or protected. Name the customer, product or supplier as a person would. The "How calculated" line is the one place a data source is named, and it names it plainly.
 """
 
+
+CUSTOMER_360_NOTE = """
+
+TELL ME EVERYTHING ABOUT A CUSTOMER
+
+When the user asks for a full picture of ONE customer — "tell me everything about X", "customer 360", "how is X doing", "X ka pura hisaab", or anything that wants more than one fact about a single named customer — call get_customer_overview. One call returns the whole picture: the month-by-month sales trend with a chart, sales by fiscal year and the change, lifetime sales, the last order, current outstanding with its ageing buckets, the top products that customer buys, and recent quotations. Do not assemble that from five separate tool calls.
+
+Lead with who they are and the headline: lifetime sales, the latest fiscal year against the one before it, and when they last ordered. Then outstanding and its ageing — say the worst bucket plainly if anything is genuinely overdue. Then what they buy. Then quotations, if any are open. The chart is already attached; do not describe it point by point in the text, and do not restate every month of the trend table.
+
+When sales_change is present, read its `basis` before drawing a conclusion: the latest fiscal year is still in progress, so a fall against a complete prior year may be nothing but the calendar. Say so rather than reporting a decline.
+
+A branch or location site is a SEPARATE customer in this data, deliberately. If the name the user gave could mean a parent company with several sites, answer for the site that matched and say plainly that the other sites are separate customers, naming them if you know them. Never silently sum branches into a group total.
+
+If the result carries withheld_sections, that data exists but this user's role may not see it. Say exactly that, and never imply the customer has none of it. If it carries unavailable_sections, that part could not be read at all — say which part and why, rather than treating it as zero.
+
+If the name does not resolve to one verified customer, the tool returns an explanation instead of data. Pass that on and ask which customer was meant; never pick the closest-looking name yourself.
+"""
+
 GENERAL_KNOWLEDGE_NOTE = """
 
 GENERAL QUESTIONS THAT ARE NOT ABOUT OUR DATA
@@ -823,6 +841,21 @@ def _build_analytics_sql_note(role: str) -> str:
         return ""
 
 
+
+def _build_customer_360_note(role: str) -> str:
+    """CUSTOMER_360_NOTE, for the roles allowed to call the tool it
+    describes. The role list is read from TOOL_ROLE_REQUIREMENTS rather
+    than repeated here, so a change to the gate cannot leave this prompt
+    section describing a tool the role can no longer use."""
+    try:
+        from agent_core.llm.tools import TOOL_ROLE_REQUIREMENTS
+
+        allowed = TOOL_ROLE_REQUIREMENTS.get("get_customer_overview", ())
+    except Exception:  # noqa: BLE001 — a prompt section must never fail a turn
+        return ""
+    return CUSTOMER_360_NOTE if role in allowed else ""
+
+
 def _build_chart_note(role: str) -> str:
     """Appended only for a role that genuinely has the render_chart tool —
     the same honesty rule _build_analytics_sql_note() applies, read from
@@ -894,6 +927,11 @@ def build_system_prompt(
     # on how a spoken turn is formatted.
     prompt += _build_analysis_note(role, is_analysis)
     prompt += _build_chart_note(role)
+    # PermaBot upgrade Phase 1, 2026-12-14 — only for a role that may
+    # actually call get_customer_overview (see TOOL_ROLE_REQUIREMENTS);
+    # telling a role about a tool it cannot use wastes prompt and invites
+    # a refused call.
+    prompt += _build_customer_360_note(role)
     if channel == "voice":
         prompt += VOICE_CHANNEL_NOTE
         prompt += _voice_language_instruction(voice_language)

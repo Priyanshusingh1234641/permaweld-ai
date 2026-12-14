@@ -28,6 +28,9 @@ dist/
 build/
 .vite/
 .next/
+# Isolated build dir for the second app instance used by e2e checks
+# (next-app/next.config.ts's NEXT_DIST_DIR) — never the live build.
+.next-e2e/
 
 # Runtime artifacts (Phase 14 same-machine scheduler lock — a PID file, never source)
 server/.scheduler.lock

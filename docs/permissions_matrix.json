@@ -1,11 +1,108 @@
 {
   "_comment": "THE FINAL ACCESS MATRIX, owner-approved 2026-12-03 urgent fix. One plain mirror of agent_core/portal/permissions.py's _MATRIX (with md treated as write-everything, which permissions.py special-cases rather than storing per-module). Checked against the Python side by tests/test_portal_permissions_contract.py and against the frontend side (next-app/lib/domain/roles.ts) by next-app/tests/role-permissions-contract.test.ts. A change to this file, permissions.py, or roles.ts without updating the other two fails a test instead of shipping silently -- this is what Bug 1 (Mani blocked from saving an invoice) and Bug 2 (Lijo's sidebar Awarded link landing on /unavailable) both were: two independently-edited role lists for the same feature that drifted apart.",
-  "modules": ["quotation", "tender", "awarded", "sales"],
+  "modules": [
+    "quotation",
+    "tender",
+    "awarded",
+    "sales"
+  ],
   "access": {
-    "md":    { "quotation": "write", "tender": "write", "awarded": "write", "sales": "write" },
-    "desk2": { "quotation": "write", "tender": "write", "awarded": "write", "sales": "write" },
-    "desk1": { "quotation": "write", "tender": "read",  "awarded": "read",  "sales": "write" },
-    "desk3": { "quotation": "none",  "tender": "none",  "awarded": "none",  "sales": "read" },
-    "desk4": { "quotation": "none",  "tender": "none",  "awarded": "none",  "sales": "none" }
+    "md": {
+      "quotation": "write",
+      "tender": "write",
+      "awarded": "write",
+      "sales": "write"
+    },
+    "desk2": {
+      "quotation": "write",
+      "tender": "write",
+      "awarded": "write",
+      "sales": "write"
+    },
+    "desk1": {
+      "quotation": "write",
+      "tender": "read",
+      "awarded": "read",
+      "sales": "write"
+    },
+    "desk3": {
+      "quotation": "none",
+      "tender": "none",
+      "awarded": "none",
+      "sales": "read"
+    },
+    "desk4": {
+      "quotation": "none",
+      "tender": "none",
+      "awarded": "none",
+      "sales": "none"
+    }
+  },
+  "_ai_comment": "PermaBot upgrade Phase 1, 2026-12-14. `ai_tools` mirrors agent_core/llm/tools.py's own TOOL_ROLE_REQUIREMENTS (who may CALL a tool) and OVERVIEW_SECTION_ROLES (which sections of the Customer 360 answer come back for that role). Same contract as `access` above: this file is a plain mirror, the Python side is what actually enforces, and tests/test_permabot_phase1.py::TestPermissionsContract fails if the two drift apart. Each section's role list is deliberately COPIED from the gate that already governs that same data elsewhere, so a Customer 360 call can never become a way around an existing restriction: sales from get_sales_intelligence, outstanding from get_outstanding_intelligence, quotations from get_quotation_by_reference.",
+  "ai_tools": {
+    "get_customer_overview": {
+      "may_call": [
+        "md",
+        "desk1",
+        "desk2",
+        "desk3"
+      ],
+      "sections": {
+        "sales_trend_monthly": [
+          "md",
+          "desk1"
+        ],
+        "sales_by_fiscal_year": [
+          "md",
+          "desk1"
+        ],
+        "sales_change": [
+          "md",
+          "desk1"
+        ],
+        "lifetime_sales": [
+          "md",
+          "desk1"
+        ],
+        "lifetime_invoices": [
+          "md",
+          "desk1"
+        ],
+        "first_order_date": [
+          "md",
+          "desk1"
+        ],
+        "last_order_date": [
+          "md",
+          "desk1"
+        ],
+        "last_order": [
+          "md",
+          "desk1"
+        ],
+        "top_products": [
+          "md",
+          "desk1"
+        ],
+        "outstanding_ageing": [
+          "md",
+          "desk3"
+        ],
+        "outstanding_total": [
+          "md",
+          "desk3"
+        ],
+        "recent_quotations": [
+          "md",
+          "desk1",
+          "desk2"
+        ],
+        "quotation_summary": [
+          "md",
+          "desk1",
+          "desk2"
+        ]
+      }
+    }
   }
 }

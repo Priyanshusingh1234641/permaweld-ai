@@ -21,6 +21,7 @@ from typing import Any, Callable
 
 from agent_core.llm.actions import is_valid_ui_action
 from agent_core.llm.charts import is_valid_chart_spec, unmask_chart_spec, validate_chart_spec
+from agent_core.llm.provenance import build_provenance, collect_signal, is_valid_provenance
 from agent_core.llm.config import LlmConfig, get_llm_config
 from agent_core.llm.masking import MaskingSession, StreamingUnmasker, get_masked_payload_debug_log, mask_tool_result_or_withhold
 
@@ -115,6 +116,14 @@ class ChatResult:
     # finishes. Only ever present when a tool call actually succeeded and
     # resolved something; a failed/ambiguous resolution never attaches one.
     context_updates: list[dict[str, Any]] = field(default_factory=list)
+    # PermaBot upgrade Phase 1, 2026-12-14 — "every answer shows source +
+    # data up to <date>", computed in code from the real tool payloads
+    # (agent_core/llm/provenance.py) rather than left to the prompt. None
+    # for a turn that called no tool at all: there is no data behind such
+    # an answer, so it carries no source claim. Unlike ui_action/charts
+    # nothing is popped from the payload to build this — see that
+    # module's docstring.
+    provenance: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -128,6 +137,7 @@ class ChatResult:
             "request_id": self.request_id,
             "ui_actions": self.ui_actions,
             "charts": self.charts,
+            "provenance": self.provenance,
         }
 
 
@@ -308,6 +318,7 @@ def run_chat(
     tool_calls: list[ToolCallRecord] = []
     ui_actions: list[dict[str, Any]] = []
     charts: list[dict[str, Any]] = []
+    provenance_signals: list[dict[str, Any]] = []
     context_updates: list[dict[str, Any]] = []
     total_input_tokens = 0
     total_output_tokens = 0
@@ -367,6 +378,7 @@ def run_chat(
                 ui_actions=ui_actions,
                 charts=charts,
                 context_updates=context_updates,
+                provenance=_finalize_provenance(provenance_signals),
             )
 
         if masking_session is not None:
@@ -424,6 +436,7 @@ def run_chat(
                 ui_actions=ui_actions,
                 charts=charts,
                 context_updates=context_updates,
+                provenance=_finalize_provenance(provenance_signals),
             )
 
         # Append the assistant turn (with its tool_use blocks) before we can
@@ -507,6 +520,11 @@ def run_chat(
             try:
                 payload = tool_executors[tool_name](tool_args, role, username)
                 tool_calls.append(ToolCallRecord(tool_name=tool_name, status="executed", duration_ms=(time.monotonic() - call_started) * 1000))
+                # PermaBot upgrade Phase 1 — observe this tool's declared
+                # source and as-of date. Read-only and BEFORE any pop or
+                # masking below, so provenance sees exactly what the tool
+                # returned and cannot alter what Claude is then sent.
+                provenance_signals.append(collect_signal(tool_name, payload))
                 # Phase 72 — a tool MAY attach one "ui_action" hint to its own
                 # payload (agent_core/llm/actions.py). Popped out here (never
                 # sent to Claude — it's a structural UI signal, not business
@@ -600,7 +618,25 @@ def run_chat(
                 ui_actions=ui_actions,
                 charts=charts,
                 context_updates=context_updates,
+                provenance=_finalize_provenance(provenance_signals),
             )
+
+
+def _finalize_provenance(signals: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Build and re-validate the turn's provenance block. The second gate
+    (is_valid_provenance) mirrors the one ui_action already has: a block
+    that fails it is dropped rather than shown. Provenance is descriptive
+    metadata — it must never be able to fail a real chat turn — so any
+    unexpected error degrades to None, which the UI renders as "source
+    not recorded", not as a broken answer.
+    """
+    try:
+        block = build_provenance(signals)
+    except Exception:  # noqa: BLE001 — see docstring
+        return None
+    if block is None or not is_valid_provenance(block):
+        return None
+    return block
 
 
 def regenerate_speech_text(

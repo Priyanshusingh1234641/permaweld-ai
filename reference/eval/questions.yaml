@@ -1152,3 +1152,74 @@ questions:
       abs: true
       where: {equals: {party: "BHARAT PETROLEUM CORPORATION LIMITED - KERALA"}}
     note: "The limit on the normalization, pinned. Legal-form spellings are folded together but a LOCATION suffix is never removed: this site must stay a separate customer from the Mumbai site, the Uran plant and the unsuffixed parent, or 'who is our biggest customer' silently changes meaning. Four Bharat Petroleum names still resolve to four distinct identities after the fix."
+
+  # ---------------------------------------------------------------------
+  # PermaBot upgrade Phase 1 (2026-12-14) — Customer 360.
+  #
+  # These pin the exact aggregations agent_core/llm/customer_overview.py
+  # composes: the monthly trend, sales by fiscal year, per-customer
+  # totals, the ageing breakdown, top products and quotation value. Each
+  # runs the same view and grouping the tool itself uses, so a change to
+  # a view that silently moves one of those figures fails here.
+  #
+  # No real party name and no expected number is written in any of them,
+  # deliberately: a hardcoded customer goes stale when a name is
+  # corrected, and a hardcoded figure goes stale on the next sync. The
+  # per-customer cases pin the GROUPING instead, which is what the tool's
+  # own WHERE clause relies on being correct.
+  # ---------------------------------------------------------------------
+  - id: phase1_customer_360_monthly_trend
+    language: en
+    question: "What is our month-by-month sales trend?"
+    sql: |
+      SELECT month, SUM(sales_value) AS sales_value
+      FROM v_sales_vouchers
+      GROUP BY month ORDER BY month
+    check: {type: grouping, table: sales, key: month, value: amount, abs: true}
+    note: "The trend query Customer 360 runs, unfiltered. Every month must total what the raw sales table says for that month — the per-customer trend is this same grouping with one extra WHERE, so a broken month bucket here would be broken there too."
+
+  - id: phase1_customer_360_sales_by_fiscal_year
+    language: hi
+    question: "Har financial year mein kitni sales hui?"
+    sql: |
+      SELECT fiscal_year, SUM(sales_value) AS sales_value
+      FROM v_sales_vouchers
+      GROUP BY fiscal_year ORDER BY fiscal_year
+    check: {type: grouping, table: sales, key: fiscal_year, value: amount, abs: true}
+    note: "Customer 360's sales_by_fiscal_year section, and the basis of the latest-vs-previous change it reports. If a fiscal year boundary is wrong, that change figure is wrong in exactly the direction that would make a healthy customer look like it was leaving."
+
+  - id: phase1_customer_360_per_customer_totals
+    language: en
+    question: "What has each of our top 10 customers bought from us in total?"
+    sql: |
+      SELECT customer_name, SUM(sales_value) AS total_sales
+      FROM v_sales_vouchers
+      GROUP BY canonical_customer_id, customer_name
+      ORDER BY total_sales DESC LIMIT 10
+    check: {type: ranking, table: sales, key: customer, value: amount, abs: true, top: 10}
+    note: "The lifetime-sales figure Customer 360 leads with, for every customer at once. Grouping by canonical_customer_id must agree with the independent name-based grouping — the property the 2026-12-13 identity fix established and this case re-checks every run."
+
+  - id: phase1_customer_360_ageing_is_exhaustive
+    language: en
+    question: "What is our total outstanding across all ageing buckets?"
+    sql: |
+      SELECT SUM(amount_pending) AS total_pending FROM v_outstanding_bills
+    check: {type: scalar, table: outstanding, value: pending, abs: true}
+    note: "Customer 360 shows outstanding BROKEN DOWN by ageing bucket, and a breakdown is only trustworthy if it is exhaustive. Every bill lands in exactly one bucket, so the buckets must sum to the raw pending total — a bill falling through the CASE (a NULL or negative overdue_days, say) would silently vanish from the ageing table while still being owed."
+
+  - id: phase1_customer_360_top_products
+    language: hinglish
+    question: "Hamare top 5 products kaun se hain, value ke hisaab se?"
+    sql: |
+      SELECT product_name, SUM(line_value) AS line_value
+      FROM v_sales_lines
+      GROUP BY product_name ORDER BY line_value DESC LIMIT 5
+    check: {type: ranking, table: sales_detail_lines, key: stock_item_name, value: amount, abs: true, top: 5}
+    note: "The top-products section. v_sales_lines is a different grain from v_sales_vouchers (one row per line, not per invoice), so this is the one Customer 360 section whose figures do not come from the sales voucher table at all — pinned separately for that reason."
+
+  - id: phase1_customer_360_quotation_value
+    language: hinglish
+    question: "Humne total kitni value ki quotations banayi hain?"
+    sql: "SELECT SUM(grand_total) AS quoted_value FROM v_quotations"
+    check: {type: scalar, table: quotations, value: grand_total}
+    note: "Customer 360's quotation_summary. Quotations come from this app's own quote log, not Tally — the only section of the answer with a non-Tally source, which is exactly what the provenance line under the answer has to report correctly."

@@ -206,7 +206,7 @@ function TurnView({
               Array.isArray(turn.result.charts) && turn.result.charts.length > 0 ? "w-full" : "max-w-[85%]"
             }`}
           >
-            <AnswerBody text={turn.result.answer} />
+            <AnswerBody text={turn.result.answer} provenance={turn.result.provenance} />
             {/* PermaBot analyst mode, 2026-12-13 — the turn's charts, under
                 the answer text and above the tool badges. Placed AFTER the
                 text on purpose: the text is the answer and must be

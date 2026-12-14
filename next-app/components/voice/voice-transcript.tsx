@@ -84,7 +84,7 @@ export function VoiceTranscript({
 
       {answeredResult && answerText ? (
         <div className="space-y-1.5 rounded-[var(--radius-control)] border border-border bg-card/40 px-3 py-2">
-          <AnswerBody text={answerText} />
+          <AnswerBody text={answerText} provenance={answeredResult.aiChatResult?.provenance} />
           {/* Same placement rule as the text panel: charts go UNDER the
               answer text, never instead of it. Each spec is re-validated
               inside AnswerCharts before rendering. */}

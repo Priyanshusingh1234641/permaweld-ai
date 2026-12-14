@@ -22,6 +22,9 @@
 // the one real pattern actually observed in live answers. Any other
 // markdown syntax (lists, headers, links) is left as literal text, same
 // as before this fix.
+
+import type { AnswerProvenance } from "@/types/ai-chat";
+import { AnswerProvenanceLine } from "./answer-provenance";
 export function FormattedAnswerText({ text }: { text: string }) {
   const parts = text.split(/(\*\*[^*]+\*\*)/g);
   return (
@@ -95,7 +98,14 @@ function AnswerTable({ lines }: { lines: string[] }) {
   );
 }
 
-export function AnswerBody({ text }: { text: string }) {
+// PermaBot upgrade Phase 1, 2026-12-14 — `provenance` is optional so every
+// existing caller keeps working unchanged; the source line simply does not
+// render when none is passed. Mounting it HERE rather than in each panel
+// means one mount covers the text panel, the voice transcript and the
+// floating voice dock, all three of which already share this renderer —
+// the same reasoning that moved this component out of the chat panel in
+// the first place (see the note at the top of this file).
+export function AnswerBody({ text, provenance }: { text: string; provenance?: AnswerProvenance | null }) {
   const lines = (text || "").split("\n");
   const blocks: React.ReactNode[] = [];
   let paragraph: string[] = [];
@@ -173,5 +183,10 @@ export function AnswerBody({ text }: { text: string }) {
     paragraph.push(line);
   }
   flushParagraph();
-  return <div className="space-y-2">{blocks}</div>;
+  return (
+    <div className="space-y-2">
+      {blocks}
+      <AnswerProvenanceLine provenance={provenance} />
+    </div>
+  );
 }
