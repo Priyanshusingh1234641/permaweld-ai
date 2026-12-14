@@ -789,3 +789,123 @@ def test_chart_note_forbids_inventing_or_adjusting_a_value() -> None:
     assert "must be a figure a tool returned to you in this turn" in lowered
     assert "never compute a value for a chart" in lowered
     assert "never chart a figure your answer text does not also state" in lowered
+
+
+# ---------------------------------------------------------------------------
+# The answer body must survive a chart call (2026-12-14)
+# ---------------------------------------------------------------------------
+# Found by running the MD's own twenty questions against the real
+# pipeline. The only two that produced a chart came back as a correct
+# chart plus a bare "How calculated:" line — the entire table and
+# explanation were gone.
+#
+# Cause: run_chat built the answer from the FINAL response's text blocks
+# only. That is right for a data tool (text before one is narration,
+# written before the figures exist). render_chart is different: it reads
+# no data source, so by the time Claude calls it the answer is already
+# written, and the real shape is [whole answer + render_chart] then a
+# trailer.
+#
+# _ChartThenAnswerClient above emits NO text on the chart turn, which is
+# why it never caught this. These use the shape the real model produces.
+
+class _AnswerWithChartThenTrailerClient:
+    """The real-world shape: the full answer and the chart call arrive
+    together, then a trailer-only final turn."""
+
+    BODY = (
+        "Contribution by month, Jul-Sep 2026:\n\n"
+        "| Month | Contribution |\n|---|---|\n"
+        "| July | Rs 22,38,068 |\n| August | Rs 17,05,323 |\n| September | Rs 20,89,193 |\n\n"
+        "August was the weakest month."
+    )
+    TRAILER = "How calculated: get_contribution (summary view), Tally data up to 9 December 2026."
+
+    def __init__(self, chart_args):
+        self._chart_args = chart_args
+        self.turn = 0
+        self.messages = self
+
+    def create(self, **kwargs):
+        self.turn += 1
+        if self.turn == 1:
+            return _FakeResponse(
+                [
+                    _FakeBlock(type="text", text=self.BODY),
+                    _FakeBlock(type="tool_use", name="render_chart", input=self._chart_args, id="tu_1"),
+                ],
+                stop_reason="tool_use",
+            )
+        return _FakeResponse([_FakeBlock(type="text", text=self.TRAILER)], stop_reason="end_turn")
+
+
+def _run_with(client):
+    from agent_core.llm.client import run_chat
+    from agent_core.llm.tools import AGENT_CORE_TOOL_EXECUTORS, TOOL_SCHEMAS
+
+    return run_chat(
+        message="compare contribution of July, August and September",
+        system_prompt="test",
+        role="md",
+        tool_schemas=TOOL_SCHEMAS,
+        tool_executors=dict(AGENT_CORE_TOOL_EXECUTORS),
+        is_tool_allowed=lambda name, role: True,
+        config=_config(),
+        anthropic_client=client,
+    )
+
+
+def test_the_answer_body_survives_a_chart_call() -> None:
+    client = _AnswerWithChartThenTrailerClient(_spec())
+    result = _run_with(client)
+    assert "August was the weakest month." in result.answer, (
+        "the prose written alongside render_chart was dropped — the MD would "
+        "see a chart with no explanation"
+    )
+    assert "| July | Rs 22,38,068 |" in result.answer, "the table was dropped"
+
+
+def test_the_trailer_is_kept_too_and_comes_last() -> None:
+    client = _AnswerWithChartThenTrailerClient(_spec())
+    result = _run_with(client)
+    assert "How calculated" in result.answer
+    assert result.answer.index("August was the weakest month.") < result.answer.index("How calculated"), (
+        "the carried body must precede the trailer that followed it"
+    )
+
+
+def test_the_chart_still_reaches_the_result() -> None:
+    """The fix must not cost the chart it exists to accompany."""
+    result = _run_with(_AnswerWithChartThenTrailerClient(_spec()))
+    assert len(result.charts) == 1
+
+
+class _NarrationThenDataToolClient:
+    """A DATA tool call with narration alongside it. That narration must
+    NOT be carried: it is written before the figures arrive, so anything
+    numeric in it is ungrounded."""
+
+    def __init__(self):
+        self.turn = 0
+        self.messages = self
+
+    def create(self, **kwargs):
+        self.turn += 1
+        if self.turn == 1:
+            return _FakeResponse(
+                [
+                    _FakeBlock(type="text", text="Let me check — I think sales were around Rs 90 lakh."),
+                    _FakeBlock(type="tool_use", name="run_analytics_sql",
+                               input={"sql": "SELECT 1 AS n", "purpose": "t"}, id="tu_1"),
+                ],
+                stop_reason="tool_use",
+            )
+        return _FakeResponse([_FakeBlock(type="text", text="Sales were Rs 86,39,158.")], stop_reason="end_turn")
+
+
+def test_narration_before_a_data_tool_is_still_discarded() -> None:
+    result = _run_with(_NarrationThenDataToolClient())
+    assert "Rs 86,39,158" in result.answer
+    assert "I think sales were around" not in result.answer, (
+        "a guess written before the data arrived must never reach the user"
+    )

@@ -21,6 +21,14 @@ from typing import Any, Callable
 
 from agent_core.llm.actions import is_valid_ui_action
 from agent_core.llm.charts import is_valid_chart_spec, unmask_chart_spec, validate_chart_spec
+
+#: Tools that return no business data and only restate figures a data
+#: tool already produced in the same turn. Text Claude writes alongside
+#: one of these is finished answer prose, not pre-tool narration — see
+#: `carried_answer_text` in run_chat(). Keep this set minimal: adding a
+#: tool that DOES fetch data would let an ungrounded figure, written
+#: before the data arrived, reach the user.
+PRESENTATION_ONLY_TOOLS = frozenset({"render_chart"})
 from agent_core.llm.provenance import build_provenance, collect_signal, is_valid_provenance
 from agent_core.llm.config import LlmConfig, get_llm_config
 from agent_core.llm.masking import MaskingSession, StreamingUnmasker, get_masked_payload_debug_log, mask_tool_result_or_withhold
@@ -317,6 +325,27 @@ def run_chat(
     messages: list[dict[str, Any]] = [*(history or []), {"role": "user", "content": message}]
     tool_calls: list[ToolCallRecord] = []
     ui_actions: list[dict[str, Any]] = []
+    # PermaBot, 2026-12-14 — text Claude wrote in the SAME round as a
+    # presentation-only tool call.
+    #
+    # The answer below is built from the FINAL response's text blocks
+    # only. That is right for a data tool: whatever Claude says before
+    # calling get_contribution is narration ("let me check the quarter"),
+    # written before it has the figures, and must never reach the user.
+    #
+    # render_chart is different in kind — tools.py: it "reads no data
+    # source", it only restates rows a data tool already returned in this
+    # same turn. So by the time Claude calls it, the answer is written,
+    # and the natural shape is one round carrying [the whole answer +
+    # render_chart] followed by a round carrying nothing but the "How
+    # calculated" trailer.
+    #
+    # Measured on the real pipeline: of the MD's twenty questions, the
+    # only two that produced a chart ("...with a chart", "compare
+    # contribution of July, August and September") came back as a correct
+    # chart plus a bare trailer, with the entire table and explanation
+    # discarded. Carrying that text forward is the fix.
+    carried_answer_text: list[str] = []
     charts: list[dict[str, Any]] = []
     provenance_signals: list[dict[str, Any]] = []
     context_updates: list[dict[str, Any]] = []
@@ -416,6 +445,13 @@ def run_chat(
 
         if getattr(response, "stop_reason", None) != "tool_use" or not tool_use_blocks:
             answer = "".join(getattr(b, "text", "") for b in content_blocks if getattr(b, "type", None) == "text").strip()
+            if carried_answer_text:
+                # The carried text came FIRST in the conversation, so it
+                # goes first here; the final round is then the trailer
+                # that followed it. Skip a final round that merely
+                # repeats what was already carried.
+                tail = answer if answer and answer not in carried_answer_text else ""
+                answer = "\n\n".join([*carried_answer_text, tail]).strip()
             if not answer:
                 answer = "The assistant did not return a text answer for this question."
             elif masking_session is not None:
@@ -438,6 +474,19 @@ def run_chat(
                 context_updates=context_updates,
                 provenance=_finalize_provenance(provenance_signals),
             )
+
+        # Carry forward prose written alongside a presentation-only tool
+        # call. Deliberately NOT done for a round that calls any data
+        # tool: text written before a figure arrives is narration, and
+        # worse, any number in it would be ungrounded.
+        if tool_use_blocks and all(
+            getattr(b, "name", "") in PRESENTATION_ONLY_TOOLS for b in tool_use_blocks
+        ):
+            round_text = "".join(
+                getattr(b, "text", "") for b in content_blocks if getattr(b, "type", None) == "text"
+            ).strip()
+            if round_text:
+                carried_answer_text.append(round_text)
 
         # Append the assistant turn (with its tool_use blocks) before we can
         # append the follow-up tool_result turn — required by the API.

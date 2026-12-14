@@ -87,3 +87,8 @@ private_docs/
 # One-off FY2025-26 Tally migration helper (Phase B) — not part of the
 # app, not meant to be run again after this pass.
 scripts/ingest_fy2526_monthly.py
+
+# Default temp dir for scripts/md_question_harness.py when --tmp is not
+# given: a copy of the analytics DB plus the redirected stores. Large,
+# machine-local, and a copy of real data — never shared.
+.md_eval_tmp/
