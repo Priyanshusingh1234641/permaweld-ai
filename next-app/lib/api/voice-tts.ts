@@ -15,7 +15,12 @@ import { apiFetch, apiGet, apiPost, ApiError } from "./client";
 // this codebase already handles the same way).
 export interface VoiceTtsResult {
   unavailable: boolean;
-  reason: "no_key" | "rate_limited" | "daily_cap" | "error" | null;
+  // "out_of_credits" added 2026-12-14: Sarvam returns 402
+  // `insufficient_quota_error` (and the 429 `seat_budget_exhausted_error`)
+  // when the credit balance is empty. It used to arrive as a generic
+  // "error", or worse as "rate_limited", which reads as temporary when
+  // it is not — voice stays off until someone tops up.
+  reason: "no_key" | "rate_limited" | "daily_cap" | "out_of_credits" | "error" | null;
   audio_base64: string | null;
   content_type: string | null;
 }
@@ -80,4 +85,53 @@ export async function synthesizeSpeechStream(args: SynthesizeSpeechArgs): Promis
     return { unavailable: true, reason: "error" };
   }
   return { unavailable: false, stream: res.body, contentType };
+}
+
+
+// -------------------------------------------------------------------
+// Credit state for the dashboard banner (owner request, 2026-12-14).
+// -------------------------------------------------------------------
+export type SarvamCreditStatus = "ok" | "low" | "exhausted" | "unknown";
+
+export interface SarvamCreditEstimate {
+  /** False when the owner has not recorded a dashboard balance yet.
+   *  Sarvam has no balance API, so without that there is nothing to
+   *  project from and the banner says so rather than guessing. */
+  tracked: boolean;
+  is_estimate?: boolean;
+  recorded_balance_inr?: number;
+  recorded_as_of?: string;
+  spent_since_inr?: number;
+  estimated_remaining_inr?: number;
+  low_threshold_inr?: number;
+  is_low?: boolean;
+  note?: string;
+}
+
+export interface SarvamCreditState {
+  status: SarvamCreditStatus;
+  headline: string;
+  note: string;
+  last_failure_at?: string | null;
+  last_failure_reason?: string | null;
+  failure_count?: number;
+  first_seen_exhausted_at?: string | null;
+  last_alert_sent_at?: string | null;
+  estimate: SarvamCreditEstimate;
+  checked_at?: string;
+}
+
+/** Never throws for a credit-state read: a banner that cannot load must
+ *  not take the dashboard down with it. */
+export async function getSarvamCreditState(): Promise<SarvamCreditState> {
+  try {
+    return await apiGet<SarvamCreditState>("/api/voice/tts/credits");
+  } catch {
+    return {
+      status: "unknown",
+      headline: "Sarvam credit state could not be read",
+      note: "The credit monitor could not be reached. Voice itself may still be working.",
+      estimate: { tracked: false },
+    };
+  }
 }

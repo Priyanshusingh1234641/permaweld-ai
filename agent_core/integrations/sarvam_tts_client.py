@@ -50,12 +50,88 @@ def get_sarvam_config() -> SarvamConfig:
     return SarvamConfig(api_key=os.getenv("SARVAM_API_KEY") or None)
 
 
+# Out-of-credits is NOT a rate limit, and telling them apart is the whole
+# point of this block. Verified against docs.sarvam.ai/api/getting-started/
+# errors-troubleshooting (2026-12-14): "402 is a wallet problem, 429 is a
+# 'not now' problem" — a 402 must never be retried, because retrying will
+# not help; a 429 usually clears on its own.
+#
+# The catch is that ONE 429 code is also a wallet problem:
+# `seat_budget_exhausted_error` ("a seat used its spend budget for the
+# period") needs a top-up exactly like a 402 does. So the HTTP status
+# alone cannot classify this — the error CODE in the body decides, and
+# the status is only the fallback when no code is readable.
+#
+# Before this, every 429 read as "rate_limited" and a 402 read as a
+# generic "error". Voice would go quiet and keep reporting a condition
+# that sounds temporary, forever.
+SARVAM_ERROR_URL = "https://docs.sarvam.ai/api/getting-started/errors-troubleshooting"
+
+#: Error codes that mean "the money ran out" — a human must top up.
+WALLET_ERROR_CODES = frozenset({
+    "insufficient_quota_error",   # 402: organisation credit balance is empty
+    "seat_budget_exhausted_error",  # 429: this seat's spend budget for the period
+})
+
+REASON_OUT_OF_CREDITS = "out_of_credits"
+REASON_RATE_LIMITED = "rate_limited"
+
+
+def _error_code(response: "object") -> str | None:
+    """The `error.code` string from a Sarvam error body, or None.
+
+    Never raises and never lets a streaming response's unread body stop
+    us: an error we cannot parse simply falls back to classifying by HTTP
+    status, which is strictly better than crashing inside a failure path.
+    """
+    try:
+        read = getattr(response, "read", None)
+        if callable(read):
+            # A streamed response has no body loaded yet; httpx raises
+            # ResponseNotRead on .json() until this is called.
+            try:
+                read()
+            except Exception:  # noqa: BLE001
+                pass
+        body = response.json()  # type: ignore[attr-defined]
+        error = body.get("error")
+        if isinstance(error, dict):
+            code = error.get("code")
+            return str(code) if code else None
+        # Some gateways flatten it to a top-level "code".
+        code = body.get("code")
+        return str(code) if code else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def classify_http_failure(status_code: int, response: "object") -> tuple[str, str]:
+    """(reason, message) for a non-200 Sarvam response.
+
+    Shared by the streaming and non-streaming paths so the two can never
+    classify the same failure differently — the bug this function
+    replaces was exactly that kind of drift.
+    """
+    code = _error_code(response)
+    if code in WALLET_ERROR_CODES or status_code == 402:
+        detail = f" ({code})" if code else ""
+        return (
+            REASON_OUT_OF_CREDITS,
+            f"Sarvam credits are exhausted{detail} — HTTP {status_code}. "
+            f"Top up at Settings -> Billing; retrying will not help. See {SARVAM_ERROR_URL}",
+        )
+    if status_code == 429:
+        detail = f" ({code})" if code else ""
+        return REASON_RATE_LIMITED, f"Sarvam rate limit exceeded{detail}"
+    return "error", f"Sarvam returned HTTP {status_code}" + (f" ({code})" if code else "")
+
+
 class SarvamUnavailableError(Exception):
     """Raised for every failure mode synthesize_speech() can hit — missing
     key, HTTP error, timeout, malformed response. `reason` is one of
-    "no_key" | "rate_limited" | "error", matching the typed
-    `{unavailable: true, reason: ...}` shape voice_tts.py returns to the
-    frontend (plan §4b) — the router never has to re-classify a raw
+    "no_key" | "rate_limited" | "out_of_credits" | "error", matching the
+    typed `{unavailable: true, reason: ...}` shape voice_tts.py returns to
+    the frontend (plan §4b) — the router never has to re-classify a raw
     exception, it just reads this attribute."""
 
     def __init__(self, reason: str, message: str):
@@ -131,10 +207,8 @@ def synthesize_speech(
     except Exception as exc:  # noqa: BLE001 — any transport failure (timeout, connection error) degrades to the same typed "error"
         raise SarvamUnavailableError("error", f"Sarvam request failed: {type(exc).__name__}") from exc
 
-    if response.status_code == 429:
-        raise SarvamUnavailableError("rate_limited", "Sarvam rate limit exceeded")
     if response.status_code != 200:
-        raise SarvamUnavailableError("error", f"Sarvam returned HTTP {response.status_code}")
+        raise SarvamUnavailableError(*classify_http_failure(response.status_code, response))
 
     try:
         data = response.json()
@@ -210,12 +284,12 @@ def synthesize_speech_stream(
     except Exception as exc:  # noqa: BLE001 — any transport failure opening the connection
         raise SarvamUnavailableError("error", f"Sarvam stream request failed: {type(exc).__name__}") from exc
 
-    if response.status_code == 429:
-        stream_ctx.__exit__(None, None, None)
-        raise SarvamUnavailableError("rate_limited", "Sarvam rate limit exceeded")
     if response.status_code != 200:
+        # Classify BEFORE closing the stream: the error body has to be
+        # read off the open response to see its code.
+        failure = classify_http_failure(response.status_code, response)
         stream_ctx.__exit__(None, None, None)
-        raise SarvamUnavailableError("error", f"Sarvam returned HTTP {response.status_code}")
+        raise SarvamUnavailableError(*failure)
 
     def iterate_chunks():
         # The context manager is closed here, once the caller (FastAPI's

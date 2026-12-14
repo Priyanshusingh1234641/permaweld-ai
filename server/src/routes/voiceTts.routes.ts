@@ -32,6 +32,18 @@ router.get("/tts/status", async (req, res, next) => {
   }
 });
 
+// Sarvam credit state for the dashboard banner (owner request,
+// 2026-12-14 — voice must not stop silently). Same gate and same
+// reasoning as /tts/status above: a credit state and an estimate of our
+// own spend, never the key and never any spoken text.
+router.get("/tts/credits", async (req, res, next) => {
+  try {
+    res.json(await pyClient.get("/voice/tts/credits"));
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.post("/tts", validate(ttsSchema), async (req, res, next) => {
   try {
     res.json(

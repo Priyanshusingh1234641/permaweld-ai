@@ -1,5 +1,6 @@
 import {
   ACCOUNTS_ROLES,
+  CONTRIBUTION_ROLES,
   ADMIN_ROLES,
   DATA_ENTRY_ROLES,
   INTELLIGENCE_ROLES,
@@ -285,6 +286,28 @@ export const VOICE_INTENTS: VoiceIntent[] = [
     route: "/pnl",
     roles: ACCOUNTS_ROLES,
     triggers: ["open pnl", "show pnl", "open p and l", "show p and l", "profit and loss", "pnl", "pnl dikhao"],
+  },
+  {
+    // Added with the Contribution page (2026-12-14). Its absence was a
+    // real gap, not a cosmetic one: voice-command-matcher.test.ts
+    // asserts every nav-config.ts route is reachable by voice, and that
+    // test went red the moment the page shipped without this.
+    //
+    // md-only, matching CONTRIBUTION_ROLES and the two server-side
+    // gates — this is landed cost and therefore margin.
+    id: "contribution",
+    kind: "navigation",
+    label: "Contribution",
+    route: "/contribution",
+    roles: CONTRIBUTION_ROLES,
+    // A 'kholo' AND a 'dikhao' trigger are required of every
+    // navigation intent, and each must resolve back to THIS intent
+    // unambiguously — voice-command-matcher.test.ts enforces both.
+    triggers: [
+      "open contribution", "show contribution", "go to contribution", "contribution",
+      "contribution kholo", "contribution dikhao",
+      "what each product earns", "product margin",
+    ],
   },
   {
     id: "cash_flow",

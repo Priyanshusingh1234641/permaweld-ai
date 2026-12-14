@@ -45,6 +45,30 @@ class VoiceTtsRequest(BaseModel):
     pace: float | None = Field(default=None, ge=0.1, le=5.0)
 
 
+def _note_tts_outcome(reason: str | None) -> None:
+    """Tell the credit monitor what just happened.
+
+    A LOCAL state write only — never an email, never a network call.
+    Keeping SMTP out of a speech request is the whole point: a voice turn
+    must not wait on a mail server, and an out-of-credits condition lasts
+    until a human tops up, so sending from here would try on every single
+    call. health_monitor.py does the delivering on its 5-minute poll.
+
+    Wrapped: a monitoring write must never be the thing that breaks a TTS
+    response that otherwise worked.
+    """
+    try:
+        from agent_core.integrations.sarvam_credit_monitor import get_sarvam_credit_monitor
+
+        monitor = get_sarvam_credit_monitor()
+        if reason is None:
+            monitor.note_recovery()
+        else:
+            monitor.note_failure(reason)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _unavailable(reason: str) -> dict[str, Any]:
     return {"unavailable": True, "reason": reason, "audio_base64": None, "content_type": None}
 
@@ -59,6 +83,37 @@ def status() -> dict[str, Any]:
     from agent_core.integrations.sarvam_tts_client import get_sarvam_config
 
     return {"available": bool(get_sarvam_config().api_key)}
+
+
+# The dashboard banner reads this. Owner request, 2026-12-14 — voice
+# must not stop silently, so the state is readable without waiting for
+# the next 5-minute email poll.
+#
+# No role gate, matching /status above: this returns a credit STATE and
+# a rupee estimate of our own spend, never a key, never a customer or
+# supplier name, and never any spoken text. It is the same class of
+# operational fact the existing /status boolean already exposes to every
+# authenticated caller.
+@router.get("/credits")
+@router.get("/credits/")
+def credits() -> dict[str, Any]:
+    """Never 500s — the banner must degrade to "unknown", not break the
+    dashboard, if the credit store is unreadable."""
+    try:
+        from agent_core.integrations.sarvam_credit_monitor import get_sarvam_credit_monitor
+
+        snapshot = get_sarvam_credit_monitor().snapshot()
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "status": "unknown",
+            "headline": "Sarvam credit state could not be read",
+            "note": f"The credit monitor is unavailable ({type(exc).__name__}). Voice itself may still be working.",
+            "estimate": {"tracked": False},
+        }
+    # `should_alert` is an emailer concern, not the banner's — drop it so
+    # a UI read can never be mistaken for having delivered an alert.
+    snapshot.pop("should_alert", None)
+    return snapshot
 
 
 @router.post("")
@@ -96,10 +151,12 @@ def synthesize(body: VoiceTtsRequest) -> dict[str, Any]:
             config=sarvam_config,
         )
     except SarvamUnavailableError as exc:
+        _note_tts_outcome(exc.reason)
         return _unavailable(exc.reason)
     except Exception:  # noqa: BLE001 — final safety net; must never crash the caller
         return _unavailable("error")
 
+    _note_tts_outcome(None)
     telemetry.record(len(body.text))
     return {"unavailable": False, "reason": None, "audio_base64": audio_base64, "content_type": "audio/wav"}
 
@@ -144,6 +201,7 @@ def synthesize_stream(body: VoiceTtsRequest):
             config=sarvam_config,
         )
     except SarvamUnavailableError as exc:
+        _note_tts_outcome(exc.reason)
         return JSONResponse(_unavailable(exc.reason))
     except Exception:  # noqa: BLE001 — final safety net; must never crash the caller
         return JSONResponse(_unavailable("error"))
@@ -153,5 +211,6 @@ def synthesize_stream(body: VoiceTtsRequest):
     # synchronously before returning) — every char counted here was
     # genuinely sent to Sarvam, same telemetry contract the non-streaming
     # route already follows.
+    _note_tts_outcome(None)
     telemetry.record(len(body.text))
     return StreamingResponse(chunks, media_type="audio/mpeg")

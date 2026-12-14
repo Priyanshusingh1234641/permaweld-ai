@@ -28,6 +28,7 @@ import { TallyDataAsOfBadge } from "@/components/shared/tally-data-as-of-badge";
 import { PeriodSelector } from "@/components/shared/period-selector";
 import { DataFreshnessBadge } from "@/components/shared/data-freshness-badge";
 import { usePeriodSelection } from "@/stores/period-store";
+import { SarvamCreditBanner } from "@/components/dashboard/sarvam-credit-banner";
 
 export function DashboardContent() {
   const years = useOverviewYears();
@@ -210,6 +211,11 @@ export function DashboardContent() {
     // route gets the same correct reflow, not just this one.
     <div className="dashboard-canvas ai-workspace">
       <div className="space-y-6">
+        {/* Owner request, 2026-12-14 — above everything else, because a
+            dead voice engine is an operational fact the owner acts on,
+            not a figure to read. Renders nothing unless credits are low
+            or gone. */}
+        <SarvamCreditBanner />
         {/* Added 2026-12-04 — global period selector + freshness badge.
             Below the TopBar's own greeting row, above the KPI tiles. */}
         <div className="flex flex-wrap items-center justify-between gap-3">

@@ -403,6 +403,28 @@ def main(send_email_fn=None, run_fn=None, now: datetime | None = None) -> dict:
     if recovery_attempts:
         log(f"Recovery attempted for {len(recovery_attempts)} task(s): {recovery_attempts}")
 
+    # Sarvam credits (owner request, 2026-12-14). Not one of CHECKS
+    # above: those are up/down probes against a port, and this is a
+    # billing state with its own alerted-status gate inside the monitor,
+    # its own wording, and no "down_since". It rides along here only
+    # because this is the process that already wakes every 5 minutes and
+    # already holds the one gated email sender.
+    #
+    # Its own try/except: a credit-store problem must never stop the
+    # service monitor from reporting that FastAPI is down.
+    sarvam_credits = {"status": "skipped", "alert_sent": False}
+    try:
+        from agent_core.integrations.sarvam_credit_monitor import check_and_alert
+
+        sarvam_credits = check_and_alert(send_email_fn=send_email_fn)
+        status = sarvam_credits.get("status")
+        if status in ("exhausted", "low"):
+            log(f"SARVAM credits: {status} — {sarvam_credits.get('headline')} (alert_sent={sarvam_credits.get('alert_sent')})")
+        else:
+            log(f"OK  sarvam_credits: {status}")
+    except Exception as exc:  # noqa: BLE001
+        log(f"sarvam_credits check failed (non-fatal): {type(exc).__name__}: {exc}")
+
     new_state = {
         name: {"ok": ok, "detail": detail, "checked_at": now.isoformat(), **next_per_service.get(name, {})}
         for name, (ok, detail) in results.items()
@@ -417,6 +439,7 @@ def main(send_email_fn=None, run_fn=None, now: datetime | None = None) -> dict:
         "alert_candidates": candidates,
         "cooldown_suppressed": cooldown_suppressed,
         "recovery_attempts": recovery_attempts,
+        "sarvam_credits": sarvam_credits,
     }
 
 
