@@ -159,7 +159,10 @@ def build_period(
 
     sales_lines = _sales_lines(sales_details, start, end)
     purchase_lines = _purchase_lines(purchase_details)
-    unit_costs = engine_mod.resolve_unit_costs(landed.rows, shipment_rows, purchase_lines)
+    unit_costs = engine_mod.resolve_unit_costs(
+        landed.rows, shipment_rows, purchase_lines,
+        stock_rows=tally.get("stock_item_current", []),
+    )
 
     products = engine_mod.product_contribution(sales_lines, unit_costs, group_of=group_of)
     totals = engine_mod.contribution_totals(products)

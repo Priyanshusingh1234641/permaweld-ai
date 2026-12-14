@@ -8,6 +8,7 @@ import {
   INVOICES_ROLES,
   AWARDED_ROLES,
   ACCOUNTS_ROLES,
+  CONTRIBUTION_ROLES,
   STOCK_ROLES,
   TALLY_ROLES,
   INTELLIGENCE_ROLES,
@@ -142,6 +143,12 @@ export const NAV_GROUPS: NavGroup[] = [
     label: "Accounts",
     items: [
       { label: "P&L", href: "/pnl", icon: Wallet, roles: ACCOUNTS_ROLES },
+      // Contribution — the MD's brief, 2026-12-14. Filed under Accounts
+      // for topical grouping, but gated CONTRIBUTION_ROLES (md-only),
+      // not ACCOUNTS_ROLES — same pattern Customer Lookup below already
+      // uses, so the link never appears for a desk3 user who could not
+      // load the page anyway.
+      { label: "Contribution", href: "/contribution", icon: TrendingUp, roles: CONTRIBUTION_ROLES },
       { label: "Cash Flow", href: "/cash-flow", icon: Landmark, roles: ACCOUNTS_ROLES },
       { label: "GST", href: "/gst", icon: FileBarChart, roles: ACCOUNTS_ROLES },
       { label: "Outstanding", href: "/outstanding", icon: ClipboardList, roles: ACCOUNTS_ROLES },

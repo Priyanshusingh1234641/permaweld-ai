@@ -10,6 +10,15 @@ export const DATA_ENTRY_ROLES: Role[] = ["md", "desk1", "desk2", "desk3", "desk4
 export const SALES_ROLES: Role[] = ["md", "desk1"];
 export const QUOTATION_ROLES: Role[] = ["md", "desk1", "desk2"];
 
+// Contribution — the MD's brief, 2026-12-14. md-only, and the tightest
+// gate in this file: the page shows what goods COST us and therefore the
+// margin on every product, shipment and contract customer. Must match
+// server/src/routes/contribution.routes.ts's requireRole("md"),
+// fastapi_service/routers/contribution.py's ALLOWED_ROLES and
+// TOOL_ROLE_REQUIREMENTS["get_contribution"] — a contract test fails if
+// any of the four drift.
+export const CONTRIBUTION_ROLES: Role[] = ["md"];
+
 // --- THE FINAL ACCESS MATRIX (owner, urgent fix 2026-12-03) ---------------
 //
 // This is the one real source of truth for the frontend side of the

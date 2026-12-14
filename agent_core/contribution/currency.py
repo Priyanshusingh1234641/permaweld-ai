@@ -52,7 +52,15 @@ def rate_movement(shipment_rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
     first_rate = float(first["exchange_rate"])
     last_rate = float(last["exchange_rate"])
     total_usd = sum(float(r["usd_amount"]) for r in priced)
-    actual_inr = sum(float(r["usd_amount"]) * float(r["exchange_rate"]) for r in priced)
+    # RECONSTRUCTED, not booked. The narration's USD figure is routinely
+    # GROSS of a freight rebate or a distributor incentive that was never
+    # paid - order 1007 states "USD 46,141.28 ... less freight Rebate USD
+    # 760.45 & Incentive 10925.24" - so USD x rate overstates what Tally
+    # actually booked by Rs 31.9 lakh across the 18 priced shipments.
+    # Both figures are reported, because quoting the reconstruction as
+    # "what we paid" would be wrong by that much.
+    reconstructed_inr = sum(float(r["usd_amount"]) * float(r["exchange_rate"]) for r in priced)
+    booked_inr = sum(float(r.get("invoice_inr") or 0.0) for r in priced)
 
     return {
         "available": True,
@@ -65,14 +73,20 @@ def rate_movement(shipment_rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
         "rate_change": _r(last_rate - first_rate, 4),
         "rate_change_pct": _r((last_rate - first_rate) / first_rate * 100.0),
         "total_usd": _r(total_usd),
-        "cost_at_actual_rates": _r(actual_inr),
+        "cost_at_actual_rates": _r(reconstructed_inr),
+        "invoice_inr_actually_booked": _r(booked_inr),
+        "reconstruction_gap": _r(reconstructed_inr - booked_inr),
         "cost_if_all_at_first_rate": _r(total_usd * first_rate),
         "cost_if_all_at_last_rate": _r(total_usd * last_rate),
-        "extra_inr_at_latest_rate": _r(total_usd * last_rate - actual_inr),
+        "extra_inr_at_latest_rate": _r(total_usd * last_rate - reconstructed_inr),
         "basis": (
-            "Rates are read verbatim from the import voucher narrations. "
-            "The 'if all at' figures reprice the SAME dollars at one rate — "
-            "a restatement of what happened, not a forecast."
+            "Rates are read verbatim from the import voucher narrations. The 'if all at' "
+            "figures reprice the SAME dollars at one rate — a restatement of what happened, "
+            "not a forecast. IMPORTANT: cost_at_actual_rates is USD x rate, a RECONSTRUCTION; "
+            "invoice_inr_actually_booked is what Tally really booked, and it is lower because "
+            "the narration's USD is often gross of a rebate or incentive that was never paid. "
+            "Quote the booked figure for 'what we paid' and the reconstruction only as the "
+            "like-for-like base of the repricing."
         ),
         "shipments": [
             {

@@ -39,6 +39,7 @@ from agent_core.contribution.config import (
     METHOD_GROUP_LEDGER,
     METHOD_LANDED_TEMPLATE,
     METHOD_PURCHASE_LINE_WAVG,
+    METHOD_TALLY_STOCK_RATE,
     METHOD_UNAVAILABLE,
     method_label,
 )
@@ -205,19 +206,102 @@ def purchase_line_unit_costs(purchase_lines: Iterable[dict[str, Any]]) -> dict[s
     return out
 
 
+def tally_stock_unit_costs(stock_rows: Iterable[dict[str, Any]]) -> dict[str, UnitCost]:
+    """Tally's OWN per-item stock valuation rate.
+
+    ADDED AFTER A WRONG DATA CHECK, 2026-12-14. The first Phase 1 pass
+    reported that `stock_item_current.closing_rate` was null for all 290
+    items and that no costing method was recorded. Both were wrong, and
+    the cause was a parsing bug in the CHECK, not missing data:
+    `float("3 No's")` raises, the check's loop swallowed the exception and
+    moved on, so every row was skipped and the count came out as zero.
+    Tally in fact records a rate for 149 of 290 items AND the method it
+    used per item ('FIFO' for 94, 'Avg. Cost' for 194).
+
+    That matters a great deal: items with a Tally rate cover 65.9% of last
+    quarter's invoice-line sales against 29.4% via purchase lines, so the
+    costable share of the business more than doubles.
+
+    WHAT IT APPEARS NOT TO INCLUDE: customs duty. On these imports duty is
+    booked to its own ledger rather than into stock value, and Tally's
+    rate for the main imported items sits at about 75-77% of the
+    shipment's full landed cost — consistent with invoice-value-only.
+    Stated as a measured indication, not asserted as fact, because the
+    per-shipment quantities needed to prove it are exactly what Tally
+    does not hold. So a contribution built on this method is somewhat
+    OVERSTATED on imported goods, and the label says so.
+    """
+    out: dict[str, UnitCost] = {}
+    for row in stock_rows:
+        name = str(row.get("name") or row.get("product_name") or "").strip()
+        rate = _rate_per_unit(row.get("closing_rate"))
+        if not name or rate is None or rate <= 0:
+            continue
+        method_used = str(row.get("costing_method") or "").strip() or "not stated"
+        out[name] = UnitCost(
+            item=name,
+            cost_per_unit=rate,
+            method=METHOD_TALLY_STOCK_RATE,
+            # Tally's own figure for the item - nothing is split here.
+            allocation=ALLOCATION_EXACT,
+            source_note=(
+                f"Tally's own stock valuation rate ({method_used}); closing balance "
+                f"{row.get('closing_balance') or 'n/a'}. Excludes customs duty, which is "
+                f"booked to its own ledger."
+            ),
+            units_basis=None,
+        )
+    return out
+
+
+def _rate_per_unit(value: Any) -> float | None:
+    """'3,716.43/KGS' -> 3716.43. None for anything else.
+
+    Tally writes the rate with its unit appended and Indian comma
+    grouping. Splitting on '/' then stripping commas is the whole of it;
+    the UNIT is deliberately not interpreted here — quantities are never
+    summed across units anywhere in this engine, so the rate is only ever
+    multiplied by a quantity already in the item's own base unit.
+    """
+    if value is None:
+        return None
+    text = str(value).split("/")[0].replace(",", "").strip()
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
 def resolve_unit_costs(
     landed_rows: Iterable[dict[str, Any]],
     shipment_rows: Iterable[dict[str, Any]],
     purchase_lines: Iterable[dict[str, Any]],
+    stock_rows: Iterable[dict[str, Any]] | None = None,
 ) -> dict[str, UnitCost]:
-    """One cost per item, best method first.
+    """One cost per item. Worst source first, so the best one wins.
 
-    Landed-cost sheet beats purchase lines, because it is the only source
-    that includes duty, freight and clearing — the difference is large
-    (duty alone runs about 30% of invoice value on these imports), so
-    preferring the fuller figure is not a close call.
+    The order is deliberate and each step is a real improvement on the
+    one before:
+
+      1. purchase_line_weighted_average — narrowest (47% of purchase
+         vouchers carry a stock line, none of them imports) and excludes
+         duty and freight.
+      2. tally_stock_valuation_rate — Tally's own per-item rate, built
+         from the whole stock ledger. Covers 65.9% of a quarter's line
+         sales against 29.4%, and is the figure Tally itself values
+         stock at. Still appears to exclude duty.
+      3. landed_cost_template — the only source that includes duty,
+         freight and clearing. Duty alone runs about 30% of invoice
+         value on these imports, so when it is available it wins
+         outright.
+
+    `stock_rows` is optional so existing callers keep working; without it
+    step 2 is simply skipped.
     """
     costs = dict(purchase_line_unit_costs(purchase_lines))
+    costs.update(tally_stock_unit_costs(stock_rows or []))
     costs.update(landed_unit_costs(landed_rows, shipment_rows))
     return costs
 

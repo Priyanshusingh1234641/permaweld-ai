@@ -24,6 +24,7 @@ from routers import (
     analyst_feedback,
     analytics,
     audit_log,
+    contribution,
     backup,
     business_intelligence,
     business_performance,
@@ -120,6 +121,9 @@ app.include_router(predictions.router, prefix="/predictions")
 app.include_router(analytics.router, prefix="/analytics")
 # MASTER TASK v4, Phase 7 — the hash-chained, append-only audit log.
 app.include_router(audit_log.router, prefix="/audit-log")
+# Contribution engine, 2026-12-14 (the MD's brief). md-only, read-only;
+# the role is checked in the router as well as in Express.
+app.include_router(contribution.router, prefix="/contribution")
 app.include_router(quotation.router, prefix="/quotation")
 app.include_router(quotation_followup.router, prefix="/quotation-followup")
 app.include_router(collection_intelligence.router, prefix="/collection-intelligence")

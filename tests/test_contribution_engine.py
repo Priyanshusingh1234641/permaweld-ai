@@ -33,6 +33,7 @@ from agent_core.contribution.config import (
     ENV_TEMPLATE_DIR,
     METHOD_LANDED_TEMPLATE,
     METHOD_PURCHASE_LINE_WAVG,
+    METHOD_TALLY_STOCK_RATE,
     METHOD_UNAVAILABLE,
     REPO_ROOT,
 )
@@ -824,6 +825,115 @@ class TestBuildPeriodEndToEnd(_Hermetic):
             res["totals"]["contribution"],
             res["totals"]["sales_costed"] - res["totals"]["cost_of_goods_sold"],
         )
+
+
+class TestTallyStockValuationRate(_Hermetic):
+    """Tally's own per-item rate — the source the first data check wrongly
+    reported as absent.
+
+    The miss was a parsing bug in the CHECK, not missing data:
+    float("3 No's") raises, the check swallowed it and skipped every row,
+    so 149 populated rates read as zero. These tests pin the parsing that
+    broke, because that is where it broke.
+    """
+
+    def rows(self):
+        return [
+            {"name": "TESTPROD A", "closing_rate": "3,716.43/KGS",
+             "closing_balance": "40.00 KGS", "costing_method": "FIFO"},
+            {"name": "TESTPROD B", "closing_rate": "2,54,662.90/No's",
+             "closing_balance": "3 No's", "costing_method": "Avg. Cost"},
+            {"name": "TESTPROD NONE", "closing_rate": None,
+             "closing_balance": "0 KGS", "costing_method": "FIFO"},
+            {"name": "TESTPROD ZERO", "closing_rate": "0.00/CAN",
+             "closing_balance": "0.00 CAN", "costing_method": "FIFO"},
+        ]
+
+    def test_an_indian_grouped_rate_with_a_unit_suffix_parses(self):
+        costs = engine_mod.tally_stock_unit_costs(self.rows())
+        self.assertEqual(costs["TESTPROD A"].cost_per_unit, 3716.43)
+        self.assertEqual(costs["TESTPROD B"].cost_per_unit, 254662.90)
+
+    def test_a_quantity_string_is_never_parsed_as_a_number(self):
+        # "3 No's" is a QUANTITY, not a rate. float() on it raises, and an
+        # exception swallowed here is exactly how 149 real rates were
+        # reported as absent.
+        self.assertIsNone(engine_mod._rate_per_unit("3 No's"))
+        self.assertIsNone(engine_mod._rate_per_unit("40.00 KGS"))
+
+    def test_a_missing_or_zero_rate_yields_no_cost(self):
+        costs = engine_mod.tally_stock_unit_costs(self.rows())
+        self.assertNotIn("TESTPROD NONE", costs)
+        self.assertNotIn("TESTPROD ZERO", costs)
+
+    def test_the_method_tally_used_is_carried_into_the_note(self):
+        costs = engine_mod.tally_stock_unit_costs(self.rows())
+        self.assertIn("FIFO", costs["TESTPROD A"].source_note)
+        self.assertIn("Avg. Cost", costs["TESTPROD B"].source_note)
+
+    def test_the_note_says_duty_is_excluded(self):
+        costs = engine_mod.tally_stock_unit_costs(self.rows())
+        self.assertIn("Excludes customs duty", costs["TESTPROD A"].source_note)
+
+    def test_it_beats_a_purchase_line_average(self):
+        """The correction that mattered. An item with only two purchase
+        lines got a weighted average over 3 units while Tally's own rate
+        was computed over the whole stock ledger — which took one real
+        product from a reported 0.32% margin to 26.0%."""
+        costs = engine_mod.resolve_unit_costs(
+            [], [],
+            [{"product_name": "TESTPROD A", "qty": 3, "line_value": 1_029_518}],
+            stock_rows=self.rows(),
+        )
+        self.assertEqual(costs["TESTPROD A"].method, METHOD_TALLY_STOCK_RATE)
+        self.assertEqual(costs["TESTPROD A"].cost_per_unit, 3716.43)
+
+    def test_but_a_landed_cost_still_beats_it(self):
+        # Tally's rate excludes duty; the landed-cost sheet does not.
+        costs = engine_mod.resolve_unit_costs(
+            [{"order_no": "9001", "item_name": "TESTPROD A", "qty_received": 100}],
+            [{"order_no": "9001", "landed_cost": 1_000_000.0}],
+            [], stock_rows=self.rows(),
+        )
+        self.assertEqual(costs["TESTPROD A"].method, METHOD_LANDED_TEMPLATE)
+        self.assertEqual(costs["TESTPROD A"].cost_per_unit, 10000.0)
+
+    def test_stock_rows_are_optional(self):
+        self.assertEqual(engine_mod.resolve_unit_costs([], [], []), {})
+
+
+class TestCurrencyReconstructionIsLabelled(_Hermetic):
+    """USD x rate is NOT what Tally booked, and the gap is material."""
+
+    def rows(self):
+        return [
+            # Narration USD gross of a rebate that was never paid: the
+            # invoice is lower than usd x rate. Real shape, order 1007.
+            {"shipment_date": "2024-04-16", "order_no": "9001", "usd_amount": 10000.0,
+             "exchange_rate": 84.0, "invoice_inr": 800000.0, "landed_cost": 1_000_000.0},
+            {"shipment_date": "2026-06-03", "order_no": "9002", "usd_amount": 10000.0,
+             "exchange_rate": 96.6, "invoice_inr": 960000.0, "landed_cost": 1_200_000.0},
+        ]
+
+    def test_both_the_reconstruction_and_the_booked_total_are_reported(self):
+        m = currency_mod.rate_movement(self.rows())
+        self.assertEqual(m["cost_at_actual_rates"], 1_806_000.0)      # usd x rate
+        self.assertEqual(m["invoice_inr_actually_booked"], 1_760_000.0)
+        self.assertEqual(m["reconstruction_gap"], 46_000.0)
+
+    def test_the_basis_warns_which_figure_is_which(self):
+        basis = currency_mod.rate_movement(self.rows())["basis"]
+        self.assertIn("RECONSTRUCTION", basis)
+        self.assertIn("gross of a rebate", basis)
+        self.assertIn("Quote the booked figure", basis)
+
+    def test_the_repricing_stays_like_for_like_on_the_gross_dollars(self):
+        # The extra-cost headline compares gross USD at one rate against
+        # gross USD at another. Mixing the booked figure into one side
+        # would overstate it by the whole rebate.
+        m = currency_mod.rate_movement(self.rows())
+        self.assertEqual(m["extra_inr_at_latest_rate"],
+                         round(m["total_usd"] * m["last_rate"] - m["cost_at_actual_rates"], 2))
 
 
 if __name__ == "__main__":

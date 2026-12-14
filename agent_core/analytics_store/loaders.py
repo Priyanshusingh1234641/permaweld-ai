@@ -798,7 +798,10 @@ def load_product_cost() -> tuple[list[dict], dict]:
 
     shipment_rows = [s.to_row() for s in build_shipments(purchase_details, journal_details)]
     landed = read_landed_costs()
-    costs = resolve_unit_costs(landed.rows, shipment_rows, _purchase_lines(purchase_details))
+    stock_rows = [dict(r["data"]) for r in store.list_all("stock_item_current")]
+    costs = resolve_unit_costs(
+        landed.rows, shipment_rows, _purchase_lines(purchase_details), stock_rows=stock_rows
+    )
 
     rows = [cost.to_row() for cost in costs.values()]
     freshness = _entity_freshness("purchase_detail", records)

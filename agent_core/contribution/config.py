@@ -61,12 +61,17 @@ def contracts_path() -> Path:
 # figure nobody can check, and the MD's brief is explicit that anything
 # estimated must say so and say how.
 METHOD_LANDED_TEMPLATE = "landed_cost_template"
+#: Tally's OWN per-item stock valuation rate. Added 2026-12-14 after the
+#: first data check wrongly reported it as absent — see this constant's
+#: label below and private_docs/CONTRIBUTION_DATA_CHECK.md's correction.
+METHOD_TALLY_STOCK_RATE = "tally_stock_valuation_rate"
 METHOD_PURCHASE_LINE_WAVG = "purchase_line_weighted_average"
 METHOD_GROUP_LEDGER = "product_group_purchase_ledger"
 METHOD_UNAVAILABLE = "not_available"
 
 COST_METHODS = (
     METHOD_LANDED_TEMPLATE,
+    METHOD_TALLY_STOCK_RATE,
     METHOD_PURCHASE_LINE_WAVG,
     METHOD_GROUP_LEDGER,
     METHOD_UNAVAILABLE,
@@ -79,6 +84,15 @@ METHOD_LABELS: dict[str, str] = {
         "From the landed-cost sheet the company filled: supplier invoice, "
         "duty, freight and clearing for that shipment, divided by the units "
         "received."
+    ),
+    METHOD_TALLY_STOCK_RATE: (
+        "Tally's own stock valuation rate for this item, as Tally itself "
+        "computes it (FIFO or average cost per item, shown alongside). It "
+        "covers far more of the catalogue than purchase invoices do, "
+        "because it is built from the whole stock ledger. It appears NOT "
+        "to include customs duty, which is booked to its own ledger "
+        "rather than into stock value — so contribution on an imported "
+        "item is somewhat overstated here."
     ),
     METHOD_PURCHASE_LINE_WAVG: (
         "Weighted average of what we actually paid per unit on purchase "

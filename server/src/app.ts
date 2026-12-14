@@ -68,6 +68,7 @@ import tallyConnectRoutes from "./routes/tallyConnect.routes";
 import tallyRoutes from "./routes/tally.routes";
 import freshnessRoutes from "./routes/freshness.routes";
 import tenderRoutes from "./routes/tender.routes";
+import contributionRoutes from "./routes/contribution.routes";
 import testOutboxRoutes from "./routes/testOutbox.routes";
 import visitTrackerRoutes from "./routes/visitTracker.routes";
 import voiceTtsRoutes from "./routes/voiceTts.routes";
@@ -169,6 +170,8 @@ app.use("/api/stock", stockRoutes);
 app.use("/api/search", searchRoutes);
 app.use("/api/sales", salesRoutes);
 app.use("/api/tender", tenderRoutes);
+// Contribution engine, 2026-12-14 (the MD's brief) — md-only, read-only.
+app.use("/api/contribution", contributionRoutes);
 app.use("/api/accounts", accountsRoutes);
 app.use("/api/agent-core-test", agentCoreTestRoutes);
 app.use("/api/agent-core/approvals", agentCoreApprovalsRoutes);
