@@ -108,6 +108,9 @@ TOOL_SOURCES: dict[str, str] = {
     "query_metric": ANALYTICS_STORE,
     "run_analytics_sql": ANALYTICS_STORE,
     "get_customer_overview": ANALYTICS_STORE,
+    # Contribution engine, 2026-12-14. Tally for sales/purchase/duty/rate,
+    # plus the company-filled landed-cost and contract sheets.
+    "get_contribution": ANALYTICS_STORE,
     # Live Excel stock source.
     "get_inventory_intelligence": LIVE_EXCEL,
     # This app's own records (quotations, invoices, identity, memory).

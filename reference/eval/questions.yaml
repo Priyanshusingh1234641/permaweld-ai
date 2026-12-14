@@ -1223,3 +1223,126 @@ questions:
     sql: "SELECT SUM(grand_total) AS quoted_value FROM v_quotations"
     check: {type: scalar, table: quotations, value: grand_total}
     note: "Customer 360's quotation_summary. Quotations come from this app's own quote log, not Tally — the only section of the answer with a non-Tally source, which is exactly what the provenance line under the answer has to report correctly."
+
+  # ---------------------------------------------------------------------
+  # CONTRIBUTION ENGINE — the MD's brief, 2026-12-14
+  #
+  # No real supplier name and no expected figure is hardcoded in any of
+  # these, same rule as the Phase 1 set: a hardcoded party goes stale
+  # when a ledger is renamed and a hardcoded amount goes stale on the
+  # next sync. Each case pins a PROPERTY the contribution answer depends
+  # on, recomputed independently in pandas over the raw tables.
+  #
+  # The one that matters most is contribution_cost_coverage_is_partial:
+  # roughly half of a quarter's sales value has no cost in Tally at all,
+  # and an answer that forgets to say so is wrong in the direction that
+  # flatters the business.
+  # ---------------------------------------------------------------------
+  - id: contribution_shipment_count
+    language: en
+    question: "How many import shipments do we have on record?"
+    sql: "SELECT COUNT(*) AS shipments FROM v_import_shipments"
+    check: {type: scalar, table: import_shipments, agg: count}
+    note: "The view must expose every parsed shipment and drop none. A WHERE clause creeping into it would silently shrink every landed-cost total built from it."
+
+  - id: contribution_usd_invoiced_total
+    language: en
+    question: "What is the total USD value of everything we have imported?"
+    sql: "SELECT SUM(usd_amount) AS total_usd FROM v_import_shipments"
+    check: {type: scalar, table: import_shipments, value: usd_amount}
+    note: "USD amounts are parsed out of voucher narrations, including one written with a thousands comma. A parser that dropped the comma would read 34,347.62 as 34 and this total would fall by a shipment's worth."
+
+  - id: contribution_customs_duty_total
+    language: hinglish
+    question: "Import par total kitni customs duty lagi hai?"
+    sql: "SELECT SUM(customs_duty) AS duty FROM v_import_shipments"
+    check: {type: scalar, table: import_shipments, value: customs_duty}
+    note: "Duty is about 30% of invoice value on these imports, so it is the single biggest landed-cost component after the invoice itself. It is read off the voucher's own duty ledger, never derived from a rate."
+
+  - id: contribution_rate_coverage_is_partial
+    language: en
+    question: "On how many import shipments did we actually record an exchange rate?"
+    sql: "SELECT COUNT(*) AS with_rate FROM v_import_shipments WHERE exchange_rate IS NOT NULL"
+    check: {type: scalar, table: import_shipments, agg: count, where: {notnull: exchange_rate}}
+    note: "Not every import narration states a rate. This pins that the missing ones stay missing — a currency answer that quietly filled them in with a neighbouring shipment's rate would pass a total check and still be fabricated."
+
+  - id: contribution_landed_cost_by_fiscal_year
+    language: en
+    question: "What did we spend on imported goods in each financial year?"
+    sql: |
+      SELECT fiscal_year, SUM(invoice_inr) AS invoice_inr
+      FROM v_import_shipments
+      GROUP BY fiscal_year ORDER BY fiscal_year
+    check: {type: grouping, table: import_shipments, key: fiscal_year, value: invoice_inr}
+    note: "The view derives the Indian fiscal year inside SQL with its own CASE on the month; the independent side derives it with eval_runner's own _fiscal_year_of. A wrong April boundary would put a shipment in the wrong year and misstate a year-on-year import comparison."
+
+  - id: contribution_landed_cost_by_month
+    language: hi
+    question: "Kis mahine mein kitna import aaya?"
+    sql: |
+      SELECT month, SUM(invoice_inr) AS invoice_inr
+      FROM v_import_shipments
+      GROUP BY month ORDER BY month
+    check: {type: grouping, table: import_shipments, key: month, value: invoice_inr}
+    note: "Month buckets behind any 'when did import cost rise' answer. Same grouping the currency view reads for its rate series."
+
+  - id: contribution_imports_by_supplier
+    language: en
+    question: "Which foreign suppliers do we import from, and how much from each?"
+    sql: |
+      SELECT supplier_name, SUM(invoice_inr) AS invoice_inr
+      FROM v_import_shipments
+      GROUP BY supplier_name ORDER BY invoice_inr DESC
+    check: {type: grouping, table: import_shipments, key: supplier_name, value: invoice_inr}
+    note: "Grouping on the raw voucher party name. A supplier appearing twice under two spellings would show here as two groups and the independent side would agree — the case pins the grouping, not a cleaned-up name."
+
+  - id: contribution_duty_by_supplier
+    language: en
+    question: "How much customs duty have we paid on each supplier's shipments?"
+    sql: |
+      SELECT supplier_name, SUM(customs_duty) AS duty
+      FROM v_import_shipments
+      GROUP BY supplier_name ORDER BY duty DESC
+    check: {type: grouping, table: import_shipments, key: supplier_name, value: customs_duty}
+    note: "Duty per supplier. Pinned separately from invoice value because the two come from different ledgers on the same voucher, and a landed cost that mixed them up would still total correctly."
+
+  - id: contribution_no_import_carries_stock_lines
+    language: en
+    question: "How many import shipments were booked with stock lines in Tally?"
+    sql: "SELECT COUNT(*) AS with_stock_lines FROM v_import_shipments WHERE has_stock_lines"
+    check: {type: scalar, table: import_shipments, agg: count, where: {equals: {has_stock_lines: true}}}
+    note: "THE constraint the whole engine is shaped around: no import voucher carries a stock line, so there is no quantity in Tally and no per-unit landed cost. If this ever stops being zero, per-SKU costing becomes possible from Tally alone and the method should be revisited — this case is how we would find out."
+
+  - id: contribution_costed_items_count
+    language: en
+    question: "For how many products do we actually know what one unit costs us?"
+    sql: "SELECT COUNT(*) AS costed_items FROM v_product_cost"
+    check: {type: scalar, table: product_cost, agg: count}
+    note: "Absence is the answer for most of the catalogue. This pins the size of the costed set, which is the denominator of every coverage percentage the MD is shown."
+
+  - id: contribution_cost_per_unit_is_positive
+    language: en
+    question: "What is the highest unit cost we have recorded for any product?"
+    sql: "SELECT MAX(cost_per_unit) AS max_cost FROM v_product_cost"
+    check: {type: scalar, table: product_cost, value: cost_per_unit, agg: max}
+    note: "A weighted average divides by quantity, so a zero or negative quantity slipping through would produce an infinity or a negative cost. Pinning the maximum catches a divide-by-near-zero that a SUM would hide."
+
+  - id: contribution_quarter_sales_by_product_group
+    language: hinglish
+    question: "Last quarter mein har product group ki kitni sales hui?"
+    sql: |
+      SELECT product_group, SUM(line_value) AS line_value
+      FROM v_sales_lines
+      WHERE sale_date BETWEEN '2026-07-01' AND '2026-09-30'
+      GROUP BY product_group ORDER BY line_value DESC
+    check:
+      type: grouping
+      table: sales_detail_lines
+      key: product_group
+      value: amount
+      abs: true
+      null_label: Unclassified
+      where:
+        date_between: ['2026-07-01', '2026-09-30']
+        exclude_cancelled_via: sales_tax
+    note: "The product-group split the Contribution page's quarter summary is built on. Uses v_sales_lines (per line) rather than v_sales_vouchers because contribution is a per-product question — and the line view legitimately under-reports a period TOTAL, which is why the page reports coverage alongside it."

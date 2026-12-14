@@ -1,0 +1,197 @@
+"""(D) What the rupee did to import cost, and what a move would do.
+
+THE ONLY RATES USED ARE THE ONES THE BUSINESS ITSELF WROTE ON ITS
+VOUCHERS. There is no market feed here, no interpolation between
+shipments, and no forecast. The MD's brief says "never predict a future
+rate" and this module has no code path that could.
+
+Two things it answers:
+
+  rate_movement()  - what the rate actually was, shipment by shipment,
+                     and what the same dollars would have cost at the
+                     earliest and latest recorded rate.
+  what_if()        - "if USD/INR moves +X%, what happens to the cost of
+                     current stock and to fixed-price contracts". The
+                     user supplies X; this restates the arithmetic.
+
+A what-if is arithmetic on a hypothetical the user chose, not a
+prediction, and every result says so in `basis`.
+"""
+from __future__ import annotations
+
+from typing import Any, Iterable
+
+from agent_core.contribution.config import ALLOCATION_BY_VALUE
+
+
+def _r(v: float | None, p: int = 2) -> float | None:
+    return None if v is None else round(float(v), p)
+
+
+def rate_movement(shipment_rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """The recorded rate series and what it cost us.
+
+    `extra_inr_at_latest_rate` is the honest headline: the same USD
+    invoices, repriced at the most recent recorded rate, minus what they
+    actually cost. It is a restatement of history — not a claim about
+    what the next shipment will cost.
+    """
+    priced = [
+        r for r in shipment_rows
+        if r.get("exchange_rate") and r.get("usd_amount")
+    ]
+    priced.sort(key=lambda r: (r.get("shipment_date") or "", r.get("order_no") or ""))
+    if not priced:
+        return {
+            "available": False,
+            "reason": "No import voucher states an exchange rate.",
+            "shipments": [],
+        }
+
+    first, last = priced[0], priced[-1]
+    first_rate = float(first["exchange_rate"])
+    last_rate = float(last["exchange_rate"])
+    total_usd = sum(float(r["usd_amount"]) for r in priced)
+    actual_inr = sum(float(r["usd_amount"]) * float(r["exchange_rate"]) for r in priced)
+
+    return {
+        "available": True,
+        "reason": "",
+        "shipment_count": len(priced),
+        "first_shipment_date": first.get("shipment_date"),
+        "last_shipment_date": last.get("shipment_date"),
+        "first_rate": _r(first_rate, 4),
+        "last_rate": _r(last_rate, 4),
+        "rate_change": _r(last_rate - first_rate, 4),
+        "rate_change_pct": _r((last_rate - first_rate) / first_rate * 100.0),
+        "total_usd": _r(total_usd),
+        "cost_at_actual_rates": _r(actual_inr),
+        "cost_if_all_at_first_rate": _r(total_usd * first_rate),
+        "cost_if_all_at_last_rate": _r(total_usd * last_rate),
+        "extra_inr_at_latest_rate": _r(total_usd * last_rate - actual_inr),
+        "basis": (
+            "Rates are read verbatim from the import voucher narrations. "
+            "The 'if all at' figures reprice the SAME dollars at one rate — "
+            "a restatement of what happened, not a forecast."
+        ),
+        "shipments": [
+            {
+                "shipment_date": r.get("shipment_date"),
+                "order_no": r.get("order_no"),
+                "supplier_name": r.get("supplier_name"),
+                "usd_amount": r.get("usd_amount"),
+                "exchange_rate": r.get("exchange_rate"),
+                "invoice_inr": r.get("invoice_inr"),
+                "landed_cost": r.get("landed_cost"),
+            }
+            for r in priced
+        ],
+    }
+
+
+def what_if(
+    move_pct: float,
+    *,
+    stock_rows: Iterable[dict[str, Any]] | None = None,
+    contract_rows: Iterable[dict[str, Any]] | None = None,
+    reference_rate: float | None = None,
+) -> dict[str, Any]:
+    """'If USD/INR moves by X%, contribution changes by Y.'
+
+    `reference_rate` is the latest rate the company itself recorded —
+    passed in, never looked up. Without one this returns unavailable
+    rather than assuming a rate.
+
+    The import-content assumption is stated, not hidden: a rupee move
+    changes the IMPORTED part of a product's cost. Where the landed-cost
+    sheet tells us a product's cost, the whole of it is treated as
+    import content for these shipments (they are 100% imported goods
+    from one foreign supplier), and that is said in `basis`.
+    """
+    if reference_rate is None or reference_rate <= 0:
+        return {
+            "available": False,
+            "reason": (
+                "No recorded exchange rate to work from — the import vouchers in range "
+                "state none."
+            ),
+        }
+
+    factor = move_pct / 100.0
+    new_rate = reference_rate * (1.0 + factor)
+
+    stock_impact = None
+    stock_detail: list[dict[str, Any]] = []
+    rows = list(stock_rows or [])
+    if rows:
+        total = 0.0
+        for row in rows:
+            qty = float(row.get("closing_qty") or 0.0)
+            cpu = row.get("cost_per_unit")
+            if not qty or cpu is None:
+                continue
+            delta = float(cpu) * qty * factor
+            total += delta
+            stock_detail.append({
+                "product_name": row.get("product_name"),
+                "closing_qty": _r(qty, 3),
+                "cost_per_unit": _r(float(cpu)),
+                "current_cost_value": _r(float(cpu) * qty),
+                "cost_change": _r(delta),
+                "is_estimate": bool(row.get("is_estimate")),
+            })
+        stock_impact = _r(total)
+
+    contract_impact = None
+    contract_detail: list[dict[str, Any]] = []
+    crows = list(contract_rows or [])
+    if crows:
+        total = 0.0
+        for row in crows:
+            qty = float(row.get("qty_committed") or row.get("qty_sold") or 0.0)
+            cpu = row.get("cost_per_unit")
+            if not qty or cpu is None:
+                continue
+            delta = float(cpu) * qty * factor
+            total += delta
+            contract_detail.append({
+                "customer_name": row.get("customer_name"),
+                "product_name": row.get("product_name"),
+                "qty_basis": _r(qty, 3),
+                "contract_rate": row.get("contract_rate"),
+                "cost_per_unit": _r(float(cpu)),
+                "contribution_now": row.get("contribution_total"),
+                "contribution_change": _r(-delta),
+                "price_revision_allowed": row.get("price_revision_allowed"),
+            })
+        contract_impact = _r(total)
+
+    return {
+        "available": True,
+        "reason": "",
+        "move_pct": move_pct,
+        "reference_rate": _r(reference_rate, 4),
+        "hypothetical_rate": _r(new_rate, 4),
+        "stock_cost_change": stock_impact,
+        "contract_contribution_change": _r(-contract_impact) if contract_impact is not None else None,
+        "stock_detail": stock_detail,
+        "contract_detail": contract_detail,
+        "basis": (
+            f"HYPOTHETICAL, not a forecast. Applies a {move_pct:+.1f}% move to "
+            f"{_r(reference_rate, 4)}, the latest rate written on our own import vouchers. "
+            "A rupee move changes the imported part of cost; these products are imported "
+            "in full from one foreign supplier, so the whole unit cost is moved. "
+            "Contract contribution falls by the cost increase because a fixed-price "
+            "contract cannot pass it on."
+        ),
+    }
+
+
+def rate_for_reference(shipment_rows: Iterable[dict[str, Any]]) -> float | None:
+    """The most recent rate the company recorded. None when none exists —
+    callers must handle that rather than defaulting to anything."""
+    priced = [r for r in shipment_rows if r.get("exchange_rate")]
+    if not priced:
+        return None
+    priced.sort(key=lambda r: (r.get("shipment_date") or "", r.get("order_no") or ""))
+    return float(priced[-1]["exchange_rate"])

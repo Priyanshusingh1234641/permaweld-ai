@@ -103,6 +103,12 @@
           "desk2"
         ]
       }
+    },
+    "get_contribution": {
+      "may_call": [
+        "md"
+      ],
+      "_why": "Contribution exposes what the goods COST us, and therefore the margin on every product, shipment and contract customer. md-only per the MD's brief, 2026-12-14. No desk has a business reason to see landed cost; widening it is a decision, not a default. Mirrors tools.py's own TOOL_ROLE_REQUIREMENTS."
     }
   },
   "_awarded_edit_comment": "Awarded-edit bug, 2026-12-14 (Mani). `access.desk2.awarded` has said \"write\" since this file was written, and agent_core/portal/permissions.py agreed - but there was NO edit route at all, and POST /tender/awarded refused an entry that already existed unless the caller was md with confirm_replace. So the policy said desk2 may change an awarded entry and the code did not allow it. PUT /tender/awarded/{offer_no} closes that gap; it adds no new access. `awarded_edit` below records the two gates explicitly so a future change to either is a visible diff: Express requireRole, then PortalStore.update()'s own require_write(), which is also what writes the audit entry (action \"updated\", changed field names, old -> new for awarded_value/status). REPLACE stays md-only - a different act from an ordinary correction. Pinned by tests/test_awarded_edit_and_autofill.py::TestPermissionsContract.",

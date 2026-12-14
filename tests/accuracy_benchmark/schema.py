@@ -246,6 +246,9 @@ REAL_TOOL_ROLES = {
     # actually restrict the data (OVERVIEW_SECTION_ROLES), so the tool
     # itself is open to every desk and withholds by section.
     "get_customer_overview": {"desk1", "desk2", "desk3", "md"},
+    # Contribution engine, 2026-12-14 (the MD's brief). md-only: it
+    # exposes landed cost and therefore margin.
+    "get_contribution": {"md"},
     "get_daily_briefing": {"md"},
     "get_data_accuracy_report": {"md"},
     "get_dispatch_info": {"desk4", "md"},

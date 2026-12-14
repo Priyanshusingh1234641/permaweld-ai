@@ -865,6 +865,108 @@ ASK_VIEWS: tuple[AskView, ...] = (
             "updated_at is a SYNC timestamp, not a business date. For 'Tally data up to <date>' use MAX(sale_date) FROM v_sales_vouchers instead — that is the real latest recorded voucher.",
         ),
     ),
+    # -----------------------------------------------------------------
+    # Contribution engine, 2026-12-14 (the MD's brief)
+    # -----------------------------------------------------------------
+    AskView(
+        name="v_import_shipments",
+        grain="one row per import shipment",
+        purpose=(
+            "Import shipments with their landed cost, customs duty and the exchange rate written on "
+            "the voucher. THE source for 'what did this shipment cost us' and for anything about the "
+            "rupee/dollar effect on import cost."
+        ),
+        requires=("import_shipments",),
+        sql="""
+        SELECT
+          order_no,
+          voucher_no,
+          shipment_date,
+          SUBSTR(shipment_date, 1, 7) AS month,
+          CASE
+            WHEN CAST(SUBSTR(shipment_date, 6, 2) AS INTEGER) >= 4
+              THEN SUBSTR(shipment_date, 1, 4) || '-' ||
+                   LPAD(CAST((CAST(SUBSTR(shipment_date, 1, 4) AS INTEGER) + 1) % 100 AS VARCHAR), 2, '0')
+            ELSE CAST(CAST(SUBSTR(shipment_date, 1, 4) AS INTEGER) - 1 AS VARCHAR) || '-' ||
+                 LPAD(CAST(CAST(SUBSTR(shipment_date, 1, 4) AS INTEGER) % 100 AS VARCHAR), 2, '0')
+          END AS fiscal_year,
+          supplier_name,
+          usd_amount,
+          exchange_rate,
+          implied_rate,
+          invoice_inr,
+          customs_duty,
+          freight,
+          clearing_and_carriage,
+          COALESCE(invoice_inr, 0) + COALESCE(customs_duty, 0)
+            + COALESCE(freight, 0) + COALESCE(clearing_and_carriage, 0) AS landed_cost,
+          fx_booked_by_tally,
+          clearing_journal_count,
+          has_stock_lines
+        FROM import_shipments
+        """,
+        columns={
+            "order_no": "The shipment/order number, parsed from the voucher narration. The ONLY link between a shipment and its freight/clearing journals. NULL when the narration states none.",
+            "voucher_no": "Tally purchase voucher number for the supplier invoice.",
+            "shipment_date": "Voucher date, 'YYYY-MM-DD'.",
+            "month": "Calendar month, 'YYYY-MM'.",
+            "fiscal_year": "Indian fiscal year, e.g. '2026-27'.",
+            "supplier_name": "The foreign supplier's ledger name.",
+            "usd_amount": "USD invoice value, read verbatim from the narration. NULL when not stated.",
+            "exchange_rate": "The USD/INR rate the business itself wrote on the voucher. NULL when the narration states none - never a market rate and never interpolated.",
+            "implied_rate": "invoice_inr / usd_amount. A cross-check on exchange_rate, not a replacement: they differ legitimately when the narration's USD figure is gross of a rebate.",
+            "invoice_inr": "Supplier invoice value in rupees, positive.",
+            "customs_duty": "Customs duty on this shipment, from the voucher's own duty ledger.",
+            "freight": "Freight booked on the purchase voucher itself.",
+            "clearing_and_carriage": "Clearing + carriage inward from the journals whose narration names this order number. ZERO means none were matched, not that none were paid.",
+            "landed_cost": "invoice_inr + customs_duty + freight + clearing_and_carriage. Recoverable input GST is deliberately EXCLUDED - it is credited back and is not a cost of the goods.",
+            "fx_booked_by_tally": "The realised exchange difference Tally itself booked on this voucher.",
+            "clearing_journal_count": "How many freight/clearing journals were matched to this shipment.",
+            "has_stock_lines": "Whether the purchase voucher carries any stock line. FALSE for every real import - which is why quantity per item is not in Tally.",
+        },
+        notes=(
+            "THE CRITICAL LIMITATION: not one import voucher carries a stock line, so this view has NO quantity and NO per-item breakdown. Landed cost PER UNIT cannot be computed from Tally - it needs the company-filled landed_costs.xlsx. Never divide landed_cost by anything from v_purchase_lines to invent one.",
+            "Tally is not configured for multi-currency here: the currency master holds one record named '?'. exchange_rate exists ONLY because the business writes it in the narration, and 2 of 20 shipments state none.",
+            "There is no batch number, no bill of entry and one single godown, so a SALE CANNOT BE TRACED to the shipment it came from. Any 'contribution on this shipment' is the period's sales of the items that shipment brought, never lot-wise profit.",
+            "Clearing booked in journals that name no order number is NOT spread across shipments - it is left out, because allocating it would move real money onto lots that may not have incurred it. Say so when quoting a landed cost.",
+        ),
+    ),
+    AskView(
+        name="v_product_cost",
+        grain="one row per stock item we can cost",
+        purpose=(
+            "What one unit of a product costs us, and WHICH METHOD produced that figure. Join to sales "
+            "to get contribution. An item ABSENT from this view has no cost anywhere."
+        ),
+        requires=("product_cost",),
+        sql="""
+        SELECT
+          product_name,
+          cost_per_unit,
+          cost_method,
+          cost_method_label,
+          allocation,
+          is_estimate,
+          units_basis,
+          source_note
+        FROM product_cost
+        """,
+        columns={
+            "product_name": "Stock item name, as Tally spells it.",
+            "cost_per_unit": "What one unit costs us, in rupees.",
+            "cost_method": "'landed_cost_template' (invoice + duty + freight + clearing, from the company sheet) or 'purchase_line_weighted_average' (what we paid per unit on purchase invoices that list the item, EXCLUDING duty and freight).",
+            "cost_method_label": "The method in plain English. Show it next to any figure built from this.",
+            "allocation": "'exact', or 'allocated_by_value' when a shipment's charges had to be split across its items.",
+            "is_estimate": "TRUE when allocation is by value. Call such a figure an estimate.",
+            "units_basis": "How many units the average was computed over - a one-unit basis is a weak average.",
+            "source_note": "Which shipments or purchase lines produced this cost.",
+        },
+        notes=(
+            "ABSENCE IS THE ANSWER for most of the business: roughly half of a quarter's sales value is for items with NO row here, because imports carry no stock lines. A LEFT JOIN is correct; an inner join silently drops them and makes contribution look like it covers everything.",
+            "A 'purchase_line_weighted_average' cost EXCLUDES customs duty and freight, which run about 30% of invoice value on these imports - so a contribution built on it is OVERSTATED. Always say which method a figure used.",
+            "This is a current, all-time weighted average per item, not a cost as at a past date. It cannot answer 'what did this cost us last year'.",
+        ),
+    ),
 )
 
 ASK_VIEW_NAMES: tuple[str, ...] = tuple(v.name for v in ASK_VIEWS)

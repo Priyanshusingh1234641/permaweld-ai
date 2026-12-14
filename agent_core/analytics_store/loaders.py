@@ -731,3 +731,76 @@ def load_dispatch() -> tuple[list[dict], dict]:
         return [], {"source": DISPATCH_LOG_PATH, "updated_at": None}
     rows = [dict(entry) for entry in log]
     return rows, _file_freshness(DISPATCH_LOG_PATH)
+
+
+# ---------------------------------------------------------------------------
+# Contribution engine, 2026-12-14 (the MD's brief)
+# ---------------------------------------------------------------------------
+def load_import_shipments() -> tuple[list[dict], dict]:
+    """One row per IMPORT shipment, reconstructed from the purchase
+    voucher and its freight/clearing journals.
+
+    Why this is a loader and not a view: the shipment key, the USD amount
+    and the exchange rate exist only inside the voucher NARRATION — Tally
+    here has no currency master, no exchange-rate field and no
+    bill-of-entry field (measured; see
+    private_docs/CONTRIBUTION_DATA_CHECK.md). Parsing free text is not
+    something a SQL view should do, so it happens once here and the views
+    read structured columns.
+
+    The row deliberately carries the landed-cost COMPONENTS and not a
+    pre-computed total: v_import_shipments adds them up, so the golden
+    eval can check the view's arithmetic against the components rather
+    than against a column that already holds the answer.
+    """
+    from agent_core.contribution.shipments import build_shipments
+
+    store = get_tally_historical_store()
+    purchase_details = [dict(r["data"]) for r in store.list_all("purchase_detail")]
+    journal_details = [dict(r["data"]) for r in store.list_all("journal_detail")]
+    records = store.list_all("purchase_detail")
+
+    rows = []
+    for shipment in build_shipments(purchase_details, journal_details):
+        row = shipment.to_row()
+        # Drop the derived total and the raw narration: the total is the
+        # view's job (see above), and the narration is free text that can
+        # name a supplier and a dollar figure, so it has no business in a
+        # queryable column PermaBot could echo verbatim.
+        row.pop("landed_cost", None)
+        row.pop("narration", None)
+        # `date` as well as `shipment_date`: the golden eval's own
+        # fiscal_year/month keys read a column literally named `date`
+        # (eval_runner._key_series), so without this a grouping check
+        # against this table cannot be expressed at all.
+        row["date"] = row["shipment_date"]
+        rows.append(row)
+    return rows, _entity_freshness("purchase_detail", records)
+
+
+def load_product_cost() -> tuple[list[dict], dict]:
+    """One row per stock item we can cost, with the METHOD that produced
+    it.
+
+    An item absent from this table has no cost anywhere — that is the
+    honest state for roughly half of last quarter's sales value, and the
+    views report it as "not available" rather than zero.
+    """
+    from agent_core.contribution.engine import resolve_unit_costs
+    from agent_core.contribution.service import _purchase_lines
+    from agent_core.contribution.shipments import build_shipments
+    from agent_core.contribution.templates import read_landed_costs
+
+    store = get_tally_historical_store()
+    records = store.list_all("purchase_detail")
+    purchase_details = [dict(r["data"]) for r in records]
+    journal_details = [dict(r["data"]) for r in store.list_all("journal_detail")]
+
+    shipment_rows = [s.to_row() for s in build_shipments(purchase_details, journal_details)]
+    landed = read_landed_costs()
+    costs = resolve_unit_costs(landed.rows, shipment_rows, _purchase_lines(purchase_details))
+
+    rows = [cost.to_row() for cost in costs.values()]
+    freshness = _entity_freshness("purchase_detail", records)
+    freshness["source"] = "tally_history:purchase_detail + landed_costs.xlsx"
+    return rows, freshness

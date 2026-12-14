@@ -77,7 +77,14 @@ TOOL_ROLE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "get_financial_summary": ("md", "desk3"),  # Phase 79 — matches /ca-chat's own requireRole("md","desk3") on server/src/routes/accounts.routes.ts (Phase 78's own finding) and ACCOUNTS_ROLES; the migrated capability keeps the exact same access policy it already had.
     "record_task_progress": ("md", "desk1", "desk2", "desk3", "desk4"),  # Phase 92 — pure bookkeeping (agent_core/llm/conversation_context.py's TaskProgress, scoped to THIS conversation only), never a business-data lookup — same "any authenticated role" convention as get_conversation_memory/get_preferences (Phase 66).
     "get_daily_briefing": ("md",),  # Phase 94 — matches /daily-summary's own existing role gate and get_recommendations' own md-only restriction (same 4-agent dispatch). Executor lives in fastapi_service/routers/ai_chat.py (layering — see that file's own docstring), same as get_recommendations/get_collection_intelligence/get_financial_summary.
-    "query_metric": ("md",),  # MASTER TASK v3 Part 3 — the Data Analyst AI's general metrics tool spans every business domain (sales/purchase/outstanding/stock across any customer/product/state), broader than any single desk's own scope — same md-only gate as get_business_intelligence/get_tally_intelligence, the closest existing precedent for a cross-cutting data tool.
+    "query_metric": ("md",),
+    # Contribution engine, 2026-12-14 (the MD's brief). md-only, as he
+    # asked: it exposes landed COST and therefore margin per product,
+    # per shipment and per contract customer — the most commercially
+    # sensitive view in the app. No desk has a business reason to see
+    # what a product costs us, and widening it later is a decision, not
+    # a default. Matches get_business_intelligence's own md-only gate.
+    "get_contribution": ("md",),  # MASTER TASK v3 Part 3 — the Data Analyst AI's general metrics tool spans every business domain (sales/purchase/outstanding/stock across any customer/product/state), broader than any single desk's own scope — same md-only gate as get_business_intelligence/get_tally_intelligence, the closest existing precedent for a cross-cutting data tool.
     # PermaBot analyst mode, 2026-12-13 — a chart only ever RESTATES figures
     # the same turn already obtained from a tool, so it can never widen what
     # a role can see: whichever data tool produced those rows already applied
@@ -506,6 +513,42 @@ def tool_get_customer_overview(args: dict[str, Any], role: str, username: str = 
         }
     }
     return payload
+
+
+def tool_get_contribution(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
+    """Contribution = sales value minus the cost of the goods sold.
+
+    md-only (see TOOL_ROLE_REQUIREMENTS). The payload always carries its
+    coverage and the cost method behind every figure — see
+    agent_core/llm/contribution_tool.py for why that is structural rather
+    than a prompt instruction.
+    """
+    from agent_core.llm.contribution_tool import build_contribution_payload
+
+    what_if = args.get("what_if_pct")
+    try:
+        what_if = float(what_if) if what_if is not None else None
+    except (TypeError, ValueError):
+        return {
+            "status": "INVALID_ARGUMENT",
+            "reason": "what_if_pct must be a number, e.g. 5 for a 5% rupee move.",
+        }
+    # A what-if beyond this is not a sensitivity, it is a different
+    # business. Refusing is better than returning a vast number that
+    # reads as a projection.
+    if what_if is not None and abs(what_if) > 50:
+        return {
+            "status": "OUT_OF_RANGE",
+            "reason": "what_if_pct is limited to +/-50%. Ask for a smaller move.",
+        }
+
+    return build_contribution_payload(
+        str(args.get("view") or "summary"),
+        period_start=args.get("period_start"),
+        period_end=args.get("period_end"),
+        what_if_pct=what_if,
+        product=args.get("product"),
+    )
 
 
 def tool_get_sales_intelligence(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
@@ -1684,6 +1727,7 @@ def tool_describe_analytics_tables(args: dict[str, Any], role: str, username: st
 AGENT_CORE_TOOL_EXECUTORS: dict[str, Callable[[dict[str, Any], str, str], dict[str, Any]]] = {
     "get_customer_360": tool_get_customer_360,
     "get_customer_overview": tool_get_customer_overview,
+    "get_contribution": tool_get_contribution,
     "get_sales_intelligence": tool_get_sales_intelligence,
     "get_outstanding_intelligence": tool_get_outstanding_intelligence,
     "get_inventory_intelligence": tool_get_inventory_intelligence,
@@ -1758,6 +1802,45 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "properties": {
                 "customer_name": {"type": "string", "description": "The customer's name as mentioned by the user."},
                 "canonical_customer_id": {"type": "string", "description": "A canonical customer id, if already known."},
+            },
+        },
+    },
+    {
+        "name": "get_contribution",
+        "description": (
+            "CONTRIBUTION (sales value minus the cost of the goods) for a period — the MD's own view. "
+            "Use for any question about contribution, margin, profitability per product, what a product or "
+            "shipment COSTS us, the effect of the rupee/dollar on import cost, or fixed-price contract margins. "
+            "Pick ONE view: "
+            "'summary' = the quarter at a glance with the best and worst contributors; "
+            "'products' = contribution per product (optionally filtered by `product`); "
+            "'shipments' = per import shipment — landed cost, duty, exchange rate, units, contribution; "
+            "'currency' = how the recorded USD/INR rate moved and what it cost us, plus an optional "
+            "what-if when `what_if_pct` is given (e.g. 5 for 'if the dollar goes up 5%'); "
+            "'contracts' = fixed-price contract customers, their margin now, and months remaining. "
+            "Defaults to the LAST FULL QUARTER; pass period_start/period_end (YYYY-MM-DD) for another period. "
+            "CRITICAL — every answer must state coverage: roughly half of a quarter's sales value has no cost "
+            "in Tally at all (imports carry no stock lines), so a contribution total covers only part of sales. "
+            "The payload's `coverage` block gives the exact percentage and the `must_say` line; quote it. "
+            "Never present a contribution total as the whole business. "
+            "Every row carries `cost_method` and `cost_method_label` — say which method produced a figure, and "
+            "call a row with is_estimate=true an estimate. A row with cost_method 'not_available' has NO cost: "
+            "say so plainly rather than treating it as zero cost or omitting it. "
+            "The rupee figures come from the exchange rate written on our own import vouchers; a what-if is "
+            "arithmetic on a rate move the user chose and is NEVER a forecast — say that too."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "view": {
+                    "type": "string",
+                    "enum": ["summary", "products", "shipments", "currency", "contracts"],
+                    "description": "Which view to return. Defaults to 'summary'.",
+                },
+                "period_start": {"type": "string", "description": "Optional period start, YYYY-MM-DD. Defaults to the last full quarter."},
+                "period_end": {"type": "string", "description": "Optional period end, YYYY-MM-DD."},
+                "what_if_pct": {"type": "number", "description": "Only with view='currency'. A rupee move in percent, e.g. 5 or -3. Limited to +/-50."},
+                "product": {"type": "string", "description": "Only with view='products'. Filters to a product name or product group."},
             },
         },
     },

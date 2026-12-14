@@ -842,6 +842,30 @@ def _build_analytics_sql_note(role: str) -> str:
 
 
 
+CONTRIBUTION_NOTE = """
+
+CONTRIBUTION — WHAT A PRODUCT, SHIPMENT OR CONTRACT ACTUALLY EARNS
+
+Contribution is sales value minus the cost of the goods sold. For any question about contribution, margin, profitability by product, what something COSTS us, the rupee/dollar effect on import cost, or a fixed-price contract's margin, call get_contribution with ONE view: summary, products, shipments, currency or contracts. It defaults to the last full quarter.
+
+STATE THE COVERAGE. EVERY TIME. This is not a disclaimer, it is the single most important fact about these figures: imports are booked in Tally with no stock lines at all, so roughly half of a quarter's sales value has NO COST in Tally and cannot be costed. The payload's `coverage` block gives the exact percentage and a `must_say` line. Quote that percentage whenever you give a contribution total, and never let a total read as the whole business. Services carry no cost of goods by nature and are reported separately — say so rather than counting them as pure contribution.
+
+SAY WHICH METHOD PRODUCED A FIGURE. Every row carries `cost_method` and `cost_method_label`:
+- landed_cost_template — the fullest figure: supplier invoice plus duty, freight and clearing, divided by the units the company recorded.
+- purchase_line_weighted_average — what we paid per unit on purchase invoices that list the item. EXCLUDES duty and freight, so the real contribution is lower than this shows. Say that.
+- not_available — there is NO cost for this item. Say so plainly. Never treat it as zero cost, never quietly leave the product out of a ranking, and never infer a cost from the selling price.
+A row with is_estimate = true had the shipment's charges split across its items by value. Call it an estimate and say why.
+
+THE RUPEE. The exchange rates come from the rate the business itself wrote on its own import vouchers — not a market feed. Two of the imports state no rate and are excluded rather than filled in. A `what_if` result is arithmetic on a rate move the USER chose: say plainly that it is a what-if and not a forecast, and never offer a view on where the rupee is going.
+
+SHIPMENTS. Tally records no batch number and no bill of entry, and there is one godown, so a sale cannot be traced back to the lot it came from. Sales shown against a shipment are the period's sales of the items that shipment brought. Say that when you use the shipments view; do not describe it as lot-wise profit.
+
+CONTRACTS. If contracts_available is false, the contract sheet has not been filled in — say exactly what is needed and do not estimate a contract rate from average selling price. When it is available, the contract rate is fixed for the term while the cost shown is TODAY's landed cost; a negative margin means we are selling below what the goods now cost us, and price_revision_allowed = false means it cannot be repriced until it ends.
+
+Keep the wording simple and concrete — this is read by people who do not work with accounting terms. Prefer "what it cost us" over "COGS", and always give rupees in Indian format.
+"""
+
+
 def _build_customer_360_note(role: str) -> str:
     """CUSTOMER_360_NOTE, for the roles allowed to call the tool it
     describes. The role list is read from TOOL_ROLE_REQUIREMENTS rather
@@ -854,6 +878,19 @@ def _build_customer_360_note(role: str) -> str:
     except Exception:  # noqa: BLE001 — a prompt section must never fail a turn
         return ""
     return CUSTOMER_360_NOTE if role in allowed else ""
+
+
+def _build_contribution_note(role: str) -> str:
+    """CONTRIBUTION_NOTE, only for a role that may actually call the tool
+    — md today. Read from the real allowlist, never a second role list
+    here, so tightening the gate cannot leave the prompt describing a
+    tool the role no longer has."""
+    try:
+        from agent_core.llm.tools import is_tool_allowed
+
+        return CONTRIBUTION_NOTE if is_tool_allowed("get_contribution", role) else ""
+    except Exception:  # noqa: BLE001 — a prompt section must never fail a turn
+        return ""
 
 
 def _build_chart_note(role: str) -> str:
@@ -932,6 +969,7 @@ def build_system_prompt(
     # telling a role about a tool it cannot use wastes prompt and invites
     # a refused call.
     prompt += _build_customer_360_note(role)
+    prompt += _build_contribution_note(role)
     if channel == "voice":
         prompt += VOICE_CHANNEL_NOTE
         prompt += _voice_language_instruction(voice_language)

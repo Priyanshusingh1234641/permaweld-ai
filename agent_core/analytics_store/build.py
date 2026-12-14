@@ -69,6 +69,12 @@ _TABLE_LOADERS: list[tuple[str, str]] = [
     # Balance Sheet group totals, so the ledger balance and the bill
     # register are queryable side by side in one place.
     ("balance_sheet_totals", "load_balance_sheet_totals"),
+    # Contribution engine, 2026-12-14 (the MD's brief). import_shipments
+    # is parsed from voucher narrations (the only place an exchange rate
+    # exists in this data); product_cost resolves one unit cost per item
+    # with the method that produced it.
+    ("import_shipments", "load_import_shipments"),
+    ("product_cost", "load_product_cost"),
 ]
 
 
