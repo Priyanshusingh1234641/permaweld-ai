@@ -50,6 +50,10 @@ def _method_mix(rows: list[dict[str, Any]]) -> dict[str, int]:
 
 def _coverage_block(period: dict[str, Any], totals: dict[str, Any]) -> dict[str, Any]:
     """The honesty block every view repeats."""
+    from agent_core.contribution.config import tally_cost_as_of, tally_cost_as_of_note
+
+    cost_as_of = tally_cost_as_of()
+    cost_note = tally_cost_as_of_note(cost_as_of)
     return {
         "period": period,
         "sales_total_from_invoice_lines": totals.get("sales_total_from_lines"),
@@ -59,11 +63,20 @@ def _coverage_block(period: dict[str, Any], totals: dict[str, Any]) -> dict[str,
         "coverage_pct_of_line_sales": totals.get("coverage_pct_of_line_sales"),
         "products_costed": totals.get("products_costed"),
         "products_without_a_cost": totals.get("products_uncosted"),
+        # MD demo brief, 2026-12-14 — every costed product in the store
+        # today rests on Tally's average cost, so an answer that quotes a
+        # margin without this is quoting an unlabelled estimate. Same
+        # wording the screen shows (one source: config.py), so the two
+        # cannot drift.
+        "cost_as_of": cost_as_of,
+        "cost_basis_label": cost_note,
         "must_say": (
             "Any contribution total covers only the sales we could cost "
             f"({totals.get('coverage_pct_of_line_sales')}% of invoice-line sales). "
             "Say that figure whenever you quote a contribution total, and say that "
-            "services carry no cost of goods."
+            "services carry no cost of goods. "
+            f"Every figure costed from Tally's average cost is an ESTIMATE — say \"{cost_note}\" "
+            "when you quote one, and never present it as an exact cost."
         ),
     }
 

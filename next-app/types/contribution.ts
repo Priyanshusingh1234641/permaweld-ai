@@ -20,6 +20,16 @@ export interface ContributionCoverage {
   /** One plain-English line, written in the backend so the screen and
    *  PermaBot can never word it differently. */
   headline: string;
+  /** ISO date of the Tally stock sync behind every figure costed from
+   *  Tally's average cost (`tally_stock_valuation_rate`). Null when the
+   *  sync date cannot be read — the page then omits the date rather than
+   *  inventing one. */
+  cost_as_of: string | null;
+  /** The exact sentence the page prints beside any Tally-average-cost
+   *  figure, e.g. "estimate — cost from Tally average cost as of
+   *  13 Dec 2026". Worded in the backend for the same reason `headline`
+   *  is, so the screen and PermaBot cannot drift. */
+  cost_as_of_note: string;
 }
 
 export interface ContributionProduct {
@@ -260,4 +270,17 @@ export const COST_METHOD_SHORT: Record<string, string> = {
 
 export function costMethodShort(method: string): string {
   return COST_METHOD_SHORT[method] ?? method;
+}
+
+/** Tally's own per-item stock valuation rate — mirrors
+ *  agent_core/contribution/config.py's METHOD_TALLY_STOCK_RATE. A figure
+ *  costed this way is an ESTIMATE: the rate is a stock valuation, not an
+ *  invoice, and it appears to exclude customs duty. So anything built
+ *  from it must be labelled as an estimate and carry the date the rate
+ *  was read. */
+export const METHOD_TALLY_STOCK_RATE = "tally_stock_valuation_rate";
+
+/** True when this figure rests on Tally's average cost. */
+export function isFromTallyAverageCost(method: string): boolean {
+  return method === METHOD_TALLY_STOCK_RATE;
 }

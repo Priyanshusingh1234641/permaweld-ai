@@ -46,6 +46,15 @@ export function CoverageBanner({ coverage }: { coverage: ContributionCoverage })
             )}
           </p>
           <p className="text-xs opacity-90">{coverage.headline}</p>
+          {/* The cost basis, stated outright rather than behind a
+              tooltip — same reasoning as the coverage line above it.
+              Most costed figures on this page come from Tally's average
+              cost, which is a stock valuation rate and not an invoice,
+              so the MD must see both that they are estimates and the
+              date that rate was read. */}
+          <p data-testid="cost-as-of-note" className="text-xs font-medium opacity-90">
+            {coverage.cost_as_of_note}
+          </p>
           <dl className="mt-1 flex flex-wrap gap-x-5 gap-y-1 text-xs">
             <div>
               <dt className="inline opacity-70">Sales we could cost: </dt>

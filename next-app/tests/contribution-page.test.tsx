@@ -36,6 +36,8 @@ const coverage: ContributionCoverage = {
   products_service: 1,
   headline:
     "Covers 60% of this period's invoice-line sales. Services carry no cost of goods and are counted separately. 1 product(s) have no cost at all — they are listed, not left out.",
+  cost_as_of: "2026-12-13",
+  cost_as_of_note: "estimate — cost from Tally average cost as of 13 Dec 2026",
 };
 
 const costedProduct = {
@@ -236,6 +238,48 @@ describe("coverage is visible on every tab", () => {
     renderWithQueryClient(<ContributionContent />);
     const banner = await screen.findByTestId("coverage-banner");
     expect(within(banner).getByText("landed_costs.xlsx")).toBeInTheDocument();
+  });
+});
+
+// MD demo brief, 2026-12-14: a figure resting on Tally's average cost has
+// to say so, and say as of when. The rate is a stock valuation and not an
+// invoice, it moves with every stock sync, and it appears to exclude
+// customs duty — so an unlabelled margin built on it reads as fact when
+// it is an estimate. The wording comes from the backend
+// (`coverage.cost_as_of_note`), so these assert the page SHOWS it rather
+// than re-wording it here.
+describe("figures costed from Tally average cost are labelled as estimates", () => {
+  it.each([
+    ["Quarter Summary", /quarter summary/i],
+    ["Products", /^products$/i],
+    ["Shipments", /^shipments$/i],
+    ["Currency Effect", /currency effect/i],
+    ["Contracts", /^contracts$/i],
+  ])("%s states the cost basis and its date", async (_label, pattern) => {
+    renderWithQueryClient(<ContributionContent />);
+    await openTab(pattern);
+    const banner = await screen.findByTestId("coverage-banner");
+    expect(
+      within(banner).getByText("estimate — cost from Tally average cost as of 13 Dec 2026"),
+    ).toBeInTheDocument();
+  });
+
+  it("marks the Tally-costed row itself as an estimate, not only the banner", async () => {
+    renderWithQueryClient(<ContributionContent />);
+    await openTab(/^products$/i);
+    expect(await screen.findByText("Tally stock value")).toBeInTheDocument();
+    const marks = screen.getAllByTitle(/cost from Tally average cost as of 13 Dec 2026/);
+    expect(marks.length).toBeGreaterThanOrEqual(1);
+    expect(marks[0]).toHaveTextContent("estimate");
+  });
+
+  it("does not mark a row that was costed from an invoice", async () => {
+    renderWithQueryClient(<ContributionContent />);
+    await openTab(/^products$/i);
+    await screen.findByText("Tally stock value");
+    // "No cost available" rows carry no estimate marker — an absent cost
+    // is not an estimated one.
+    expect(screen.queryByText("Landed cost sheet")).not.toBeInTheDocument();
   });
 });
 

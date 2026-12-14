@@ -65,10 +65,20 @@ def _build(period_start: str | None, period_end: str | None) -> dict[str, Any]:
     return build_period(start, end, label=label)
 
 
+def _tally_cost_as_of() -> str | None:
+    """Delegates to agent_core.contribution.config, which owns this date
+    so the screen and PermaBot's English answer cannot word it or date it
+    differently."""
+    from agent_core.contribution.config import tally_cost_as_of
+
+    return tally_cost_as_of()
+
+
 def _coverage(data: dict[str, Any]) -> dict[str, Any]:
     """The honesty block. Same shape the PermaBot tool returns, so the
     page and an English answer can never disagree about coverage."""
     totals = data["totals"]
+    cost_as_of = _tally_cost_as_of()
     return {
         "period": data["period"],
         "sales_total_from_lines": totals["sales_total_from_lines"],
@@ -80,7 +90,21 @@ def _coverage(data: dict[str, Any]) -> dict[str, Any]:
         "products_uncosted": totals["products_uncosted"],
         "products_service": totals["products_service"],
         "headline": _coverage_sentence(totals),
+        # Requirement from the MD demo brief, 2026-12-14: anything costed
+        # from Tally's average cost must be labelled an estimate AND carry
+        # the date that cost was read. Sent with every response for the
+        # same reason coverage is — the page must never be able to render
+        # such a figure without the date to label it with.
+        "cost_as_of": cost_as_of,
+        "cost_as_of_note": _cost_as_of_note(cost_as_of),
     }
+
+
+def _cost_as_of_note(as_of: str | None) -> str:
+    """Same wording PermaBot uses — see config.tally_cost_as_of_note."""
+    from agent_core.contribution.config import tally_cost_as_of_note
+
+    return tally_cost_as_of_note(as_of)
 
 
 def _coverage_sentence(totals: dict[str, Any]) -> str:

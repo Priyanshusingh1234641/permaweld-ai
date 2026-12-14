@@ -34,6 +34,10 @@ build/
 # Previous Next.js build, kept by a deploy as the rollback target
 # (next-app/.next-prev-<timestamp>/). Large, machine-local, never shared.
 .next-prev-*/
+# Same, for the Express build: the 2026-12-14 deploy compiled into
+# server/dist-new while the old dist kept serving, then swapped
+# dist -> dist-prev-<timestamp>. Rollback is a rename, not a rebuild.
+dist-prev-*/
 
 # Runtime artifacts (Phase 14 same-machine scheduler lock — a PID file, never source)
 server/.scheduler.lock

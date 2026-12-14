@@ -48,6 +48,12 @@ const COVERAGE = {
   products_service: 13,
   headline:
     "Covers 66% of this period's invoice-line sales. Services carry no cost of goods and are counted separately. 5 product(s) have no cost at all — they are listed, not left out.",
+  // MD demo brief, 2026-12-14. Every costed figure on this page rests on
+  // Tally's average cost (the live store has 38 of 38 costed products on
+  // `tally_stock_valuation_rate` and none on the landed-cost sheet), so
+  // the label is not a corner case — it belongs on every figure shown.
+  cost_as_of: "2026-12-13",
+  cost_as_of_note: "estimate — cost from Tally average cost as of 13 Dec 2026",
 };
 
 function product(over: Record<string, unknown> = {}) {
@@ -263,6 +269,27 @@ test("quarter summary, with coverage stated", async ({ page }) => {
   // screenshot shows a half-drawn chart that reads as a bug.
   await page.waitForTimeout(1_800);
   await page.screenshot({ path: `${SCREENSHOT_DIR}/01-quarter-summary.png`, fullPage: true });
+});
+
+test("every figure says it rests on Tally average cost, and as of when", async ({ page }) => {
+  // The demo's whole claim is that these margins are labelled honestly.
+  // 38 of 38 costed products in the live store come from Tally's average
+  // cost, so an unlabelled figure here would be an unlabelled estimate
+  // on every single line.
+  await openContribution(page);
+  const note = "estimate — cost from Tally average cost as of 13 Dec 2026";
+  await expect(page.getByText(note).first()).toBeVisible();
+
+  // On every tab, not just the one that happens to load first.
+  for (const tab of ["Products", "Shipments", "Currency Effect", "Contracts"]) {
+    await page.getByRole("tab", { name: new RegExp(`^${tab}$`) }).click();
+    await expect(page.getByText(note).first()).toBeVisible();
+  }
+
+  // And on the row itself, not only in the banner.
+  await page.getByRole("tab", { name: /^Products$/ }).click();
+  await expect(page.getByTitle(/cost from Tally average cost as of 13 Dec 2026/).first()).toBeVisible();
+  await page.screenshot({ path: `${SCREENSHOT_DIR}/07-estimate-labelling.png`, fullPage: true });
 });
 
 test("products, including one with no cost at all", async ({ page }) => {

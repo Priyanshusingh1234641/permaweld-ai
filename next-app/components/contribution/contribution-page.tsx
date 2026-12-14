@@ -30,7 +30,7 @@ import {
   useContributionShipments,
   useContributionSummary,
 } from "@/hooks/use-contribution";
-import { costMethodShort } from "@/types/contribution";
+import { costMethodShort, isFromTallyAverageCost } from "@/types/contribution";
 import type { ContributionProduct, ContributionShipment } from "@/types/contribution";
 import { CoverageBanner, MissingSheetNotice, NoCostCell } from "./coverage-banner";
 
@@ -54,18 +54,45 @@ function pctText(value: number | null | undefined): string {
   return value === null || value === undefined ? "—" : `${value.toFixed(1)}%`;
 }
 
-function MethodBadge({ method, isEstimate }: { method: string; isEstimate?: boolean }) {
+function MethodBadge({
+  method,
+  isEstimate,
+  costAsOfNote,
+}: {
+  method: string;
+  isEstimate?: boolean;
+  /** `coverage.cost_as_of_note` — the backend's exact wording. */
+  costAsOfNote?: string;
+}) {
   const tone =
     method === "not_available"
       ? "warning"
       : method === "landed_cost_template"
         ? "success"
         : "secondary";
+  // TWO different reasons a row can be an estimate, and they are not the
+  // same thing:
+  //   - fromTallyAvg: the cost is Tally's own stock valuation rate, not
+  //     an invoice, and excludes customs duty. The date it was read is
+  //     part of the label, because the rate moves with each stock sync.
+  //   - isEstimate: a landed-cost figure that is exact for the SHIPMENT
+  //     but had its duty/freight split across items by value.
+  // A row can be either, so both markers can appear.
+  const fromTallyAvg = isFromTallyAverageCost(method);
   return (
-    <span className="inline-flex items-center gap-1">
+    <span className="inline-flex flex-wrap items-center gap-1">
       <Badge variant={tone as never} className="text-[10px] font-normal">
         {costMethodShort(method)}
       </Badge>
+      {fromTallyAvg && (
+        <Badge
+          variant="warning"
+          className="text-[10px] font-normal"
+          title={costAsOfNote ?? "estimate — cost from Tally average cost"}
+        >
+          estimate
+        </Badge>
+      )}
       {isEstimate && (
         <Badge variant="warning" className="text-[10px] font-normal" title="Shipment charges were split across items by value">
           estimate
@@ -257,6 +284,8 @@ function ProductsTab({ start, end, onRows }: { start?: string; end?: string; onR
     );
   }, [data, query]);
 
+  const costAsOfNote = data?.coverage?.cost_as_of_note ?? "";
+
   React.useEffect(() => {
     onRows(
       filtered.map((r) => ({
@@ -269,10 +298,14 @@ function ProductsTab({ start, end, onRows }: { start?: string; end?: string; onR
         margin_pct: r.contribution_pct ?? "",
         cost_per_unit: r.cost_per_unit ?? "",
         how_we_costed_it: costMethodShort(r.cost_method),
-        is_estimate: r.is_estimate ? "yes" : "no",
+        is_estimate: r.is_estimate || isFromTallyAverageCost(r.cost_method) ? "yes" : "no",
+        // The exported file leaves this screen, so the label has to
+        // travel with it — a spreadsheet of margins with no cost basis
+        // on it is exactly the thing that gets quoted as fact.
+        estimate_basis: isFromTallyAverageCost(r.cost_method) ? costAsOfNote : "",
       })),
     );
-  }, [filtered, onRows]);
+  }, [filtered, onRows, costAsOfNote]);
 
   if (isLoading) return <TabSkeleton />;
   if (isError || !data) return <ErrorState description="Could not load products." onRetry={() => refetch()} />;
@@ -316,7 +349,13 @@ function ProductsTab({ start, end, onRows }: { start?: string; end?: string; onR
                     {r.contribution === null ? <NoCostCell reason={r.source_note} /> : formatInr(r.contribution)}
                   </td>
                   <td className="px-3 py-2 text-right whitespace-nowrap">{pctText(r.contribution_pct)}</td>
-                  <td className="px-3 py-2"><MethodBadge method={r.cost_method} isEstimate={r.is_estimate} /></td>
+                  <td className="px-3 py-2">
+                    <MethodBadge
+                      method={r.cost_method}
+                      isEstimate={r.is_estimate}
+                      costAsOfNote={data.coverage.cost_as_of_note}
+                    />
+                  </td>
                 </tr>
               ))}
             </tbody>

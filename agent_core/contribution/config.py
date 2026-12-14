@@ -118,6 +118,58 @@ METHOD_LABELS: dict[str, str] = {
 ALLOCATION_EXACT = "exact"
 ALLOCATION_BY_VALUE = "allocated_by_value"
 
+#: THE date behind every figure costed with METHOD_TALLY_STOCK_RATE.
+#:
+#: Tally's valuation rate is a stock valuation, not an invoice, and it
+#: moves with every stock sync — so a margin built on it is an estimate
+#: whose age matters. The MD demo brief, 2026-12-14, requires every such
+#: figure to say both. This lives HERE, beside the method labels, so the
+#: screen (fastapi_service/routers/contribution.py) and PermaBot's
+#: English answer (agent_core/llm/contribution_tool.py) read the same
+#: date from one place and cannot drift.
+TALLY_COST_SOURCE_TABLE = "stock_item_current"
+
+
+def tally_cost_as_of() -> str | None:
+    """ISO date of the last Tally sync of the stock valuation rates.
+
+    Returns None on any failure, deliberately: a caller then omits the
+    date rather than printing a wrong or invented one.
+    """
+    try:
+        from agent_core.analytics_store.build import get_connection
+
+        con = get_connection()  # read_only=True by default — writes nothing
+        try:
+            row = con.execute(
+                "SELECT updated_at FROM sync_freshness WHERE table_name = ?",
+                [TALLY_COST_SOURCE_TABLE],
+            ).fetchone()
+        finally:
+            con.close()
+        return str(row[0])[:10] if row and row[0] else None
+    except Exception:
+        return None
+
+
+def tally_cost_as_of_note(as_of: str | None = None) -> str:
+    """The exact sentence shown beside a Tally-average-cost figure."""
+    as_of = as_of if as_of is not None else tally_cost_as_of()
+    if not as_of:
+        return "estimate — cost from Tally average cost (sync date unavailable)"
+    return f"estimate — cost from Tally average cost as of {_human_date(as_of)}"
+
+
+def _human_date(iso: str) -> str:
+    """'2026-12-13' -> '13 Dec 2026'."""
+    from datetime import date
+
+    try:
+        return date.fromisoformat(iso).strftime("%d %b %Y").lstrip("0")
+    except ValueError:
+        return iso
+
+
 ALLOCATION_LABELS: dict[str, str] = {
     ALLOCATION_EXACT: "Charges belong to this shipment directly — no splitting.",
     ALLOCATION_BY_VALUE: (
