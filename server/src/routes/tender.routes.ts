@@ -261,6 +261,12 @@ const awardedTenderEntry = z.object({
   location: z.string().optional(),
   remarks: z.string().optional(),
   other_details: z.string().optional(),
+  // Awarded-autofill bug, 2026-12-14 (Mani) - the quotation's line items,
+  // carried through so a multi-line service or product award keeps every
+  // line. Passthrough objects: the shape belongs to
+  // agent_core/portal/linking.py's _line_items_of(), and a second
+  // declaration here would be one more thing to drift.
+  items: z.array(z.record(z.string(), z.unknown())).optional(),
   // md-only, and checked again in FastAPI.
   confirm_replace: z.boolean().optional(),
 });
@@ -278,6 +284,34 @@ router.post("/awarded", tenderDeskOnly, validate(awardedTenderEntry), async (req
     // showing the old status for up to 30s.
     invalidate("tender:");
     invalidate("quotation:");
+    res.json(data);
+  } catch (err: any) {
+    unwrapPyError(err, res, next);
+  }
+});
+
+// Awarded-edit bug, 2026-12-14 (Mani). desk2 OWNS this module but could
+// not edit an entry after saving: there was no edit route at all, and
+// POST /awarded refuses an existing entry unless the caller is md and
+// passes confirm_replace.
+//
+// `tenderDeskOnly` is md + desk2, the same gate POST /awarded already
+// uses and the same pair docs/permissions_matrix.json records as write
+// on `awarded` - so this adds no new access, it closes a gap between the
+// policy and what the code allowed. FastAPI gates it again through
+// PortalStore.update()'s own require_write(), which is what writes the
+// audit entry with old -> new values.
+router.put("/awarded/:offerNo", tenderDeskOnly, validate(awardedTenderEntry), async (req, res, next) => {
+  try {
+    const data = await pyClient.put(`/tender/awarded/${encodeURIComponent(req.params.offerNo)}`, {
+      ...req.body,
+      // Identity always from the verified session, never the body.
+      acting_role: req.user!.role,
+      actor: actorOf(req),
+    });
+    // An edit does not change the linked quotation's status (FastAPI
+    // deliberately does not re-push it), so only the tender caches go.
+    invalidate("tender:");
     res.json(data);
   } catch (err: any) {
     unwrapPyError(err, res, next);

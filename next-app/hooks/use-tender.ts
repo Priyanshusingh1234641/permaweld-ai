@@ -11,7 +11,9 @@ import {
   getTenderOverview,
   saveAwardedTender,
   saveTender,
+  updateAwardedTender,
 } from "@/lib/api/tender";
+import type { AwardedRecord } from "@/types/tender";
 
 export function useTenderOverview() {
   return useQuery({ queryKey: ["tender-overview"], queryFn: () => getTenderOverview() });
@@ -66,5 +68,13 @@ export function useTenderMutations() {
   const save = useMutation({ mutationFn: saveTender, onSuccess: invalidateAll });
   const remove = useMutation({ mutationFn: deleteSavedTender, onSuccess: invalidateAll });
   const award = useMutation({ mutationFn: saveAwardedTender, onSuccess: invalidateAll });
-  return { save, remove, award };
+  // Awarded-edit bug, 2026-12-14 (Mani) - editing an entry that already
+  // exists. Separate from `award` because the backend treats them as
+  // different acts: POST creates (or md-replaces), PUT corrects.
+  const editAward = useMutation({
+    mutationFn: ({ offerNo, data }: { offerNo: string; data: AwardedRecord }) =>
+      updateAwardedTender(offerNo, data),
+    onSuccess: invalidateAll,
+  });
+  return { save, remove, award, editAward };
 }

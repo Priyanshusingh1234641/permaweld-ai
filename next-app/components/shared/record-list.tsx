@@ -103,13 +103,16 @@ export function RecordList<T>({
   function handleExport() {
     // The FILTERED, SORTED rows — not the whole store, and not just the
     // visible page.
+    // An action column (an Edit button) has nothing to export — without
+    // this it becomes a blank, unnamed column in the spreadsheet.
+    const exportColumns = columns.filter((c) => c.exportable !== false);
     exportRowsToExcel(
       filtered.map((row) => {
         const flat: Record<string, unknown> = {};
-        for (const c of columns) flat[c.key] = c.value(row);
+        for (const c of exportColumns) flat[c.key] = c.value(row);
         return flat;
       }),
-      columns.map((c) => ({ key: c.key, label: c.label })),
+      exportColumns.map((c) => ({ key: c.key, label: c.label })),
       exportName
     );
   }
@@ -225,7 +228,7 @@ export function RecordList<T>({
               >
                 {columns.map((c) => (
                   <td key={c.key} className={`px-3 py-2 ${c.numeric ? "text-right" : ""}`}>
-                    {String(c.value(row) ?? "")}
+                    {c.render ? c.render(row) : String(c.value(row) ?? "")}
                   </td>
                 ))}
               </tr>

@@ -83,6 +83,13 @@ class AwardedTenderEntry(BaseModel):
     location: str | None = None
     remarks: str | None = None
     other_details: str | None = None
+    # Awarded-autofill bug, 2026-12-14 (Mani) - the quotation's own line
+    # items, carried onto the awarded entry so a multi-line service or
+    # product award keeps every line instead of collapsing into the
+    # single product_type/type_of_audit box. Free-form dicts on purpose:
+    # the shape is owned by agent_core.portal.linking._line_items_of(),
+    # and re-declaring it here would be a second definition to drift.
+    items: list[dict[str, Any]] | None = None
     # Express stamps these from the real session — never client-supplied.
     acting_role: str = ""
     actor: str = ""
@@ -389,6 +396,72 @@ def save_awarded_entry(entry: AwardedTenderEntry):
         # does not exist (set_quotation_status returns what it touched).
         "linked_status_updated": linked,
     }
+
+
+
+@router.put("/awarded/{offer_no:path}")
+def update_awarded_entry(offer_no: str, entry: AwardedTenderEntry):
+    """EDIT an existing awarded entry.
+
+    Awarded-edit bug, 2026-12-14 (Mani). There was no edit route at all -
+    POST /awarded was the only write, and for an entry that already
+    existed it refused anything but an md "replace". So desk2, the desk
+    that OWNS this module, could not correct its own typo.
+
+    That restriction was never the policy. The permissions matrix has
+    said desk2 = write on awarded all along, and PortalStore.update()
+    already allows it (verified: require_write(MODULE_AWARDED, "desk2")
+    passes). The md-only rule belongs to REPLACE, which is a different
+    act: "this award is for a different deal now, overwrite it". Editing
+    an award's P.O. number or value is ordinary desk work.
+
+    So this route carries NO md check of its own. It is gated exactly
+    once, by PortalStore.update()'s require_write(), the same gate every
+    other awarded write goes through - rather than a second role list
+    here that could drift from the matrix.
+
+    The audit entry is written by PortalStore.update() itself: action
+    "updated", the changed field NAMES, and old -> new values for every
+    field in _AUDITABLE_VALUES (awarded_value, status, ...). It appends
+    to the hash-chained log and never rewrites a past entry. Customer
+    identity (client name, address, GSTIN, line items) is deliberately
+    excluded from the log by _NEVER_AUDIT, because the log is permanent.
+    """
+    from agent_core.portal.config import DEFAULT_PATHS
+    from agent_core.portal.linking import awarded_for_offer
+
+    key = (offer_no or "").strip()
+    if not key:
+        raise HTTPException(status_code=400, detail="An offer number is required to edit an awarded entry.")
+
+    existing = awarded_for_offer(key, DEFAULT_PATHS)
+    if existing is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No awarded entry exists for offer number {key}. Use Save to create one.",
+        )
+
+    body = entry.model_dump(exclude_none=True)
+    for server_only in ("acting_role", "actor", "confirm_replace"):
+        body.pop(server_only, None)
+
+    # The number itself identifies the record and its links to the
+    # quotation and any invoices raised against it. Renaming it here
+    # would silently break that chain, so an edit may change anything
+    # EXCEPT the key; a genuine re-number is a replace, not an edit.
+    body.pop("offer_no", None)
+
+    try:
+        saved = _awarded_store().update(key, body, role=entry.acting_role, actor=entry.actor)
+    except Exception as exc:
+        raise _as_http_error(exc) from exc
+
+    # Deliberately NOT re-pushing "Awarded" onto the linked quotation:
+    # it was already set when the entry was created, and an edit is not
+    # a new award. Re-running it would add a pointless second status
+    # entry to that quotation's own history.
+    invalidate("tender:")
+    return {"status": "ok", "offer_no": saved.get("offer_no"), "updated": True}
 
 
 _CDN_FILE = r"C:\Users\rajpu\Desktop\permaweld_ai\data\cross_desk_notifications.json"

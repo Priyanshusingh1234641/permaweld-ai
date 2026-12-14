@@ -27,6 +27,9 @@ function offer(over: Partial<OfferOption> = {}): OfferOption {
     status: "Final",
     owner_role: "desk2",
     already_awarded: false,
+    // Awarded-autofill bug, 2026-12-14 — every option now carries its
+    // quotation's line items (an empty array when it has none).
+    items: [],
     ...over,
   };
 }

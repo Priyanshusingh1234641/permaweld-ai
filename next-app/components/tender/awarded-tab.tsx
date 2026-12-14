@@ -16,7 +16,13 @@ import type { Role } from "@/types/auth";
 // PART 5 — the Awarded list on the shared RecordList (search, filters,
 // sort, pagination, Excel export), with the Quotation <-> Awarded <->
 // Sales chain panel for whichever row is selected.
-function AwardedListTab() {
+// Awarded-edit bug, 2026-12-14 (Mani). `onEdit` is passed only for a
+// role that may actually write (see AwardedTab below), so the Edit
+// button simply does not render for a read-only viewer. That is
+// convenience, not the gate: Express (md + desk2) and then
+// PortalStore.update()'s own require_write() both refuse the write
+// regardless of what the browser shows.
+function AwardedListTab({ onEdit }: { onEdit?: (row: AwardedRecord) => void }) {
   const { data, isLoading, isError, refetch } = useAwardedTenders();
   const [selected, setSelected] = React.useState("");
 
@@ -40,8 +46,35 @@ function AwardedListTab() {
         // rather than an invented name.
         value: (a) => String((a as unknown as { created_by?: string }).created_by ?? "-"),
       },
+      ...(onEdit
+        ? [
+            {
+              key: "edit",
+              label: "",
+              value: () => "",
+              // Nothing to put in a spreadsheet; without this the export
+              // gains a blank, unnamed column.
+              exportable: false,
+              render: (a: AwardedRecord) => (
+                <button
+                  type="button"
+                  // The row itself toggles the linked-records panel, so an
+                  // Edit click must not also do that.
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onEdit(a);
+                  }}
+                  className="text-xs font-medium text-accent underline"
+                  aria-label={`Edit awarded entry ${a.offer_no}`}
+                >
+                  Edit
+                </button>
+              ),
+            } as ListColumn<AwardedRecord>,
+          ]
+        : []),
     ],
-    []
+    [onEdit]
   );
 
   const selectedRow = rows.find((r) => r.offer_no === selected);
@@ -83,6 +116,22 @@ function AwardedListTab() {
 
 export function AwardedTab() {
   const role = useAuthStore((s) => s.user?.role);
+  // Awarded-edit bug, 2026-12-14 (Mani). Picking a row to edit switches
+  // to the form tab with that record loaded; saving or cancelling comes
+  // back to the list.
+  const [tab, setTab] = React.useState("list");
+  const [editing, setEditing] = React.useState<AwardedRecord | null>(null);
+
+  const startEdit = React.useCallback((row: AwardedRecord) => {
+    setEditing(row);
+    setTab("add");
+  }, []);
+
+  const finishEdit = React.useCallback(() => {
+    setEditing(null);
+    setTab("list");
+  }, []);
+
   // desk1 (Lijo) reads this list to pick an entry for an invoice but may
   // not add one, so they are not offered the tab at all. The backend
   // refuses the write regardless (tender.routes.ts + portal.permissions) —
@@ -101,16 +150,23 @@ export function AwardedTab() {
   }
 
   return (
-    <Tabs defaultValue="list">
+    <Tabs value={tab} onValueChange={(v) => { setTab(v); if (v === "list") setEditing(null); }}>
       <TabsList>
         <TabsTrigger value="list">Awarded List</TabsTrigger>
-        <TabsTrigger value="add">Add Awarded</TabsTrigger>
+        <TabsTrigger value="add">{editing ? "Edit Awarded" : "Add Awarded"}</TabsTrigger>
       </TabsList>
       <TabsContent value="list">
-        <AwardedListTab />
+        <AwardedListTab onEdit={startEdit} />
       </TabsContent>
       <TabsContent value="add">
-        <AddAwardedTab />
+        {/* `key` forces a fresh form when the edited record changes —
+            without it the previous record's values would persist in
+            component state. */}
+        <AddAwardedTab
+          key={editing?.offer_no ?? "new"}
+          editing={editing ?? undefined}
+          onDone={editing ? finishEdit : undefined}
+        />
       </TabsContent>
     </Tabs>
   );

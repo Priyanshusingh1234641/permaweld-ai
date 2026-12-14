@@ -104,7 +104,48 @@ export interface AwardedRecord {
   location: string;
   remarks: string;
   other_details: string;
+  // Awarded-autofill bug, 2026-12-14 (Mani). The award used to hold ONE
+  // line's worth of detail (product_type/quantity/unit, or
+  // type_of_audit/no_of_audits), which cannot represent a quotation with
+  // several lines — and real service quotations routinely have them, up
+  // to 5. The quotation's own lines now come across intact.
+  //
+  // The scalar fields above are kept and still filled from the FIRST
+  // line, so every existing reader (the Awarded list, invoices, the PDF)
+  // keeps working unchanged and no stored record needs migrating.
+  items: AwardedLineItem[];
 }
+
+// One line of an award, as agent_core/portal/linking.py's
+// _line_items_of() normalises it. One shape for both categories because
+// the quotation store already uses one; the fields simply mean different
+// things per category, which is why hsn_sac is named for both:
+//   product   product name | service type
+//   hsn_sac   HSN code     | SAC code
+//   uom       KG/NOS/...   | Per Valve/Per Day/Lump Sum/...
+export interface AwardedLineItem {
+  sn_no: number | string;
+  product: string;
+  description: string;
+  hsn_sac: string;
+  // Strings, not numbers: these are free text in the quotation UI
+  // ("4", "1 Lot") and coercing them would lose what the desk typed.
+  qty: string;
+  uom: string;
+  rate: string;
+  amount?: number | null;
+}
+
+export const EMPTY_AWARDED_ITEM: AwardedLineItem = {
+  sn_no: 1,
+  product: "",
+  description: "",
+  hsn_sac: "",
+  qty: "",
+  uom: "",
+  rate: "",
+  amount: null,
+};
 
 // Mani's email: "Type of Audit (dropdown, editable list, e.g. Energy
 // Audit, Safety Audit, AMC, Other)". Editable = the field accepts a typed
@@ -149,4 +190,5 @@ export const EMPTY_AWARDED: AwardedRecord = {
   location: "",
   remarks: "",
   other_details: "",
+  items: [],
 };

@@ -95,6 +95,33 @@ class PortalStore:
 
     # ------------------------------------------------------------- audit
     def _audit(self, action: str, key: str, actor: str, *, changed: list[str], before: dict | None, after: dict | None) -> None:
+        """WARNING FOR TESTS AND SCRIPTS: this writes to the REAL audit
+        log even when the store itself is isolated.
+
+        PortalPaths.under(tmpdir) redirects the quotation/tender/awarded/
+        invoice JSON files, and it is easy to assume that makes a run
+        fully isolated. It does not: the audit log's path is global
+        (agent_core/integrations/audit_log.py's module-level singleton),
+        so a create/update against a temp store still appends a permanent,
+        hash-chained entry to data/audit_log/audit_log.jsonl - under
+        whatever actor string the caller passed, which in a reproduction
+        script is usually a real person's name.
+
+        That happened on 2026-12-14 while reproducing Mani's awarded-entry
+        bug: two entries (seq 483-484) landed in the real log naming Mani
+        as the actor. They could not be removed - the log is append-only
+        and hash-chained, which is the point of it - so seq 485 is a
+        correcting entry that records what they really were.
+
+        To isolate a test or a script, point the singleton at a temp dir
+        as well:
+
+            import agent_core.integrations.audit_log as audit_log
+            audit_log._LOG = audit_log.AuditLog(log_dir=tmpdir)   # or
+            monkeypatch.setattr(audit_log, "record_decision", fake)
+
+        tests/test_awarded_edit_and_autofill.py does the second.
+        """
         from agent_core.integrations.audit_log import record_decision
 
         extra: dict[str, Any] = {"changed_fields": changed}

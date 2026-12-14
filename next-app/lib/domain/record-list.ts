@@ -1,3 +1,5 @@
+import type * as React from "react";
+
 // Shared filter / sort / paginate logic for the three Portal list pages
 // (Quotations, Awarded, Sales Invoices) — Mani's 21 May email asks each of
 // them for "search, filters (category, date range, state, client, status),
@@ -41,6 +43,14 @@ export interface ListColumn<T> {
   filter?: "category" | "state" | "client" | "status";
   /** The row's date, for the date-range filter and date sorting. */
   isDate?: boolean;
+  /** Awarded-edit bug, 2026-12-14 — an ACTION column (an Edit button).
+   *  When set, the cell renders this instead of `value()`. `value()` is
+   *  still required and still drives search/sort/export, so an action
+   *  column returns "" from it and sets `exportable: false`. */
+  render?: (row: T) => React.ReactNode;
+  /** Default true. An action column sets this false so the Excel export
+   *  does not gain a blank, unnamed column. */
+  exportable?: boolean;
 }
 
 function textOf<T>(row: T, column: ListColumn<T>): string {

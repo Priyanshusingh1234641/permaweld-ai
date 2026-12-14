@@ -40,6 +40,71 @@ def _client_of(record: dict) -> str:
     return str(record.get("client_name") or record.get("client") or "").strip()
 
 
+def _line_items_of(record: dict) -> list[dict[str, Any]]:
+    """The quotation's own line items, normalised for the Awarded form.
+
+    Awarded-autofill bug, 2026-12-14 (Mani). offer_options() returned only
+    HEADER fields — client, date, value — and never the `items` array, so
+    nothing downstream could fill a single line. Reported as a Service
+    problem; measured, it affected BOTH categories equally. The Service
+    case is simply the visible one, because a service quotation routinely
+    carries several descriptive lines (11 of the 58 real ones do, up to
+    5 lines) while a product award was usually retyped from the one line
+    without anyone calling it a bug.
+
+    ONE SHAPE FOR BOTH CATEGORIES, because the quotation store already
+    uses one: verified across all 111 real quotations, every item in both
+    categories has exactly {sn_no, product, description, hsn, qty, uom,
+    rate}. The fields simply carry category-specific meanings, which is
+    why `hsn` is surfaced as `hsn_sac`:
+
+      product      product name   | service type   (AUDIT_TYPE_OPTIONS)
+      hsn          HSN code       | SAC code
+      uom          KG/NOS/...     | Per Valve/Per Day/Lump Sum/...
+
+    `amount` is computed here (qty x rate) rather than read, because the
+    quotation item does not store a line total. It is a convenience for
+    display and is never summed into the awarded value — that comes from
+    the quotation's own grand_total, which already includes GST and P&F.
+    """
+    raw = record.get("items")
+    if not isinstance(raw, list):
+        return []
+    items: list[dict[str, Any]] = []
+    for index, line in enumerate(raw, start=1):
+        if not isinstance(line, dict):
+            continue
+        qty = _number_or_none(line.get("qty"))
+        rate = _number_or_none(line.get("rate"))
+        items.append({
+            "sn_no": line.get("sn_no") or index,
+            "product": str(line.get("product") or "").strip(),
+            "description": str(line.get("description") or "").strip(),
+            # HSN for a product line, SAC for a service line — the same
+            # stored field, named here so neither side has to guess.
+            "hsn_sac": str(line.get("hsn") or "").strip(),
+            # Kept as the stored strings: these are free-text in the
+            # quotation UI ("4", "1 Lot") and coercing them would lose
+            # whatever the desk actually typed.
+            "qty": str(line.get("qty") or "").strip(),
+            "uom": str(line.get("uom") or "").strip(),
+            "rate": str(line.get("rate") or "").strip(),
+            "amount": money2(qty * rate) if qty is not None and rate is not None else None,
+        })
+    return items
+
+
+def _number_or_none(value: Any) -> float | None:
+    """None rather than 0.0 for an unparseable quantity/rate — a blank or
+    "1 Lot" must not silently become a zero-value line."""
+    if value is None or value == "":
+        return None
+    try:
+        return float(str(value).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return None
+
+
 def offer_options(paths: PortalPaths = DEFAULT_PATHS) -> list[dict[str, Any]]:
     """The searchable Offer No. dropdown for the Awarded screen: number,
     client, date and value, which is exactly what Mani's email asks the
@@ -67,6 +132,8 @@ def offer_options(paths: PortalPaths = DEFAULT_PATHS) -> list[dict[str, Any]]:
             "category": str(q.get("category") or "Product").strip() or "Product",
             "status": normalise_status(q.get("status")),
             "owner_role": str(q.get("saved_by") or "").strip(),
+            # Awarded-autofill bug, 2026-12-14 — see _line_items_of().
+            "items": _line_items_of(q),
         })
 
     for t in _read_list(paths.tenders):
@@ -86,6 +153,10 @@ def offer_options(paths: PortalPaths = DEFAULT_PATHS) -> list[dict[str, Any]]:
             "category": str(t.get("category") or "Product").strip() or "Product",
             "status": normalise_status(t.get("status")),
             "owner_role": str(t.get("created_by_role") or "").strip(),
+            # A tender-tracker row may carry its own items; an empty list
+            # when it does not, never a missing key, so the form can rely
+            # on the field being present whichever source matched.
+            "items": _line_items_of(t),
         })
 
     options.sort(key=lambda o: (o.get("date") or "", o.get("offer_no") or ""), reverse=True)

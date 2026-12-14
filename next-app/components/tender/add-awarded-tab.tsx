@@ -9,25 +9,45 @@ import { useAwardedTenders, useOfferOptions, useTenderMeta, useTenderMutations }
 import { useAuthStore } from "@/stores/auth-store";
 import { describeError } from "@/lib/utils/error";
 import { formatInr } from "@/lib/utils/format";
-import { AUDIT_TYPE_OPTIONS, AWARDED_UNIT_OPTIONS, EMPTY_AWARDED, type AwardedRecord } from "@/types/tender";
+import {
+  AUDIT_TYPE_OPTIONS,
+  AWARDED_UNIT_OPTIONS,
+  EMPTY_AWARDED,
+  EMPTY_AWARDED_ITEM,
+  type AwardedLineItem,
+  type AwardedRecord,
+} from "@/types/tender";
 import type { OfferOption } from "@/lib/api/tender";
 
 // Mani's 21 May email, Awarded module. Replaces the old AddAwardedTab,
 // which could only pick from a truncated native <select> of tenders, had
 // no Product fields at all, no state, no "View quotation" link, and no
 // guard against awarding the same offer twice.
-export function AddAwardedTab() {
+// Awarded-edit bug, 2026-12-14 (Mani). The same form now also EDITS an
+// existing entry, rather than a second near-identical component that
+// would drift from this one. `editing` is the record being corrected;
+// undefined means the ordinary "add" mode and the component behaves
+// exactly as before.
+export function AddAwardedTab({ editing, onDone }: { editing?: AwardedRecord; onDone?: () => void } = {}) {
   const role = useAuthStore((s) => s.user?.role);
   const isMd = role === "md";
   const meta = useTenderMeta();
   const offers = useOfferOptions();
   const awarded = useAwardedTenders();
-  const { award } = useTenderMutations();
+  const { award, editAward } = useTenderMutations();
+  const isEditing = Boolean(editing);
 
   const [picked, setPicked] = React.useState<OfferOption | null>(null);
-  const [form, setForm] = React.useState<AwardedRecord>(EMPTY_AWARDED);
+  const [form, setForm] = React.useState<AwardedRecord>(
+    // A stored record predates `items`, so normalise it here rather than
+    // letting every read below guard for undefined.
+    editing ? { ...EMPTY_AWARDED, ...editing, items: editing.items ?? [] } : EMPTY_AWARDED
+  );
   const [status, setStatus] = React.useState<SaveStatus>(null);
   const [dirty, setDirty] = React.useState(false);
+  // True once an edit has saved, so the secondary button stops saying
+  // "Cancel" (there is nothing left to cancel) and offers the way back.
+  const [savedEdit, setSavedEdit] = React.useState(false);
 
   const stateCodes = meta.data?.state_codes ?? {};
 
@@ -48,16 +68,64 @@ export function AddAwardedTab() {
   function handlePick(option: OfferOption) {
     setPicked(option);
     setStatus(null);
+    const items = (option.items ?? []).map((item, i) => ({ ...item, sn_no: item.sn_no || i + 1 }));
+    const isServicePick = option.category === "Service";
+    const first = items[0];
     setForm((f) => ({
       ...f,
       offer_no: option.offer_no,
       // Auto-selected from the linked quotation, still changeable.
-      category: option.category === "Service" ? "Service" : "Product",
+      category: isServicePick ? "Service" : "Product",
       client_name: option.client_name,
       address: option.address,
       state: option.state || f.state,
       state_code: stateCodes[option.state] ?? f.state_code,
       awarded_value: option.value || f.awarded_value,
+      // Awarded-autofill bug, 2026-12-14 (Mani). EVERY line of the
+      // quotation now comes across, for both categories - this used to
+      // fill header fields only, so a 3-line service award arrived
+      // completely blank below "Award details".
+      items,
+      // The pre-existing single-line fields are filled from the FIRST
+      // line so every existing reader (the Awarded list, invoices, the
+      // PDF) keeps seeing what it always did. They are a summary of line
+      // 1, not the whole award - `items` is the whole award.
+      ...(first
+        ? isServicePick
+          ? {
+              type_of_audit: first.product || f.type_of_audit,
+              no_of_audits: first.qty || f.no_of_audits,
+              service_type: first.product || f.service_type,
+            }
+          : {
+              product_type: first.product || f.product_type,
+              quantity: first.qty || f.quantity,
+              unit: first.uom || f.unit,
+            }
+        : {}),
+    }));
+    setDirty(true);
+  }
+
+  // --- line items -------------------------------------------------
+  function patchItem(index: number, changes: Partial<AwardedLineItem>) {
+    setForm((f) => ({
+      ...f,
+      items: f.items.map((item, i) => (i === index ? { ...item, ...changes } : item)),
+    }));
+    setDirty(true);
+  }
+
+  function addItem() {
+    setForm((f) => ({ ...f, items: [...f.items, { ...EMPTY_AWARDED_ITEM, sn_no: f.items.length + 1 }] }));
+    setDirty(true);
+  }
+
+  function removeItem(index: number) {
+    setForm((f) => ({
+      ...f,
+      // Renumber so the serial numbers stay 1..n after a removal.
+      items: f.items.filter((_, i) => i !== index).map((item, i) => ({ ...item, sn_no: i + 1 })),
     }));
     setDirty(true);
   }
@@ -85,6 +153,24 @@ export function AddAwardedTab() {
     if (!form.po_date) return setStatus({ type: "error", text: "Award / P.O. date is required" });
 
     setStatus(null);
+
+    if (isEditing) {
+      try {
+        await editAward.mutateAsync({ offerNo: editing!.offer_no, data: form });
+        setDirty(false);
+        setSavedEdit(true);
+        // Deliberately NOT returning to the list here. onDone() unmounts
+        // this form, which would take the confirmation with it — the
+        // user would see the edit vanish with no word that it saved.
+        // The secondary button becomes "Back to list" instead, so
+        // leaving is a decision rather than something that just happens.
+        setStatus({ type: "success", text: "Awarded entry updated. The change is recorded in the audit log." });
+      } catch (err) {
+        setStatus({ type: "error", text: describeError(err).description });
+      }
+      return;
+    }
+
     try {
       const result = await award.mutateAsync({ ...form, confirm_replace: confirmReplace });
       setDirty(false);
@@ -109,15 +195,24 @@ export function AddAwardedTab() {
 
   return (
     <div className="max-w-3xl">
-      <h3 className="font-display mb-2 text-sm font-semibold text-foreground">1. Pick the quotation or tender</h3>
-      <OfferPicker
-        options={offers.data?.options ?? []}
-        loading={offers.isLoading}
-        selected={form.offer_no}
-        onPick={handlePick}
-      />
+      {isEditing ? (
+        <div className="mb-4 rounded-[var(--radius-control)] border border-accent/20 bg-accent-soft p-3 text-xs text-foreground">
+          Editing awarded entry <b>{form.offer_no}</b>. The offer number identifies this record and its
+          links to the quotation and any invoices, so it cannot be changed here.
+        </div>
+      ) : (
+        <>
+          <h3 className="font-display mb-2 text-sm font-semibold text-foreground">1. Pick the quotation or tender</h3>
+          <OfferPicker
+            options={offers.data?.options ?? []}
+            loading={offers.isLoading}
+            selected={form.offer_no}
+            onPick={handlePick}
+          />
+        </>
+      )}
 
-      {picked && (
+      {picked && !isEditing && (
         <div className="mt-3 rounded-[var(--radius-control)] border border-accent/20 bg-accent-soft p-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-foreground">
@@ -140,7 +235,7 @@ export function AddAwardedTab() {
         </div>
       )}
 
-      {alreadyAwarded && (
+      {alreadyAwarded && !isEditing && (
         <p className="mt-3 rounded-[var(--radius-control)] bg-warning-soft px-3 py-2 text-xs text-warning" role="alert">
           This offer number already has an awarded entry.{" "}
           {isMd
@@ -166,7 +261,13 @@ export function AddAwardedTab() {
           </select>
         </Field>
         <Field label="Offer No. *">
-          <Input value={form.offer_no} onChange={(e) => patch({ offer_no: e.target.value })} aria-label="Offer number" />
+          <Input
+            value={form.offer_no}
+            onChange={(e) => patch({ offer_no: e.target.value })}
+            readOnly={isEditing}
+            className={isEditing ? "bg-surface-muted" : undefined}
+            aria-label="Offer number"
+          />
         </Field>
         <Field label="Awarded Value (Rs) *">
           <Input
@@ -271,6 +372,107 @@ export function AddAwardedTab() {
         </>
       )}
 
+      {/* Awarded-autofill bug, 2026-12-14 (Mani). Every line of the
+          quotation, for both categories. Before this the award could
+          hold ONE line's worth of detail in the boxes above, which
+          cannot represent a quotation with several lines - and real
+          service quotations routinely have them. The boxes above stay
+          as a summary of line 1 so nothing downstream changes. */}
+      <h3 className="font-display mb-2 mt-6 text-sm font-semibold text-foreground">
+        {isService ? "3b. Service line items" : "3b. Product line items"}
+      </h3>
+      {form.items.length === 0 ? (
+        <p className="rounded-[var(--radius-control)] bg-surface-muted px-3 py-2 text-xs text-muted-foreground">
+          No line items. Picking a quotation above fills these in automatically; you can also add them by hand.
+        </p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[46rem] text-xs">
+            <thead>
+              <tr className="border-b border-border text-left text-muted-foreground">
+                <th className="py-1 pr-2 font-medium">#</th>
+                <th className="py-1 pr-2 font-medium">{isService ? "Service type" : "Product"}</th>
+                <th className="py-1 pr-2 font-medium">Description</th>
+                <th className="py-1 pr-2 font-medium">{isService ? "SAC" : "HSN"}</th>
+                <th className="py-1 pr-2 font-medium">Qty</th>
+                <th className="py-1 pr-2 font-medium">Unit</th>
+                <th className="py-1 pr-2 font-medium">Rate</th>
+                <th className="py-1 pr-2 font-medium">Amount</th>
+                <th className="py-1 font-medium" />
+              </tr>
+            </thead>
+            <tbody>
+              {form.items.map((item, i) => (
+                <tr key={i} className="border-b border-border/50">
+                  <td className="py-1 pr-2 text-muted-foreground">{item.sn_no}</td>
+                  <td className="py-1 pr-2">
+                    <Input
+                      value={item.product}
+                      list={isService ? "awarded-audit-types" : undefined}
+                      onChange={(e) => patchItem(i, { product: e.target.value })}
+                      aria-label={`${isService ? "Service type" : "Product"} for line ${i + 1}`}
+                    />
+                  </td>
+                  <td className="py-1 pr-2">
+                    <Input
+                      value={item.description}
+                      onChange={(e) => patchItem(i, { description: e.target.value })}
+                      aria-label={`Description for line ${i + 1}`}
+                    />
+                  </td>
+                  <td className="py-1 pr-2">
+                    <Input
+                      value={item.hsn_sac}
+                      onChange={(e) => patchItem(i, { hsn_sac: e.target.value })}
+                      aria-label={`${isService ? "SAC" : "HSN"} code for line ${i + 1}`}
+                    />
+                  </td>
+                  <td className="py-1 pr-2">
+                    <Input
+                      value={item.qty}
+                      onChange={(e) => patchItem(i, { qty: e.target.value })}
+                      aria-label={`Quantity for line ${i + 1}`}
+                    />
+                  </td>
+                  <td className="py-1 pr-2">
+                    <Input
+                      value={item.uom}
+                      onChange={(e) => patchItem(i, { uom: e.target.value })}
+                      aria-label={`Unit for line ${i + 1}`}
+                    />
+                  </td>
+                  <td className="py-1 pr-2">
+                    <Input
+                      value={item.rate}
+                      onChange={(e) => patchItem(i, { rate: e.target.value })}
+                      aria-label={`Rate for line ${i + 1}`}
+                    />
+                  </td>
+                  {/* Shown, never re-derived here: the figure comes from
+                      the quotation so the award cannot disagree with it. */}
+                  <td className="py-1 pr-2 whitespace-nowrap text-muted-foreground">
+                    {typeof item.amount === "number" ? formatInr(item.amount) : "-"}
+                  </td>
+                  <td className="py-1">
+                    <button
+                      type="button"
+                      onClick={() => removeItem(i)}
+                      className="text-xs font-medium text-danger underline"
+                      aria-label={`Remove line ${i + 1}`}
+                    >
+                      Remove
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <Button type="button" variant="outline" onClick={addItem} className="mt-2 text-xs">
+        + Add line
+      </Button>
+
       <h3 className="font-display mb-2 mt-6 text-sm font-semibold text-foreground">4. Other details</h3>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <Field label="Scope of Work">
@@ -293,10 +495,25 @@ export function AddAwardedTab() {
       </div>
 
       <div className="mt-6 flex flex-col gap-3 sm:flex-row">
-        <Button onClick={() => handleSave(false)} disabled={award.isPending} className="flex-1">
-          {award.isPending ? "Saving…" : "Save Awarded Entry"}
+        <Button
+          onClick={() => handleSave(false)}
+          disabled={award.isPending || editAward.isPending}
+          className="flex-1"
+        >
+          {isEditing
+            ? editAward.isPending
+              ? "Saving changes…"
+              : "Save changes"
+            : award.isPending
+              ? "Saving…"
+              : "Save Awarded Entry"}
         </Button>
-        {alreadyAwarded && isMd && (
+        {isEditing && (
+          <Button onClick={() => onDone?.()} disabled={editAward.isPending} variant="outline" className="flex-1">
+            {savedEdit ? "Back to list" : "Cancel"}
+          </Button>
+        )}
+        {!isEditing && alreadyAwarded && isMd && (
           <Button onClick={() => handleSave(true)} disabled={award.isPending} variant="outline" className="flex-1">
             Replace existing entry
           </Button>

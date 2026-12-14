@@ -1,5 +1,5 @@
-import { apiDelete, apiGet, apiPost } from "./client";
-import type { AwardedRecord, TenderOverview, TenderRecord } from "@/types/tender";
+import { apiDelete, apiGet, apiPost, apiPut } from "./client";
+import type { AwardedLineItem, AwardedRecord, TenderOverview, TenderRecord } from "@/types/tender";
 
 // Reuses the identical Express routes web/src/pages/Tender.tsx calls
 // (server/src/routes/tender.routes.ts) — md/desk2-only on the backend.
@@ -76,6 +76,24 @@ export interface OfferOption {
   status: string;
   owner_role: string;
   already_awarded: boolean;
+  // Awarded-autofill bug, 2026-12-14 (Mani). The dropdown comment above
+  // said it "carries everything the form auto-fills" - it did not carry
+  // the line items, so nothing could fill a single line, for EITHER
+  // category. Always present (an empty array when the source has none),
+  // so the form never has to guard for a missing key.
+  items: AwardedLineItem[];
+}
+
+// Awarded-edit bug, 2026-12-14 (Mani). PUT, not POST: POST /awarded
+// refuses an entry that already exists unless the caller is md AND
+// passes confirm_replace, which is the REPLACE path ("this award is a
+// different deal now"), not an ordinary correction. md + desk2 on the
+// backend, the same pair the permissions matrix records as write.
+export function updateAwardedTender(offerNo: string, data: AwardedRecord) {
+  return apiPut<{ status: string; offer_no: string; updated: boolean }>(
+    `/api/tender/awarded/${encodeURIComponent(offerNo)}`,
+    data
+  );
 }
 
 export function getOfferOptions() {
