@@ -123,12 +123,16 @@ def get_current_stock_intelligence(role: str = "md") -> dict[str, Any]:
         "reorder_recommendations": reorder_recommendations,
         "alerts": alerts,
         "data_authority_note": (
-            "Current stock and opening stock are read directly from the live Excel stock "
-            "source (utils/stock_loader.py, REAL). Verified dispatched quantity is read "
-            "exclusively from the Dispatch Log (the only reliable movement source — the stock "
-            "sheet's own 'dispatched' column is confirmed ~99% empty and is never used). Stock "
-            "VALUE (currency), where shown, comes only from the separate, already-known-STALE "
-            "SQLite source and is never presented as a live current-stock figure."
+            "Current stock and opening stock are read via utils/stock_loader.py, which uses "
+            "the stock manager's latest daily report whenever one has ever been received "
+            "(REAL, same-day), falling back to Tally/archived Excel only before any report "
+            "has arrived. Verified dispatched quantity normally comes from the Dispatch Log "
+            "(a multi-month window); when that log has no rows at all (true on this machine "
+            "as of 2026-12-01 — see product_intelligence.py), it falls back to that same daily "
+            "report's own same-day Dispatch column instead — see each product's own "
+            "data_source for which applied to it. Stock VALUE (currency), where shown, comes "
+            "only from the separate, already-known-STALE SQLite source and is never presented "
+            "as a live current-stock figure."
         ),
     }
     _cache = result

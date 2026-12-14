@@ -126,3 +126,28 @@ when backup/restore is done carefully and verified byte-identical afterward,
 because the risk isn't sloppy cleanup — it's a real user's concurrent write
 landing inside the window and being overwritten by the restore, which a
 careful restore cannot detect or prevent after the fact.
+
+## Reports and screenshots with real customer data go to `private_docs/`
+
+Owner instruction, 2026-12-14. The GitHub remote is **private** (confirmed
+by the owner in repo Settings — an earlier status report claimed "public"
+and was wrong), but `reference/` is still committed and pushed, so
+anything written there leaves this machine.
+
+**Any report, screenshot, or generated document that contains real
+customer or supplier NAMES or AMOUNTS goes to `private_docs/`** (already
+gitignored, line 75), **not `reference/`.** Screenshots specifically go to
+`private_docs/screenshots/`, never `reference/screenshots/`.
+
+What may stay in `reference/`: design notes, plans, architecture, data
+dictionaries, method descriptions, and test/eval documentation — as long
+as the figures in them are synthetic or aggregate-only. A single real
+party name or a real rupee figure moves the whole document to
+`private_docs/`.
+
+**Do not rewrite git history to enforce this retroactively** (owner
+instruction, same date). Documents already committed to `reference/` stay
+where they are; this rule applies to everything written from now on. When
+a new report would naturally extend an existing `reference/` document that
+already carries real figures, write the new material to `private_docs/`
+and leave a pointer in the old one rather than moving or rewriting it.
