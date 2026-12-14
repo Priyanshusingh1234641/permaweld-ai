@@ -288,20 +288,26 @@ class TestTheRealLogRefusesAPytestWrite(_RealLogUntouched):
         recomputes the genuine path from __file__ and is consulted
         separately, so it is refused anyway.
 
-        NOTE, deliberately accepted: this is the one test here whose
-        FAILURE writes a line to the real log, because it is the only way
-        to exercise the last line of defence against the real path. It is
-        write-free while it passes, and the fingerprint assertion in
-        tearDown reports immediately if it ever does not. Do not
-        mutation-test it by deleting the backstop — read
-        _hard_real_log_dir() instead.
+        ASSERTS ON THE REFUSAL REASON, NOT BY CALLING append().
+        _blocked_reason() is a pure read and is the exact value append()
+        consults before doing anything, so this covers the same decision
+        with no code path here that can write. An earlier version did
+        call append() on the genuine path and relied on the guard to stop
+        it — write-free while passing, but a real write the moment it did
+        not, which is how seq 486-495 happened. CLAUDE.md now forbids
+        running anything merely capable of writing to the real data/
+        directory, and that includes this test's own failure mode.
+
+        That append() really consults this is covered by the stand-in
+        cases above, which exercise the whole call on a tmpdir.
         """
-        genuine = AuditLog(log_dir=DATA_DIR / "audit_log")
-        self.assertFalse(_same_resolved(audit_log_module.REAL_LOG_DIR, DATA_DIR / "audit_log"),
-                         "this test is meaningless unless REAL_LOG_DIR is standing somewhere else")
-        with self.assertRaises(RealAuditLogWriteBlocked) as caught:
-            genuine.append(actor=TEST_ACTOR, action="awarded.created", details={"item_id": "TEST-X"})
-        self.assertIn("independent of REAL_LOG_DIR", str(caught.exception))
+        self.assertFalse(
+            _same_resolved(audit_log_module.REAL_LOG_DIR, DATA_DIR / "audit_log"),
+            "this test is meaningless unless REAL_LOG_DIR is standing somewhere else",
+        )
+        reason = AuditLog(log_dir=DATA_DIR / "audit_log")._blocked_reason()
+        self.assertIsNotNone(reason, "the genuine log must be refused even when REAL_LOG_DIR points away")
+        self.assertIn("independent of REAL_LOG_DIR", reason)
 
     def test_the_hard_path_is_computed_not_configured(self):
         # Write-free. If this ever stops naming data/audit_log, the

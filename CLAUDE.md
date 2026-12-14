@@ -151,3 +151,63 @@ where they are; this rule applies to everything written from now on. When
 a new report would naturally extend an existing `reference/` document that
 already carries real figures, write the new material to `private_docs/`
 and leave a pointer in the old one rather than moving or rewriting it.
+
+## Nothing that can write to the real `data/` directory may be run
+
+Owner instruction, 2026-12-14, after a test run put ten entries into the
+permanent audit log. **Permanent rule, no exceptions:**
+
+**Never run a test, a mutation test, or a script that is capable of
+writing to the real `data/` directory.** Not "run it carefully", not
+"run it and clean up afterwards", not "run it because the guard should
+stop it" — capability is the thing being banned, not intent.
+
+Two requirements, and a run needs **both**:
+
+1. **It must operate on a temporary copy of `data/`**, never the real
+   one. Use `PortalPaths.under(tmp)` for the portal stores (it now
+   redirects the audit log too), the equivalent env-var override for any
+   other store, or a copied/seeded `data/` directory for a whole second
+   app instance. If a store has no override, add one before running
+   anything against it — do not run it "just this once".
+2. **It must verify the real audit log is byte-identical, before and
+   after.** Fingerprint `data/audit_log/audit_log.jsonl` with sha256 at
+   the start and assert it is unchanged at the end, as a teardown that
+   fails loudly — not as a glance at a line count afterwards.
+   `tests/test_audit_log_isolation.py`'s `_RealLogUntouched` base class
+   is the pattern to copy. The log is append-only and hash-chained, so a
+   wrong entry can only ever be corrected, never removed.
+
+**If a test cannot be made safe this way, SKIP IT AND SAY SO.** Do not
+run it and report the result; do not run it with extra care; do not run
+it because a guard exists. Skip it, name it in the report, and let the
+owner decide. A test whose *failure mode* is a real write — the obvious
+example being a test that a write to the real log is refused — is
+exactly this case: assert on the refusal **reason** (a pure read, e.g.
+`AuditLog(...)._blocked_reason()`) rather than calling `append()` and
+trusting the refusal.
+
+### Why this is stricter than it sounds
+
+The 2026-12-14 incident was not carelessness. The run used
+`PortalPaths.under(tmpdir)`, which genuinely isolated every record
+store, and `data/awarded.json` ended with zero test records. The audit
+log was a separate global that `under()` did not redirect. Then the
+mutation test of the *new* guard — correct practice, a guard nobody has
+seen fail is not known to work — ran the deliberately broken version,
+whose failure mode is precisely the write it was built to prevent. Seven
+more entries followed because the stand-in used to make that mutation
+safe also made the genuine path look like an ordinary directory.
+
+Every one of those steps was individually reasonable. That is the point:
+reasoning about why a particular run is safe is what keeps failing, so
+the rule is about capability instead. Seq 483-485 and 486-496 in
+`data/audit_log/audit_log.jsonl` are the record.
+
+### This does not restrict reads
+
+Reading the real stores is fine and often necessary — verifying the
+chain, fingerprinting the log, checking a record's real shape before
+writing a fixture that copies it. `offer_options(DEFAULT_PATHS)` and
+`AuditLog().verify_chain()` write nothing. The ban is on write
+capability, not on looking.
