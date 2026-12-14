@@ -87,6 +87,7 @@ def build_contribution_payload(
     period_start: str | None = None,
     period_end: str | None = None,
     what_if_pct: float | None = None,
+    what_if_rate: float | None = None,
     product: str | None = None,
     as_of: date | None = None,
     period_builder: Any = None,
@@ -196,7 +197,29 @@ def build_contribution_payload(
     if view == "currency":
         movement = data["currency"]
         base.update({"rate_movement": movement})
-        if what_if_pct is not None:
+        if what_if_pct is not None or what_if_rate is not None:
+            # The +/-50% sensitivity bound, for the absolute form. Checked
+            # here because it has to be measured against the real latest
+            # recorded rate, which only exists once the period is built -
+            # a hardcoded rupee band would drift away from the figure it
+            # is meant to protect. A missing reference rate is not treated
+            # as "in range": what_if() itself returns unavailable for it.
+            reference = data.get("reference_rate")
+            if (
+                what_if_rate is not None
+                and reference
+                and abs((float(what_if_rate) - float(reference)) / float(reference)) > 0.50
+            ):
+                base["what_if"] = {
+                    "available": False,
+                    "reason": (
+                        f"A rate of {float(what_if_rate):g} is more than 50% away from "
+                        f"{float(reference):g}, the latest rate written on our own import "
+                        "vouchers. That is a different business, not a sensitivity - ask for a "
+                        "rate closer to the current one."
+                    ),
+                }
+                return base
             stock_rows = [
                 {
                     "product_name": r["product_name"],
@@ -217,8 +240,13 @@ def build_contribution_payload(
                 for c in (data["contracts"].get("contracts") or [])
                 if c.get("cost_per_unit_now") is not None
             ]
+            # "goes up 5%" and "goes to 90" are the same question asked
+            # two ways; the second is passed through as an absolute rate
+            # so the percentage is derived from the real reference rate
+            # instead of being rounded by hand on the way in.
             base["what_if"] = currency_mod.what_if(
-                float(what_if_pct),
+                None if what_if_rate is not None else float(what_if_pct),
+                target_rate=float(what_if_rate) if what_if_rate is not None else None,
                 stock_rows=stock_rows,
                 contract_rows=contract_rows,
                 reference_rate=data["reference_rate"],

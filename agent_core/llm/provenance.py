@@ -184,6 +184,33 @@ def source_for_tool(tool_name: str) -> str:
     return TOOL_SOURCES.get(tool_name, UNKNOWN_SOURCE)
 
 
+def extract_cost_basis(payload: Any) -> dict[str, Any] | None:
+    """The cost-basis sentence a tool payload declares, or None.
+
+    Owner requirement, 2026-12-15: the SAME footer on every answer —
+    "estimate — cost from Tally average cost as of <date>" whenever a
+    cost was used, alongside "data up to <last voucher date>".
+
+    Computed here for the same reason `data_as_of` is: the system prompt
+    also asks for the sentence, and a model complies most of the time,
+    while "every answer" is a guarantee. The text is read verbatim from
+    the payload's own `coverage.cost_basis_label`, which has exactly one
+    author — agent_core/contribution/config.py's tally_cost_as_of_note()
+    — so the footer, the screen and PermaBot's answer cannot drift apart.
+    Nothing is composed here: a payload with no label contributes no
+    footer, rather than one this module invented.
+    """
+    if not isinstance(payload, dict):
+        return None
+    coverage = payload.get("coverage")
+    if not isinstance(coverage, dict):
+        return None
+    label = coverage.get("cost_basis_label")
+    if not isinstance(label, str) or not label.strip():
+        return None
+    return {"label": label.strip(), "as_of": _valid_iso_date(coverage.get("cost_as_of"))}
+
+
 def collect_signal(tool_name: str, payload: Any) -> dict[str, Any]:
     """One tool call's contribution to the turn's provenance.
 
@@ -197,6 +224,7 @@ def collect_signal(tool_name: str, payload: Any) -> dict[str, Any]:
         "tool_name": tool_name,
         "source": source_for_tool(tool_name),
         "data_as_of": extract_as_of(payload),
+        "cost_basis": extract_cost_basis(payload),
     }
 
 
@@ -265,11 +293,26 @@ def build_provenance(signals: list[dict[str, Any]]) -> dict[str, Any] | None:
     # oldest input.
     data_as_of = dates[0] if dates else None
 
+    # The cost-basis footer, when any tool in the turn used a cost. Only
+    # one sentence is carried even if several tools declared one: they
+    # all come from the same single author, so they are the same
+    # sentence — and showing it twice would read as two different costs.
+    cost_basis = None
+    for signal in executed:
+        candidate = signal.get("cost_basis")
+        if isinstance(candidate, dict) and isinstance(candidate.get("label"), str):
+            cost_basis = {
+                "label": candidate["label"],
+                "as_of": _valid_iso_date(candidate.get("as_of")),
+            }
+            break
+
     sources = sorted(by_source.values(), key=lambda e: e["source"])
     return {
         "sources": sources,
         "data_as_of": data_as_of,
         "as_of_conflict": len(dates) > 1,
+        "cost_basis": cost_basis,
         "tool_count": len(executed),
     }
 
@@ -300,4 +343,12 @@ def is_valid_provenance(block: Any) -> bool:
         return False
     if not isinstance(block.get("tool_count"), int) or block["tool_count"] < 1:
         return False
+    cost_basis = block.get("cost_basis")
+    if cost_basis is not None:
+        if not isinstance(cost_basis, dict):
+            return False
+        if not isinstance(cost_basis.get("label"), str) or not cost_basis["label"].strip():
+            return False
+        if cost_basis.get("as_of") is not None and _valid_iso_date(cost_basis.get("as_of")) is None:
+            return False
     return True

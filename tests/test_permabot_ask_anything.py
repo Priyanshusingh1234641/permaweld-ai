@@ -644,6 +644,199 @@ class TestToolWiring(unittest.TestCase):
         self.assertNotIn("rows", result)
 
 
+class TestTheReadyNinetyDayMetric(unittest.TestCase):
+    """Owner requirement, 2026-12-15: "who owes us for more than 90 days"
+    must be fast. It was slow because it was answered by several rounds of
+    SQL over the bill-wise view, each one a model round trip. The fix is a
+    ready per-customer view, so the question is ONE query.
+
+    Fully hermetic: its own seeded temp store, with bills placed either
+    side of the 90-day boundary - the one place a ready metric can quietly
+    disagree with the bill-wise ageing it is supposed to match.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db_path = Path(self._tmp.name) / "overdue.duckdb"
+        con = duckdb.connect(str(self.db_path))
+        con.register("_c", pd.DataFrame([
+            {"canonical_customer_id": "cust_aaa", "customer_name": "Alpha Boilers Ltd",
+             "normalized_customer_name": "alpha boilers ltd", "alias_count": 0, "state": "Karnataka",
+             "gstin": None, "first_seen": None, "last_seen": None},
+        ]))
+        con.execute("CREATE TABLE customers AS SELECT * FROM _c")
+        con.register("_o", pd.DataFrame([
+            # Alpha: one bill just inside 90, one just outside, one far past.
+            {"party": "Alpha Boilers Ltd", "ref_no": "A-1", "pending": 10000.0, "due_date": "2026-09-01",
+             "overdue_days": 89, "source_company": "c1", "canonical_customer_id": "cust_aaa"},
+            {"party": "Alpha Boilers Ltd", "ref_no": "A-2", "pending": 20000.0, "due_date": "2026-08-01",
+             "overdue_days": 90, "source_company": "c1", "canonical_customer_id": "cust_aaa"},
+            {"party": "Alpha Boilers Ltd", "ref_no": "A-3", "pending": 30000.0, "due_date": "2025-01-01",
+             "overdue_days": 400, "source_company": "c1", "canonical_customer_id": "cust_aaa"},
+            # An unresolved party keeps its OWN name, never a shared bucket.
+            {"party": "Delta Unmapped Pvt Ltd", "ref_no": "D-1", "pending": 5000.0, "due_date": "2026-11-20",
+             "overdue_days": 10, "source_company": "c1", "canonical_customer_id": None},
+            # Tally writes a pending amount negative on some bills.
+            {"party": "Delta Unmapped Pvt Ltd", "ref_no": "D-2", "pending": -7000.0, "due_date": "2026-05-01",
+             "overdue_days": 200, "source_company": "c1", "canonical_customer_id": None},
+        ]))
+        con.execute("CREATE TABLE outstanding AS SELECT * FROM _o")
+        con.close()
+        self._patches = [
+            patch("agent_core.analytics_store.build.DEFAULT_DB_PATH", self.db_path),
+            patch("agent_core.analytics_store.sql_tool.QUERY_LOG_PATH", Path(self._tmp.name) / "query_log.jsonl"),
+        ]
+        for p in self._patches:
+            p.start()
+
+    def tearDown(self) -> None:
+        for p in reversed(self._patches):
+            p.stop()
+        self._tmp.cleanup()
+
+    def run_sql(self, sql: str):
+        return sql_tool.run_analytics_sql(sql, requested_by="test", purpose="unit test")
+
+    def test_the_whole_question_is_one_query(self):
+        result = self.run_sql(
+            "SELECT customer_name, amount_overdue_90_plus FROM v_receivables_overdue_by_customer "
+            "WHERE amount_overdue_90_plus > 0 ORDER BY amount_overdue_90_plus DESC"
+        )
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["rows"], [
+            {"customer_name": "Alpha Boilers Ltd", "amount_overdue_90_plus": 50000.0},
+            {"customer_name": "Delta Unmapped Pvt Ltd", "amount_overdue_90_plus": 7000.0},
+        ])
+
+    def test_a_bill_at_exactly_ninety_days_counts_and_eighty_nine_does_not(self):
+        """The boundary the bill-wise ladder already uses: the '60-90' band
+        is days < 90, so 90 itself is the first day of the 90+ bands."""
+        rows = self.run_sql(
+            "SELECT amount_outstanding, amount_overdue_90_plus FROM v_receivables_overdue_by_customer "
+            "WHERE customer_name = 'Alpha Boilers Ltd'"
+        )["rows"]
+        self.assertEqual(rows, [{"amount_outstanding": 60000.0, "amount_overdue_90_plus": 50000.0}])
+
+    def test_it_agrees_with_the_bill_wise_ageing_to_the_rupee(self):
+        """A ready metric that disagrees with the detail it summarises is
+        worse than no ready metric. Same store, both routes."""
+        ready = self.run_sql(
+            "SELECT SUM(amount_overdue_90_plus) AS t FROM v_receivables_overdue_by_customer"
+        )["rows"][0]["t"]
+        detail = self.run_sql(
+            "SELECT SUM(amount_pending) AS t FROM v_outstanding_bills WHERE ageing_sort >= 4"
+        )["rows"][0]["t"]
+        self.assertEqual(ready, detail)
+        self.assertEqual(ready, 57000.0)
+
+    def test_the_deeper_bands_nest_inside_the_ninety_plus_figure(self):
+        rows = self.run_sql(
+            "SELECT customer_name, amount_overdue_90_plus, amount_overdue_180_plus, amount_overdue_360_plus "
+            "FROM v_receivables_overdue_by_customer ORDER BY customer_name"
+        )["rows"]
+        for row in rows:
+            self.assertGreaterEqual(row["amount_overdue_90_plus"], row["amount_overdue_180_plus"])
+            self.assertGreaterEqual(row["amount_overdue_180_plus"], row["amount_overdue_360_plus"])
+        self.assertEqual(rows[0]["amount_overdue_360_plus"], 30000.0)
+        self.assertEqual(rows[1]["amount_overdue_180_plus"], 7000.0)
+        self.assertEqual(rows[1]["amount_overdue_360_plus"], 0.0)
+
+    def test_an_unresolved_party_keeps_its_own_name(self):
+        names = {r["customer_name"] for r in self.run_sql(
+            "SELECT customer_name FROM v_receivables_overdue_by_customer"
+        )["rows"]}
+        self.assertEqual(names, {"Alpha Boilers Ltd", "Delta Unmapped Pvt Ltd"})
+
+    def test_the_bill_counts_are_reported_too(self):
+        rows = self.run_sql(
+            "SELECT bills, bills_overdue_90_plus, oldest_overdue_days FROM v_receivables_overdue_by_customer "
+            "WHERE customer_name = 'Alpha Boilers Ltd'"
+        )["rows"]
+        self.assertEqual(rows, [{"bills": 3, "bills_overdue_90_plus": 2, "oldest_overdue_days": 400}])
+
+    def test_the_dictionary_tells_the_model_this_is_the_one_query(self):
+        view = ask_views.ASK_VIEWS_BY_NAME["v_receivables_overdue_by_customer"]
+        notes = " ".join(view.notes)
+        self.assertIn("v_receivables_overdue_by_customer", notes)
+        self.assertIn("do not rebuild it", notes.lower())
+
+    def test_the_dictionary_says_the_total_must_be_selected_not_hand_summed(self):
+        """Observed live, 2026-12-15: the eleven rows were right and the
+        headline total above them was Rs 17,830 short, because it was
+        added up in prose rather than selected."""
+        notes = " ".join(ask_views.ASK_VIEWS_BY_NAME["v_receivables_overdue_by_customer"].notes)
+        self.assertIn("IF YOU QUOTE A TOTAL, SELECT IT", notes)
+        self.assertIn("SUM(amount_overdue_90_plus)", notes)
+
+    def test_the_total_is_available_in_the_same_query(self):
+        rows = self.run_sql(
+            "SELECT SUM(amount_overdue_90_plus) AS total_90_plus, COUNT(*) AS customers "
+            "FROM v_receivables_overdue_by_customer WHERE amount_overdue_90_plus > 0"
+        )["rows"]
+        self.assertEqual(rows, [{"total_90_plus": 57000.0, "customers": 2}])
+
+
+class TestTheCostDictionary(unittest.TestCase):
+    """Owner requirement, 2026-12-15: the data dictionary must name
+    tally_stock_valuation_rate - Tally's average cost - because it is the
+    method behind every costed figure today, and the dictionary described
+    only the two methods that produce nothing."""
+
+    def setUp(self) -> None:
+        self.cost_view = ask_views.ASK_VIEWS_BY_NAME["v_product_cost"]
+        self.text = ask_views.data_dictionary_text()
+
+    def test_the_method_actually_in_use_is_documented(self):
+        self.assertIn("tally_stock_valuation_rate", self.cost_view.columns["cost_method"])
+        self.assertIn("tally_stock_valuation_rate", self.text)
+
+    def test_every_method_a_per_item_cost_can_carry_is_documented(self):
+        """A method the dictionary names but the engine cannot produce
+        would have the model explaining a figure that never appears - and
+        the reverse, a method it CAN produce but the dictionary omits, is
+        what this fix was for. The closed vocabulary also holds
+        product_group_purchase_ledger and not_available, and neither can
+        reach this view: the first is a product-GROUP figure, never a per
+        item cost (nothing in resolve_unit_costs emits it), and the second
+        means the item is ABSENT from the view entirely."""
+        from agent_core.contribution.config import (
+            METHOD_GROUP_LEDGER,
+            METHOD_LANDED_TEMPLATE,
+            METHOD_PURCHASE_LINE_WAVG,
+            METHOD_TALLY_STOCK_RATE,
+        )
+
+        described = self.cost_view.columns["cost_method"]
+        for method in (METHOD_TALLY_STOCK_RATE, METHOD_LANDED_TEMPLATE, METHOD_PURCHASE_LINE_WAVG):
+            self.assertIn(method, described, method)
+        self.assertNotIn(METHOD_GROUP_LEDGER, described)
+
+    def test_the_duty_caveat_covers_the_method_that_is_actually_used(self):
+        """The old caveat warned only about purchase_line_weighted_average
+        - the method nothing uses - while every real figure came from
+        Tally's rate, which excludes duty just the same."""
+        notes = " ".join(self.cost_view.notes)
+        self.assertIn("tally_stock_valuation_rate", notes)
+        self.assertIn("customs duty", notes)
+        self.assertIn("OVERSTATED", notes)
+
+    def test_the_dictionary_says_a_tally_rate_figure_is_an_estimate(self):
+        self.assertIn("estimate", self.cost_view.columns["is_estimate"].lower())
+        self.assertIn(
+            "estimate — cost from Tally average cost as of",
+            self.cost_view.columns["is_estimate"],
+        )
+
+    def test_no_real_customer_name_is_generated_into_the_dictionary(self):
+        """This text is rendered into reference/PERMABOT_DATA_DICTIONARY.md,
+        which is committed and pushed. The branch-suffix example is made up
+        on purpose (owner instruction, 2026-12-15)."""
+        lowered = self.text.lower()
+        for real_name in ("reliance industries", "bharat petroleum", "hindalco"):
+            self.assertNotIn(real_name, lowered, real_name)
+        self.assertIn("EXAMPLE CHEMICALS LIMITED - PLANT A", self.text)
+
+
 class TestSystemPromptAssembly(unittest.TestCase):
     def test_md_is_given_the_sql_guidance_the_dictionary_and_the_answer_format(self):
         from agent_core.llm.system_prompt import build_system_prompt
@@ -653,6 +846,74 @@ class TestSystemPromptAssembly(unittest.TestCase):
         self.assertIn("v_sales_vouchers", prompt)
         self.assertIn("How calculated:", prompt)
         self.assertIn("General information — not from Permaweld data", prompt)
+
+    def test_names_must_be_shown_exactly_as_tally_spells_them(self):
+        """Owner requirement, 2026-12-15. The owner searches Tally for the
+        name the answer printed; a tidied name is a name he cannot find,
+        and two similar names merged into one is a wrong figure under a
+        real customer's name."""
+        from agent_core.llm.system_prompt import build_system_prompt
+
+        prompt = build_system_prompt("md")
+        self.assertIn("NAMES ARE WRITTEN EXACTLY AS TALLY SPELLS THEM", prompt)
+        self.assertIn("NEVER MERGE TWO ENTITIES INTO ONE", prompt)
+        for instruction in ("Do NOT tidy a name", "drop a branch or location suffix"):
+            self.assertIn(instruction, prompt)
+
+    def test_the_footer_is_the_same_on_every_answer_and_carries_the_cost_basis(self):
+        """Owner requirement, 2026-12-15: one footer shape everywhere -
+        plain words, the real data date, and the cost-basis sentence
+        whenever a cost was used."""
+        from agent_core.llm.system_prompt import build_system_prompt
+
+        prompt = build_system_prompt("md")
+        self.assertIn("THE SAME FOOTER ON EVERY ANSWER", prompt)
+        self.assertIn("estimate — cost from Tally average cost as of <date>", prompt)
+        self.assertIn("Data up to <the real latest voucher date>", prompt)
+        self.assertIn("NO INTERNAL WORDING IN IT", prompt)
+
+    def test_the_footer_rule_forbids_naming_a_view_in_it(self):
+        """It used to ask for "<tables used>", which put v_sales_vouchers
+        in front of the owner - contradicting the prompt's own rule that
+        an answer never shows a table name."""
+        from agent_core.llm.system_prompt import build_system_prompt
+
+        prompt = build_system_prompt("md")
+        self.assertNotIn("How calculated: <tables used>", prompt)
+        self.assertIn("<what you looked at, in plain words>", prompt)
+
+    def test_the_prompt_forbids_hand_summing_a_total_into_the_answer(self):
+        from agent_core.llm.system_prompt import build_system_prompt
+
+        prompt = build_system_prompt("md")
+        self.assertIn("EVERY TOTAL IS SELECTED, NEVER ADDED UP BY HAND", prompt)
+        self.assertIn("ask for the SUM in the same query", prompt)
+
+    def test_the_prompt_tells_the_model_to_pass_an_absolute_rate_as_a_rate(self):
+        """"If the dollar goes to 90" must reach get_contribution as
+        what_if_rate=90, not as a percentage the model rounded itself."""
+        from agent_core.llm.system_prompt import build_system_prompt
+
+        prompt = build_system_prompt("md")
+        self.assertIn("what_if_rate", prompt)
+        self.assertIn("never convert it to a percentage yourself", prompt)
+
+    def test_the_prompt_names_the_cost_method_that_is_actually_in_use(self):
+        from agent_core.llm.system_prompt import build_system_prompt
+
+        prompt = build_system_prompt("md")
+        self.assertIn("tally_stock_valuation_rate", prompt)
+        self.assertIn("THIS IS THE METHOD BEHIND EVERY COSTED PRODUCT TODAY", prompt)
+
+    def test_no_real_customer_name_is_used_as_an_example_in_the_prompt(self):
+        """Owner instruction, 2026-12-15 - the branch-suffix example is
+        made up, because this text is also rendered into a committed
+        document."""
+        from agent_core.llm.system_prompt import build_system_prompt
+
+        lowered = build_system_prompt("md").lower()
+        for real_name in ("reliance industries", "bharat petroleum", "hindalco"):
+            self.assertNotIn(real_name, lowered, real_name)
 
     def test_a_role_without_the_tool_is_not_told_about_it(self):
         from agent_core.llm.system_prompt import build_system_prompt

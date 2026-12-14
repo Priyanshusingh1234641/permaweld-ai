@@ -533,6 +533,27 @@ def tool_get_contribution(args: dict[str, Any], role: str, username: str = "") -
             "status": "INVALID_ARGUMENT",
             "reason": "what_if_pct must be a number, e.g. 5 for a 5% rupee move.",
         }
+    # "If the dollar goes to 90" is the same question as "if the dollar
+    # goes up 5%", asked as an absolute rate. Taken as a rate rather than
+    # converted to a percentage here, so the move is derived from the
+    # real reference rate downstream and the answer is exact instead of
+    # resting on a hand-rounded percentage.
+    what_if_rate = args.get("what_if_rate")
+    try:
+        what_if_rate = float(what_if_rate) if what_if_rate is not None else None
+    except (TypeError, ValueError):
+        return {
+            "status": "INVALID_ARGUMENT",
+            "reason": "what_if_rate must be a number of rupees per dollar, e.g. 90.",
+        }
+    if what_if is not None and what_if_rate is not None:
+        return {
+            "status": "INVALID_ARGUMENT",
+            "reason": (
+                "Give either what_if_pct (a percentage move) or what_if_rate (a rupee "
+                "level the dollar goes to), not both."
+            ),
+        }
     # A what-if beyond this is not a sensitivity, it is a different
     # business. Refusing is better than returning a vast number that
     # reads as a projection.
@@ -541,14 +562,25 @@ def tool_get_contribution(args: dict[str, Any], role: str, username: str = "") -
             "status": "OUT_OF_RANGE",
             "reason": "what_if_pct is limited to +/-50%. Ask for a smaller move.",
         }
+    # The SAME +/-50% bound, expressed as a rate, is applied in
+    # build_contribution_payload() rather than here: it has to be measured
+    # against the latest rate on our own import vouchers, and that rate is
+    # only known once the period is built. Only the type check belongs here.
+    if what_if_rate is not None and what_if_rate <= 0:
+        return {
+            "status": "INVALID_ARGUMENT",
+            "reason": "what_if_rate must be a positive number of rupees per dollar.",
+        }
 
     return build_contribution_payload(
         str(args.get("view") or "summary"),
         period_start=args.get("period_start"),
         period_end=args.get("period_end"),
         what_if_pct=what_if,
+        what_if_rate=what_if_rate,
         product=args.get("product"),
     )
+
 
 
 def tool_get_sales_intelligence(args: dict[str, Any], role: str, username: str = "") -> dict[str, Any]:
@@ -1816,7 +1848,9 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "'products' = contribution per product (optionally filtered by `product`); "
             "'shipments' = per import shipment — landed cost, duty, exchange rate, units, contribution; "
             "'currency' = how the recorded USD/INR rate moved and what it cost us, plus an optional "
-            "what-if when `what_if_pct` is given (e.g. 5 for 'if the dollar goes up 5%'); "
+            "what-if: pass `what_if_pct` for a percentage move (5 for 'if the dollar goes up 5%') or "
+            "`what_if_rate` for an absolute level ('if the dollar goes to 90' is what_if_rate=90) - "
+            "use the rate form whenever the question names a rate, so the answer is exact; "
             "'contracts' = fixed-price contract customers, their margin now, and months remaining. "
             "Defaults to the LAST FULL QUARTER; pass period_start/period_end (YYYY-MM-DD) for another period. "
             "CRITICAL — every answer must state coverage: roughly half of a quarter's sales value has no cost "
@@ -1839,7 +1873,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 },
                 "period_start": {"type": "string", "description": "Optional period start, YYYY-MM-DD. Defaults to the last full quarter."},
                 "period_end": {"type": "string", "description": "Optional period end, YYYY-MM-DD."},
-                "what_if_pct": {"type": "number", "description": "Only with view='currency'. A rupee move in percent, e.g. 5 or -3. Limited to +/-50."},
+                "what_if_pct": {"type": "number", "description": "Only with view='currency'. A rupee move in PERCENT, e.g. 5 for 'if the dollar goes up 5%' or -3 for a 3% fall. Limited to +/-50."},
+                "what_if_rate": {"type": "number", "description": "Only with view='currency'. An ABSOLUTE USD/INR rate the dollar goes TO, e.g. 90 for 'if the dollar goes to 90' or 'if the rupee strengthens to 90'. Use this, not what_if_pct, whenever the question names a rate rather than a percentage - the exact move is then computed from our own latest recorded rate instead of being rounded by hand. Give one of the two, never both."},
                 "product": {"type": "string", "description": "Only with view='products'. Filters to a product name or product group."},
             },
         },

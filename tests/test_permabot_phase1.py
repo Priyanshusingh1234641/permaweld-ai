@@ -159,6 +159,91 @@ class TestProvenanceBlock(unittest.TestCase):
         self.assertIsNone(prov.build_provenance([prov.collect_signal("render_chart", {})]))
 
 
+class TestCostBasisFooter(unittest.TestCase):
+    """Owner requirement, 2026-12-15: the SAME footer on every answer —
+    "estimate — cost from Tally average cost as of <date>" whenever a cost
+    was used, next to "data up to <last voucher date>".
+
+    Computed, not prompted, for the same reason the date is: "every
+    answer" is a guarantee and a model complies most of the time. These
+    tests hold the computed half.
+    """
+
+    def _contribution_payload(self, label="estimate — cost from Tally average cost as of 13 Dec 2026", as_of="2026-12-13"):
+        return {"coverage": {"cost_basis_label": label, "cost_as_of": as_of}}
+
+    def test_the_sentence_is_read_verbatim_from_the_payload(self):
+        found = prov.extract_cost_basis(self._contribution_payload())
+        self.assertEqual(found["label"], "estimate — cost from Tally average cost as of 13 Dec 2026")
+        self.assertEqual(found["as_of"], "2026-12-13")
+
+    def test_a_payload_with_no_cost_basis_contributes_no_footer(self):
+        self.assertIsNone(prov.extract_cost_basis({"coverage": {}}))
+        self.assertIsNone(prov.extract_cost_basis({"rows": [1, 2, 3]}))
+        self.assertIsNone(prov.extract_cost_basis(None))
+
+    def test_an_empty_label_is_treated_as_absent_not_shown_blank(self):
+        self.assertIsNone(prov.extract_cost_basis(self._contribution_payload(label="   ")))
+        self.assertIsNone(prov.extract_cost_basis(self._contribution_payload(label=None)))
+
+    def test_a_bad_sync_date_still_carries_the_sentence_without_a_date(self):
+        """config.tally_cost_as_of_note() already says "(sync date
+        unavailable)" in its own words for this case. The sentence is what
+        must survive; the ISO field is dropped rather than guessed."""
+        found = prov.extract_cost_basis(self._contribution_payload(as_of="last Tuesday"))
+        self.assertIn("estimate", found["label"])
+        self.assertIsNone(found["as_of"])
+
+    def test_the_turn_block_carries_it_when_a_cost_was_used(self):
+        block = prov.build_provenance([
+            prov.collect_signal("get_contribution", {
+                "tally_data_as_of": "2026-12-09",
+                "coverage": {"cost_basis_label": "estimate — cost from Tally average cost as of 13 Dec 2026",
+                             "cost_as_of": "2026-12-13"},
+            }),
+        ])
+        self.assertEqual(block["data_as_of"], "2026-12-09")
+        self.assertEqual(block["cost_basis"]["as_of"], "2026-12-13")
+        self.assertIn("Tally average cost", block["cost_basis"]["label"])
+
+    def test_a_turn_that_used_no_cost_carries_no_cost_footer(self):
+        block = prov.build_provenance([
+            prov.collect_signal("query_metric", {"tally_data_as_of": "2026-12-09"}),
+        ])
+        self.assertIsNone(block["cost_basis"])
+
+    def test_the_sync_date_is_never_collapsed_into_the_voucher_date(self):
+        """Two different dates that must stay separate: the stock
+        valuation is current to one date, the vouchers to another."""
+        block = prov.build_provenance([
+            prov.collect_signal("get_contribution", {
+                "tally_data_as_of": "2026-12-09",
+                "coverage": {"cost_basis_label": "estimate — cost from Tally average cost as of 13 Dec 2026",
+                             "cost_as_of": "2026-12-13"},
+            }),
+        ])
+        self.assertNotEqual(block["cost_basis"]["as_of"], block["data_as_of"])
+
+    def test_two_tools_declaring_the_same_basis_show_it_once(self):
+        signal = prov.collect_signal("get_contribution", self._contribution_payload())
+        block = prov.build_provenance([signal, dict(signal)])
+        self.assertIsInstance(block["cost_basis"], dict)
+
+    def test_the_footer_sentence_has_exactly_one_author(self):
+        """The label must be the string config.py composes — if these two
+        ever drift, the screen and the answer say different things about
+        the same figure."""
+        from agent_core.contribution.config import tally_cost_as_of_note
+
+        self.assertTrue(tally_cost_as_of_note("2026-12-13").startswith("estimate — cost from Tally average cost as of "))
+        self.assertIn("13 Dec 2026", tally_cost_as_of_note("2026-12-13"))
+
+    def test_collect_signal_still_does_not_mutate_the_payload(self):
+        payload = self._contribution_payload()
+        prov.collect_signal("get_contribution", payload)
+        self.assertEqual(payload, self._contribution_payload())
+
+
 class TestProvenanceValidationGate(unittest.TestCase):
     def _good(self):
         return {
@@ -196,6 +281,26 @@ class TestProvenanceValidationGate(unittest.TestCase):
     def test_non_dict_input_is_refused(self):
         for value in (None, "", [], 7):
             self.assertFalse(prov.is_valid_provenance(value))
+
+    def test_a_block_with_a_well_formed_cost_basis_passes(self):
+        block = self._good()
+        block["cost_basis"] = {"label": "estimate — cost from Tally average cost as of 13 Dec 2026",
+                               "as_of": "2026-12-13"}
+        self.assertTrue(prov.is_valid_provenance(block))
+
+    def test_a_blank_or_malformed_cost_basis_is_refused_rather_than_shown(self):
+        for bad in ({"label": "", "as_of": None},
+                    {"label": "ok", "as_of": "sometime"},
+                    {"as_of": "2026-12-13"},
+                    "estimate"):
+            block = self._good()
+            block["cost_basis"] = bad
+            self.assertFalse(prov.is_valid_provenance(block), bad)
+
+    def test_no_cost_basis_at_all_is_still_a_valid_block(self):
+        block = self._good()
+        block["cost_basis"] = None
+        self.assertTrue(prov.is_valid_provenance(block))
 
 
 class TestProvenanceReachesTheResult(unittest.TestCase):

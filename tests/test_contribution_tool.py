@@ -296,5 +296,89 @@ class TestExecutorArgumentHandling(_Hermetic):
         self.assertNotEqual(res.get("status"), "OUT_OF_RANGE")
 
 
+class TestAbsoluteRateWhatIf(_Hermetic):
+    """'If the dollar goes to 90' — the owner asks it this way as often as
+    he asks for a percentage, and converting it by hand is where the
+    answer went wrong. 96.6 -> 90 is -6.8323%, and a hand-rounded "-7%"
+    moves the rupee figure by thousands on this fixture alone.
+
+    Hermetic: the injected period fixture's reference_rate is 96.6.
+    """
+
+    def payload(self, view, **kw):
+        return build_contribution_payload(
+            view, period_builder=_fake_period, as_of=date(2026, 12, 14), **kw
+        )
+
+    def test_a_target_rate_produces_a_what_if(self):
+        self.assertIn("what_if", self.payload("currency", what_if_rate=90))
+
+    def test_the_move_is_derived_exactly_from_our_own_recorded_rate(self):
+        w = self.payload("currency", what_if_rate=90)["what_if"]
+        self.assertTrue(w["available"])
+        self.assertEqual(w["reference_rate"], 96.6)
+        self.assertEqual(w["hypothetical_rate"], 90.0)
+        # (90 - 96.6) / 96.6 * 100, to four places. NOT -7, NOT -6.8.
+        self.assertEqual(w["move_pct"], -6.8323)
+        self.assertEqual(w["asked_as"], "target_rate")
+        self.assertEqual(w["target_rate"], 90.0)
+
+    def test_the_rupee_figure_matches_the_exact_move_not_a_rounded_one(self):
+        w = self.payload("currency", what_if_rate=90)["what_if"]
+        # 40 units x Rs 10,000 x (90 - 96.6)/96.6 = -27,329.19...
+        self.assertEqual(w["stock_cost_change"], -27329.19)
+        # What a hand-rounded "-7%" would have produced, for the record.
+        self.assertNotEqual(w["stock_cost_change"], -28000.0)
+
+    def test_the_basis_names_the_rate_the_figure_was_computed_at(self):
+        w = self.payload("currency", what_if_rate=90)["what_if"]
+        self.assertIn("HYPOTHETICAL", w["basis"])
+        self.assertIn("90", w["basis"])
+        self.assertIn("96.6", w["basis"])
+
+    def test_a_percentage_move_still_reports_how_it_was_asked(self):
+        w = self.payload("currency", what_if_pct=5)["what_if"]
+        self.assertEqual(w["asked_as"], "move_pct")
+        self.assertIsNone(w["target_rate"])
+        self.assertEqual(w["stock_cost_change"], 20000.0)
+
+    def test_a_rate_far_from_the_recorded_one_is_refused_not_extrapolated(self):
+        w = self.payload("currency", what_if_rate=200)["what_if"]
+        self.assertFalse(w["available"])
+        self.assertIn("50%", w["reason"])
+
+    def test_the_currency_module_refuses_both_forms_at_once(self):
+        from agent_core.contribution import currency as currency_mod
+
+        res = currency_mod.what_if(5, target_rate=90, reference_rate=96.6)
+        self.assertFalse(res["available"])
+        res = currency_mod.what_if(reference_rate=96.6)
+        self.assertFalse(res["available"])
+
+
+class TestAbsoluteRateExecutorValidation(_Hermetic):
+    def call(self, args, role="md"):
+        return AGENT_CORE_TOOL_EXECUTORS["get_contribution"](args, role)
+
+    def test_a_non_numeric_rate_is_refused(self):
+        res = self.call({"view": "currency", "what_if_rate": "ninety"})
+        self.assertEqual(res["status"], "INVALID_ARGUMENT")
+
+    def test_a_non_positive_rate_is_refused(self):
+        self.assertEqual(self.call({"view": "currency", "what_if_rate": 0})["status"], "INVALID_ARGUMENT")
+        self.assertEqual(self.call({"view": "currency", "what_if_rate": -5})["status"], "INVALID_ARGUMENT")
+
+    def test_both_forms_at_once_is_refused_rather_than_one_silently_winning(self):
+        res = self.call({"view": "currency", "what_if_pct": 5, "what_if_rate": 90})
+        self.assertEqual(res["status"], "INVALID_ARGUMENT")
+
+    def test_the_schema_offers_the_rate_form(self):
+        from agent_core.llm.tools import TOOL_SCHEMAS
+
+        schema = next(s for s in TOOL_SCHEMAS if s["name"] == "get_contribution")
+        self.assertIn("what_if_rate", schema["input_schema"]["properties"])
+        self.assertIn("goes to 90", schema["input_schema"]["properties"]["what_if_rate"]["description"])
+
+
 if __name__ == "__main__":
     unittest.main()

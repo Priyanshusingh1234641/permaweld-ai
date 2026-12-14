@@ -53,7 +53,15 @@ export function AnswerProvenanceLine({ provenance }: { provenance?: AnswerProven
           // is that no source reported how current it is.
           <span>Data date not reported by this source</span>
         )}
-        {provenance.as_of_conflict ? (
+        {provenance.cost_basis?.label ? (
+        // Shown whenever the turn used a cost, on every answer, in the
+        // backend's own words. Not reformatted and not re-dated here:
+        // the date inside the sentence is the stock-valuation sync date,
+        // which is a different date from "data up to" above and must not
+        // be collapsed into it.
+        <div className="text-amber-600 dark:text-amber-500">{provenance.cost_basis.label}</div>
+      ) : null}
+      {provenance.as_of_conflict ? (
           <span className="text-amber-600 dark:text-amber-500">
             · sources differ, showing the oldest
           </span>

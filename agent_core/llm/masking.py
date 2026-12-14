@@ -253,6 +253,53 @@ _SOLO_BLOCKED_BUSINESS_WORDS = {
     "house", "complex", "estate", "world", "local", "south", "southern",
     "national", "standard", "project", "projects", "payment",
     "expenses", "current", "active", "connect",
+    # Found live, 2026-12-15, running the MD's own twenty questions
+    # against the real pipeline. There is a real customer named "ALLIED
+    # SPARES", and "spares" is carried by exactly that one customer, so
+    # it passed the distinctiveness check and matched SOLO. It then
+    # matched inside a PRODUCT name - the stock item "VALVE SPARES - SEAL
+    # BODY" went out as "VALVE <token> - SEAL BODY" and came back
+    # unmasked as "VALVE ALLIED SPARES - SEAL BODY", a product name that
+    # does not exist, printed to the owner in a contribution ranking. The
+    # masker had renamed a product into a customer.
+    #
+    # That is worse than a missed mask: the figure is right, the name is
+    # fiction, and the owner cannot find it in Tally. It also cannot be
+    # fixed in the prompt, because the model never saw the real name.
+    #
+    # So the stopword list now also covers this catalogue's own product
+    # vocabulary - every word below really appears in the Tally stock
+    # item master (verified against it, not guessed). A customer whose
+    # name genuinely contains one still masks through the BIGRAM path
+    # ("allied spares"), which is exactly what that path is for.
+    "spares", "valve", "valves", "trap", "traps", "steam", "packing",
+    "seal", "seat", "gasket", "clamp", "flange", "float", "orifice",
+    "body", "stud", "paint", "coating", "insulation", "connector",
+    "connecter", "repair", "survey", "monitoring", "thermography",
+    "pressure", "bimetal", "ball", "vent", "leak", "charges",
+    # The rest of the COLLISION SET, derived rather than guessed: every
+    # word of 5+ letters that appears BOTH in a real stock item name and
+    # in a real customer name was listed (19 of them, 2026-12-15) and
+    # each one judged individually. These are the generic technical and
+    # service words among them - words that describe what a job IS, not
+    # who anybody is.
+    #
+    # The second live corruption came from this set: "hydrocarbon" is
+    # carried by the customer "Larsen & Toubro Limited-Hydrocarbon" AND
+    # by the item "Carrying Out Inert Gases N2 & Hydrocarbon Leak
+    # Survey", which went to the owner as "... N2 & Larsen & Toubro
+    # Limited-Hydrocarbon Leak Survey".
+    #
+    # DELIBERATELY NOT BLOCKED, from that same collision list: "reliance"
+    # and "digboi". Those are company and place identities that happen to
+    # appear in a few item names ("PSV Survey - Reliance"), and blocking
+    # them would weaken masking of the thing it exists to protect.
+    # Blocking a word here only bars it from matching ALONE; the
+    # customers above still mask through their full name or a bigram from
+    # it ("larsen toubro", "toubro limited"), and "larsen"/"toubro"
+    # remain solo-eligible in their own right.
+    "hydrocarbon", "audit", "condition", "control", "glass",
+    "inspection", "spring", "thermal", "ultrasound", "maintenance",
 }
 
 # Tunable, named (owner's explicit request) rather than a bare literal

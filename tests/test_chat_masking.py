@@ -374,8 +374,23 @@ class TestAskBusinessQuestionMasking(unittest.TestCase):
 
         self.assertEqual(result["status"], "ok")
         outgoing_text = str([c for c in client.calls])
+        # The real guarantee, asserted at the grain masking actually
+        # works at: the customer's own name, and the identifying word
+        # PAIR that masking.py's _bigram_patterns() exists to catch.
+        #
+        # The bare word "reliance" was asserted here until 2026-12-15, and
+        # that was over-broad in two ways. It is not what masking
+        # promises - a single word shared by several real customers is
+        # deliberately NOT masked solo (see _word_candidate_counts(), the
+        # 2026-11-26 false-match fix), so the assertion held only by
+        # accident of this fixture having one candidate. And the string it
+        # searched is the WHOLE outgoing payload, system prompt included,
+        # so an ordinary English word appearing anywhere in the prompt
+        # would fail a test about customer-name leakage. It asserted
+        # something stronger than the design, over a surface wider than
+        # the one under test.
         self.assertNotIn("Reliance Industries Ltd", outgoing_text)
-        self.assertNotIn("reliance", outgoing_text.lower())
+        self.assertNotIn("reliance industries", outgoing_text.lower())
         self.assertNotIn("Rajesh Kumar", outgoing_text)
         self.assertNotIn("sales@acmecorp.in", outgoing_text)
         self.assertNotIn("9876543210", outgoing_text)
@@ -442,6 +457,99 @@ class TestAskBusinessQuestionMasking(unittest.TestCase):
 
 # ===========================================================================
 # E. masking.py — MaskedPayloadDebugLog (admin debug view's data source)
+# ===========================================================================
+class TestAProductNameIsNeverRenamedIntoACustomer(unittest.TestCase):
+    """Found live, 2026-12-15, running the MD's own questions against the
+    real pipeline.
+
+    There is a real customer named "ALLIED SPARES". The word "spares" was
+    carried by exactly that one customer, so it cleared the
+    distinctiveness bar and matched SOLO - inside a PRODUCT name. The
+    stock item "VALVE SPARES - SEAL BODY" left as "VALVE <token> - SEAL
+    BODY" and came back as "VALVE ALLIED SPARES - SEAL BODY": a product
+    that does not exist, printed to the owner in a contribution ranking
+    with a correct figure beside it.
+
+    Worse than a missed mask, and unfixable in the prompt, because the
+    model never saw the real name.
+    """
+
+    def _allied_spares_store(self):
+        return _store_with(CanonicalCustomerRecord(
+            canonical_customer_id="cust_allied_spares_test",
+            display_name="ALLIED SPARES",
+            normalized_customer_name="allied spares",
+        ))
+
+    def test_the_real_product_name_survives_a_round_trip_unchanged(self):
+        store = self._allied_spares_store()
+        text = "VALVE SPARES - SEAL BODY sold 3 units this quarter."
+        masked = masking.mask_text(text, store=store)
+        restored = masking.unmask_text(masked.masked_text, masked.token_map)
+        self.assertIn("VALVE SPARES - SEAL BODY", masked.masked_text)
+        self.assertIn("VALVE SPARES - SEAL BODY", restored)
+        self.assertNotIn("ALLIED SPARES", restored.replace("VALVE SPARES", ""))
+
+    def test_the_bare_product_word_is_not_a_customer_match(self):
+        spans = masking.find_customer_name_spans(
+            "VALVE SPARES - SEAL BODY", self._allied_spares_store()
+        )
+        self.assertEqual(spans, [])
+
+    def test_the_customer_itself_still_masks_through_its_full_name(self):
+        """Blocking the solo word must not stop the real customer being
+        masked - that is what the bigram/full-name path is for."""
+        spans = masking.find_customer_name_spans(
+            "What is outstanding for ALLIED SPARES?", self._allied_spares_store()
+        )
+        self.assertEqual(len(spans), 1)
+        self.assertEqual(spans[0][3], "ALLIED SPARES")
+
+    def test_the_catalogue_vocabulary_is_blocked_from_solo_matching(self):
+        """Every word here really appears in the Tally stock item master,
+        so any of them could have produced the same corruption."""
+        for word in ("spares", "valve", "trap", "steam", "packing", "seal", "body", "gasket"):
+            self.assertIn(word, masking._SOLO_BLOCKED_BUSINESS_WORDS, word)
+
+    def test_the_whole_collision_set_is_closed_not_just_the_word_that_was_caught(self):
+        """The 19 words of 5+ letters that appear in BOTH a real stock
+        item name and a real customer name were enumerated against the
+        real store on 2026-12-15. These are the generic ones; each could
+        have produced the same corruption as "spares" did."""
+        for word in ("hydrocarbon", "audit", "condition", "control", "glass",
+                     "inspection", "spring", "thermal", "ultrasound",
+                     "monitoring", "maintenance"):
+            self.assertTrue(masking._solo_blocked(word), word)
+
+    def test_a_real_company_identity_in_that_set_is_still_solo_eligible(self):
+        """The two identity words from the same collision list stay
+        maskable on their own - blocking them would weaken masking of the
+        very thing it protects."""
+        for word in ("reliance", "digboi"):
+            self.assertFalse(masking._solo_blocked(word), word)
+
+    def test_the_second_live_corruption_cannot_recur(self):
+        """Real item name vs real customer name, both from 2026-12-15."""
+        store = _store_with(CanonicalCustomerRecord(
+            canonical_customer_id="cust_lt_hydrocarbon_test",
+            display_name="Larsen & Toubro Limited-Hydrocarbon",
+            normalized_customer_name="larsen and toubro limited-hydrocarbon",
+        ))
+        item = "Carrying Out Inert Gases N2 & Hydrocarbon Leak Survey"
+        self.assertEqual(masking.find_customer_name_spans(item, store), [])
+
+    def test_that_customer_still_masks_by_its_own_name(self):
+        store = _store_with(CanonicalCustomerRecord(
+            canonical_customer_id="cust_lt_hydrocarbon_test",
+            display_name="Larsen & Toubro Limited-Hydrocarbon",
+            normalized_customer_name="larsen and toubro limited-hydrocarbon",
+        ))
+        spans = masking.find_customer_name_spans(
+            "What is outstanding for Larsen & Toubro Limited-Hydrocarbon?", store
+        )
+        self.assertTrue(spans)
+
+
 # ===========================================================================
 class TestMaskedPayloadDebugLog(unittest.TestCase):
     def test_records_and_lists_most_recent_first_bounded_to_twenty(self):

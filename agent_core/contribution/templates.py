@@ -282,7 +282,7 @@ _CONTRACTS_GUIDE = [
     "One row per customer + product combination.",
     "",
     "   customer_name          - spelled as in Tally. Branches are separate customers,",
-    "                            e.g. 'RELIANCE INDUSTRIES LIMITED - VADODARA' is not '- HAZIRA'.",
+    "                            e.g. 'EXAMPLE CHEMICALS LIMITED - PLANT A' is not '- PLANT B'.",
     "   product_name           - stock item name as in Tally, e.g. OMEGA 85 5KG",
     "   contract_rate          - the agreed rate PER UNIT in rupees, excluding GST",
     "   start_date / end_date  - YYYY-MM-DD, e.g. 2025-04-01",

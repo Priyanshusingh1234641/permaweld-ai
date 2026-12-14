@@ -104,8 +104,9 @@ def rate_movement(shipment_rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
 
 
 def what_if(
-    move_pct: float,
+    move_pct: float | None = None,
     *,
+    target_rate: float | None = None,
     stock_rows: Iterable[dict[str, Any]] | None = None,
     contract_rows: Iterable[dict[str, Any]] | None = None,
     reference_rate: float | None = None,
@@ -121,7 +122,25 @@ def what_if(
     sheet tells us a product's cost, the whole of it is treated as
     import content for these shipments (they are 100% imported goods
     from one foreign supplier), and that is said in `basis`.
+
+    TWO WAYS TO ASK THE SAME QUESTION. "If the dollar goes up 5%" is a
+    `move_pct`; "if the dollar goes to 90" is a `target_rate` — an
+    absolute USD/INR level. The owner asks it the second way as often as
+    the first, and deriving the percentage by hand is where the answer
+    went wrong: 97.20 to 90 is -7.41%, not -7.00% or "about 7%", and the
+    rupee figure moves with it. So the absolute form is computed here,
+    exactly, from the same reference rate, rather than being turned into
+    a rounded percentage somewhere upstream. Exactly one of the two must
+    be given; both, or neither, is an error rather than a guess.
     """
+    if (move_pct is None) == (target_rate is None):
+        return {
+            "available": False,
+            "reason": (
+                "Give EITHER a percentage move (e.g. +5%) OR a target rate (e.g. 90), "
+                "not both and not neither."
+            ),
+        }
     if reference_rate is None or reference_rate <= 0:
         return {
             "available": False,
@@ -131,8 +150,22 @@ def what_if(
             ),
         }
 
-    factor = move_pct / 100.0
-    new_rate = reference_rate * (1.0 + factor)
+    if target_rate is not None:
+        if target_rate <= 0:
+            return {
+                "available": False,
+                "reason": "A target rate must be a positive number of rupees per dollar.",
+            }
+        # Derived from the two rates themselves, so the percentage shown
+        # and the rupee figure can never be computed off different moves.
+        new_rate = float(target_rate)
+        factor = (new_rate - reference_rate) / reference_rate
+        move_pct = factor * 100.0
+        asked_as = "target_rate"
+    else:
+        factor = float(move_pct) / 100.0
+        new_rate = reference_rate * (1.0 + factor)
+        asked_as = "move_pct"
 
     stock_impact = None
     stock_detail: list[dict[str, Any]] = []
@@ -183,7 +216,9 @@ def what_if(
     return {
         "available": True,
         "reason": "",
-        "move_pct": move_pct,
+        "move_pct": _r(move_pct, 4),
+        "asked_as": asked_as,
+        "target_rate": _r(float(target_rate), 4) if target_rate is not None else None,
         "reference_rate": _r(reference_rate, 4),
         "hypothetical_rate": _r(new_rate, 4),
         "stock_cost_change": stock_impact,
@@ -191,12 +226,20 @@ def what_if(
         "stock_detail": stock_detail,
         "contract_detail": contract_detail,
         "basis": (
-            f"HYPOTHETICAL, not a forecast. Applies a {move_pct:+.1f}% move to "
-            f"{_r(reference_rate, 4)}, the latest rate written on our own import vouchers. "
+            f"HYPOTHETICAL, not a forecast. "
+            + (
+                f"Takes the rate to {_r(new_rate, 4)} from {_r(reference_rate, 4)}, the latest "
+                f"rate written on our own import vouchers - a {move_pct:+.2f}% move, computed "
+                f"from those two rates rather than rounded. "
+                if asked_as == "target_rate"
+                else f"Applies a {move_pct:+.1f}% move to "
+                f"{_r(reference_rate, 4)}, the latest rate written on our own import vouchers. "
+            ) + (
             "A rupee move changes the imported part of cost; these products are imported "
             "in full from one foreign supplier, so the whole unit cost is moved. "
             "Contract contribution falls by the cost increase because a fixed-price "
             "contract cannot pass it on."
+            )
         ),
     }
 

@@ -340,9 +340,9 @@ ASK_VIEWS: tuple[AskView, ...] = (
         notes=(
             "sales_value was independently verified live against Tally's own Sales Register (2026-12-02) and matches exactly for a given period/customer/state.",
             "This view has NO product breakdown — for product questions use v_sales_lines.",
-            "CUSTOMER COHORTS (lost / new / reduced customers): canonical_customer_id and customer_name now agree, so either may be used to compare two periods' customer sets. This was NOT true before the identity mapping was fixed on 2026-12-13, when 557 of 1,678 sales vouchers (33%) carried a NULL id and an id-based cohort reported 132 lost customers against the correct 96 — HINDALCO INDUSTRIES LIMITED among them, while it was actively buying. Verified after the fix: the lost and gained cohorts are identical computed either way, to the rupee.",
+            "CUSTOMER COHORTS (lost / new / reduced customers): canonical_customer_id and customer_name now agree, so either may be used to compare two periods' customer sets. This was NOT true before the identity mapping was fixed on 2026-12-13, when 557 of 1,678 sales vouchers (33%) carried a NULL id and an id-based cohort reported 132 lost customers against the correct 96 — including one of the largest accounts, which was actively buying at the time. Verified after the fix: the lost and gained cohorts are identical computed either way, to the rupee.",
             "CUSTOMER COHORTS, the trap that remains: use NOT EXISTS, never NOT IN (SELECT ...). A handful of vouchers legitimately have no customer — a cash sale's party is the Cash ledger, not a customer — and NOT IN against a column holding even one NULL returns ZERO ROWS, silently. The query looks like it ran and appears to prove nobody was lost. Verified 2026-12-13 on this exact data, both before and after the fix.",
-            "Branch and location suffixes are SEPARATE customers, deliberately: 'RELIANCE INDUSTRIES LIMITED - VADODARA' and '- HAZIRA' are two customers, as are the four Bharat Petroleum sites and both Hindalco entities. Only spelling is normalised (LTD/LIMITED, PVT/PRIVATE, punctuation, '&'/'and'), never a location. Do not sum branches into a parent company unless the question explicitly asks for the group total, and say so when you do.",
+            "Branch and location suffixes are SEPARATE customers, deliberately. The example is written with a MADE-UP name on purpose (this text is generated into a committed document): 'EXAMPLE CHEMICALS LIMITED - PLANT A' and '- PLANT B' are two customers, not one, and the same holds for every real group in this data that has several sites. Only spelling is normalised (LTD/LIMITED, PVT/PRIVATE, punctuation, '&'/'and'), never a location. Do not sum branches into a parent company unless the question explicitly asks for the group total, and say so when you do.",
             "Sales returns (credit notes) are NOT deducted here. v_sales_returns holds them separately.",
             "The tax columns here (taxable_value, cgst/sgst/igst, gst_amount, place_of_supply) are joined from the voucher's detail record and are NULL for a voucher that has none — so a GST TOTAL built from this view is incomplete. Use v_sales_tax for any GST figure; these columns are here only so a per-invoice answer can show tax alongside the invoice value.",
         ),
@@ -635,6 +635,48 @@ ASK_VIEWS: tuple[AskView, ...] = (
             "This is Tally's own Bills Receivable report, reduced to the latest sync of the CURRENT company — it ties back to that report to the paisa. There is no Excel source for outstanding and has not been since 2026-11-05.",
             "CURRENT position only, as of the last sync — overdue_days does not advance on its own and this cannot answer 'outstanding as of a past date'. Always state the sync date (see v_data_freshness).",
             "THIS IS THE DETAIL, NOT THE HEADLINE (owner decision, 2026-12-07, until the accountant confirms). The headline outstanding figure is Tally's Balance Sheet ledger balance — see v_outstanding_reconciliation. Lead with that, then use these bills and their ageing as the breakdown beneath it.",
+        ),
+    ),
+    AskView(
+        name="v_receivables_overdue_by_customer",
+        grain="one row per customer who owes us anything",
+        purpose=(
+            "THE READY ANSWER for 'who owes us money for more than 90 days, and how much'. "
+            "One row per customer with the 90+/180+/360+ overdue amounts already added up, so that "
+            "question is ONE query with no grouping, no bucket arithmetic and no second round trip."
+        ),
+        requires=("outstanding",),
+        sql="""
+        SELECT
+          COALESCE(c.customer_name, t.party) AS customer_name,
+          SUM(ABS(COALESCE(t.pending, 0)))   AS amount_outstanding,
+          SUM(CASE WHEN GREATEST(COALESCE(t.overdue_days, 0), 0) >= 90  THEN ABS(COALESCE(t.pending, 0)) ELSE 0 END) AS amount_overdue_90_plus,
+          SUM(CASE WHEN GREATEST(COALESCE(t.overdue_days, 0), 0) >= 180 THEN ABS(COALESCE(t.pending, 0)) ELSE 0 END) AS amount_overdue_180_plus,
+          SUM(CASE WHEN GREATEST(COALESCE(t.overdue_days, 0), 0) >= 360 THEN ABS(COALESCE(t.pending, 0)) ELSE 0 END) AS amount_overdue_360_plus,
+          COUNT(*)                           AS bills,
+          SUM(CASE WHEN GREATEST(COALESCE(t.overdue_days, 0), 0) >= 90 THEN 1 ELSE 0 END) AS bills_overdue_90_plus,
+          MAX(GREATEST(COALESCE(t.overdue_days, 0), 0)) AS oldest_overdue_days
+        FROM outstanding t
+        LEFT JOIN customers c ON c.canonical_customer_id = t.canonical_customer_id
+        GROUP BY 1
+        """,
+        columns={
+            "customer_name": "Who owes the money.",
+            "amount_outstanding": "Everything this customer owes, overdue or not, in rupees.",
+            "amount_overdue_90_plus": "Of that, how much has been overdue for 90 days or more. This is the figure the '90 days' question asks for.",
+            "amount_overdue_180_plus": "Of that, how much has been overdue for 180 days or more.",
+            "amount_overdue_360_plus": "Of that, how much has been overdue for 360 days or more.",
+            "bills": "How many bills are pending for this customer.",
+            "bills_overdue_90_plus": "How many of those bills are 90 days or more overdue.",
+            "oldest_overdue_days": "Days overdue on this customer's oldest pending bill.",
+        },
+        notes=(
+            "For 'who owes us for more than 90 days': SELECT customer_name, amount_overdue_90_plus FROM v_receivables_overdue_by_customer WHERE amount_overdue_90_plus > 0 ORDER BY amount_overdue_90_plus DESC. That is the whole query - do not rebuild it from v_outstanding_bills bucket by bucket.",
+            "IF YOU QUOTE A TOTAL, SELECT IT: add SUM(amount_overdue_90_plus) and COUNT(*) to the same query. Do not add the column up yourself - a hand-summed headline was Rs 17,830 short of its own correct table on 2026-12-15.",
+            "The 90+ cut is the SAME ladder as v_outstanding_bills' ageing_bucket: 90 days or more covers the '90-180', '180-360' and '360+' bands exactly, so the two views can never disagree about which bills are 90+ overdue.",
+            "Same source and same limits as v_outstanding_bills: Tally's own Bills Receivable report, CURRENT position only as of the last sync. overdue_days does not advance on its own, so this cannot answer 'what was 90+ overdue last month'. State the sync date (see v_data_freshness).",
+            "THIS IS THE DETAIL, NOT THE HEADLINE. The headline receivables figure is Tally's Balance Sheet ledger balance - see v_outstanding_reconciliation. This view is the per-customer breakdown beneath it, and bill-wise amounts here need not sum to that headline.",
+            "Use v_outstanding_bills when the question needs individual BILLS (which invoice, which due date). Use this view when it needs a per-customer TOTAL.",
         ),
     ),
     AskView(
@@ -954,17 +996,18 @@ ASK_VIEWS: tuple[AskView, ...] = (
         columns={
             "product_name": "Stock item name, as Tally spells it.",
             "cost_per_unit": "What one unit costs us, in rupees.",
-            "cost_method": "'landed_cost_template' (invoice + duty + freight + clearing, from the company sheet) or 'purchase_line_weighted_average' (what we paid per unit on purchase invoices that list the item, EXCLUDING duty and freight).",
+            "cost_method": "Which source produced cost_per_unit. One of: 'tally_stock_valuation_rate' — Tally's OWN stock valuation rate for the item (its average cost, or FIFO on some items; Tally records which per item). This is the source behind every costed product in the store today, and it appears to EXCLUDE customs duty, which is booked to its own ledger rather than into stock value, so contribution on an imported item is somewhat overstated. 'landed_cost_template' — supplier invoice plus duty, freight and clearing from the company-filled sheet, divided by the units received; the only source that includes duty. 'purchase_line_weighted_average' — what we paid per unit on purchase invoices that list the item, also EXCLUDING duty and freight.",
             "cost_method_label": "The method in plain English. Show it next to any figure built from this.",
             "allocation": "'exact', or 'allocated_by_value' when a shipment's charges had to be split across its items.",
-            "is_estimate": "TRUE when allocation is by value. Call such a figure an estimate.",
+            "is_estimate": "TRUE when a shipment's charges had to be split across its items by value. NOTE this flag is NARROWER than the word 'estimate' in an answer: a cost_method of 'tally_stock_valuation_rate' is ALWAYS an estimate too (it is a valuation rate, not this sale's actual cost, and it excludes duty), even though is_estimate is false for it. Every figure built on that method must carry the sentence 'estimate — cost from Tally average cost as of <date>'.",
             "units_basis": "How many units the average was computed over - a one-unit basis is a weak average.",
             "source_note": "Which shipments or purchase lines produced this cost.",
         },
         notes=(
             "ABSENCE IS THE ANSWER for most of the business: roughly half of a quarter's sales value is for items with NO row here, because imports carry no stock lines. A LEFT JOIN is correct; an inner join silently drops them and makes contribution look like it covers everything.",
-            "A 'purchase_line_weighted_average' cost EXCLUDES customs duty and freight, which run about 30% of invoice value on these imports - so a contribution built on it is OVERSTATED. Always say which method a figure used.",
-            "This is a current, all-time weighted average per item, not a cost as at a past date. It cannot answer 'what did this cost us last year'.",
+            "WHICH METHOD IS ACTUALLY IN USE TODAY: every costed product in this store rests on 'tally_stock_valuation_rate'. No landed-cost row is complete yet, so 'landed_cost_template' produces nothing at present. A margin quoted from this view is therefore an ESTIMATE by default, not an exact cost.",
+            "Neither 'tally_stock_valuation_rate' nor 'purchase_line_weighted_average' includes customs duty, and duty runs about 30% of invoice value on these imports - so a contribution built on either is OVERSTATED on imported goods. Only 'landed_cost_template' includes duty, freight and clearing. Always say which method a figure used.",
+            "This is a CURRENT valuation/average per item, not the cost as at a past date. It cannot answer 'what did this cost us last year', and the date it is current to is the last stock sync, not the end of the period being reported - state that date with any figure built from it.",
         ),
     ),
 )

@@ -76,10 +76,21 @@ export interface AnswerProvenanceSource {
   data_as_of: string | null;
 }
 
+// The cost-basis footer — present only when a figure in the answer used a
+// cost. `label` is the sentence as the backend composed it (one author:
+// agent_core/contribution/config.py's tally_cost_as_of_note), shown
+// verbatim rather than rebuilt here, so the screen, the answer and this
+// line cannot say three different things.
+export interface AnswerCostBasis {
+  label: string;
+  as_of: string | null;
+}
+
 export interface AnswerProvenance {
   sources: AnswerProvenanceSource[];
   data_as_of: string | null;
   as_of_conflict: boolean;
+  cost_basis?: AnswerCostBasis | null;
   tool_count: number;
 }
 
