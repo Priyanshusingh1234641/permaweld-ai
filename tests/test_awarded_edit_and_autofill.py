@@ -388,3 +388,133 @@ class TestPermissionsContract(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------------
+# Follow-up, 2026-12-14 — Mani's Q-007 screenshot, reviewed after the fix
+# above landed. Three things that fix did NOT cover, each pinned here.
+#
+# Q-007's real shape was read (read-only) from the live quote log to write
+# these: it carries an EMPTY `items` array and NO `category` key at all.
+# The fixtures copy that shape with synthetic parties and figures - the
+# real name and amount stay out of this file, which is committed.
+# ---------------------------------------------------------------------------
+def _quote_without_items(number: str) -> dict:
+    """Q-007's shape: no line items, and no `category` key whatsoever.
+    5 of the 111 real quotations have empty items; 9 state no category."""
+    quote = _quote(number, "Service", [], 21000)
+    quote["items"] = []
+    del quote["category"]
+    return quote
+
+
+class TestAQuotationThatCarriesNoLines(_PortalTest):
+    """Mani's screenshot was this case, not the multi-line one. The
+    autofill fix cannot fill "3. Product details" here because the
+    quotation holds nothing to fill it from - so the form must end up
+    EMPTY, never populated with a plausible-looking default."""
+
+    def setUp(self):
+        super().setUp()
+        self.seed_quotes(_quote_without_items("TEST-NOITEMS-007"))
+
+    def test_the_option_still_appears_in_the_dropdown(self):
+        self.assertEqual(self.option("TEST-NOITEMS-007")["offer_no"], "TEST-NOITEMS-007")
+
+    def test_it_carries_an_empty_item_list_not_a_missing_key(self):
+        option = self.option("TEST-NOITEMS-007")
+        self.assertIn("items", option)
+        self.assertEqual(option["items"], [])
+
+    def test_the_category_falls_back_to_product(self):
+        # Unchanged behaviour, pinned so the fallback cannot move silently.
+        self.assertEqual(self.option("TEST-NOITEMS-007")["category"], "Product")
+
+    def test_but_the_fallback_is_reported_as_a_fallback(self):
+        # The new half: the form must be able to tell a stated category
+        # from a defaulted one, instead of preselecting Product with the
+        # same confidence either way.
+        self.assertIs(self.option("TEST-NOITEMS-007")["category_stated"], False)
+
+
+class TestCategoryProvenance(_PortalTest):
+    def setUp(self):
+        super().setUp()
+        self.seed_quotes(
+            _quote("TEST-SVC-900", "Service", SERVICE_ITEMS, 118000),
+            _quote("TEST-PRD-900", "Product", PRODUCT_ITEMS, 50000),
+            _quote_without_items("TEST-BLANK-900"),
+        )
+
+    def test_a_stated_category_is_flagged_as_stated(self):
+        self.assertIs(self.option("TEST-SVC-900")["category_stated"], True)
+        self.assertEqual(self.option("TEST-SVC-900")["category"], "Service")
+        self.assertIs(self.option("TEST-PRD-900")["category_stated"], True)
+
+    def test_a_whitespace_only_category_counts_as_unstated(self):
+        quote = _quote("TEST-WS-900", "Service", PRODUCT_ITEMS, 1000)
+        quote["category"] = "   "
+        self.seed_quotes(quote)
+        option = self.option("TEST-WS-900")
+        self.assertEqual(option["category"], "Product")
+        self.assertIs(option["category_stated"], False)
+
+    def test_every_option_carries_the_flag(self):
+        # Never a missing key, so the form does not have to guard for it.
+        for option in offer_options(self.paths):
+            self.assertIn("category_stated", option, option["offer_no"])
+
+
+class TestQuantityAndRateMatchTheQuotationDocument(_PortalTest):
+    """The live quote log stores qty and rate as JSON NUMBERS on most
+    records (8.0, 77169.0). str() on those gives "8.0"/"77169.0", so the
+    autofill was putting a figure on the Award form that does not match
+    the quotation PDF it was copied from."""
+
+    def _items_of(self, *lines: dict) -> list[dict]:
+        self.seed_quotes(_quote("TEST-NUM-001", "Service", list(lines), 1000))
+        return self.option("TEST-NUM-001")["items"]
+
+    def test_a_whole_number_loses_the_float_tail(self):
+        items = self._items_of({"product": "Survey", "qty": 8.0, "uom": "Per Valve", "rate": 77169.0, "hsn": "9987"})
+        self.assertEqual(items[0]["qty"], "8")
+        self.assertEqual(items[0]["rate"], "77169")
+
+    def test_a_genuine_fraction_is_kept(self):
+        items = self._items_of({"product": "Survey", "qty": 2.5, "uom": "Per Day", "rate": 1500.75, "hsn": "9987"})
+        self.assertEqual(items[0]["qty"], "2.5")
+        self.assertEqual(items[0]["rate"], "1500.75")
+
+    def test_free_text_is_still_verbatim(self):
+        items = self._items_of({"product": "Survey", "qty": "1 Lot", "uom": "Lump Sum", "rate": "", "hsn": "9987"})
+        self.assertEqual(items[0]["qty"], "1 Lot")
+        self.assertEqual(items[0]["rate"], "")
+
+    def test_a_zero_quantity_is_not_swallowed(self):
+        # `str(x or "")` turned a real stored 0 into "", which reads as
+        # "the quotation did not say" rather than "it said zero".
+        items = self._items_of({"product": "Survey", "qty": 0, "uom": "NOS", "rate": 0, "hsn": "9987"})
+        self.assertEqual(items[0]["qty"], "0")
+        self.assertEqual(items[0]["rate"], "0")
+
+    def test_the_computed_amount_is_unaffected(self):
+        items = self._items_of({"product": "Survey", "qty": 8.0, "uom": "Per Valve", "rate": 77169.0, "hsn": "9987"})
+        self.assertEqual(items[0]["amount"], 617352.0)
+
+
+class TestServiceUnitsSurviveVerbatim(_PortalTest):
+    """A real service quotation's unit is "Per Valve"/"Per Day"/"Lump
+    Sum"/"Per Point" - none of which are in AWARDED_UNIT_OPTIONS. The
+    data layer must not round them to a product unit."""
+
+    def setUp(self):
+        super().setUp()
+        self.seed_quotes(_quote("TEST-SVC-UOM", "Service", SERVICE_ITEMS, 118000))
+
+    def test_each_line_keeps_its_own_off_list_unit(self):
+        units = [item["uom"] for item in self.option("TEST-SVC-UOM")["items"]]
+        self.assertEqual(units, ["Per Valve", "Per Day", "Lump Sum"])
+
+    def test_a_missing_unit_stays_empty_rather_than_defaulting(self):
+        self.seed_quotes(_quote("TEST-NOUOM", "Product", [{"product": "Alloy", "qty": "4", "rate": "100", "hsn": "8311"}], 400))
+        self.assertEqual(self.option("TEST-NOUOM")["items"][0]["uom"], "")

@@ -25,6 +25,17 @@ class PortalPaths:
     tenders: Path = DATA_DIR / "tenders.json"
     awarded: Path = DATA_DIR / "awarded.json"
     sales_invoices: Path = DATA_DIR / "sales_invoices.json"
+    # Added 2026-12-14 after the audit-log leak. Every WRITE to the four
+    # stores above also appends a permanent, hash-chained audit entry,
+    # and that log used to live outside this object entirely — a global
+    # singleton in agent_core/integrations/audit_log.py. So
+    # PortalPaths.under(tmpdir) isolated the records and NOT the audit
+    # trail of those records, and a reproduction script that believed it
+    # was isolated put two entries into the real log naming a real member
+    # of staff (seq 483-484; seq 485 corrects them, they could not be
+    # removed). The log is part of the store's state, so it belongs in
+    # the same object that says where the store's state lives.
+    audit_log_dir: Path = DATA_DIR / "audit_log"
 
     @classmethod
     def under(cls, root: Path | str) -> "PortalPaths":
@@ -34,7 +45,18 @@ class PortalPaths:
             tenders=root / "tenders.json",
             awarded=root / "awarded.json",
             sales_invoices=root / "sales_invoices.json",
+            audit_log_dir=root / "audit_log",
         )
+
+    def is_isolated(self) -> bool:
+        """True when these paths do NOT point at the real data directory
+        — i.e. this is a test or a script's temporary store. Used to
+        refuse a write that would mix a test record's audit entry into
+        the real, permanent log."""
+        try:
+            return DATA_DIR.resolve() not in self.awarded.resolve().parents
+        except OSError:
+            return True
 
 
 DEFAULT_PATHS = PortalPaths()

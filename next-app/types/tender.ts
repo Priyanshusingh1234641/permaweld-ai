@@ -177,7 +177,14 @@ export const EMPTY_AWARDED: AwardedRecord = {
   po_date: new Date().toISOString().slice(0, 10),
   product_type: "",
   quantity: "",
-  unit: "KG",
+  // Deliberately blank, NOT "KG" (follow-up to the autofill fix,
+  // 2026-12-14). An award is copied from a quotation, so a unit the
+  // quotation never stated must not be invented here: Mani's Q-007
+  // screenshot showed "KG" in a form whose quotation carries no line
+  // items at all, which reads as a figure that came from the document.
+  // An empty unit is the honest state and says "the quotation did not
+  // say". AWARDED_UNIT_OPTIONS still offers the usual values to pick.
+  unit: "",
   delivery_date: "",
   service_type: "",
   type_of_audit: "",

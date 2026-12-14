@@ -86,9 +86,9 @@ def _line_items_of(record: dict) -> list[dict[str, Any]]:
             # Kept as the stored strings: these are free-text in the
             # quotation UI ("4", "1 Lot") and coercing them would lose
             # whatever the desk actually typed.
-            "qty": str(line.get("qty") or "").strip(),
+            "qty": _as_typed_text(line.get("qty")),
             "uom": str(line.get("uom") or "").strip(),
-            "rate": str(line.get("rate") or "").strip(),
+            "rate": _as_typed_text(line.get("rate")),
             "amount": money2(qty * rate) if qty is not None and rate is not None else None,
         })
     return items
@@ -105,6 +105,48 @@ def _number_or_none(value: Any) -> float | None:
         return None
 
 
+def _category_of(record: dict) -> tuple[str, bool]:
+    """(category, was it actually stated?).
+
+    Follow-up to the autofill fix, 2026-12-14. offer_options() has always
+    defaulted a missing category to "Product", and 9 of the 111 real
+    quotations carry no `category` key at all - Q-007 among them. The
+    Award form then preselects "Product" with the same confidence as a
+    category the quotation really states, which is how a service award
+    ends up under "3. Product details".
+
+    The default stays (the form needs one), but the fact that it IS a
+    default now travels with it, so the screen can say so instead of
+    presenting a guess as a reading.
+    """
+    raw = str(record.get("category") or "").strip()
+    return (raw or "Product", bool(raw))
+
+
+def _as_typed_text(value: Any) -> str:
+    """The stored value as text, without JSON's float tail.
+
+    Follow-up to the autofill fix, 2026-12-14 (Mani's Q-007 screenshot
+    review). The quotation store holds qty and rate as JSON numbers on
+    most real records - 8.0, 77169.0 - and str() on those yields "8.0"
+    and "77169.0". The quotation's own PDF shows 8 and 77169, so the
+    Award form was autofilling a figure that did not match the document
+    it was copied from.
+
+    A whole float loses only the ".0" it never had in the source. A
+    genuine fraction (2.5) keeps it, and free text ("1 Lot", "4") is
+    returned exactly as stored - these fields are free-text in the
+    quotation UI and coercing them would lose what the desk typed.
+    """
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return str(value).strip()
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value).strip()
+
+
 def offer_options(paths: PortalPaths = DEFAULT_PATHS) -> list[dict[str, Any]]:
     """The searchable Offer No. dropdown for the Awarded screen: number,
     client, date and value, which is exactly what Mani's email asks the
@@ -119,6 +161,7 @@ def offer_options(paths: PortalPaths = DEFAULT_PATHS) -> list[dict[str, Any]]:
         number = str(q.get("quote_no") or "").strip()
         if not number:
             continue
+        category, category_stated = _category_of(q)
         options.append({
             "offer_no": number,
             "source": SOURCE_QUOTATION,
@@ -129,7 +172,8 @@ def offer_options(paths: PortalPaths = DEFAULT_PATHS) -> list[dict[str, Any]]:
             "gstin": str(q.get("client_gstin") or "").strip(),
             "date": str(q.get("date") or "").strip(),
             "value": money2(q.get("grand_total") or 0),
-            "category": str(q.get("category") or "Product").strip() or "Product",
+            "category": category,
+            "category_stated": category_stated,
             "status": normalise_status(q.get("status")),
             "owner_role": str(q.get("saved_by") or "").strip(),
             # Awarded-autofill bug, 2026-12-14 — see _line_items_of().
@@ -140,6 +184,7 @@ def offer_options(paths: PortalPaths = DEFAULT_PATHS) -> list[dict[str, Any]]:
         number = str(t.get("offer_no") or "").strip()
         if not number:
             continue
+        category, category_stated = _category_of(t)
         options.append({
             "offer_no": number,
             "source": SOURCE_TENDER,
@@ -150,7 +195,8 @@ def offer_options(paths: PortalPaths = DEFAULT_PATHS) -> list[dict[str, Any]]:
             "gstin": str(t.get("client_gstin") or "").strip(),
             "date": str(t.get("date") or "").strip(),
             "value": money2(t.get("grand_total") or t.get("tender_value") or 0),
-            "category": str(t.get("category") or "Product").strip() or "Product",
+            "category": category,
+            "category_stated": category_stated,
             "status": normalise_status(t.get("status")),
             "owner_role": str(t.get("created_by_role") or "").strip(),
             # A tender-tracker row may carry its own items; an empty list

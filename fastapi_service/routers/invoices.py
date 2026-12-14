@@ -90,8 +90,8 @@ def _store():
     from agent_core.portal import MODULE_SALES, PortalStore
     from agent_core.portal.config import DEFAULT_PATHS
 
-    return PortalStore(
-        str(DEFAULT_PATHS.sales_invoices), module=MODULE_SALES, key_field="invoice_no", label="Invoice number"
+    return PortalStore.for_paths(
+        DEFAULT_PATHS, module=MODULE_SALES, key_field="invoice_no", label="Invoice number"
     )
 
 

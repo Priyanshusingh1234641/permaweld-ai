@@ -164,7 +164,7 @@ mirrors both gates and a contract test fails if they drift apart.
 |---|---|
 | **Golden eval** | **137/137** (131 + 6 new Phase 1 cases) — en 85, hi 16, hinglish 36 |
 | `tests/test_permabot_phase1.py` (new) | 74 tests, hermetic |
-| `tests/test_permabot_ask_anything.py` | 55 passed, 176 subtests |
+| `tests/test_permabot_ask_anything.py` | 55 passed, 182 subtests |
 | `next-app/tests/answer-provenance.test.tsx` (new) | 12 tests |
 | Playwright, desktop + mobile (new) | 6 passed |
 
@@ -207,6 +207,22 @@ product: recharts animates a line over ~1.5s while its dots appear
 immediately, so the first capture showed a line stopping partway with
 bare dots after it — which reads as a rendering bug when nothing is
 wrong. The spec now waits for the curve to settle.
+
+### One loose end, found and closed on 2026-12-14 (follow-up)
+
+`tests/accuracy_benchmark/schema.py`'s `REAL_TOOL_ROLES` is a recorded
+copy of the live `TOOL_ROLE_REQUIREMENTS`, and
+`test_schemas_tool_role_map_still_matches_the_real_live_registry` exists
+to fail when the two drift. Phase 1 made them drift and that test was
+failing on the committed tree: four tools were missing from the recorded
+copy — `get_customer_overview` (Customer 360 itself) and the three
+analytics-store tools it answers through, `run_analytics_sql`,
+`describe_analytics_tables` and `render_chart`.
+
+Nothing was wrong with the live gates; the benchmark's mirror of them was
+stale, which is precisely the failure that test is for. The four entries
+are now recorded with the roles the live registry actually enforces, and
+the benchmark structure suite passes 10/10 again.
 
 ### Two bugs the tests caught in the new code
 

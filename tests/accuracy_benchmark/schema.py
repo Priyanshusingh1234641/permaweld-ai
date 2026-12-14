@@ -229,6 +229,7 @@ REAL_TOOL_NAMES = frozenset(
 # registry rather than trusted blindly, since this copy could drift).
 REAL_TOOL_ROLES = {
     "control_automation": {"md"},
+    "describe_analytics_tables": {"md"},
     "generate_customer_history_pdf": {"md"},
     "generate_quotation_pdf": {"desk1", "desk2", "md"},
     "generate_sales_report_pdf": {"md"},
@@ -240,6 +241,11 @@ REAL_TOOL_ROLES = {
     "get_collection_intelligence": {"desk3", "md"},
     "get_conversation_memory": {"desk1", "desk2", "desk3", "desk4", "md"},
     "get_customer_360": {"md"},
+    # PermaBot Phase 1, 2026-12-14. Customer 360 answers from the
+    # analytics store; the per-SECTION gates inside it are what
+    # actually restrict the data (OVERVIEW_SECTION_ROLES), so the tool
+    # itself is open to every desk and withholds by section.
+    "get_customer_overview": {"desk1", "desk2", "desk3", "md"},
     "get_daily_briefing": {"md"},
     "get_data_accuracy_report": {"md"},
     "get_dispatch_info": {"desk4", "md"},
@@ -262,6 +268,10 @@ REAL_TOOL_ROLES = {
     "query_metric": {"md"},
     "record_payment_received": {"desk3", "md"},
     "record_task_progress": {"desk1", "desk2", "desk3", "desk4", "md"},
+    # The analytics-store path: raw SQL, its schema description and the
+    # chart renderer. md-only, like every other raw-data tool here.
+    "render_chart": {"md"},
+    "run_analytics_sql": {"md"},
 }
 
 

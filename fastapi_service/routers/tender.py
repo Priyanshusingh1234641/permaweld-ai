@@ -250,8 +250,12 @@ def _tender_store():
     # work. Sharing the quotation module made the owner's "desk1 also
     # creates quotations" decision leak into tender tracking and left this
     # layer disagreeing with the Express gate.
-    return PortalStore(
-        str(DEFAULT_PATHS.tenders), module=MODULE_TENDER, key_field="offer_no", label="Offer number"
+    # for_paths, not a bare path: it takes the record file AND the audit
+    # log from the same PortalPaths, so the two can never be isolated by
+    # halves again (the 2026-12-14 leak). With DEFAULT_PATHS that is the
+    # real store and the real log, exactly as before.
+    return PortalStore.for_paths(
+        DEFAULT_PATHS, module=MODULE_TENDER, key_field="offer_no", label="Offer number"
     )
 
 
@@ -259,8 +263,8 @@ def _awarded_store():
     from agent_core.portal import MODULE_AWARDED, PortalStore
     from agent_core.portal.config import DEFAULT_PATHS
 
-    return PortalStore(
-        str(DEFAULT_PATHS.awarded), module=MODULE_AWARDED, key_field="offer_no", label="Offer number"
+    return PortalStore.for_paths(
+        DEFAULT_PATHS, module=MODULE_AWARDED, key_field="offer_no", label="Offer number"
     )
 
 

@@ -146,6 +146,14 @@ export function AddAwardedTab({ editing, onDone }: { editing?: AwardedRecord; on
   );
   const isService = form.category === "Service";
 
+  // The standard units, plus whatever this award actually holds. A unit
+  // autofilled from a service quotation ("Per Valve") is not one of the
+  // six, and a <select> cannot display a value it has no option for.
+  const unitOptions = React.useMemo(
+    () => (form.unit && !AWARDED_UNIT_OPTIONS.includes(form.unit) ? [...AWARDED_UNIT_OPTIONS, form.unit] : AWARDED_UNIT_OPTIONS),
+    [form.unit]
+  );
+
   async function handleSave(confirmReplace = false) {
     if (!form.offer_no) return setStatus({ type: "error", text: "Please pick an offer number first" });
     if (!form.client_name.trim()) return setStatus({ type: "error", text: "Client name is required" });
@@ -259,6 +267,16 @@ export function AddAwardedTab({ editing, onDone }: { editing?: AwardedRecord; on
             <option>Product</option>
             <option>Service</option>
           </select>
+          {/* Follow-up to the autofill fix, 2026-12-14. "Auto-selects
+              from the quotation" is only true when the quotation says;
+              when it does not, Product is a fallback and the desk is the
+              one who knows. Saying so is the difference between a
+              reading and a guess presented as one. */}
+          {picked && picked.category_stated === false && (
+            <p className="mt-1 text-xs text-warning">
+              {picked.offer_no} does not record a category — Product is a default here, not a reading. Please confirm.
+            </p>
+          )}
         </Field>
         <Field label="Offer No. *">
           <Input
@@ -362,8 +380,24 @@ export function AddAwardedTab({ editing, onDone }: { editing?: AwardedRecord; on
               <Input value={form.quantity} onChange={(e) => patch({ quantity: e.target.value })} aria-label="Quantity" />
             </Field>
             <Field label="Unit">
+              {/* Follow-up to the autofill fix, 2026-12-14. Two things a
+                  plain closed <select> over AWARDED_UNIT_OPTIONS got
+                  wrong, both visible in Mani's Q-007 screenshot:
+
+                  1. With no blank option, an empty form.unit rendered as
+                     the FIRST option - "KG" - so a quotation that states
+                     no unit looked like one that states KG. The empty
+                     option makes "not stated" showable.
+                  2. A real service unit ("Per Valve", "Per Day", "Lump
+                     Sum", "Per Point" - all present in the live quote
+                     log) is not in that list, so autofilling one left
+                     the box showing KG while the state held the real
+                     value. unitOptions below adds whatever the
+                     quotation actually said, so the box can never
+                     display a unit the award does not hold. */}
               <select className={nativeSelectClass} value={form.unit} onChange={(e) => patch({ unit: e.target.value })} aria-label="Unit">
-                {AWARDED_UNIT_OPTIONS.map((u) => (
+                <option value="">(not stated)</option>
+                {unitOptions.map((u) => (
                   <option key={u}>{u}</option>
                 ))}
               </select>

@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import sys
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,7 +30,96 @@ DEFAULT_LOG_FILE = "audit_log.jsonl"
 
 GENESIS_HASH = "0" * 64
 
+# The one real, permanent log. Anything resolving to this directory is
+# the live business record, not a test artefact.
+REAL_LOG_DIR = DEFAULT_LOG_DIR
+
+# Set to "1" only by something that genuinely MEANS to write a real entry
+# from inside a test or an isolated run (there is no such caller today —
+# it exists so the guard below can be deliberately overridden in a
+# one-off rather than being edited out of the code).
+ALLOW_REAL_WRITE_ENV = "PERMAWELD_ALLOW_REAL_AUDIT_LOG"
+
 _lock = threading.Lock()
+
+
+class RealAuditLogWriteBlocked(RuntimeError):
+    """Raised instead of appending a test artefact to the real log.
+
+    THE INCIDENT THIS EXISTS FOR, 2026-12-14. A reproduction script for
+    Mani's awarded-entry bug isolated its record stores with
+    PortalPaths.under(tmpdir) — which did isolate them — and then wrote
+    two entries (seq 483-484) into the real, permanent, hash-chained
+    data/audit_log/audit_log.jsonl, naming a real member of staff as the
+    actor because that is the string the script passed. They could not be
+    removed: the log is append-only and hash-chained, which is the whole
+    point of it. Only a correcting entry (seq 485) could be added.
+
+    The hole was that PortalPaths.under() redirected four JSON files and
+    the audit log's path is a separate module-level singleton, so
+    "isolated" was true of the stores and false of the log. Isolating the
+    log is now part of PortalPaths.under() (agent_core/portal/config.py),
+    and this guard is the backstop for every other way in.
+    """
+
+
+def _running_under_pytest() -> bool:
+    """True inside a pytest process. PYTEST_CURRENT_TEST is set per test;
+    the sys.modules check also covers collection and fixture setup, and a
+    helper imported by a test but executed at module scope."""
+    return "PYTEST_CURRENT_TEST" in os.environ or "pytest" in sys.modules
+
+
+def _hard_real_log_dir() -> Path:
+    """data/audit_log, recomputed from this file every call.
+
+    DELIBERATELY NOT the REAL_LOG_DIR global. A test for "the real log
+    refuses a write" has, by construction, a failure mode of writing to
+    the real log, so such a test redirects REAL_LOG_DIR at a stand-in
+    directory and asserts against that instead. That redirection must not
+    be able to make the GENUINE path look safe — which is exactly what it
+    did on the first attempt, and ten test entries (seq 486-495) went
+    into the permanent log during mutation runs as a result.
+
+    So this is a second, independent check that no patch of a module
+    global can reach, and `_why_real_write_is_blocked` consults it
+    separately from the configurable one. Defeating it takes editing this
+    function, not pointing a name somewhere else.
+    """
+    return Path(__file__).resolve().parents[2] / "data" / "audit_log"
+
+
+def _same_dir(a: Path, b: Path) -> bool:
+    try:
+        return a.resolve() == b.resolve()
+    except OSError:
+        # An unresolvable path is not the directory in question.
+        return False
+
+
+def _why_real_write_is_blocked(log_dir: Path) -> str | None:
+    """The reason this append must not happen, or None if it may.
+
+    Two independent reasons, so that neutralising either one still leaves
+    the other standing:
+
+      1. the configured real log (REAL_LOG_DIR) from inside pytest, and
+      2. the genuine data/audit_log path from inside pytest, recomputed
+         rather than read from a global — see _hard_real_log_dir().
+    """
+    if os.environ.get(ALLOW_REAL_WRITE_ENV) == "1":
+        return None
+    if not _running_under_pytest():
+        return None
+    if _same_dir(log_dir, _hard_real_log_dir()):
+        return (
+            "a pytest process must never append to the permanent audit log at "
+            "data/audit_log — this check is independent of REAL_LOG_DIR and of "
+            "how the test is configured"
+        )
+    if _same_dir(log_dir, REAL_LOG_DIR):
+        return "a pytest process must never append to the real audit log"
+    return None
 
 
 def _compute_hash(prev_hash: str, seq: int, timestamp: str, actor: str, action: str, details: dict[str, Any]) -> str:
@@ -49,6 +140,21 @@ class AuditLog:
     def _path(self) -> Path:
         return self._log_dir / self._log_file
 
+    def _blocked_reason(self) -> str | None:
+        """Why an append to THIS log must be refused, or None. Reads are
+        never blocked — verifying or listing the real chain from a test is
+        both safe and useful; only writing a test artefact into it is not.
+
+        A caller that needs to know in advance (the Portal store does, so
+        it can redirect rather than crash) can call this."""
+        return _why_real_write_is_blocked(self._log_dir)
+
+    def is_the_real_log(self) -> bool:
+        """Against the CONFIGURED real log — so a test can stand one in.
+        For "is this really data/audit_log", regardless of configuration,
+        see _hard_real_log_dir()."""
+        return _same_dir(self._log_dir, REAL_LOG_DIR) or _same_dir(self._log_dir, _hard_real_log_dir())
+
     def _read_all_lines(self) -> list[dict[str, Any]]:
         if not self._path.exists():
             return []
@@ -68,6 +174,19 @@ class AuditLog:
         """The one real write. Appends one JSON line; never rewrites or
         removes an existing line. Returns the persisted entry."""
         details = details or {}
+        # Refuse BEFORE taking the lock or creating the directory — see
+        # RealAuditLogWriteBlocked. A refusal must leave the real log
+        # byte-identical, so nothing at all happens first.
+        reason = self._blocked_reason()
+        if reason is not None:
+            raise RealAuditLogWriteBlocked(
+                f"Refusing to append to the real audit log at {self._path}: {reason}. "
+                f"Point the log at a temporary directory instead — "
+                f"PortalPaths.under(tmp) now does this for you, or set "
+                f"agent_core.integrations.audit_log._LOG = AuditLog(log_dir=tmp). "
+                f"Override only with {ALLOW_REAL_WRITE_ENV}=1, and only if you really "
+                f"mean to write a permanent entry."
+            )
         with _lock:
             self._log_dir.mkdir(parents=True, exist_ok=True)
             existing = self._read_all_lines()
@@ -133,12 +252,28 @@ def reset_audit_log() -> None:
     _LOG = None
 
 
-def record_decision(source_type: str, item_id: str, decision: str, decided_by: str, reason: str | None = None, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+def record_decision(
+    source_type: str,
+    item_id: str,
+    decision: str,
+    decided_by: str,
+    reason: str | None = None,
+    extra: dict[str, Any] | None = None,
+    log: "AuditLog | None" = None,
+) -> dict[str, Any]:
     """The one helper every Phase 1-6 approve/reject service calls —
     never a bespoke logging call per phase. `action` is shaped
     "<source_type>.<decision>" (e.g. "rfq.approved") matching the
     action_firewall.py action_id convention (minus the _draft suffix)
     so an audit entry and its firewall classification are trivially
-    cross-referenced by a human reading the log."""
+    cross-referenced by a human reading the log.
+
+    `log` addresses a specific AuditLog instead of the process-wide one —
+    an isolated PortalStore passes its own (agent_core/portal/store.py).
+    It goes through this function rather than calling append() directly
+    so that the entry SHAPE has exactly one definition, and so that the
+    many tests which patch record_decision to inspect its arguments keep
+    seeing every portal write.
+    """
     details = {"item_id": item_id, "decision": decision, **({"reason": reason} if reason else {}), **(extra or {})}
-    return get_audit_log().append(actor=decided_by, action=f"{source_type}.{decision}", details=details)
+    return (log or get_audit_log()).append(actor=decided_by, action=f"{source_type}.{decision}", details=details)

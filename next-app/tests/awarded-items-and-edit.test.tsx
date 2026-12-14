@@ -40,6 +40,9 @@ function offer(over: Partial<OfferOption> = {}): OfferOption {
     date: "2026-12-14",
     value: 118000,
     category: "Service",
+    // Stated by default; the follow-up cases below override it to false
+    // to cover a source record that records no category (Q-007's shape).
+    category_stated: true,
     status: "Final",
     owner_role: "desk2",
     already_awarded: false,
@@ -310,5 +313,108 @@ describe("the Edit column does not pollute the list", () => {
     const headers = within(table).getAllByRole("columnheader").map((h) => h.textContent?.trim());
     expect(headers).toContain("Offer No");
     expect(headers.filter((h) => h === "").length).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------
+// Follow-up, 2026-12-14 — Mani's Q-007 screenshot, reviewed after the
+// autofill fix above landed.
+//
+// Q-007 is a quotation with NO line items and NO category, so the
+// autofill has nothing to fill "3. Product details" from. What the
+// screenshot shows is therefore correct for Type of Product and
+// Quantity (empty) and WRONG for Unit, which showed "KG" — a value no
+// quotation ever stated. The backend half is pinned by
+// tests/test_awarded_edit_and_autofill.py.
+// ---------------------------------------------------------------------
+describe("Follow-up — the Unit box never invents a value", () => {
+  it("has no hard-coded unit in the empty award", () => {
+    // The default itself, not its rendering: EMPTY_AWARDED seeds both a
+    // fresh form and an edit of a record that predates `items`.
+    expect(EMPTY_AWARDED.unit).toBe("");
+  });
+
+  it("shows '(not stated)' rather than KG when the quotation states no unit", async () => {
+    mockApis([
+      offer({
+        offer_no: "TEST-NOITEMS-007",
+        category: "Product",
+        items: [],
+        category_stated: false,
+      }),
+    ]);
+    renderWithQueryClient(<AddAwardedTab />);
+    await pick("TEST-NOITEMS-007");
+
+    const unit = await screen.findByLabelText("Unit");
+    // The bug Mani photographed: this read "KG".
+    expect(unit).toHaveValue("");
+    expect(within(unit as HTMLSelectElement).getByText("(not stated)")).toBeInTheDocument();
+  });
+
+  it("leaves Type of Product and Quantity empty when there is nothing to fill them from", async () => {
+    mockApis([offer({ offer_no: "TEST-NOITEMS-007", category: "Product", items: [], category_stated: false })]);
+    renderWithQueryClient(<AddAwardedTab />);
+    await pick("TEST-NOITEMS-007");
+
+    expect(await screen.findByLabelText("Type of product")).toHaveValue("");
+    expect(screen.getByLabelText("Quantity")).toHaveValue("");
+  });
+
+  it("fills all three product boxes from line 1 when the quotation does have a line", async () => {
+    mockApis([offer({ offer_no: "TEST-PRD-001", category: "Product", items: PRODUCT_ITEMS })]);
+    renderWithQueryClient(<AddAwardedTab />);
+    await pick("TEST-PRD-001");
+
+    expect(await screen.findByLabelText("Type of product")).toHaveValue("OMEGA 85 5KG");
+    expect(screen.getByLabelText("Quantity")).toHaveValue("10");
+    expect(screen.getByLabelText("Unit")).toHaveValue("KG");
+  });
+
+  it("can display a unit that is not one of the six standard options", async () => {
+    // A <select> cannot show a value it has no <option> for: before this
+    // the box displayed KG while the form state held "Per Point".
+    mockApis([
+      offer({
+        offer_no: "TEST-ODD-UOM",
+        category: "Product",
+        items: [{ sn_no: 1, product: "Leak survey", description: "", hsn_sac: "9987", qty: "3", uom: "Per Point", rate: "500", amount: 1500 }],
+      }),
+    ]);
+    renderWithQueryClient(<AddAwardedTab />);
+    await pick("TEST-ODD-UOM");
+
+    expect(await screen.findByLabelText("Unit")).toHaveValue("Per Point");
+  });
+});
+
+describe("Follow-up — a category the quotation never stated is not presented as one", () => {
+  it("warns when the source record records no category", async () => {
+    mockApis([offer({ offer_no: "TEST-NOITEMS-007", category: "Product", items: [], category_stated: false })]);
+    renderWithQueryClient(<AddAwardedTab />);
+    await pick("TEST-NOITEMS-007");
+
+    expect(await screen.findByText(/does not record a category/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Category")).toHaveValue("Product");
+  });
+
+  it("stays silent when the quotation does state one", async () => {
+    mockApis([offer({ category_stated: true })]);
+    renderWithQueryClient(<AddAwardedTab />);
+    await pick("TEST-SVC-001");
+
+    await screen.findByLabelText("Service type for line 1");
+    expect(screen.queryByText(/does not record a category/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Category")).toHaveValue("Service");
+  });
+
+  it("stays silent for an older response that carries no flag at all", async () => {
+    const { category_stated: _omitted, ...withoutFlag } = offer();
+    mockApis([withoutFlag as never]);
+    renderWithQueryClient(<AddAwardedTab />);
+    await pick("TEST-SVC-001");
+
+    await screen.findByLabelText("Service type for line 1");
+    expect(screen.queryByText(/does not record a category/)).not.toBeInTheDocument();
   });
 });

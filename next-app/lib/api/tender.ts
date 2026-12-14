@@ -73,6 +73,12 @@ export interface OfferOption {
   date: string;
   value: number;
   category: string;
+  // Whether the source record actually STATED a category, or whether
+  // "Product" above is offer_options()'s fallback (9 of the real
+  // quotations carry no category key - Q-007 among them). Optional so an
+  // older cached response without the field is not a type error; the
+  // form treats a missing flag as "stated", i.e. it stays silent.
+  category_stated?: boolean;
   status: string;
   owner_role: string;
   already_awarded: boolean;

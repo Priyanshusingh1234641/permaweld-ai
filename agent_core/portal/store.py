@@ -31,10 +31,22 @@ from __future__ import annotations
 import json
 import os
 from datetime import datetime
-from typing import Any, Callable
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Callable
+
+if TYPE_CHECKING:
+    from .config import PortalPaths
 
 from .atomic_io import atomic_write_json, lock_for
-from .permissions import OWNING_DESK, require_read, require_write
+from .permissions import (
+    MODULE_AWARDED,
+    MODULE_QUOTATION,
+    MODULE_SALES,
+    MODULE_TENDER,
+    OWNING_DESK,
+    require_read,
+    require_write,
+)
 
 # Field names that must never reach the audit log, because the log is a
 # permanent, hash-chained record and these are customer identity.
@@ -66,12 +78,58 @@ class PortalStore:
         key_field: str,
         label: str,
         now: Callable[[], datetime] = datetime.now,
+        audit_log_dir: str | os.PathLike[str] | None = None,
     ) -> None:
         self._path = path
         self.module = module
         self.key_field = key_field
         self.label = label  # e.g. "Offer number", used in error messages
         self._now = now
+        # Where this store's audit entries go. None = the process-wide
+        # log (the real one in the live app). A store built from an
+        # isolated PortalPaths should pass paths.audit_log_dir; see
+        # for_paths() and _audit() below.
+        self._audit_log_dir = Path(audit_log_dir) if audit_log_dir is not None else None
+
+    @classmethod
+    def for_paths(cls, paths: "PortalPaths", *, module: str, key_field: str, label: str, **kwargs: Any) -> "PortalStore":
+        """Build a store from a PortalPaths, with its audit log attached.
+
+        THE POINT OF THIS, 2026-12-14. Passing `paths.awarded` alone looks
+        isolated and is not: the audit log is a separate global, so a
+        temp-store write still appended to the real permanent log. This
+        constructor takes the audit log from the same object as the
+        record file, so the two cannot be isolated by halves again.
+        """
+        # Keyed on the MODULE_* constants in permissions.py, not on the
+        # file names — the two spellings differ ("sales" vs
+        # sales_invoices.json) and a KeyError here is better than a store
+        # silently pointed at the wrong file.
+        record_path = {
+            MODULE_QUOTATION: paths.quote_log,
+            MODULE_TENDER: paths.tenders,
+            MODULE_AWARDED: paths.awarded,
+            MODULE_SALES: paths.sales_invoices,
+        }[module]
+        return cls(
+            str(record_path),
+            module=module,
+            key_field=key_field,
+            label=label,
+            audit_log_dir=paths.audit_log_dir,
+            **kwargs,
+        )
+
+    def _writes_to_an_isolated_store(self) -> bool:
+        """True when the RECORD file is outside the real data directory,
+        whatever the audit log happens to be pointed at. A test or script
+        in that state must not reach the real log."""
+        from .config import DATA_DIR
+
+        try:
+            return DATA_DIR.resolve() not in Path(self._path).resolve().parents
+        except OSError:
+            return True
 
     # ---------------------------------------------------------------- io
     def _read(self) -> list[dict[str, Any]]:
@@ -95,34 +153,41 @@ class PortalStore:
 
     # ------------------------------------------------------------- audit
     def _audit(self, action: str, key: str, actor: str, *, changed: list[str], before: dict | None, after: dict | None) -> None:
-        """WARNING FOR TESTS AND SCRIPTS: this writes to the REAL audit
-        log even when the store itself is isolated.
+        """Append this write to the audit log — the one belonging to THIS
+        store, not necessarily the process-wide one.
 
-        PortalPaths.under(tmpdir) redirects the quotation/tender/awarded/
-        invoice JSON files, and it is easy to assume that makes a run
-        fully isolated. It does not: the audit log's path is global
-        (agent_core/integrations/audit_log.py's module-level singleton),
-        so a create/update against a temp store still appends a permanent,
-        hash-chained entry to data/audit_log/audit_log.jsonl - under
-        whatever actor string the caller passed, which in a reproduction
-        script is usually a real person's name.
+        THE LEAK THIS CLOSES, 2026-12-14. PortalPaths.under(tmpdir)
+        redirected the four record files and the audit log's path was a
+        separate module-level singleton, so a write against a temp store
+        still appended a permanent, hash-chained entry to the real
+        data/audit_log/audit_log.jsonl — under whatever actor string the
+        caller passed, which in a reproduction script is usually a real
+        person's name. That is exactly what happened: seq 483-484 named a
+        real member of staff for writes they never made, and could not be
+        removed (append-only and hash-chained is the point of it), so seq
+        485 is a correcting entry.
 
-        That happened on 2026-12-14 while reproducing Mani's awarded-entry
-        bug: two entries (seq 483-484) landed in the real log naming Mani
-        as the actor. They could not be removed - the log is append-only
-        and hash-chained, which is the point of it - so seq 485 is a
-        correcting entry that records what they really were.
+        Two things now prevent a repeat, and either alone is sufficient:
 
-        To isolate a test or a script, point the singleton at a temp dir
-        as well:
+          1. `audit_log_dir` travels with the store. PortalPaths carries
+             it, PortalPaths.under(tmp) points it inside the tmpdir, and
+             PortalStore.for_paths() wires the two together, so an
+             isolated store writes an isolated audit trail — a test can
+             now ASSERT on its own audit entries instead of having to
+             suppress them.
+          2. An isolated record store is refused the real log outright.
+             Whenever the record file sits outside data/ and the entry
+             would still land in the permanent log — no audit directory
+             given, or one that resolves to the real log — this raises
+             rather than appending. Independently,
+             agent_core/integrations/audit_log.py refuses any append to
+             the real log from inside a pytest process at all.
 
-            import agent_core.integrations.audit_log as audit_log
-            audit_log._LOG = audit_log.AuditLog(log_dir=tmpdir)   # or
-            monkeypatch.setattr(audit_log, "record_decision", fake)
-
-        tests/test_awarded_edit_and_autofill.py does the second.
+        A test that would rather not have an audit trail at all can still
+        patch record_decision; tests/test_awarded_edit_and_autofill.py
+        does that to inspect the call arguments directly.
         """
-        from agent_core.integrations.audit_log import record_decision
+        import agent_core.integrations.audit_log as audit_log_module
 
         extra: dict[str, Any] = {"changed_fields": changed}
         for field in _AUDITABLE_VALUES:
@@ -131,7 +196,37 @@ class PortalStore:
             if old != new and (old is not None or new is not None):
                 extra[f"old_{field}"] = old
                 extra[f"new_{field}"] = new
-        record_decision(self.module, key, action, actor or "unknown", extra=extra)
+
+        explicit = audit_log_module.AuditLog(log_dir=self._audit_log_dir) if self._audit_log_dir is not None else None
+
+        # An explicit directory overrides the process-wide log only when
+        # it is NOT the real one. Pointing at the real log is the same
+        # request the live app makes with no directory at all, so it goes
+        # through get_audit_log() — which is the singleton that
+        # tests/conftest.py's autouse fixture redirects. Bypassing it
+        # would quietly take that protection away from every router test.
+        log = explicit if explicit is not None and not explicit.is_the_real_log() else None
+
+        if log is None and self._writes_to_an_isolated_store() and audit_log_module.get_audit_log().is_the_real_log():
+            # The leak itself: a temporary record store paired with the
+            # permanent log. Refuse rather than append.
+            raise audit_log_module.RealAuditLogWriteBlocked(
+                f"Refusing to append a test/temporary store's audit entry to the real "
+                f"audit log. The record store is {self._path}, which is outside the real "
+                f"data directory, but the audit log is the real one. Build the store with "
+                f"PortalStore.for_paths(PortalPaths.under(tmp), ...) so the audit log is "
+                f"isolated too, or pass audit_log_dir= explicitly."
+            )
+
+        # Always through record_decision, never log.append: the entry
+        # shape then has one definition, and the many tests that patch
+        # record_decision to inspect its arguments still see every write.
+        # `log` is passed only when there is one, so a stand-in that
+        # predates the parameter keeps the signature it was written for.
+        kwargs: dict[str, Any] = {"extra": extra}
+        if log is not None:
+            kwargs["log"] = log
+        audit_log_module.record_decision(self.module, key, action, actor or "unknown", **kwargs)
 
     def _changed_fields(self, before: dict, after: dict) -> list[str]:
         """Names only. A changed customer name is reported as
